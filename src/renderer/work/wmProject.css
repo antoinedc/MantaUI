@@ -196,6 +196,9 @@ button.wm-b:hover .wm-t { color: var(--accent); }
 .wm-clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .wm-t .wm-id { margin-right: 6px; color: var(--tx3); font-weight: 450; }
 .wm-s { color: var(--tx2); font-size: 13px; }
+/* "Recovering · …" wraps, never cut */
+.wm-rec-line { display: block; min-width: 0; overflow-wrap: anywhere; }
+.wm-rec-line b { font-weight: 550; color: var(--tx1); }
 .wm-r { padding-top: 2px; color: var(--tx3); font-size: 12.5px; line-height: 1.35; text-align: right; white-space: nowrap; }
 .wm-mdl { display: block; font-size: 11.5px; opacity: 0.85; }
 .wm-row.gap .wm-ph, .wm-row.gap .wm-rl { padding-top: 24px; }

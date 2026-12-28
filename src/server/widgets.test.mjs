@@ -327,10 +327,10 @@ function heightFrame({ framed = true, width = 600, content = 120.4 } = {}) {
     get innerHeight() { return env.innerHeight; },
     addEventListener(type, f) { winOn[type] = f; },
     ResizeObserver: class { constructor(cb) { observers.resize = cb; } observe() {} },
-    MutationObserver: class { constructor(cb) { observers.mutation = cb; } observe() {} },
+    MutationObserver: class { constructor(cb) { observers.mutation = cb; } observe() {} takeRecords() { return []; } },
     requestAnimationFrame: (f) => frames.push(f),
   };
-  const doc = { documentElement: {}, body: { lastElementChild: null }, createRange: () => ({ selectNodeContents() {}, getBoundingClientRect: () => { env.measures += 1; return { width: 10, height: env.content, bottom: env.content }; } }), addEventListener(type, f) { on[type] = f; if (type === "transitionend") listeners.end = f; } };
+  const doc = { documentElement: {}, styleSheets: [], querySelectorAll: () => [], body: { lastElementChild: null, querySelectorAll: () => [] }, createRange: () => ({ selectNodeContents() {}, getBoundingClientRect: () => { env.measures += 1; return { width: 10, height: env.content, bottom: env.content }; } }), addEventListener(type, f) { on[type] = f; if (type === "transitionend") listeners.end = f; } };
   const timers = [];
   const parent = framed ? { postMessage: (m, to) => posted.push([m, to]) } : win;
   const source = HEIGHT_SCRIPT.replace(/^<script>/, "").replace(/<\/script>$/, "");

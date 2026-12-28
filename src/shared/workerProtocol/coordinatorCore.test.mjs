@@ -109,3 +109,30 @@ for (const restarted of [false, true]) {
     assert.ok(!said().includes("stop"), "the turn is over");
   });
 }
+
+for (const accepted of [true, false]) {
+  test(`a worker given up ${accepted ? "while its run works" : "before it accepted its run"}: one result, machine-lost, and its credential is revoked`, async () => {
+    const results = [];
+    const store = memStore();
+    let n = 0;
+    const id = () => String(++n).padStart(26, "0");
+    const core = createCoordinatorCore({
+      store, ulid: id, setTimer() {}, clearTimer() {}, now: () => 1, kinds: ["local"], accept: { min: "1.0.0", max: "1.0.0" }, desired: { build: "1.0.0", sha256: "", url: "" },
+      transmit() {}, close() {}, host: { pick: () => [], onResult: (r) => results.push(r), callTool() {} },
+    });
+    core.addWorker({ id: "w1", kind: "local" });
+    const key = core.submit({ jobId: "j", attempt: 1, params: { ...OFFER_PARAMS, convId: "c" } });
+    const conn = core.connected("w1");
+    let seq = 0;
+    const f = (type, body, durable = true) => ({ v: 1, type, id: id(), ...(durable ? { seq: ++seq } : {}), body });
+    core.onFrame(conn, f("hello", { protocol: 1, build: "1.0.0", workerId: "w1", kind: "local", credMode: "local", os: "", arch: "", capacity: { slots: 1, ptys: 0 }, opencode: { version: "2", records: "r" }, lastAck: 0, runs: [], convs: [], ptys: [] }, false));
+    core.offer(key, "w1");
+    if (accepted) core.onFrame(conn, f("accept", { jobId: "j", attempt: 1, epoch: 1 }));
+    core.giveUp(key, "w1", "silent");
+    core.giveUp(key, "w1", "silent");
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(results.map((r) => [r.outcome, r.endCode]), [["failed", "machine-lost"]]);
+    assert.equal(store.getRun(key).run.status, "terminal");
+    assert.equal(core.linkState("w1"), "revoked");
+  });
+}

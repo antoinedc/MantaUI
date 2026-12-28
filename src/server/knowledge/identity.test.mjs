@@ -499,3 +499,9 @@ test("registry: a first read that fails is not kept; the next caller reads again
   failing = false;
   assert.deepEqual(await reg.list(), []);
 });
+
+test("a strict lookup says it couldn't check instead of answering 'no project'", async () => {
+  const registry = createProjectRegistry({ resolver: { resolve: async () => null }, load: async () => null, save: async () => {} });
+  assert.equal(await registry.lookup("/x"), null);
+  await assert.rejects(registry.lookup("/x", { strict: true }), /couldn't tell/);
+});

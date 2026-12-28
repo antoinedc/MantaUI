@@ -166,6 +166,19 @@ describe("Card migration — ask-card call sites (BET-531 two-adopter rule)", ()
     expect(inputs[1].checked).toBe(true); // the recommended option is still the chosen one
   });
 
+  it("the chat's QuestionCard keeps the chosen option when you type, and sends both", () => {
+    const sent: string[][][] = [];
+    const request = { ...question, questions: [{ ...question.questions[0], multiple: false, options: [{ label: "A (Recommended)", description: "" }] }] };
+    h = mount(<QuestionCard request={request} onReply={(a) => sent.push(a)} onReject={() => {}} />);
+    const input = h.container.querySelector<HTMLInputElement>('input[type="text"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set?.call(input, "mine");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => [...h!.container.querySelectorAll("button")].find((b) => /^Submit/.test(b.textContent!))!.click());
+    expect(sent).toEqual([[["A (Recommended)", "mine"]]]);
+  });
+
   it("QuestionCard survives a malformed payload (missing options) without throwing", () => {
     const bad = {
       id: "qbad",

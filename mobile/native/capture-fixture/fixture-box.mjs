@@ -16,9 +16,11 @@
 // server URL http://127.0.0.1:8787, then the session list / chat / overflow
 // sheet render from these fixtures.
 
+import fs from "node:fs";
 import http from "node:http";
 import crypto from "node:crypto";
 import { randomBytes } from "node:crypto";
+import { execFile } from "node:child_process";
 
 const PORT = Number(process.env.FIXTURE_PORT || 8787);
 const HOST = "127.0.0.1";
@@ -185,11 +187,256 @@ const SECRETS = [
   },
 ];
 
+// Home (`work-reads-1`), driven by MantaHomeAnswersUITests. Off unless FIXTURE_WORK=1, so the older drivers
+// still land on the session list. /__control: work-offline, work-online, work-fail, work-deliver, work-push.
+const WORK = process.env.FIXTURE_WORK === "1";
+const work = { offline: false, failing: false, answers: [] };
+const QUESTIONS = ["Which login should we keep?", "Ship the export today?", "Rename the plan page?"].map((question, i) => ({
+  id: `q${i + 1}`,
+  project: "demo",
+  agentName: "Dev",
+  taskName: "Tidy the account pages",
+  questions: [{
+    question,
+    options: [
+      { label: `First choice ${i + 1} (Recommended)`, description: "The safe one." },
+      { label: `Second choice ${i + 1}`, description: "The quick one." },
+    ],
+  }],
+  state: "open",
+  askedAt: Date.now() - (3 - i) * 3_600_000,
+}));
+
+function workRpc(channel, args) {
+  const open = QUESTIONS.filter((q) => q.state === "open" && !q.delivering);
+  const facts = { needs: open.length };
+  switch (channel) {
+    case "work:home":
+      return {
+        box: { needs: open.length, ready: 0, facts },
+        projects: [{ slug: "demo", name: "Demo", status: open.length ? "needs-you" : "quiet", facts, strip: [] }],
+      };
+    case "work:project":
+      return { project: "demo", facts, now: [] };
+    case "work:looked":
+      return { ok: true };
+    case "agents:needs-you":
+      return { questions: open };
+    case "agents:open-chat":
+    case "agents:open-project-chat":
+      return { tmuxSession: PROJECT, windowIndex: 0 };
+    case "artifacts:ready":
+      return { rows: [] };
+    case "agents:question-get": {
+      const q = QUESTIONS.find((one) => one.id === args[0]?.id);
+      // A delivery that fails: the box had taken the answer, gives up, and opens the question again.
+      if (q?.delivering && work.failing) {
+        delete q.delivering;
+        q.error = "The task stopped before your answer arrived";
+      }
+      return { question: q ?? null };
+    }
+    case "agents:question-answer": {
+      const q = QUESTIONS.find((one) => one.id === args[0]?.id);
+      if (!q) return { ok: false, error: "No such question" };
+      work.answers.push({ id: q.id, answers: args[0].answers });
+      if (q.state === "answered") return q;
+      delete q.error;
+      if (work.failing) q.delivering = { at: Date.now() };
+      else Object.assign(q, { state: "answered", answer: args[0].answers });
+      return q;
+    }
+    default:
+      return undefined;
+  }
+}
+
+// A chat that is one conversation across handoffs (`handoff-thread-1`), driven by MantaHandoffThreadUITests. Off
+// unless FIXTURE_HANDOFF=1. Three parts: A (deleted), B (more messages than the first window, so "Load earlier"
+// is needed) and C (live). /__control: handoff (hand the live session off, as the box commits one), handoff-state.
+// Event shapes and their order follow src/server/handoff/engine.mjs (start, runStart, commit).
+// With FIXTURE_HANDOFF_RUN=1 the box also lists `handoff-run-1`: it answers the row and the pause in thread:get, and
+// /__control handoff-row-{suggested,waiting,running,failed,none} puts each state at the end of the thread.
+const HANDOFF = process.env.FIXTURE_HANDOFF === "1";
+const HANDOFF_RUN = HANDOFF && process.env.FIXTURE_HANDOFF_RUN === "1";
+const DELETED_PART = "session-handoff-a";
+const thread = { parts: [], messages: {}, marked: {}, records: [], running: null, row: null, prompts: [], seq: 0 };
+
+function threadMessage(sessionID, role, text) {
+  const id = `msg_fixture_${String(++thread.seq).padStart(4, "0")}`;
+  const at = Date.now();
+  const message = {
+    info: { id, sessionID, role, time: role === "user" ? { created: at } : { created: at, completed: at } },
+    parts: [{ type: "text", id: `prt_${id}`, messageID: id, text }],
+  };
+  thread.messages[sessionID].push(message);
+  return message;
+}
+
+function addPart(sessionID, handoffText) {
+  thread.parts.push(sessionID);
+  thread.messages[sessionID] = [];
+  if (handoffText) thread.marked[sessionID] = threadMessage(sessionID, "user", handoffText).info.id;
+  return thread.marked[sessionID];
+}
+
+function addExchange(sessionID, n) {
+  const nn = String(n).padStart(2, "0");
+  threadMessage(sessionID, "user", `Question ${nn}`);
+  threadMessage(sessionID, "assistant", `Answer ${nn}.`);
+}
+
+if (HANDOFF) {
+  thread.parts.push(DELETED_PART);
+  addPart("session-handoff-b", "Handoff text of the second part.");
+  for (let n = 1; n <= 25; n++) addExchange("session-handoff-b", n);
+  addPart("session-handoff-c", "Handoff text of the third part.");
+  for (let n = 26; n <= 27; n++) addExchange("session-handoff-c", n);
+}
+
+const liveSession = () => thread.parts.filter((id) => id !== thread.running?.successorId).at(-1);
+
+function handoffEvent(record) {
+  const { id, fromSessionId, successorId, state, how, disposition } = record;
+  wsSend({ kind: "handoff", payload: { id, fromSessionId, state, successorId, how, disposition, canRewrite: false } });
+}
+
+function answerTurn(sessionID, text, delayMs) {
+  setTimeout(() => {
+    threadMessage(sessionID, "assistant", text);
+    wsSend({ kind: "stream", sub: "turnComplete", sessionId: sessionID, payload: { complete: true, running: false } });
+  }, delayMs);
+}
+
+function startTurn(sessionID) {
+  wsSend({ kind: "stream", sub: "running", sessionId: sessionID, payload: { running: true, since: Date.now() } });
+}
+
+const ROW_RECORD_STATE = { suggested: "ready", waiting: "requested", running: "generating", failed: "failed" };
+
+/** Put one state of the handoff row at the end of the thread ("none" takes it away). */
+function handoffRow(state) {
+  const id = "hof_fixture_row";
+  const record = {
+    id, fromSessionId: liveSession(), kind: "suggest", trigger: "user", state: ROW_RECORD_STATE[state] ?? "cancelled",
+    text: "Carry on where the last part stopped.", createdAt: Date.now(), updatedAt: Date.now(),
+    ...(state === "failed" ? { reason: "the model didn\u2019t answer." } : {}),
+  };
+  thread.records = [...thread.records.filter((r) => r.id !== id), record];
+  thread.row = ROW_RECORD_STATE[state]
+    ? { id, state, paused: state === "running", ...(record.reason ? { reason: record.reason } : {}) }
+    : null;
+  handoffEvent(record);
+  return record;
+}
+
+function handOff() {
+  if (thread.running) return;
+  thread.row = null;
+  const from = liveSession();
+  const n = thread.records.length + 1;
+  const successorId = `session-handoff-next-${n}`;
+  const record = {
+    id: `hof_fixture_${n}`, fromSessionId: from, kind: "suggest", trigger: "user", state: "starting",
+    text: `Handoff text number ${n}: carry on where the last part stopped.`,
+    createdAt: Date.now(), updatedAt: Date.now(), successorId, how: "clear", disposition: "send",
+  };
+  thread.records.push(record);
+  thread.running = record;
+  handoffEvent(record);
+  record.messageId = addPart(successorId, record.text);
+  startTurn(successorId);
+  setTimeout(() => {
+    thread.running = null;
+    Object.assign(record, { state: "committed", updatedAt: Date.now() });
+    handoffEvent(record);
+    answerTurn(successorId, `Answer ${27 + n}: carrying on.`, 1000);
+  }, 1500);
+}
+
+function handoffList(sessionId) {
+  const committed = thread.parts.filter((id) => id !== thread.running?.successorId);
+  const at = committed.indexOf(sessionId);
+  const predecessors = committed.slice(0, Math.max(at, 0)).reverse()
+    .map((id) => (id === DELETED_PART ? { id, deleted: true } : { id, title: "Chat" }));
+  const links = { branches: [] };
+  if (at > 0) links.replaces = committed[at - 1];
+  if (at >= 0 && at < committed.length - 1) links.replacedBy = committed[at + 1];
+  return {
+    records: thread.records
+      .filter((r) => r.fromSessionId === sessionId || r.successorId === sessionId)
+      .map((r) => ({ ...r, canRewrite: false }))
+      .reverse(),
+    links,
+    chain: { predecessors },
+    dismissed: false,
+    mode: "suggest",
+    modeIsDefault: true,
+  };
+}
+
+function handoffRpc(channel, args) {
+  switch (channel) {
+    case "tmux:list":
+      return PROJECTS.map((p) => ({
+        ...p,
+        windows: p.windows.map((w) => ({ ...w, opencodeSessionId: liveSession(), threadId: thread.parts[0] })),
+      }));
+    case "opencode:list-sessions":
+      return [{ id: liveSession(), slug: "chat", title: "Chat", cost: 0, tokens: { input: 0, output: 0 }, time: { created: now, updated: now } }];
+    case "thread:get":
+      return {
+        threadId: thread.parts[0],
+        liveSessionId: liveSession(),
+        parts: thread.parts.filter((id) => id !== thread.running?.successorId).map((sessionId) => ({ sessionId })),
+        handoff: thread.running ? { id: thread.running.id, state: "running", paused: HANDOFF_RUN } : thread.row,
+      };
+    case "handoff:create":
+      // A press with `start` begins writing at once; without it the box only offers a suggestion.
+      return { handoff: handoffRow(args[0]?.start ? "running" : "suggested") };
+    case "handoff:start":
+      handOff();
+      return { handoff: thread.running };
+    case "handoff:dismiss":
+      return { handoff: handoffRow("none") };
+    case "handoff:list":
+      return handoffList(args[0]?.sessionId);
+    case "opencode:messages": {
+      const [sessionID, opts = {}] = args;
+      // The words the app reads as "this session is gone".
+      if (sessionID === DELETED_PART) return new Error("opencode listMessages 404: session not found");
+      const all = thread.messages[sessionID] ?? [];
+      const tail = opts.limit > 0 ? all.slice(-opts.limit) : all;
+      return opts.view ? tail.map((m) => (m.info.id === thread.marked[sessionID] ? { ...m, view: { handoff: true } } : m)) : tail;
+    }
+    case "opencode:prompt": {
+      const { sessionId, text } = args[0] ?? {};
+      thread.prompts.push({ sessionId, text });
+      if (!thread.messages[sessionId]) return new Error(`opencode prompt 404: no session ${sessionId}`);
+      threadMessage(sessionId, "user", text);
+      startTurn(sessionId);
+      answerTurn(sessionId, "Noted.", 500);
+      return { deliveredTo: sessionId };
+    }
+    default:
+      return undefined;
+  }
+}
+
+function pushAlert() {
+  const file = `/tmp/manta-fixture-push-${PORT}.json`;
+  fs.writeFileSync(file, JSON.stringify({ aps: { alert: { title: "Fixture alert", body: QUESTIONS[2].questions[0].question }, badge: 1 } }));
+  execFile("xcrun", ["simctl", "push", process.env.FIXTURE_SIMULATOR || "booted", "com.antoinedc.mantaui", file],
+    (error) => console.error(`[push] ${error ?? "sent"}`));
+}
+
 function rpcResult(result) {
   return JSON.stringify({ result: result === undefined ? null : result });
 }
 
 function rpc(channel, args) {
+  const answer = WORK ? workRpc(channel, args) : HANDOFF ? handoffRpc(channel, args) : undefined;
+  if (answer !== undefined) return answer;
   switch (channel) {
     case "tmux:list":
       return PROJECTS;
@@ -270,6 +517,24 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, `http://${HOST}:${PORT}`);
   const { pathname } = url;
 
+  // Unreachable: every call but the driver's own breaks off.
+  if (work.offline && pathname !== "/__control") {
+    req.socket.destroy();
+    return;
+  }
+
+  if (WORK && pathname === "/api/version") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ version: "0.0.0-fixture", capabilities: ["work-reads-1"] }));
+    return;
+  }
+
+  if (HANDOFF && pathname === "/api/version") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ version: "0.0.0-fixture", capabilities: ["handoff-thread-1", "transcript-view-1", ...(HANDOFF_RUN ? ["handoff-run-1"] : [])] }));
+    return;
+  }
+
   // S2 pairing — the app claims after a human enters the code + server URL.
   if (pathname === "/auth/pair" && req.method === "POST") { // (like the real box: POST with `X-Manta-Pair: 1`)
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -340,6 +605,11 @@ const server = http.createServer((req, res) => {
       const channel = decodeURIComponent(pathname.slice("/rpc/".length));
       Promise.resolve(rpc(channel, args)).then((result) => {
         console.error(`[rpc] ${channel} args=${JSON.stringify(args)} -> ${JSON.stringify(result).slice(0, 80)}`);
+        if (result instanceof Error) {
+          res.writeHead(500, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: result.message }));
+          return;
+        }
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(rpcResult(result));
       });
@@ -407,11 +677,38 @@ const server = http.createServer((req, res) => {
             segments: [],
           }));
           break;
+        case "work-offline":
+          work.offline = true;
+          currentSocket?.destroy();
+          break;
+        case "work-online":
+          work.offline = false;
+          break;
+        case "work-fail":
+          work.failing = true;
+          break;
+        case "work-deliver":
+          work.failing = false;
+          break;
+        case "work-push":
+          pushAlert();
+          break;
+        case "handoff-row-suggested":
+        case "handoff-row-waiting":
+        case "handoff-row-running":
+        case "handoff-row-failed":
+        case "handoff-row-none":
+          if (HANDOFF) handoffRow(action.slice("handoff-row-".length));
+          break;
+        case "handoff":
+          if (HANDOFF) handOff();
+          break;
         default:
           break;
       }
+      const handoff = HANDOFF ? { liveSessionId: liveSession(), prompts: thread.prompts, run: HANDOFF_RUN } : {};
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, action }));
+      res.end(JSON.stringify({ ok: true, action, answers: work.answers, ...handoff }));
     });
     return;
   }
@@ -459,7 +756,7 @@ function wsSend(obj) {
 // client to attach; we never have to decode a client frame.
 server.on("upgrade", (req, socket) => {
   const url = new URL(req.url, `http://${HOST}:${PORT}`);
-  if (url.pathname !== "/events") {
+  if (url.pathname !== "/events" || work.offline) {
     socket.destroy();
     return;
   }
@@ -477,6 +774,12 @@ server.on("upgrade", (req, socket) => {
       "\r\n\r\n"
   );
   currentSocket = socket;
+  if (HANDOFF) {
+    // What a real box says on connect, then its heartbeat (the app reconnects a silent socket).
+    wsSend({ kind: "runningSet", payload: { epoch: "fixture", sessions: [] } });
+    const beat = setInterval(() => wsSend({ kind: "heartbeat", ts: Date.now() }), 15_000);
+    socket.on("close", () => clearInterval(beat));
+  }
   socket.on("close", () => {
     if (currentSocket === socket) currentSocket = null;
   });

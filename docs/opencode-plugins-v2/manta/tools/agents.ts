@@ -21,7 +21,7 @@ import { call } from "../lib/server.ts";
 import { arr, input, noInput, obj, oneOf, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
 import { requestArgs, requestFields, requestOptional } from "../lib/requestFields.ts";
-import { EFFORT_DESCRIPTION, effortText, queuedText } from "./delegate.ts";
+import { askArgs, askFields, askNoteText, askOptional, EFFORT_DESCRIPTION, effortText, queuedText } from "./delegate.ts";
 
 const nullableStr = (description: string): Record<string, unknown> => ({ type: ["string", "null"], description });
 
@@ -150,9 +150,16 @@ export const tools: ToolDef[] = [
           "Optional, for a new task that edits files and must stack on unmerged work: the branch (or commit) its branch starts from, e.g. another task's branch from `delegate_list`. " +
             "Leave it out: the task starts from the remote's default branch, freshly fetched, and its first message says which commit. Not for a fix round (continueJob). An unknown name refuses the handoff.",
         ),
+        onBox: {
+          type: "boolean",
+          description:
+            "Optional: true keeps this task on the box, for work that needs Docker or a private network, or when the user says so. Otherwise a suitable task may run on another server or machine. " +
+            "The task keeps it, follow-ups included.",
+        },
         ...requestFields(),
+        ...askFields(),
       },
-      ["continueJob", "model", "effort", "project", "item", "topic", "base", ...requestOptional],
+      ["continueJob", "model", "effort", "project", "item", "topic", "base", "onBox", ...requestOptional, ...askOptional],
     ),
     async execute(args, context) {
       let res: any;
@@ -171,18 +178,20 @@ export const tools: ToolDef[] = [
           ...(args.item ? { item: args.item } : {}),
           ...(args.topic ? { topic: args.topic } : {}),
           ...(args.base ? { base: args.base } : {}),
+          ...(args.onBox === true ? { onBox: true } : {}),
           ...requestArgs(args),
+          ...askArgs(args),
         });
       } catch (e: any) {
         return `Not handed off: ${e?.message ?? e}`;
       }
       if (res?.ok === true) {
         if (res.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Manta will reconcile this operation; do not launch another.`;
-        if (res.queued === true) return queuedText(res.position, res.jobId) + effortText(res.effort, res.effortNote);
+        if (res.queued === true) return queuedText(res.position, res.jobId) + effortText(res.effort, res.effortNote) + askNoteText(res);
         const independent = args.agent.replace(/^@/, "").toLowerCase() === "architect"
           ? ", except for today's independent work alongside an Architect consultation. Never guess its result."
           : ".";
-        return `Handed to ${res.agentName} (job ${res.jobId}). Its result will arrive as a later message; tell the user in one line and stop${independent}${effortText(res.effort, res.effortNote)}`;
+        return `Handed to ${res.agentName} (job ${res.jobId}). Its result will arrive as a later message; tell the user in one line and stop${independent}${effortText(res.effort, res.effortNote)}${askNoteText(res)}`;
       }
       return `Not handed off: ${res?.error ?? "the handoff was refused"}`;
     },
@@ -272,8 +281,9 @@ export const tools: ToolDef[] = [
         effort: str(EFFORT_DESCRIPTION),
         item: str("Optional: pass the item this work is for (its id or #number); without one the box uses the task it continues, or files one from your title. An item that isn't in the project refuses the task."),
         ...requestFields(),
+        ...askFields(),
       },
-      ["continueJob", "effort", "item", ...requestOptional],
+      ["continueJob", "effort", "item", ...requestOptional, ...askOptional],
     ),
     async execute(args, context) {
       let res: any;
@@ -289,16 +299,17 @@ export const tools: ToolDef[] = [
           ...(args.effort ? { effort: args.effort } : {}),
           ...(args.item ? { item: args.item } : {}),
           ...requestArgs(args),
+          ...askArgs(args),
         });
       } catch (e: any) {
         return `Not started: ${e?.message ?? e}`;
       }
       if (res?.ok === true) {
-        if (res.queued === true) return queuedText(res.position, res.jobId) + effortText(res.effort, res.effortNote);
+        if (res.queued === true) return queuedText(res.position, res.jobId) + effortText(res.effort, res.effortNote) + askNoteText(res);
         const where = res.branch ? `branch ${res.branch}` : "read-only in its folder";
         if (res.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Manta will reconcile this operation; do not launch another.`;
         const seat = res.seatAdded ? ` You now have a seat in ${res.project?.name}.` : "";
-        return `Started "${String(args.title).trim().slice(0, 80)}" in ${res.project?.name} (task ${res.jobId}, ${where}).${seat} Its result will arrive as a later message; tell the user in one line which project you picked and stop.${effortText(res.effort, res.effortNote)}`;
+        return `Started "${String(args.title).trim().slice(0, 80)}" in ${res.project?.name} (task ${res.jobId}, ${where}).${seat} Its result will arrive as a later message; tell the user in one line which project you picked and stop.${effortText(res.effort, res.effortNote)}${askNoteText(res)}`;
       }
       return `Not started: ${res?.error ?? "the task was refused"}`;
     },

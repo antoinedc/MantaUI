@@ -1,0 +1,60 @@
+{
+  "steps": [
+    { "name": "reads, a command and tasks", "failed": 0, "line": "6 steps · read 3 sources · ran 1 command · 2 tasks started",
+      "calls": [["read","read","completed",""],["read","read","completed",""],["grep","search","completed",""],["bash","bash","completed",""],["agent_handoff","delegate","completed","Handed to Dev (job 1a2b3c4d)."],["agent_start_task","delegate","completed","Started."]] },
+    { "name": "tasks never drop", "failed": 0, "line": "4 steps · read 1 source · made 1 edit · 1 task started",
+      "calls": [["read","read","completed",""],["edit","edit","completed",""],["bash","bash","completed",""],["manta_agent_handoff","delegate","completed","Handed to Dev."]] },
+    { "name": "failed steps", "failed": 1, "line": "2 steps · read 2 sources",
+      "calls": [["read","read","error",""],["read","read","completed",""]] },
+    { "name": "only tasks", "failed": 0, "line": "1 step · 1 task started",
+      "calls": [["agent_handoff","delegate","completed","Queued: all background slots are busy."]] },
+    { "name": "refused and failed starts", "failed": 1, "line": "3 steps",
+      "calls": [["agent_start_task","delegate","completed","Not started: declined"],["agent_handoff","delegate","completed","Not handed off: no such agent"],["delegate","delegate","error",""]] }
+  ],
+  "rows": [
+    { "name": "a run with calls inside", "label": "Read 3 files, ran a command", "fallback": false,
+      "calls": [["read","read","completed","","Read a.ts","",""],["read","read","completed","","Read b.ts","",""],["read","read","completed","","Read c.ts","",""],["bash","bash","completed","","ls","",""],["bash","bash","completed","","pwd","",""]],
+      "title": "Read 3 files, ran a command", "detail": "Read a.ts · Read b.ts · Read c.ts · ls · +1 more", "tasks": [] },
+    { "name": "a run of task starts", "label": "Used agent start task", "fallback": false,
+      "calls": [["agent_handoff","delegate","completed","Handed to Dev (job 1a2b3c4d).","x","Fix quotes","dev"],["agent_start_task","delegate","completed","Started \"Review\" (task 9f8e7d6c).","x","Review",""]],
+      "title": "Started 2 tasks", "detail": "", "tasks": [["Fix quotes","dev","1a2b3c4d"],["Review","","9f8e7d6c"]] },
+    { "name": "a refused start", "label": "Read a file", "fallback": false,
+      "calls": [["agent_start_task","delegate","completed","Not started: declined","x","A",""],["read","read","completed","","Read a.ts","",""]],
+      "title": "Read a file", "detail": "Task not started: A · Read a.ts", "tasks": [] },
+    { "name": "an older box", "label": "Tool activity", "fallback": true,
+      "calls": [["read","read","completed","","Read a.ts","",""],["read","read","completed","","Read b.ts","",""]],
+      "title": "2 tool calls", "detail": "", "tasks": [] }
+  ],
+  "live": {
+    "session": "ses_1",
+    "finishedJobs": ["j_done"],
+    "jobs": [
+      { "id": "j_run", "parentSessionID": "ses_1", "childSessionID": "c1", "status": "running", "name": "slug", "title": "Fix quotes", "createdAt": 30 },
+      { "id": "j_pause", "parentSessionID": "ses_1", "status": "paused", "name": "Paused one", "createdAt": 10 },
+      { "id": "j_unsure", "parentSessionID": "ses_1", "status": "running", "launchState": "uncertain", "name": "Unsure", "createdAt": 40 },
+      { "id": "j_nostart", "parentSessionID": "ses_1", "status": "failed", "launchState": "creating", "name": "Never ran", "createdAt": 50 },
+      { "id": "j_settle", "parentSessionID": "ses_1", "childSessionID": "c5", "status": "done", "completionOwner": "manta", "completionDelivery": "pending", "name": "Wrapping", "createdAt": 60 },
+      { "id": "j_done", "parentSessionID": "ses_1", "status": "running", "name": "has a result", "createdAt": 1 },
+      { "id": "j_old", "parentSessionID": "ses_1", "status": "running", "supersededBy": "j_run", "name": "older run", "createdAt": 2 },
+      { "id": "j_over", "parentSessionID": "ses_1", "status": "done", "name": "over", "createdAt": 3 },
+      { "id": "j_other", "parentSessionID": "ses_2", "status": "running", "name": "other chat", "createdAt": 4 }
+    ],
+    "cards": [["j_pause","Paused one","paused"],["j_run","Fix quotes","running"],["j_unsure","Unsure","uncertain"],["j_nostart","Never ran","not-started"],["j_settle","Wrapping","settling"]],
+    "rows": [["m1",5],["m2",35],["m3",55]],
+    "anchors": { "m1": ["j_pause","j_run"], "m2": ["j_unsure","j_nostart"], "m3": ["j_settle"] }
+  },
+  "tasks": [
+    { "phase": "running", "words": "running", "tone": "run" },
+    { "phase": "paused", "words": "paused", "tone": "idle" },
+    { "phase": "settling", "words": "wrapping up", "tone": "run" },
+    { "phase": "uncertain", "words": "couldn’t confirm it started", "tone": "wait" },
+    { "phase": "not-started", "words": "failed to start", "tone": "bad" },
+    { "phase": "ended", "state": "completed", "words": "done", "tone": "ok" },
+    { "phase": "ended", "state": "failed", "words": "failed", "tone": "bad" },
+    { "phase": "ended", "state": "stopped", "words": "stopped", "tone": "idle" },
+    { "phase": "ended", "state": "completed", "endedBlocked": true, "words": "needs a decision", "tone": "you" },
+    { "phase": "running", "recovery": "recovering", "words": "recovering", "tone": "run" },
+    { "phase": "ended", "state": "failed", "recovery": "asking", "words": "waiting for your answer", "tone": "you" },
+    { "phase": "ended", "state": "failed", "recovery": "replaced", "words": "stopped", "tone": "idle" }
+  ]
+}

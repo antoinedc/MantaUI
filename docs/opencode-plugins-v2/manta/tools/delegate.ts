@@ -24,6 +24,19 @@ export const BASE_DESCRIPTION =
   "e.g. another job's branch from `delegate_list`. Omit it: a job then starts from the remote's default branch, freshly " +
   "fetched, and its first message says which commit that was. A name that isn't a branch, remote branch or commit refuses the launch.";
 
+// The `ask` and `now` arguments of a launch (spec 2026-12-26-asks §2.4; the V1 twin imports the texts). The box ignores them where no asks are recorded.
+export const ASK_DESCRIPTION =
+  "Optional, only when the `ask` tool is offered to you: the ask this work is for, by the ask's id, or its exact title when you open it in this same step.";
+export const NOW_DESCRIPTION =
+  "Optional, only when the `ask` tool is offered to you: one plain sentence on what is happening now for that ask, in the user's everyday words, at most 90 characters.";
+export const askFields = () => ({ ask: str(ASK_DESCRIPTION), now: str(NOW_DESCRIPTION) });
+export const askOptional = ["ask", "now"];
+/** Sent exactly as written: the box compares the body with the running call. */
+export const askArgs = (args: Record<string, unknown>) => Object.fromEntries(askOptional.filter((k) => args[k] !== undefined).map((k) => [k, args[k]]));
+
+/** What the box says about the ask a launch named (`askNote` in its answer), at the end of the reply; nothing when it says nothing. */
+export const askNoteText = (res: any): string => (res?.askNote ? ` ${res.askNote}` : "");
+
 // The `effort` argument of `delegate`, `agent_handoff` and `agent_start_task`, and how their answers name it.
 export const EFFORT_DESCRIPTION =
   'Optional reasoning effort level the task\'s model offers (e.g. "high"), kept by later rounds; set it only when the user asks or the work clearly needs more or less thinking.';
@@ -161,8 +174,9 @@ export const createTools = (call = serverCall) => ({
         item: str("Optional: the tracker item (its id or #number) this job is for. Without one the box files an item from the job's title; give new work a title that names the deliverable."),
         base: str(BASE_DESCRIPTION),
         ...requestFields(),
+        ...askFields(),
       },
-      ["model", "effort", "subagent_type", "tools", "maxDurationMinutes", "topic", "item", "base", ...requestOptional],
+      ["model", "effort", "subagent_type", "tools", "maxDurationMinutes", "topic", "item", "base", ...requestOptional, ...askOptional],
     ),
     async execute(args, context) {
       const res = await call("POST", "/api/delegate", {
@@ -180,12 +194,13 @@ export const createTools = (call = serverCall) => ({
         messageID: context.messageID,
         callID: context.callID,
         ...requestArgs(args),
+        ...askArgs(args),
       });
       const name = res?.job?.name ?? res?.name ?? "background";
       if (res?.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Do not start another.`;
       const id = res?.job?.id ?? res?.id ?? "";
       const effort = effortText(res?.job?.effort, res?.effortNote);
-      if (res?.queued === true) return queuedText(res.position, id) + effort;
+      if (res?.queued === true) return queuedText(res.position, id) + effort + askNoteText(res);
       if (res && res.ok === false) {
         // The job was declined (user picked "Not now") or the approval timed out.
         // Surface the reason so the model does not retry blindly.
@@ -196,7 +211,8 @@ export const createTools = (call = serverCall) => ({
         "worktree; the main conversation is not blocked. You do NOT have its results yet\n" +
         "— they will arrive as a separate message when it finishes. Do not report or\n" +
         "guess its findings before then." +
-        effort
+        effort +
+        askNoteText(res)
       );
     },
   },
@@ -249,7 +265,8 @@ export const createTools = (call = serverCall) => ({
           "this round; it keeps its earlier context, but state the new task, paths and constraints explicitly.",
       ),
       ...requestFields(),
-    }, requestOptional),
+      ...askFields(),
+    }, [...requestOptional, ...askOptional]),
     async execute(args, context) {
       let res: any;
       try {
@@ -259,6 +276,7 @@ export const createTools = (call = serverCall) => ({
           messageID: context.messageID,
           callID: context.callID,
           ...requestArgs(args),
+          ...askArgs(args),
         });
       } catch (e: any) {
         return `Could not send to background job "${args.id}": ${e?.message ?? e}.`;
@@ -267,14 +285,15 @@ export const createTools = (call = serverCall) => ({
       if (res?.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Do not start another.`;
       if (res?.ok === false) return `Could not send to background job "${args.id}": ${res.error}.`;
       if (res?.steered === true) {
-        return `Sent your message to the running job "${args.id}". It reads it at its next step and goes on; its result will still arrive as a separate message. Do not report or guess it before then.`;
+        return `Sent your message to the running job "${args.id}". It reads it at its next step and goes on; its result will still arrive as a separate message. Do not report or guess it before then.${askNoteText(res)}`;
       }
       const id = res?.job?.id ?? "";
       return (
         `Sent another round to background job "${name}" (id ${id}). You do NOT have its\n` +
         "result yet — it will arrive as a separate message when this round finishes. Do\n" +
         "not report or guess it before then." +
-        effortText(res?.job?.effort, res?.effortNote)
+        effortText(res?.job?.effort, res?.effortNote) +
+        askNoteText(res)
       );
     },
   },

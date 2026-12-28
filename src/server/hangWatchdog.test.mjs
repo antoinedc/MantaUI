@@ -81,6 +81,9 @@ test("freezes of half the limit, with a recovery between, leave the server runni
   assert.doesNotMatch(c.out, WATCHER_LINE);
 });
 
+// Far above any real stall of a busy machine, which the watcher rightly counts, and far below the hour one clock reading jumps by.
+const WIDE_LIMIT_MS = 30_000;
+
 test("every clock jumping hours ahead between two checks (a long sleep) does not end the server", async () => {
   const dir = await mkdtemp(join(tmpdir(), "hangwatch-sleep-"));
   const jumpy = join(dir, "jumpy.worker.mjs"); // the real watcher, in a thread where every reading of a clock is an hour after the last
@@ -94,7 +97,7 @@ test("every clock jumping hours ahead between two checks (a long sleep) does not
      await import(${moduleUrl("./hangWatchdog.worker.mjs")});`,
   );
   const c = startChild(`
-    startHangWatchdog({ ...${JSON.stringify(SHORT)}, workerUrl: new URL(${JSON.stringify(pathToFileURL(jumpy).href)}) });
+    startHangWatchdog({ ...${JSON.stringify(SHORT)}, limitMs: ${WIDE_LIMIT_MS}, workerUrl: new URL(${JSON.stringify(pathToFileURL(jumpy).href)}) });
     await sleep(500);
     busy(${SHORT.limitMs / 4}); // some checks see no new heartbeat
     await sleep(500);

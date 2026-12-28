@@ -1,20 +1,21 @@
 // The gate every AUTOMATIC repeat of a failed task asks first (failed-tasks design §5). `how`: "resume" (the same session goes on) or
-// "retry" (a fresh one). "yes": repeat. "checking": ask again shortly. "ask": don't repeat, tell the lead. "done": it all went out already.
+// "retry" (a fresh one); "record" reads what "retry" reads, for a message, under its own verdict so it decides no repeat. "yes": repeat. "checking": ask again shortly. "ask": don't repeat, tell the lead. "done": it all went out already.
 // Verdicts live in memory: after a restart of the box the check is made again, and nothing is repeated meanwhile.
-import { offBox } from "../../../shared/jobPlace.mjs";
 import { callsInDoubt, canActOutside, CHECK_LIMIT_MS } from "./outsideCheck.mjs";
 
 const SUBAGENT_DEPTH = 3;
+
+/** What a session that goes on is told had already gone out. */
+export const sentNote = (evidence) => `This step had already taken effect: ${evidence.join(" | ")}. Don't repeat it. Check what is left and finish it.`;
 
 /**
  * @param {object} deps
  * @param {() => Promise<object[]>} deps.loadJobs  throws when the store can't be read
  * @param {(sessionId: string) => Promise<object[]>} deps.readHistory  the session's raw assistant records; throws when it can't be read
  * @param {(sessionId: string) => Promise<{ id: string }[]>} [deps.listChildSessions]  its subagents' sessions
- * @param {(path: string) => boolean} deps.folderExists
- * @param {(a: { calls: object[], folder: string|null }) => Promise<object>} deps.check  outsideCheck.mjs
+ * @param {(a: { calls: object[] }) => Promise<object>} deps.check  outsideCheck.mjs
  */
-export function createRepeatGate({ loadJobs, readHistory, listChildSessions = async () => [], folderExists, check, now = Date.now, log = console }) {
+export function createRepeatGate({ loadJobs, readHistory, listChildSessions = async () => [], check, now = Date.now, log = console }) {
   const seen = new Map(); // `${jobId}|${how}` → { since, verdict?, answer?, running? }
 
   async function historyOf(sessionId, depth = 0) {
@@ -30,25 +31,31 @@ export function createRepeatGate({ loadJobs, readHistory, listChildSessions = as
     return "ask";
   };
 
-  /** `ran`: `{ sessionId, started }` as the run's end recorded it, for a job record that has been cleaned up since. */
+  /** `ran`: `{ sessionId, started }` as the run recorded it, for a run with no job record (a headless routine run, or a record cleaned up since). */
   async function mayRepeat({ jobId, how, ran = null }) {
     const key = `${jobId}|${how}`;
     let entry = seen.get(key);
     if (!entry) seen.set(key, (entry = { since: now() }));
     if (entry.verdict) return entry.verdict;
     if (entry.running) return "checking";
+    let job;
     const settle = (verdict, answer = null) => {
+      // part of its record never reached the box: a read of the whole record can't say that nothing, or that everything, went out
+      if (job?.recordIncomplete && how !== "resume" && (verdict === "yes" || verdict === "done")) {
+        verdict = "ask";
+        answer = { ...answer, effect: answer?.effect === "all" ? "some" : "unknown", why: "part of its record never reached the box" };
+      }
       Object.assign(entry, { verdict, answer, running: false });
       log.log?.(`[recovery] ${how} of ${jobId}: ${verdict}${answer ? ` (effect ${answer.effect}${answer.why ? `, ${answer.why}` : ""})` : " (nothing that could act outside)"}`);
       return verdict;
     };
-    let job;
     let calls;
     try {
       job = ((await loadJobs()) ?? []).find((j) => j.id === jobId) ?? (ran && { childSessionID: ran.sessionId, submittedAt: ran.started ? 1 : null });
       if (!job) return settle("ask", { effect: "unknown", why: "its record is gone" });
-      // never started: there is nothing to have sent
-      if (!job.childSessionID || job.submittedAt === null) return settle("yes");
+      // never started: there is nothing to have sent. `never_started` is what the box writes once it has proven that a launch made no
+      // session, or prompted none (a later round of a task has the earlier rounds' session, so it is judged on that)
+      if (!job.childSessionID || job.submittedAt === null || (job.launchState === "never_started" && !job.continues)) return settle("yes");
       calls = callsInDoubt(await historyOf(job.childSessionID), how);
     } catch (e) {
       log.warn?.(`[recovery] couldn't read what ${jobId} did: ${e?.message ?? e}`);
@@ -57,9 +64,7 @@ export function createRepeatGate({ loadJobs, readHistory, listChildSessions = as
     if (entry.running) return "checking"; // another caller got here during the reads
     if (!canActOutside(calls)) return settle("yes");
     entry.running = true;
-    // (a run on a machine left its files there: a folder of this box would answer for another run's)
-    const folder = offBox(job) ? null : ([job.worktree, job.executionDirectory, job.parentDirectory].find((f) => f && folderExists(f)) ?? null);
-    void check({ calls, folder }).then(
+    void check({ calls }).then(
       (answer) => settle(verdictOf(answer, how), answer),
       (e) => settle("ask", { effect: "unknown", why: String(e?.message ?? e) }),
     );
@@ -70,8 +75,14 @@ export function createRepeatGate({ loadJobs, readHistory, listChildSessions = as
   function sentBy(jobId, how) {
     const answer = seen.get(`${jobId}|${how}`)?.answer;
     // the check saw only the cut-off calls, never what the task was asked to do: it can't say that everything went out
-    return answer?.effect === "all" ? `This step had already taken effect: ${answer.evidence.join(" | ")}. Don't repeat it. Check what is left and finish it.` : null;
+    return answer?.effect === "all" ? sentNote(answer.evidence) : null;
   }
 
-  return { mayRepeat, sentBy };
+  /** The verdict kept for a repeat and what the check found, for the recovery ledger; null before there is one. */
+  function resultOf(jobId, how) {
+    const entry = seen.get(`${jobId}|${how}`);
+    return entry?.verdict ? { verdict: entry.verdict, answer: entry.answer ?? null } : null;
+  }
+
+  return { mayRepeat, sentBy, resultOf };
 }

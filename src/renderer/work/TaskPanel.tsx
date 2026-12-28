@@ -21,9 +21,10 @@ import { OpenSessionButton, PanelRows } from "./PanelParts";
 import { FailureActions } from "./FailureActions";
 import { RunResult } from "./runDetail";
 import { catalogueOf } from "./projectView";
-import { PILL, agentOf, factsOf, historyViews, sessionRun, startedLine, taskHeading, withRunModel } from "./taskPanelView";
+import { agentOf, factsOf, historyViews, pillFor, sessionRun, startedLine, taskHeading, withRunModel } from "./taskPanelView";
 import { closeWorkItem, useWorkItemRef } from "./taskPanelStore";
 import { useWorkRead } from "./useWorkRead";
+import { useRecoveryOn } from "./workModes";
 
 export type ShowWhere = (project: string, from: { sessionId: string; messageId: string }) => Promise<void>;
 
@@ -45,7 +46,8 @@ export function WorkTaskPanel({ onShowWhere }: {
   const data = ref ? read.data : null;
   const now = nowMs();
   const heading = data ? taskHeading(data.item.number, data.item.title) : ref ? taskHeading(ref.number ?? (typeof ref.item === "number" ? ref.item : null), ref.title ?? "") || "Task" : "";
-  const pill = data ? PILL[data.header.pill] : null;
+  const pill = data ? pillFor(data) : null;
+  const recovery = useRecoveryOn();
   const agent = data ? agentOf(data) : null;
   // opened from a chip: that run is the one in view (no session to open while it has none), whatever else the task has run
   const focus = ref?.run ?? null;
@@ -114,7 +116,7 @@ export function WorkTaskPanel({ onShowWhere }: {
           {focus && <RunResult run={focus} heading="This run" />}
           <div className="wm-sb">
             <h2>History</h2>
-            <PanelRows rows={historyViews(data, now, catalogue)} />
+            <PanelRows rows={historyViews(data, now, catalogue, recovery)} />
             {(run || from) && (
               <div className="wm-acts">
                 {run && (

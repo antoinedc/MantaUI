@@ -15,7 +15,7 @@ export { until };
 export const LOGIN = { token: "MARKER-model-token" };
 
 /** `server`: the handlers of a server under test, read at each event (it fills them once it has its link). */
-export async function createBox(t, { settings = {}, server = {}, machines = {} } = {}) {
+export async function createBox(t, { settings = {}, server = {}, machines = {}, accept = { min: "1.0.0", max: "1.0.0" } } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-runs-"));
   const repo = join(dir, "project");
   execFileSync("git", ["init", "--quiet", "-b", "main", repo]);
@@ -40,7 +40,7 @@ export async function createBox(t, { settings = {}, server = {}, machines = {} }
       dir,
       dbPath: join(dir, "c.sqlite"),
       api: "http://127.0.0.1:9",
-      accept: { min: "1.0.0", max: "1.0.0" },
+      accept,
       desired: { build: "1.0.0", sha256: "a".repeat(64), url: "x" },
       plugin: fileURLToPath(new URL("./plugin.fixture.mjs", import.meta.url)),
       logDir: join(dir, "logs"),
@@ -52,7 +52,8 @@ export async function createBox(t, { settings = {}, server = {}, machines = {} }
         results.push({ key, ...r });
         if (box.refusing) throw new Error("the server could not store it");
         await server.result?.(key, r);
-      }, run: note("run"), progress: note("progress"), conv: note("conv"),
+      },
+      run: (e) => (note("run")(e), server.run?.(e)), progress: note("progress"), conv: note("conv"),
       waiting: note("waiting"), account: note("account"),
     },
     scanner: { snapshot: () => ({ scan: async () => ({ clean: true }) }) },
@@ -85,6 +86,10 @@ export async function createBox(t, { settings = {}, server = {}, machines = {} }
     const self = {
       workerId,
       tasks,
+      /** One part of a task's conversation, as the worker reports it. */
+      part: (body) => core.emit("conv.part", body),
+      /** Every change of limits it was given. */
+      limits: [],
       /** The turn of the running task ends; `left`: files that are in no commit. */
       async end(jobId, attempt, { left = [] } = {}) {
         await until(() => [...tasks.values()].some((a) => a.jobId === jobId && a.attempt === attempt && a.step === "launch"));
@@ -112,7 +117,8 @@ export async function createBox(t, { settings = {}, server = {}, machines = {} }
         journal, workerId,
         transmit: (f) => ws?.readyState === 1 && ws.send(encode(f)),
         perform: (a) => {
-          if (a.step) {
+          if (a.step === "setLimits") self.limits.push(a.limits);
+          else if (a.step) {
             const key = jobKey(a);
             tasks.set(key, a);
             if (a.step === "prepare") box.prepareFails ? later(key, "outcome", { outcome: "failed", endCode: "prepare-failed", endReason: box.prepareFails }) : later(key, "prepared");
@@ -144,6 +150,7 @@ export async function createBox(t, { settings = {}, server = {}, machines = {} }
 
   const box = {
     link: coordinator,
+    url: `http://127.0.0.1:${port}`,
     dir,
     repo,
     baseSha,

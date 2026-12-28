@@ -1038,7 +1038,7 @@ describe("agent_handoff tool", () => {
 
   test("registered with the pinned input: agent, title, brief required; continuation, model, project and request binding optional and LAST", () => {
     assert.ok(tool);
-    assert.deepEqual(Object.keys(tool.input.properties), ["agent", "title", "brief", "continueJob", "model", "effort", "project", "item", "topic", "base", "source", "requestId", "requestRevision", "inputEvidenceIds", "resumeOperationId"]);
+    assert.deepEqual(Object.keys(tool.input.properties), ["agent", "title", "brief", "continueJob", "model", "effort", "project", "item", "topic", "base", "onBox", "source", "requestId", "requestRevision", "inputEvidenceIds", "resumeOperationId", "ask", "now"]);
     assert.deepEqual([...tool.input.required].sort(), ["agent", "brief", "title"]);
     assert.equal(tool.input.additionalProperties, false);
     assert.match(tool.description, /Hand a piece of real work to one of your team's agents/);
@@ -1905,7 +1905,7 @@ describe("agent_start_task tool", () => {
 
   test("registered with the pinned input order: project, title, brief required; continuation and request binding optional and LAST", () => {
     assert.ok(tool);
-    assert.deepEqual(Object.keys(tool.input.properties), ["project", "title", "brief", "continueJob", "effort", "item", "source", "requestId", "requestRevision", "inputEvidenceIds", "resumeOperationId"]);
+    assert.deepEqual(Object.keys(tool.input.properties), ["project", "title", "brief", "continueJob", "effort", "item", "source", "requestId", "requestRevision", "inputEvidenceIds", "resumeOperationId", "ask", "now"]);
     assert.deepEqual([...tool.input.required].sort(), ["brief", "project", "title"]);
     assert.equal(tool.input.additionalProperties, false);
     assert.match(tool.input.properties.project.description, /id from agent_projects \(not its name\)/);
@@ -1952,5 +1952,42 @@ describe("agent_start_task tool", () => {
     assert.match(await tool.execute({ project: "r", title: "t", brief: "b" }, CTX), /^Not started: /);
     serveJson(200, {});
     assert.match(await tool.execute({ project: "r", title: "t", brief: "b" }, CTX), /^Not started: /);
+  });
+});
+
+describe("the open asks ride in the box note on the message being answered", () => {
+  const user = (text) => ({ role: "user", content: [{ type: "text", text }] });
+  const said = { role: "assistant", content: [{ type: "text", text: "ok" }] };
+  const evm = (messages) => ({ sessionID: "ses_asks", system: [{ ...IDENTITY }], messages: structuredClone(messages) });
+  const routes = (answer) => ({ "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }), "GET /api/asks/note": answer });
+
+  test("a changed list changes only the newest message: what the earlier reply sent stays byte-identical", async () => {
+    let text = "Open asks:\n- ask_1: Faster calendar";
+    const { srv, lead } = leadWith(routes(() => ({ body: { text } })), { asks: true });
+    const first = evm([user("make the calendar faster")]);
+    await lead.onContext(first);
+    assert.deepEqual(noteBlocks(first), [text]);
+    assert.deepEqual(srv.calls.find((c) => c.path === "/api/asks/note").query, { sessionID: "ses_asks" });
+    text = "Open asks:\n- ask_1: Faster calendar\n- ask_2: Dark mode";
+    const second = evm([user("make the calendar faster"), said, user("add a dark mode")]);
+    await lead.onContext(second);
+    assert.deepEqual(noteBlocks(second), [text]);
+    assert.equal(JSON.stringify(second.system), JSON.stringify(first.system));
+    assert.equal(JSON.stringify(second.messages.slice(0, 1)), JSON.stringify(first.messages));
+  });
+
+  test("a failed ask reuses the last note; an empty one adds nothing", async () => {
+    let answer = { body: { text: "" } };
+    const { lead } = leadWith(routes(() => answer), { asks: true });
+    const a = evm([user("hi")]);
+    await lead.onContext(a);
+    assert.equal(noteOf(a), null);
+    answer = { body: { text: "Open asks:\n- ask_1: Faster calendar" } };
+    const b = evm([user("hi"), said, user("b")]);
+    await lead.onContext(b);
+    answer = { status: 503, body: {} };
+    const c = evm([user("c")]); // a history without the earlier note (rewritten), so the reused text is put on again
+    await lead.onContext(c);
+    assert.deepEqual(noteBlocks(c), noteBlocks(b));
   });
 });

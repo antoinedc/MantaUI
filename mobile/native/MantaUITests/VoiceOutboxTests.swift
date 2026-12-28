@@ -87,6 +87,45 @@ final class VoiceOutboxTests: XCTestCase {
 
     private let offline = MantaError.transport("timed out")
 
+    func testDiscardingAnUnheardSpokenAnswerDeletesItsAudioAndAnswersNothing() throws {
+        let outbox = makeOutbox()
+        var recording = VoiceRecording(id: outbox.newRecordingID(),
+                                       sessionId: AnswerPlace(boxId: "box", project: "atlas", key: "q1").id, state: .waiting)
+        try Data("audio".utf8).write(to: outbox.segmentURL(recording.id, "part-0.m4a"))
+        recording.segments = ["part-0.m4a"]
+        recording.unheard = true
+        try outbox.save(recording)
+
+        XCTAssertTrue(outbox.discard(recording.id))
+        XCTAssertNil(outbox.recording(recording.id))
+        XCTAssertEqual(files(recording), [])
+    }
+
+    /// Two takes paused by the old app, one on Home (an answer) and one in the project's Sessions.
+    func testResolvingTheShownPausedTakeBringsBackTheNext() throws {
+        let outbox = makeOutbox()
+        let ids = [AnswerPlace(boxId: "box", project: "atlas", key: "q1").id, TalkPlace(boxId: "box", key: "atlas").id]
+        for sessionId in ids {
+            var recording = VoiceRecording(id: outbox.newRecordingID(), sessionId: sessionId, state: .draft)
+            try Data("audio".utf8).write(to: outbox.segmentURL(recording.id, "part-0.m4a"))
+            recording.segments = ["part-0.m4a"]
+            try outbox.save(recording)
+        }
+        let recorder = VoiceRecorder(device: FakeCaptureDevice(), outbox: outbox)
+        func next() -> VoiceRecording? {
+            TalkRecordings.draft(outbox.recordings, boxId: "box", key: "atlas", scope: "atlas", answers: true)
+        }
+
+        let first = try XCTUnwrap(next())
+        recorder.restore(first)
+        XCTAssertTrue(recorder.discardLockedTake())
+        let second = try XCTUnwrap(next())
+        XCTAssertNotEqual(second.id, first.id)
+        recorder.restore(second)
+        XCTAssertEqual(recorder.phase, .paused)
+        XCTAssertEqual(recorder.sessionId, second.sessionId)
+    }
+
     func testAFailedUploadKeepsTheRecordingAndRetrySendsTheSameOne() async throws {
         let outbox = makeOutbox()
         let box = FakeVoiceBox()
@@ -134,6 +173,93 @@ final class VoiceOutboxTests: XCTestCase {
         XCTAssertEqual(box.retried, ["n1"])
         XCTAssertEqual(box.uploads.count, 1, "not uploaded again")
         XCTAssertEqual(files(recording), ["meta.json"])
+    }
+
+    // MARK: - A take and a paused composer (handoff spec §4)
+
+    private func makeSender(_ outbox: VoiceOutbox, _ box: FakeVoiceBox) -> VoiceSender {
+        VoiceSender(outbox: outbox, pairedBox: { "box" }, connect: { _ in box.transport },
+                    voiceOver: { false }, background: { {} }, hold: {})
+    }
+
+    func testATakeEndingWhilePausedGoesToTheDraftAndStaysThereAfterAFailure() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        box.answers = [.failure(offline), .success("say this")]
+        let sender = makeSender(outbox, box)
+        let recording = try record(outbox)
+
+        sender.takeForDraft(recording.id)
+        await sender.process(recording.id)
+        await sender.retry(recording.id)
+        await sender.flush()
+        await sender.sendNow(recording.id)
+
+        XCTAssertEqual(box.prompts.count, 0, "never posted")
+        XCTAssertEqual(outbox.recording(recording.id)?.draftWords, "say this")
+        XCTAssertEqual(outbox.recording(recording.id)?.isHeard, false, "no Heard card offers to send it")
+        XCTAssertEqual(VoiceOutbox(root: root).recording(recording.id)?.draftWords, "say this", "kept across a restart")
+    }
+
+    func testAPausedTakesWordsComeBackToAReopenedChatUntilTheDraftIsSentOrEmptied() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        box.answers = [.success("say this")]
+        let sender = makeSender(outbox, box)
+        let recording = try record(outbox)
+        sender.takeForDraft(recording.id)
+        await sender.process(recording.id)
+
+        var composer = DraftTakes()
+        XCTAssertEqual(composer.take(sessionId: "ses_a", from: outbox), ["say this"])
+        XCTAssertEqual(composer.take(sessionId: "ses_a", from: outbox), [], "once")
+        // The conversation switches under the same text box: nothing is added twice.
+        outbox.reassign(from: "ses_a", to: "ses_b")
+        XCTAssertEqual(composer.take(sessionId: "ses_b", from: outbox), [])
+
+        // The app is closed with the draft unsent, and the chat opened again.
+        let reopened = VoiceOutbox(root: root)
+        var next = DraftTakes()
+        XCTAssertEqual(next.take(sessionId: "ses_b", from: reopened), ["say this"])
+        await makeSender(reopened, box).flush()
+        XCTAssertEqual(box.prompts.count, 0, "never posted by itself")
+
+        next.release(from: reopened)
+        XCTAssertNil(VoiceOutbox(root: root).recording(recording.id))
+    }
+
+    func testRetryWhilePausedRefusesWhatWouldBePosted() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        box.answers = [.success("send me")]
+        let sender = makeSender(outbox, box)
+        let recording = try record(outbox)
+        sender.take(recording.id, model: nil, agent: nil, attachments: [])
+
+        let refused = await sender.retry(recording.id, paused: true)
+        XCTAssertEqual(refused, "You can write again in a moment.")
+        XCTAssertEqual(box.uploads.count, 0)
+        XCTAssertEqual(box.prompts.count, 0)
+
+        await sender.retry(recording.id)
+        XCTAssertEqual(box.prompts.map(\.text), ["send me"])
+    }
+
+    func testATakeSubmittedBeforeThePauseIsPostedOnceAcrossTheSwitch() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        box.answers = [.success("already sent")]
+        let sender = makeSender(outbox, box)
+        let recording = try record(outbox)
+        sender.take(recording.id, model: nil, agent: nil, attachments: [])
+        // The conversation moves on while the message is on its way.
+        box.duringSend = { outbox.reassign(from: "ses_a", to: "ses_b") }
+
+        await sender.process(recording.id)
+        await sender.flush()
+
+        XCTAssertEqual(box.prompts.map(\.text), ["already sent"])
+        XCTAssertNil(outbox.recording(recording.id))
     }
 
     func testARecordingWithNoSpeechStays() async throws {

@@ -5,7 +5,7 @@
 // counter (`connGen`) retires RPC answers that were issued before a reconnect. The rules themselves are the pure reducers in
 // toolActivity.ts; this module is the per-session state around them plus the two entry points the transport feeds.
 
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import { useStore } from "./store";
 import {
   applyRunRebuild,
@@ -57,6 +57,16 @@ export const getRunMap = (sessionId: string): RunMap => maps.get(sessionId) ?? E
  */
 export function useRunMap(sessionId: string): RunMap {
   return useSyncExternalStore(subscribe, () => getRunMap(sessionId));
+}
+
+/** `useRunMap` for several sessions (the parts of a conversation): the same array until one of their maps changes. */
+export function useRunMaps(sessionIds: readonly string[]): readonly RunMap[] {
+  const held = useRef<readonly RunMap[]>([]);
+  return useSyncExternalStore(subscribe, () => {
+    const next = sessionIds.map(getRunMap);
+    if (next.length !== held.current.length || next.some((m, i) => m !== held.current[i])) held.current = next;
+    return held.current;
+  });
 }
 
 function put(sessionId: string, next: RunMap): void {

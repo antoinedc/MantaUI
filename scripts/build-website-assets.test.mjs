@@ -42,22 +42,8 @@ import { execFileSync } from "node:child_process";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..");
 
-function runNode(scriptRelPath) {
-  execFileSync("node", [join(ROOT, scriptRelPath)], { stdio: "pipe", cwd: ROOT });
-}
-
-function runPython(scriptRelPath) {
-  execFileSync("python3", [join(ROOT, scriptRelPath)], { stdio: "pipe", cwd: ROOT });
-}
-
 function read(p) {
   return readFileSync(join(ROOT, p), "utf8");
-}
-
-function sha(s) {
-  // tiny sha-256 in plain JS — avoids a node:crypto import dance.
-  // Not used for security; only for byte-identity checks.
-  return execFileSync("sha256sum", ["-"], { input: s }).toString().split(" ")[0];
 }
 
 test("build-website-schema.mjs is idempotent on identical input", () => {
@@ -81,28 +67,36 @@ test("build-website-schema.mjs is idempotent on identical input", () => {
   }
 });
 
+// The builders write their output next to their own sources, so run them on a
+// throwaway copy: in the checkout they would rewrite tracked files.
+function buildTwice(command, script, output) {
+  const workdir = mkdtempSync(join(tmpdir(), "betbuild-"));
+  try {
+    cpSync(join(ROOT, "website"), join(workdir, "website"), { recursive: true });
+    cpSync(join(ROOT, "scripts"), join(workdir, "scripts"), { recursive: true });
+    const build = () => {
+      execFileSync(command, [join(workdir, script)], { stdio: "pipe", cwd: workdir });
+      return readFileSync(join(workdir, output));
+    };
+    return [build(), build()];
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+}
+
 test("build-website-sitemap.mjs is idempotent on identical input", () => {
-  runNode("scripts/build-website-sitemap.mjs");
-  const first = read("website/sitemap.xml");
-  runNode("scripts/build-website-sitemap.mjs");
-  const second = read("website/sitemap.xml");
-  assert.equal(first, second, "sitemap.xml must be byte-identical on re-run");
+  const [first, second] = buildTwice("node", "scripts/build-website-sitemap.mjs", "website/sitemap.xml");
+  assert.deepEqual(second, first, "sitemap.xml must be byte-identical on re-run");
 });
 
 test("build-llms-full.mjs is idempotent on identical input", () => {
-  runNode("scripts/build-llms-full.mjs");
-  const first = read("website/llms-full.txt");
-  runNode("scripts/build-llms-full.mjs");
-  const second = read("website/llms-full.txt");
-  assert.equal(first, second, "llms-full.txt must be byte-identical on re-run");
+  const [first, second] = buildTwice("node", "scripts/build-llms-full.mjs", "website/llms-full.txt");
+  assert.deepEqual(second, first, "llms-full.txt must be byte-identical on re-run");
 });
 
 test("build-og-image.py is idempotent on identical input", () => {
-  runPython("scripts/build-og-image.py");
-  const first = readFileSync(join(ROOT, "website/og.png"));
-  runPython("scripts/build-og-image.py");
-  const second = readFileSync(join(ROOT, "website/og.png"));
-  assert.equal(sha(first.toString("binary")), sha(second.toString("binary")), "og.png must be byte-identical on re-run");
+  const [first, second] = buildTwice("python3", "scripts/build-og-image.py", "website/og.png");
+  assert.deepEqual(second, first, "og.png must be byte-identical on re-run");
 });
 
 test("schema/meta.json is valid JSON", () => {

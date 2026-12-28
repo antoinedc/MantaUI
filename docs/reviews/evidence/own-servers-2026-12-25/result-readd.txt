@@ -1,0 +1,41 @@
+# 5 A REMOVED SERVER ADDED AGAIN, AND IT FAILS
+  | Downloading Manta...
+  | Installing...
+  | This server is added. Manta prepares it now.
+  exit 0
+{"ok":true,"name":"a","state":"made","image":"p","createdAt":1798174744127,"expi
+## removed while silent
+{"ok":true,"cleanupCommand":"sudo /opt/manta-releases/current/node/bin/node /opt/manta-releases/current/app/scripts/worker/server/manta-workspace uninstall"}
+  rows: 0
+## the download fails
+  | Downloading Manta...
+  | curl: (22) The requested URL returned error: 500
+  | curl: (22) The requested URL returned error: 500
+  | curl: (22) The requested URL returned error: 500
+  | curl: (22) The requested URL returned error: 500
+  exit 22
+  rows: 0; work: unsaved work; record: a.json ; user: mw-a; current: r1; link: inactive
+## Ctrl-C during Installing..., with a new release
+  Downloading Manta... | Installing... | ^Crm: cannot remove '/opt/manta-releases/r2.new/home/.npm/_cacache': Directory not empty | rm: cannot remove '/opt/manta-releases/r2.new/app/node_modules/undici/types': Directory not empty | rm: cannot remove '/opt/manta-releases/r2.new/app/node_modules/effect/dist': Directory not empty | Interrupt
+  exit 130 fired 10.2s
+  rows: 0; work: unsaved work; record: a.json ; user: mw-a; current: r1; link: inactive
+## the setup is killed
+  6226 Done                    printf '{"url":"%s","serverId":"%s","credential":"%s","boxId":"%s","releaseId":"%s","releaseSha256":"%s","nodeVersion":"%s","nodeSha256":"%s"}' "$url" "$server_id" "$credential" "$box_id" "$release" "$release_sum" "$node" "$node_sum" |       6227 Killed                  | "$staging/node/bin/node" "$staging/app/scripts/worker/server/release.mjs" setup | rm: cannot remove '/opt/manta-releases/r2.new/app/node_modules/effect/dist/http': Directory not empty | rm: cannot remove '/opt/manta-releases/r2.new/app/node_modules/lucide-react/dist/esm/icons': Directory not empty
+  exit 137 fired 11.4s
+  rows: 0; work: unsaved work; record: a.json ; user: mw-a; current: r1; link: inactive
+## the wall proof fails
+  | Downloading Manta...
+  | Installing...
+  | The server was not added: the walls don't work on this server: the cloud's metadata address can be reached
+  exit 1
+  rows: 0; work: unsaved work; record: a.json ; user: mw-a; current: r2; link: inactive
+## it works
+  | Downloading Manta...
+  | Installing...
+  | This server is added. Manta prepares it now.
+  exit 0
+  rows: 1; work: unsaved work; record: a.json ; user: mw-a; current: r2; link: active
+  {"ok":true,"workspaces":[{"name":"a","state":"made","image":"p","createdAt":1798174744127,"expiresAt":1798210744127,"login":false}]}
+{"ok":true}
+  OK   nothing left, rows on the box: 0
+# DONE

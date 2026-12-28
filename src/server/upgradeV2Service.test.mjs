@@ -2,7 +2,7 @@
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { readOpencodePassword, createOpencodeService, detectSupervisor, ensureNoNewPrivileges, patchUnitText, serviceEnvFor, unitEnvValue, unitExecBin } from "./upgradeV2Service.mjs";
+import { readOpencodePassword, createOpencodeService, detectSupervisor, ensureNoNewPrivileges, ensureOomPolicy, patchUnitText, serviceEnvFor, unitEnvValue, unitExecBin } from "./upgradeV2Service.mjs";
 
 const UNIT = `[Unit]
 Description=opencode
@@ -55,6 +55,7 @@ describe("patchUnitText", () => {
   test("text with no [Service] section is returned unchanged", () => {
     assert.equal(patchUnitText("nothing here", { bin: "/b" }), "nothing here");
     assert.equal(ensureNoNewPrivileges("nothing here"), "nothing here");
+    assert.equal(ensureOomPolicy("nothing here"), "nothing here");
   });
 });
 
@@ -160,6 +161,33 @@ describe("systemd controller", () => {
     const text = io.files.get("UNIT");
     assert.equal(text.match(/^NoNewPrivileges=/gm).length, 1);
     assert.match(text, /^NoNewPrivileges=no$/m);
+  });
+  // One process killed for lack of memory must not stop the whole unit (and every task with it).
+  for (const variant of ["v2", "v1"]) {
+    test(`configure(${variant}) adds OOMPolicy=continue when ONLY that line is missing, once`, async () => {
+      const io = fakeIO();
+      const svc = createOpencodeService({ platform: "linux", ...io.opts });
+      await svc.configure(variant);
+      io.files.set("UNIT", io.files.get("UNIT").replace(/^OOMPolicy=continue\n/m, ""));
+      io.execs.length = 0;
+      assert.equal(await svc.configure(variant), true);
+      const text = io.files.get("UNIT");
+      assert.equal(text.match(/^OOMPolicy=continue$/gm)?.length, 1);
+      assert.ok(text.indexOf("OOMPolicy=continue") > text.indexOf("[Service]"));
+      assert.ok(text.indexOf("OOMPolicy=continue") < text.indexOf("[Install]"));
+      assert.deepEqual(io.execs.at(-1), ["systemctl", "--user", "daemon-reload"]);
+      io.execs.length = 0;
+      assert.equal(await svc.configure(variant), false);
+      assert.deepEqual(io.execs, []);
+    });
+  }
+  test("configure() keeps an OOMPolicy line already there", async () => {
+    const io = fakeIO({ unit: UNIT.replace("Type=simple\n", "Type=simple\nOOMPolicy=stop\n") });
+    const svc = createOpencodeService({ platform: "linux", ...io.opts });
+    await svc.configure("v2");
+    const text = io.files.get("UNIT");
+    assert.equal(text.match(/^OOMPolicy=/gm).length, 1);
+    assert.match(text, /^OOMPolicy=stop$/m);
   });
   test("start/stop use systemctl --user on opencode-serve", async () => {
     const io = fakeIO();

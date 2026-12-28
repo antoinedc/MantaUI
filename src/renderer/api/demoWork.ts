@@ -16,6 +16,7 @@ import type {
   WorkCounts, WorkHome, WorkItem, WorkProject, WorkStatusState, ArtifactContextText, ContextBlock, ContextSource, NeedsContext,
 } from "../../shared/workTypes.js";
 import type { NeedsYou, TaskQuestion } from "../../shared/types.js";
+import { WM_RECOVERY, recoveryNowRows, recoveryWaits, settleRecovery } from "./demoRecovery.js";
 
 const MIN = 60_000;
 const HOUR = 3_600_000;
@@ -384,7 +385,7 @@ const workProject = async ({ project }: { project: string }): Promise<WorkProjec
     project: p.slug, version, status: statusBlockOf(p), facts: factsOf(p), lastLookedAt: envie ? ago(755) : null,
     earlier: envie ? { since: ago(755), counts: { shipped: 4, checks: 2, decisions: 2, failed: 1, failedThenPassed: 1 },
       names: { kind: "shipped", items: shipped.map((r) => ({ itemId: r.itemId!, number: r.number!, title: r.title })), more: 0 }, total: earlierRows().length } : null,
-    now: envie ? NOW_ROWS : [], next: envie ? NEXT_ROWS : [],
+    now: envie ? [...NOW_ROWS, ...recoveryNowRows()] : [], next: envie ? NEXT_ROWS : [],
   };
 };
 
@@ -547,10 +548,12 @@ const wmNeeds = (): NeedsYou => ({
 
 /** The Needs-you read and its two writes for the work-modes Home in the demo: answering or dismissing resolves, as the box does, and the next read no longer lists the question. */
 const settled = new Set<string>();
-export const demoWmNeedsApi: Pick<Api, "agentsNeedsYou" | "agentsQuestionAnswer" | "agentsQuestionDismiss"> = {
+export const demoWmNeedsApi: Pick<Api, "agentsNeedsYou" | "agentsQuestionAnswer" | "agentsQuestionDismiss"> & Partial<Pick<Api, "agentsItemWaitAnswer" | "agentsItemWaitDismiss">> = {
+  ...(WM_RECOVERY ? { agentsItemWaitAnswer: settleRecovery, agentsItemWaitDismiss: settleRecovery } : {}),
   agentsNeedsYou: async () => {
     const all = wmNeeds();
     const questions = LIVE || WM_STATE === "empty" || WM_PROJECT_STATE === "empty" ? [] : all.questions.filter((q) => !settled.has(q.id));
+    if (WM_RECOVERY) return { ...all, questions: [], itemWaits: recoveryWaits(), count: recoveryWaits().length };
     return { ...all, questions, count: questions.length };
   },
   agentsQuestionAnswer: async ({ id }) => {

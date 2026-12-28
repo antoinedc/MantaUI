@@ -1,6 +1,6 @@
 // Test double of client.mjs: machines, TLS rules and snapshots in memory, with the parts of Freestyle's behaviour the tests need
 // (slugs are unique, inline rules die with their machine, secrets read back as "***"). `hooks[op]` runs before an operation and
-// may throw; every call is kept in `calls`.
+// may throw; a string from `hooks.exec` is what the command printed. Every call is kept in `calls`.
 
 export function createFakeFreestyle({ now = Date.now } = {}) {
   const vms = new Map();
@@ -67,8 +67,9 @@ export function createFakeFreestyle({ now = Date.now } = {}) {
     if (typeof fn !== "function") continue;
     client[name] = async (...args) => {
       calls.push([name, ...args]);
-      await hooks[name]?.(...args);
-      return fn(...args);
+      const said = await hooks[name]?.(...args);
+      const result = await fn(...args);
+      return name === "exec" && typeof said === "string" ? said : result;
     };
   }
   return { client, api, vms, rules, snapshots, calls, hooks };

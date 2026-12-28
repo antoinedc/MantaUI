@@ -1006,20 +1006,28 @@ test("fetchLedgerRows: absent/null cost+token fields aggregate to 0 exactly as t
       const shared = await getDb();
       const viaWorker = createLedgerRowCache({ offload: true, pageRows: 2, now: clockNow().now });
       const inline = createLedgerRowCache({ pageRows: 2, now: clockNow().now });
-      const w = await viaWorker.fetchRows(shared, 0);
-      assert.equal(w.length, 9);
-      assert.deepEqual(sortRows(w), sortRows(await inline.fetchRows(shared, 0)));
       // The main thread's own handle is never used for it: the session list (every session of a 34 GB history) and the rows are read in the worker.
       const seen = [];
       const prepare = shared.prepare.bind(shared);
-      shared.prepare = (sql) => (seen.push(sql), prepare(sql));
-      let latest;
-      try {
-        latest = await viaWorker.latestBySession(shared, ["s1", "nope"]);
-      } finally {
-        shared.prepare = prepare;
-      }
-      assert.deepEqual(seen.filter((q) => /session_v2|session_message/.test(q)), [], "nothing is read on the main thread");
+      const offMainThread = async (read) => {
+        seen.length = 0;
+        shared.prepare = (sql) => (seen.push(sql), prepare(sql));
+        try {
+          return await read();
+        } finally {
+          shared.prepare = prepare;
+          assert.deepEqual(seen.filter((q) => /session_v2|session_message/.test(q)), [], "nothing is read on the main thread");
+        }
+      };
+      const clk = clockNow();
+      const offloaded = createLedgerRowCache({ offload: true, pageRows: 2, now: clk.now });
+      assert.equal((await offMainThread(() => offloaded.fetchRows(shared, 0))).length, 9, "cold load");
+      clk.t += 60_000; // past the TTL: the next read is a refresh
+      assert.equal((await offMainThread(() => offloaded.fetchRows(shared, 0))).length, 9, "refresh");
+      const w = await viaWorker.fetchRows(shared, 0);
+      assert.equal(w.length, 9);
+      assert.deepEqual(sortRows(w), sortRows(await inline.fetchRows(shared, 0)));
+      const latest = await offMainThread(() => viaWorker.latestBySession(shared, ["s1", "nope"]));
       assert.equal(latest.size, 1);
       assert.equal(latest.get("s1").completedMs, 1008 + 8, "highest completedMs wins");
     } finally {

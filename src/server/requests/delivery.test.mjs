@@ -81,13 +81,18 @@ test("a follow-up-only latest message ('status?') attaches the work to the earli
   assert.equal(result.request.requestId, w.store.readList({ sessionId: "lead" }).requests[0].request.requestId);
 });
 
-test("a stale revision, a pre-enrollment source and a cross-project target all attach and launch", async (t) => {
-  const w = await world(t); w.classify();
-  const first = w.store.readList({ sessionId: "lead" }).requests[0];
+/** The user changes their request afterwards. */
+function revise(w, requestId) {
   const text = "Also sort descending";
   w.store.reserveHuman({ sessionId: "lead", messageId: "revise", text, createdAt: 10 });
   w.store.delivered({ sessionId: "lead", messageId: "revise", origin: "user" });
-  w.store.classify({ sessionId: "lead", messageId: "revise", intents: [{ kind: "revise", requestId: first.request.requestId, title: "Sort both ways", span: { start: 0, end: text.length, quote: text } }] });
+  w.store.classify({ sessionId: "lead", messageId: "revise", intents: [{ kind: "revise", requestId, title: "Sort both ways", span: { start: 0, end: text.length, quote: text } }] });
+}
+
+test("a stale revision, a pre-enrollment source and a cross-project target all attach and launch", async (t) => {
+  const w = await world(t); w.classify();
+  const first = w.store.readList({ sessionId: "lead" }).requests[0];
+  revise(w, first.request.requestId);
   const c = counter();
   const stale = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, requestRevision: 1 }, "stale"), launch: trackedLaunch(c) });
   assert.equal(stale.status, "started", JSON.stringify(stale));
@@ -346,7 +351,7 @@ test("resume only continues this caller's own operation with the same intent: un
   await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, agent: "reviewer", resumeOperationId: first.operationId }, "changed"), launch }), { code: "idempotency_conflict" }, "a different agent is a different launch (a reworded brief is not: the stored one runs)");
   await assert.rejects(w.delivery.dispatch({ tool: "delegate", input: { sessionID: "stranger", messageID: "m", callID: "c", prompt: "x", resumeOperationId: "op_unknown" }, launch }), { code: "not_found" }, "even outside a tracked conversation");
   assert.equal(count(), 1, "nothing new was launched");
-  const same = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, resumeOperationId: first.operationId }, "same"), launch });
+  const same = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, resumeOperationId: first.operationId, now: "Trying once more" }, "same"), launch });
   assert.equal(same.operationId, first.operationId);
   assert.equal(count(), 1);
 });
@@ -381,7 +386,7 @@ test("a launch refused by a full box is retried by its operation id once a slot 
   assert.equal(w.store.resolvePending(first.operationId).status, "never_started");
   g.open = true;
   // the scheduled retry rewrote the brief (same intent, different wording): the stored brief is what runs
-  const retry = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, { brief: "Both directions, implemented" }), launch: g.launch });
+  const retry = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, { brief: "Both directions, implemented", ask: "ask_added" }), launch: g.launch });
   assert.equal(retry.ok, true, JSON.stringify(retry));
   assert.equal(retry.status, "started");
   assert.equal(retry.operationId, first.operationId, "the same operation, not a second identity");
@@ -392,6 +397,16 @@ test("a launch refused by a full box is retried by its operation id once a slot 
   // delivering the same retry again, or retrying a started operation, never launches again
   const again = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId), launch: g.launch });
   assert.equal(again.operationId, first.operationId); assert.equal(g.started, 1);
+});
+
+test("a retry may name the ask differently: an id in place of a title runs the stored launch", async (t) => {
+  const w = await world(t); w.classify();
+  const g = gate();
+  const first = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, ask: "Slow calendar" }, "first"), launch: g.launch });
+  g.open = true;
+  const retry = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, { ask: "ask_1234" }), launch: g.launch });
+  assert.equal(retry.status, "started", JSON.stringify(retry));
+  assert.equal(g.inputs.at(-1).ask, "Slow calendar");
 });
 
 test("a retry while the box is still full is refused again, harmlessly, and the operation stays retryable", async (t) => {
@@ -581,10 +596,7 @@ test("when the durable guard can't be written, the untracked launch doesn't star
 
 test("a request revised after the refusal: the retry attaches to its latest revision", async (t) => {
   const { w, g, first } = await refusedFirst(t);
-  const text = "Also sort descending";
-  w.store.reserveHuman({ sessionId: "lead", messageId: "revise", text, createdAt: 10 });
-  w.store.delivered({ sessionId: "lead", messageId: "revise", origin: "user" });
-  w.store.classify({ sessionId: "lead", messageId: "revise", intents: [{ kind: "revise", requestId: w.store.context({ sessionId: "lead" }).requests[0].request.requestId, title: "Sort both ways", span: { start: 0, end: text.length, quote: text } }] });
+  revise(w, w.store.context({ sessionId: "lead" }).requests[0].request.requestId);
   g.open = true;
   const retry = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId), launch: g.launch });
   assert.equal(retry.status, "started", JSON.stringify(retry));
@@ -679,6 +691,27 @@ test("a tracked task's report carries two plain facts about its own checkout: it
   assert.equal((await say({ text: "After a commit" }, "r6")).payload.checkoutUnchanged, false, "a new commit");
 });
 
+test("a report from a first round and from a follow-up round reads that round's own start", async (t) => {
+  const w = await world(t); w.classify();
+  const dir = await repo(w);
+  const { job, started } = await trackedJob(w, dir, "launch-1");
+  const request = started.request;
+  const versionAt = async (key) => w.store.recordEvidence({ request, requestRevision: 1, sourceKey: key, kind: "code-version", summary: "v", payload: { commitSha: await git(dir, ["rev-parse", "HEAD"]), treeSha: "t" }, observedAt: 10 });
+  const say = async (codeVersionId, id) => { const reply = await w.delivery.report(reportCall(w, "request_report", job.childSessionID, { text: id, codeVersionId }, id)); return w.store.evidence({ request, limit: 50 }).items.map((i) => i.item).find((i) => i.id === reply.reportId); };
+  const facts = (r) => [r.payload.startedFromCodeVersion, r.payload.checkoutUnchanged, r.attemptId];
+  const first = await versionAt("first");
+  assert.deepEqual(facts(await say(first.id, "r1")), [true, true, started.attemptId]);
+
+  await commit(dir, "fix.txt", "x\n");
+  const second = await versionAt("second");
+  // the follow-up round is the same session on a new attempt, prepared as delegate prepares it
+  const round = w.delivery.journal.reserveRound(job, { jobId: "job_round_2", launchMessageId: "msg_round_2" });
+  await w.delivery.jobPrepared({ ...job, id: "job_round_2", launch: { messageId: "msg_round_2" }, requestTracking: round.requestTracking });
+  const attemptId = round.requestTracking.attemptId;
+  assert.deepEqual(facts(await say(second.id, "r2")), [true, true, attemptId]);
+  assert.deepEqual(facts(await say(first.id, "r3")), [false, true, attemptId]);
+});
+
 test("a task that starts in a folder with no repository, or a repository with no commit, is tracked like any other: its launch is recorded, and only the commits it leaves are code versions", async (t) => {
   const w = await world(t); w.classify();
   const versions = () => kindsOf(w).filter((k) => k === "code-version").length;
@@ -704,6 +737,21 @@ test("a task that starts in a folder with no repository, or a repository with no
   await git(fresh, ["add", "."]); await git(fresh, [...author, "commit", "-qm", "first"]);
   await w.delivery.afterJobEnded({ ...unborn.job, status: "done" });
   assert.equal(versions(), 2);
+});
+
+test("a task on a machine that left work only there is recorded as ended with uncommitted changes, though the checkout read here is clean", async (t) => {
+  const w = await world(t); w.classify();
+  const uncommitted = () => kindsOf(w).filter((k) => k === "ended-uncommitted").length;
+  const end = async (name, onlyThere, dirty = false) => {
+    const dir = await repo(w, name);
+    const { job } = await trackedJob(w, dir, `${name}-launch`);
+    if (dirty) await writeFile(join(dir, "wip.txt"), "wip\n");
+    await w.delivery.afterJobEnded({ ...job, status: "done", place: { on: "machine", onlyThere } });
+    return uncommitted();
+  };
+  assert.equal(await end("back", false), 0);
+  assert.equal(await end("left", true), 1);
+  assert.equal(await end("both", true, true), 2, "one record for a task that is both");
 });
 
 test("the work-ended fact carries the commands the job's session still had running when it ended, and nothing more when none were", async (t) => {

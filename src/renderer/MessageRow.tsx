@@ -38,6 +38,7 @@ import { WidgetBody } from "./WidgetBody";
 import type { MediaEntry, WidgetEntry } from "./chatUtils";
 import { MantaMark } from "./MantaLoader";
 import { MessageBubble } from "./MessageBubble";
+import { FoldedMessage } from "./FoldedMessage";
 import { Linkified } from "./Linkified";
 import { VoicePlayer } from "./VoiceNote";
 import { RoutineRunContext } from "./routineRunContext";
@@ -268,6 +269,7 @@ export const MessageRow = memo(function MessageRow({
   entering = false,
   blocks,
   steps = null,
+  foldable = false,
 }: {
   msg: OpencodeMessage;
   showThinking: boolean;
@@ -338,6 +340,9 @@ export const MessageRow = memo(function MessageRow({
   // Work modes (P6): the quiet "N steps" line under a finished reply and the readable list it opens. A memoized lookup from Transcript
   // (stabilised by content, `stabilizeSteps`), never an object built inline, so the memo chain is untouched. Absent with the switch off.
   steps?: StepsSummary | null;
+  // A long message the user sent is folded to its first lines (FoldedMessage). Set by Transcript; a subagent's transcript (TaskCard) holds
+  // prompts an agent sent, which are not folded.
+  foldable?: boolean;
 }) {
   const isUser = msg.info.role === "user";
   // A routine run draws its first user turn (the routine's own prompt) as the instruction block.
@@ -440,6 +445,7 @@ export const MessageRow = memo(function MessageRow({
   if (isUser) {
     const text = concatUserMessageText(msg);
     const fileParts = msg.parts.filter((p) => p.type === "file");
+    const fold = (body: React.ReactNode) => (foldable ? <FoldedMessage messageId={msg.info.id}>{body}</FoldedMessage> : body);
     return stampedRow(
       <div className="flex flex-col" style={{ gap: "var(--block-gap)" }}>
         {fileParts.length > 0 && (
@@ -468,8 +474,12 @@ export const MessageRow = memo(function MessageRow({
         {text && (
           commandInfo?.inline && text.startsWith(`/${commandInfo.name}`) ? (
             <MessageBubble entering={entering}>
-              <span className="text-accent-tx" data-testid="user-slash-token">/{commandInfo.name}</span>
-              <Linkified text={text.slice(commandInfo.name.length + 1)} paths />
+              {fold(
+                <>
+                  <span className="text-accent-tx" data-testid="user-slash-token">/{commandInfo.name}</span>
+                  <Linkified text={text.slice(commandInfo.name.length + 1)} paths />
+                </>,
+              )}
             </MessageBubble>
           ) : commandInfo && !commandInfo.inline ? (
             <UserCommandBar
@@ -479,7 +489,7 @@ export const MessageRow = memo(function MessageRow({
             />
           ) : (
             <MessageBubble entering={entering}>
-              <Linkified text={text} paths />
+              {fold(<Linkified text={text} paths />)}
             </MessageBubble>
           )
         )}

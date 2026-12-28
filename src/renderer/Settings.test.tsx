@@ -811,3 +811,25 @@ describe("Settings — Research sources section", () => {
     expect(document.body.querySelector("#add-secret-key")).toBeNull();
   });
 });
+
+// Terminal mode is hidden (spec 2026-12-23, AC-1.5): "CLI launch options" only affected AI CLIs opened that way.
+describe("Settings — no CLI launch options", () => {
+  it("Extensions has no launch options group, even with a CLI that has flags", async () => {
+    const { api } = installMockApi({
+      configGet: () => Promise.resolve({}),
+      getClientVersion: () => Promise.resolve({ version: "0.0.0-test" }),
+      getServerVersion: () => Promise.resolve({ version: "0.0.0-test" }),
+      pluginsRegistry: () => Promise.resolve([]),
+      forgeStatus: () => Promise.resolve({ connected: false }),
+      forgeRulesList: () => Promise.resolve([]),
+      launchersList: () => Promise.resolve([{ id: "claude", label: "Claude", flags: [{ key: "skipPermissions", label: "Skip permissions", value: true }] }]),
+    });
+    const h = mount(<Settings onClose={() => {}} initialSection="extensions" />);
+    await h.flush();
+    await h.flush();
+    expect(h.container.textContent).not.toContain("CLI launch options");
+    expect(h.container.textContent).not.toContain("Skip permissions");
+    expect(api.calls.launchersSetFlag ?? []).toHaveLength(0);
+    h.unmount();
+  });
+});

@@ -159,3 +159,11 @@ test("GET /api/handoff/result-wake → the engine's verdict for that session and
   assert.deepEqual(rs.body, { verdict: "refuse" });
   assert.deepEqual(asked, [{ sessionId: "ses_a", messageId: "msg_b" }]);
 });
+
+test("start and silence reach the engine", async () => {
+  const e = engineStub({ dismiss: async (id, o) => (e.calls.push(["dismiss", id, o]), {}) });
+  await call(mk(e, { sessionId: "ses_a", trigger: "button", start: true }), "POST", "/api/handoff");
+  assert.equal(e.calls[0][1].start, true);
+  await call(mk(e, { silence: false }), "POST", `/api/handoff/${ID}/dismiss`);
+  assert.deepEqual(e.calls.at(-1), ["dismiss", ID, { silence: false }]);
+});

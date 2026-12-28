@@ -383,34 +383,17 @@ final class ComposerTypeaheadTests: XCTestCase {
 
     // MARK: - resolveAgentMentions
 
-    func testResolveAgentMentionsRespectsWordBoundaries() {
-        let resolved = ComposerTypeahead.resolveAgentMentions(text: "ask @builder then @build now", names: ["build"])
-        XCTAssertEqual(resolved.count, 1)
-        XCTAssertEqual(resolved.first?.source.value, "@build")
-        XCTAssertEqual(resolved.first?.source.start, 18)
-        XCTAssertEqual(resolved.first?.source.end, 24)
-    }
-
-    func testResolveAgentMentionsDropsDeletedToken() {
-        XCTAssertTrue(ComposerTypeahead.resolveAgentMentions(text: "no mention here", names: ["general"]).isEmpty)
-        XCTAssertTrue(ComposerTypeahead.resolveAgentMentions(text: "email a@general.com", names: ["general"]).isEmpty)
-    }
-
-    func testResolveAgentMentionsOffsetsAfterEmojiAreUTF16() {
-        let resolved = ComposerTypeahead.resolveAgentMentions(text: "😀 @general go", names: ["general"])
-        XCTAssertEqual(resolved.first?.source.start, 3)
-        XCTAssertEqual(resolved.first?.source.end, 11)
-        XCTAssertEqual(resolved.first?.name, "general")
-    }
-
-    func testResolveAgentMentionsDuplicateNamesOnce() {
-        let resolved = ComposerTypeahead.resolveAgentMentions(text: "@general and @general", names: ["general", "general"])
-        XCTAssertEqual(resolved.count, 1)
+    func testResolveAgentMentionsTakesTheAgentTheMessageStartsWith() {
+        let resolved = ComposerTypeahead.resolveAgentMentions(text: "@plan, then @general", names: ["general", "plan"])
+        XCTAssertEqual(resolved.map(\.name), ["plan"])
+        XCTAssertEqual(resolved.first?.source.value, "@plan")
         XCTAssertEqual(resolved.first?.source.start, 0)
+        XCTAssertEqual(resolved.first?.source.end, 5)
     }
 
-    func testResolveAgentMentionsMultipleAgentsKeepSelectionOrder() {
-        let resolved = ComposerTypeahead.resolveAgentMentions(text: "@plan then @general", names: ["general", "plan"])
-        XCTAssertEqual(resolved.map(\.name), ["general", "plan"])
+    func testResolveAgentMentionsLeavesOtherMentionsAsText() {
+        for text in ["no mention here", "email a@general.com", "ask @general now", "😀 @general go", "@generals go", "@general/notes.md is wrong"] {
+            XCTAssertTrue(ComposerTypeahead.resolveAgentMentions(text: text, names: ["general"]).isEmpty, text)
+        }
     }
 }

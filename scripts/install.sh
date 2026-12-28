@@ -1999,6 +1999,8 @@ main() {
         $(supervisor_hint status server)"
 
   ok "Server is healthy."
+  # An update cut off earlier (self-update.sh) is finished now: both services run what this install put on disk.
+  rm -f "${MANTA_STATE_HOME:-$HOME}/.manta/opencode-prepare-unfinished"
 
   # Drop a `manta` CLI shim so `manta pair` works (the pairing block + docs tell
   # the user to run `manta pair`, but nothing put it on PATH — it was only ever

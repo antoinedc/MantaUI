@@ -120,6 +120,10 @@ describe("settingsForPlatform", () => {
     expect(haptics.default).toBe(true);
   });
 
+  it("offers no CLI launch options: AI CLIs can no longer be opened (spec 2026-12-23, AC-1.8)", () => {
+    expect(ALL.some((e) => e.id === "launcherFlagsMobile")).toBe(false);
+  });
+
   it("every phone-only anchor is a null-config custom entry in a section the phone shows", () => {
     const anchors = [
       "updatesMobile",
@@ -133,7 +137,6 @@ describe("settingsForPlatform", () => {
       "forgeMobile",
       "skillRegistriesMobile",
       "referencesMobile",
-      "launcherFlagsMobile",
     ];
     for (const id of anchors) {
       const e = ALL.find((x) => x.id === id);

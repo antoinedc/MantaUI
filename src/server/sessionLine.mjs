@@ -52,29 +52,84 @@ export function sessionOneLiner({ report = null, todos = null, jobProgress = nul
   return headline || statusLineOf(lastAssistant);
 }
 
+/** The remembered lines: more than one list's rows, so a long list is not read again on every ask. */
+const LAST_KEPT = 2000;
+/** How many of the rows the database can't answer are asked from opencode at once. */
+const FALLBACK_AT_ONCE = 4;
+
 /**
  * A reader of lines. `readReports()` → `{ [sessionId]: record }` (one read of the progress store per `read`), `todosOf(sid)` the
- * interpreter's live to-do list, `lastAssistantOf(sid)` the session's last assistant text (asked only when the report and the
- * to-do give nothing; remembered briefly). A failing read is an empty line, never an error on a display read.
+ * interpreter's live to-do list. A row the report and the to-do say nothing about shows the session's last assistant text
+ * (remembered briefly): `readLastLines(ids)` → `{ [sessionId]: text }` answers all of them in one read, for the sessions it has.
+ * The others (and all of them when that read fails) are asked one by one with `lastAssistantOf(sid, { signal })`, a few at a
+ * time and within `fallbackMs` for the whole batch; a row out of time keeps its last known line. A failing read is never an
+ * error on a display read.
  */
-export function createSessionLines({ readReports, todosOf = () => null, lastAssistantOf = async () => "", now = Date.now, cacheMs = 20_000 } = {}) {
+export function createSessionLines({ readReports, todosOf = () => null, readLastLines = async () => ({}), lastAssistantOf = async () => "", now = Date.now, cacheMs = 20_000, fallbackMs = 3_000, log = console } = {}) {
   const lastCache = new Map(); // sid → { at, text }
-  async function lastAssistant(sid) {
-    const hit = lastCache.get(sid);
-    if (hit && now() - hit.at < cacheMs) return hit.text;
-    let text = "";
-    try {
-      text = String((await lastAssistantOf(sid)) ?? "");
-    } catch {
-      text = "";
-    }
+  function remember(sid, text) {
     lastCache.delete(sid);
     lastCache.set(sid, { at: now(), text });
     for (const k of lastCache.keys()) {
-      if (lastCache.size <= 200) break;
+      if (lastCache.size <= LAST_KEPT) break;
       lastCache.delete(k);
     }
-    return text;
+  }
+
+  async function askOneByOne(sids, out) {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), fallbackMs);
+    // raced too: a read that doesn't watch the signal must not hold the list
+    const late = new Promise((_, reject) => abort.signal.addEventListener("abort", () => reject(abort.signal.reason), { once: true }));
+    late.catch(() => {});
+    const queue = [...sids];
+    const worker = async () => {
+      while (queue.length > 0 && !abort.signal.aborted) {
+        const sid = queue.shift();
+        try {
+          const text = String((await Promise.race([lastAssistantOf(sid, { signal: abort.signal }), late])) ?? "");
+          remember(sid, text);
+          out.set(sid, text);
+        } catch {
+          if (!abort.signal.aborted) remember(sid, out.get(sid));
+        }
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: FALLBACK_AT_ONCE }, worker));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** sid → last assistant text, for every id given. */
+  async function lastAssistants(sids) {
+    const out = new Map();
+    const stale = [];
+    for (const sid of new Set(sids)) {
+      const hit = lastCache.get(sid);
+      out.set(sid, hit?.text ?? "");
+      if (!hit || now() - hit.at >= cacheMs) stale.push(sid);
+    }
+    if (stale.length === 0) return out;
+    let found = {};
+    try {
+      found = (await readLastLines(stale)) ?? {};
+    } catch (e) {
+      log.warn(`[session-lines] couldn't read the last lines from the database: ${e?.message ?? e}`);
+    }
+    const missing = [];
+    for (const sid of stale) {
+      if (!Object.hasOwn(found, sid)) {
+        missing.push(sid);
+        continue;
+      }
+      const text = String(found[sid] ?? "");
+      remember(sid, text);
+      out.set(sid, text);
+    }
+    if (missing.length > 0) await askOneByOne(missing, out);
+    return out;
   }
 
   return {
@@ -87,21 +142,21 @@ export function createSessionLines({ readReports, todosOf = () => null, lastAssi
         reports = {};
       }
       const out = {};
-      await Promise.all(
-        (targets ?? []).map(async (t) => {
-          if (!t?.sessionId) return;
-          let todos = null;
-          try {
-            todos = todosOf(t.sessionId) ?? null;
-          } catch {
-            todos = null;
-          }
-          const input = { report: reports[t.sessionId] ?? null, todos, jobProgress: t.jobProgress ?? null, now: now() };
-          let line = sessionOneLiner(input);
-          if (!line) line = sessionOneLiner({ ...input, lastAssistant: await lastAssistant(t.sessionId) });
-          out[t.sessionId] = line;
-        }),
-      );
+      const silent = []; // rows the report and the to-do say nothing about
+      for (const t of targets ?? []) {
+        if (!t?.sessionId) continue;
+        let todos = null;
+        try {
+          todos = todosOf(t.sessionId) ?? null;
+        } catch {
+          todos = null;
+        }
+        const input = { report: reports[t.sessionId] ?? null, todos, jobProgress: t.jobProgress ?? null, now: now() };
+        out[t.sessionId] = sessionOneLiner(input);
+        if (!out[t.sessionId]) silent.push({ sessionId: t.sessionId, input });
+      }
+      const last = await lastAssistants(silent.map((s) => s.sessionId));
+      for (const { sessionId, input } of silent) out[sessionId] = sessionOneLiner({ ...input, lastAssistant: last.get(sessionId) });
       return out;
     },
   };

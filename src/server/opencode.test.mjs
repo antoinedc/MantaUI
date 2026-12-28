@@ -1,3 +1,5 @@
+import { handoffMessageRule } from "./handoff/thread.mjs";
+import { createServer } from "node:http";
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
@@ -33,6 +35,7 @@ import {
   forkSession,
   compactSession,
   abortSession,
+  boxAbortedAt,
   deleteSessionRaw,
   getSessionStatus,
   listSessionStatuses,
@@ -528,6 +531,16 @@ test("compactSession / deleteSessionRaw / abortSession hit the V2 routes", async
   assert.equal(calls[1].query.resume, "false");
 });
 
+test("boxAbortedAt: the box's own aborts are remembered (opencode reports them as asked for, like a Stop); the user's Stop is not one", async () => {
+  await withV2({ "POST /api/session/ses_own/interrupt": { interrupted: true }, "POST /api/session/ses_stop/interrupt": { interrupted: true } }, async () => {
+    const before = Date.now();
+    await abortSession("ses_own");
+    await interruptSession("ses_stop", { resume: true });
+    assert.ok(boxAbortedAt("ses_own") >= before);
+    assert.equal(boxAbortedAt("ses_stop"), undefined);
+  });
+});
+
 test("abortSession carries a caller's bounded signal and throws on non-2xx", async () => {
   const ac = new AbortController();
   const calls = await withV2({ "POST /api/session/ses_a/interrupt": { interrupted: false } }, async () => {
@@ -745,6 +758,16 @@ test("sendPrompt: a retry after a connection reset that DID reach opencode re-po
   );
   assert.equal(posts, 2);
   assert.deepEqual([...stored], [["msg_client", "hello"]]);
+});
+
+test("sendPrompt passes a message's metadata on, beside a spoken note's", async () => {
+  const calls = await withV2(
+    { "GET /api/session/ses_a": { data: SESSION() }, "POST /api/session/ses_a/prompt": { data: {} } },
+    async () => {
+      await sendPrompt({ sessionId: "ses_a", text: "hi", delivery: "steer", metadata: { askFrom: { sessionId: "ses_m", messageId: "msg_1" } }, spoken: { noteId: "n1", recordedAt: 5 } });
+    },
+  );
+  assert.deepEqual(calls.find((c) => c.path.endsWith("/prompt")).body.metadata, { askFrom: { sessionId: "ses_m", messageId: "msg_1" }, spoken: { noteId: "n1", recordedAt: 5 } });
 });
 
 test("sendPrompt: attachments → files, mentions → agents, messageID → id, delivery passed through", async () => {
@@ -1172,6 +1195,13 @@ test("topics: the topic hook records a person's message BEFORE the post, and a f
     assert.deepEqual(order.map((o) => o[0]), ["record", "post", "record", "post", "post"], "recorded first; a background message is not recorded");
     assert.deepEqual(order[0][1], { sessionId: "ses_a", messageId: "msg_t1", topicId: "top_1", origin: "user" });
     assert.equal(order[2][1].topicId, null);
+
+    // an answer to a question card says so: the project chat doesn't move for it
+    order.length = 0;
+    await withV2({ "POST /api/session/ses_a/prompt": () => new Response("{}", { status: 200 }), "GET /api/session/ses_a": { data: SESSION() } }, async () => {
+      await sendPrompt({ sessionId: "ses_a", text: "Yes", messageID: "msg_a1", origin: "user", delivery: "steer", cardAnswer: true });
+    });
+    assert.equal(order[0][1].cardAnswer, true);
 
     order.length = 0;
     setTopicSendHook(async () => { throw new Error("That topic isn't in this chat any more"); });
@@ -2130,6 +2160,7 @@ const PROVIDER_ROUTES = (extra = {}) => ({
     ],
   },
   "GET /api/model/default": { data: { id: "claude-haiku-4-5", modelID: "claude-haiku-4-5", providerID: "anthropic" } },
+  "GET /api/config": { data: [] },
   ...extra,
 });
 
@@ -2424,6 +2455,36 @@ test("getDefaultModel: the default of the first connected provider that has one;
   _setOcTransport(async () => { throw new Error("down"); });
   assert.equal(await getDefaultModel(), null);
   _setOcTransport(null);
+});
+
+// Right after it starts, opencode's /api/model/default names the newest catalogue model until it has applied its config, while
+// /api/config answers with the configured one from the first request (seen on 2.6.7).
+const CONFIG = (...models) => ({ data: [...models.map((model) => ({ type: "document", info: { model } })), { type: "directory", path: "/x" }] });
+const NEWEST = { data: { id: "claude-sonnet-5", modelID: "claude-sonnet-5", providerID: "anthropic" } };
+
+test("getDefaultModel: the configured model, not the newest one opencode names before it has applied its config", async () => {
+  const routes = PROVIDER_ROUTES({ "GET /api/model/default": NEWEST, "GET /api/config": CONFIG({ providerID: "fake", model: "fm" }, { providerID: "anthropic", model: "claude-haiku-4-5" }) });
+  await withV2(routes, async () => {
+    assert.deepEqual(await getDefaultModel(), { providerID: "anthropic", modelID: "claude-haiku-4-5" }, "a later document wins");
+  });
+});
+
+test("getDefaultModel: a configured model this box can't run is not reported; opencode's default is", async () => {
+  // "idle" has the model but no credential; "gone" is in no list
+  const listed = PROVIDER_ROUTES()["GET /api/model"].data;
+  const models = { data: [...listed, { id: "im", modelID: "im", providerID: "idle", name: "im" }] };
+  for (const model of [{ providerID: "idle", model: "im" }, { providerID: "anthropic", model: "gone" }]) {
+    await withV2(PROVIDER_ROUTES({ "GET /api/model": models, "GET /api/model/default": NEWEST, "GET /api/config": CONFIG(model) }), async () => {
+      assert.deepEqual(await getDefaultModel(), { providerID: "anthropic", modelID: "claude-sonnet-5" });
+    });
+  }
+});
+
+test("getDefaultModel: a config read that fails is logged and opencode's default is used", async () => {
+  await warnSilently((warnings) => withV2(PROVIDER_ROUTES({ "GET /api/config": () => new Response("x", { status: 500 }) }), async () => {
+    assert.deepEqual(await getDefaultModel(), { providerID: "anthropic", modelID: "claude-haiku-4-5" });
+    assert.ok(warnings.some((w) => w.includes("configured model")), warnings.join("\n"));
+  }));
 });
 
 test("listModels: normalized models for CONNECTED providers only; overrides applied by providerID/modelID", async () => {
@@ -3051,6 +3112,47 @@ test("subscribeEvents: a non-OK connect retries; stop() ends the loop and aborts
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(attempts, before);
   _setEventStreamTransport(null);
+});
+
+/** Cache the catalogue, let the event stream deliver `frames`, and count how often the next call re-read it. */
+async function catalogueReadsAfter(frames) {
+  let reads = 0;
+  await withV2(PROVIDER_ROUTES({ "GET /api/provider": () => { reads++; return PROVIDER_ROUTES()["GET /api/provider"]; } }), async () => {
+    let send;
+    _setEventStreamTransport(async () => ({ ok: true, body: new ReadableStream({ start(c) { send = () => { for (const f of frames) c.enqueue(new TextEncoder().encode(f)); }; } }) }));
+    let connected;
+    const onConnect = new Promise((r) => { connected = r; });
+    const stop = subscribeEvents(() => {}, { reconnectMs: 60_000, onConnect: connected });
+    await onConnect;
+    await getProviders();
+    send();
+    await new Promise((r) => setTimeout(r, 30));
+    await getProviders();
+    stop();
+    _setEventStreamTransport(null);
+  });
+  return reads - 1;
+}
+
+test("subscribeEvents: model.updated makes the next call re-read the model lists; other events don't", async () => {
+  assert.equal(await catalogueReadsAfter(['data: {"id":"e1","type":"model.updated","data":{}}\n\n']), 1);
+  assert.equal(await catalogueReadsAfter(['data: {"id":"e1","type":"session.text.delta","data":{}}\n\n']), 0);
+});
+
+test("subscribeEvents: model lists read before the stream first connected are re-read (its signal may have been missed)", async () => {
+  let reads = 0;
+  await withV2(PROVIDER_ROUTES({ "GET /api/provider": () => { reads++; return PROVIDER_ROUTES()["GET /api/provider"]; } }), async () => {
+    await getProviders();
+    _setEventStreamTransport(async () => ({ ok: true, body: new ReadableStream({ start() {} }) }));
+    let connected;
+    const onConnect = new Promise((r) => { connected = r; });
+    const stop = subscribeEvents(() => {}, { reconnectMs: 60_000, onConnect: connected });
+    await onConnect;
+    await getProviders();
+    stop();
+    _setEventStreamTransport(null);
+  });
+  assert.equal(reads, 2);
 });
 
 test("a throwing onEvent or onConnect never kills the stream", async () => {
@@ -3770,4 +3872,81 @@ test("a message to a task OpenCode closed marks it quiet again and is sent; anot
   const sent = calls.filter((c) => c.method === "POST" && c.path.endsWith("ses_task/prompt"));
   assert.equal(sent.length, 2);
   assert.equal(sent[1].body.id, sent[0].body.id);
+});
+
+// #422: a catalogue request opencode never answers. Over the real pooled transport, so the limit is proven to end the request itself.
+test("getProviders: a catalogue read opencode never answers ends at its limit with the last good answer, and the next caller starts a new one", async () => {
+  const answers = {
+    "/api/provider": { data: [{ id: "acme", name: "Acme", activation: "enabled" }] },
+    "/api/integration": { data: [] },
+    "/api/model": { data: [] },
+    "/api/model/default": { data: null },
+  };
+  let silent = false;
+  let asked = 0;
+  const server = createServer((req, res) => {
+    asked += 1;
+    if (silent) return;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(answers[new URL(req.url, "http://x").pathname]));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    _setOcTransport(null);
+    _setApiBase(`http://127.0.0.1:${server.address().port}`);
+    _resetProvidersCacheForTests({ readTimeoutMs: 100 });
+    assert.deepEqual((await getProviders()).connected, ["acme"]);
+    silent = true;
+    invalidateProvidersCache();
+    for (let read = 1; read <= 2; read++) {
+      asked = 0;
+      let timer;
+      const got = await Promise.race([getProviders(), new Promise((r) => { timer = setTimeout(r, 2000, "held"); })]);
+      clearTimeout(timer);
+      assert.deepEqual(got.connected, ["acme"], `read ${read}`);
+      assert.equal(asked, 4, `read ${read} asked opencode again`);
+    }
+  } finally {
+    console.warn = warn;
+    server.closeAllConnections();
+    await new Promise((r) => server.close(r));
+    _resetProvidersCacheForTests();
+  }
+});
+
+// ---- view.handoff (handoff-thread-1) ----
+const HANDOFF_BODY = ["Goal", "Current state", "Decisions (and why)", "Dead ends tried", "Next step", "Open questions"].map((h) => `## ${h}\nx`).join("\n\n");
+const marked = (messages) => messages.filter((m) => m.view?.handoff).map((m) => m.info.id);
+
+test("view.handoff: the stored id marks its message on the list and single reads, only with view", async () => {
+  const record = U("msg_h", "the handoff");
+  const timeline = { "GET /api/session/ses_a": { data: SESSION() }, "GET /api/session/ses_a/message": { data: [U("msg_2", "next"), record], cursor: { next: null } }, "GET /api/session/ses_a/message/msg_h": { data: record } };
+  await withV2(timeline, async () => {
+    const handoffMessage = { id: "msg_h" };
+    assert.deepEqual(marked(await listMessages("ses_a", { view: true, handoffMessage })), ["msg_h"]);
+    assert.equal((await getMessage("ses_a", "msg_h", { view: true, handoffMessage })).view.handoff, true);
+    assert.deepEqual(marked(await listMessages("ses_a", { handoffMessage })), []);
+    assert.deepEqual(marked(await listMessages("ses_a", { view: true })), []);
+  });
+});
+
+test("view.handoff without a stored id: no message is marked, whatever it looks like, so typed words are never folded", async () => {
+  // an older link whose record is gone: nothing proves what part of its first message the user typed
+  const handoffMessage = handoffMessageRule({ links: { ses_a: { replaces: "ses_old" } }, records: {} }, "ses_a");
+  const cases = {
+    "a reply that starts with a heading, below the carried-over divider": `${HANDOFF_BODY}\n\n---\n\n## Requirements\n- keep the old API`,
+    "an ordinary reply below the divider": `${HANDOFF_BODY}\n\n---\n\nfix the tests`,
+    "words typed below an edited draft": `${HANDOFF_BODY}\n\nand fix the tests too`,
+    "a handoff with a divider of its own": `${HANDOFF_BODY}\n\n---\n\nOne more note.`,
+    "a text that reads as a handoff": HANDOFF_BODY,
+  };
+  for (const [name, text] of Object.entries(cases)) {
+    await withV2({ "GET /api/session/ses_a": { data: SESSION() }, "GET /api/session/ses_a/message": { data: [U("msg_1", text)], cursor: { next: null } }, "GET /api/session/ses_a/message/msg_1": { data: U("msg_1", text) } }, async () => {
+      assert.deepEqual(marked(await listMessages("ses_a", { view: true, handoffMessage })), [], name);
+      assert.deepEqual(marked(await listMessages("ses_a", { view: true, handoffMessage, limit: 100 })), [], name);
+      assert.equal((await getMessage("ses_a", "msg_1", { view: true, handoffMessage })).view?.handoff, undefined, name);
+    });
+  }
 });

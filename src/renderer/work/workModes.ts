@@ -8,6 +8,13 @@ export const WORK_READS_CAPABILITY = "work-reads-1";
 /** Advertised when `needs:context` and the `contextKey` on Needs-you entries are there (W5b). The decision Context panel is not rendered without it. */
 export const NEEDS_CONTEXT_CAPABILITY = "needs-context-1";
 
+/** Advertised while the box recovers failed tasks or asks about them. The screens then show no Failed state; without it (off, or an older box) they are unchanged. */
+export const FAILURE_RECOVERY_CAPABILITY = "failure-recovery-1";
+
+export function useRecoveryOn(): boolean {
+  return useStore((s) => s.boxCapabilities.ids.includes(FAILURE_RECOVERY_CAPABILITY));
+}
+
 /** The box answered the capability read and does not offer the work reads. While it has not answered (or could not be asked) this is false: a failure is not evidence of an old box. */
 export function useBoxTooOld(): boolean {
   return useStore((s) => s.boxCapabilities.loadedOnce && !s.boxCapabilities.ids.includes(WORK_READS_CAPABILITY));

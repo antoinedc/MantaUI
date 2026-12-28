@@ -557,6 +557,43 @@ describe("prepare CLI on a FRESH box (nothing injected — the install.sh path)"
     assert.ok(!existsSync(join(b.home, ".opencode", "bin", "opencode")));
   });
 
+  describe("the mark of an unfinished update", () => {
+    const markOf = (b) => join(b.state, ".manta", "opencode-prepare-unfinished");
+
+    test("a run that finishes leaves none", () => {
+      const b = freshBox();
+      assert.equal(cli(b, "prepare", "--home", b.mantaHome).status, 0);
+      assert.ok(!existsSync(markOf(b)));
+    });
+
+    test("one left by an earlier run stays: only the updater knows the services restarted", () => {
+      const b = freshBox();
+      mkdirSync(dirname(markOf(b)), { recursive: true });
+      writeFileSync(markOf(b), "");
+      assert.equal(cli(b, "prepare", "--home", b.mantaHome).status, 0);
+      assert.ok(existsSync(markOf(b)));
+    });
+
+    test("a run that fails leaves it, and the reason stays the last line", () => {
+      const b = freshBox();
+      writeFileSync(join(b.mantaHome, "vendor", "opencode", "opencode.sha256"), `${sha("other")}  opencode\n`);
+      const r = cli(b, "prepare", "--home", b.mantaHome);
+      assert.equal(r.status, 1);
+      assert.match(r.stderr.trim().split("\n").at(-1), /failed its integrity check/);
+      assert.ok(existsSync(markOf(b)));
+    });
+
+    test("a run that is killed leaves it", () => {
+      const b = freshBox();
+      // The installed OpenCode is asked for its version early on: this one kills the run that asks.
+      const bin = join(b.home, ".opencode", "bin");
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(bin, "opencode"), "#!/bin/sh\nkill -9 $PPID\n", { mode: 0o755 });
+      assert.equal(cli(b, "prepare", "--home", b.mantaHome).signal, "SIGKILL");
+      assert.ok(existsSync(markOf(b)));
+    });
+  });
+
   test("db-env on a fresh box prints nothing and exits 0 (install.sh renders the service with no OPENCODE_DB)", () => {
     const b = freshBox();
     const r = cli(b, "db-env");

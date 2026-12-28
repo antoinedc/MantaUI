@@ -84,10 +84,12 @@ describe("the table of scoped tools", () => {
 describe("each kind of conversation gets exactly its tools", () => {
   // what the box says each kind keeps (src/server/agentsToolSet.test.mjs proves the box says it) → the tools the request then carries
   const KINDS = [
-    { kind: "a chat the lead leads", keep: ["lead"], dropped: ["architect", "ownChat"] },
-    { kind: "an Architect round", keep: ["architect"], dropped: ["lead", "ownChat"] },
-    { kind: "an agent's own conversation", keep: ["ownChat"], dropped: ["architect", "lead"] },
-    { kind: "a Dev task, or any other agent's task, a subagent, a trial case", keep: [], dropped: ["architect", "lead", "ownChat"] },
+    { kind: "a chat the lead leads", keep: ["lead"], dropped: ["architect", "ownChat", "asks", "askLine"] },
+    { kind: "a led chat whose asks are recorded", keep: ["lead", "asks", "askLine"], dropped: ["architect", "ownChat"] },
+    { kind: "a main or working conversation where side chats are on", keep: ["lead", "askLine"], dropped: ["architect", "ownChat", "asks"] },
+    { kind: "an Architect round", keep: ["architect"], dropped: ["lead", "ownChat", "asks", "askLine"] },
+    { kind: "an agent's own conversation", keep: ["ownChat"], dropped: ["architect", "lead", "asks", "askLine"] },
+    { kind: "a Dev task, or any other agent's task, a subagent, a trial case", keep: [], dropped: ["architect", "lead", "ownChat", "asks", "askLine"] },
   ];
   for (const { kind, keep, dropped } of KINDS) {
     test(kind, async () => {
@@ -103,7 +105,7 @@ describe("each kind of conversation gets exactly its tools", () => {
     const e = ev("ses_x");
     await scoper(box({ body: { keep: [] } })).onContext(e);
     for (const n of OPENCODE_OWN) assert.ok(n in e.tools, n);
-    const scoped = new Set(scopeNames("architect", "lead", "ownChat"));
+    const scoped = new Set(scopeNames("architect", "lead", "ownChat", "asks", "askLine"));
     for (const n of ALL.filter((x) => !scoped.has(x))) assert.ok(n in e.tools, n);
   });
 
@@ -154,7 +156,7 @@ describe("anything that goes wrong keeps every tool", () => {
   test("a group name the plugin does not know changes nothing, and a known group is still honoured", async () => {
     const e = ev("ses_x");
     await scoper(box({ body: { keep: ["lead", "somethingNew"] } })).onContext(e);
-    assert.deepEqual(kept(e), sorted([...ALL, ...OPENCODE_OWN].filter((n) => !scopeNames("architect", "ownChat").includes(n))));
+    assert.deepEqual(kept(e), sorted([...ALL, ...OPENCODE_OWN].filter((n) => !scopeNames("architect", "ownChat", "asks", "askLine").includes(n))));
   });
 
   test("an event that is not shaped as expected is left alone and never throws", async () => {
@@ -265,7 +267,7 @@ describe("a failed question never changes the tool list of a session that has ha
   const FAIL = { status: 503, body: {} };
   /** A box that gives the scripted answers one after the other (the last one repeats). */
   const scripted = (...answers) => box((n) => answers[Math.min(n, answers.length) - 1]);
-  const ARCHITECT_TOOLS = sorted([...ALL, ...OPENCODE_OWN].filter((n) => !scopeNames("lead", "ownChat").includes(n)));
+  const ARCHITECT_TOOLS = sorted([...ALL, ...OPENCODE_OWN].filter((n) => !scopeNames("lead", "ownChat", "asks", "askLine").includes(n)));
   const EVERY_TOOL = sorted([...ALL, ...OPENCODE_OWN]);
   /** A fetch that gives up when its signal aborts (as a real one does), with a timer that keeps the test process alive until it does. */
   const timeoutFetch = (srv) => (url, init) => {
@@ -291,7 +293,7 @@ describe("a failed question never changes the tool list of a session that has ha
   test("a compaction, then a failed question: the last list again; a deletion, then a failed question: every tool", async () => {
     const srv = scripted({ body: { keep: ["lead"] } }, FAIL);
     const s = scoper(srv);
-    const LEAD_TOOLS = sorted([...ALL, ...OPENCODE_OWN].filter((n) => !scopeNames("architect", "ownChat").includes(n)));
+    const LEAD_TOOLS = sorted([...ALL, ...OPENCODE_OWN].filter((n) => !scopeNames("architect", "ownChat", "asks", "askLine").includes(n)));
     await s.onContext(reply("ses_a", 1));
     s.onEvent({ type: "session.compaction.ended", data: { sessionID: "ses_a" } });
     const afterCompaction = reply("ses_a", 1);
@@ -440,7 +442,7 @@ describe("plugin entry: the context hook scopes the tools", () => {
     assert.deepEqual(Object.keys(ctx.hooks).sort(), ["compaction", "context"]);
     const e = ev("ses_arch");
     await ctx.hooks.context.fn(e);
-    assert.deepEqual(kept(e), sorted([...ALL, ...OPENCODE_OWN].filter((n) => !scopeNames("lead", "ownChat").includes(n))));
+    assert.deepEqual(kept(e), sorted([...ALL, ...OPENCODE_OWN].filter((n) => !scopeNames("lead", "ownChat", "asks", "askLine").includes(n))));
   });
 
   test("a dead box leaves the tools alone (the whole hook fails open)", async () => {

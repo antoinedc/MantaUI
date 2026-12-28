@@ -1,0 +1,146 @@
+# 1. debian:12 at 8bb6f0b520. The three FAILs that name manta-login.service.d are a file this test itself had put there; the fourth is the review's point 1
+## server: Debian GNU/Linux 12 (bookworm), systemd 252 (252.39-1~deb12u2)
+[10s] == with no server
+PASS  an empty list, it can add, and nothing of the feature on disk  ({"canAdd":true,"servers":[],"adding":[]})
+[10s] == add
+[40s] add: Downloading Manta... | Installing... | This server is added. Manta prepares it now.
+PASS  add: the row appears with the command's id  ({"id":"srv-e9bdf450320ca245","name":"4d60e1a99f71","addedAt":1798288132694,"addId":"5f99b16c363416dd","state":"ready","running":0,"places":10,"cpuPct":12,"memUsedPct":7,"diskFreeGb":52,"unsaved":[]})
+PASS  ready, with its readings  ({"id":"srv-e9bdf450320ca245","name":"4d60e1a99f71","addedAt":1798288132694,"addId":"5f99b16c363416dd","state":"ready","running":0,"places":10,"cpuPct":12,"memUsedPct":7,"diskFreeGb":52,"unsaved":[]})
+[42s] npm on the server's own PATH: none
+PASS  npm project: a task runs on the box until the project is copied, then on the server  (first task on the box)
+[63s] == line 9: an install at a task's start
+PASS  TAG-good: it runs on the server  (c87f0009:1)
+PASS  TAG-good: one result, and the agent is told of a failed install never  (1 results, told 0 time(s); the agent's shell saw "is-number\nis-odd\nms\n/opt/manta-releases/r1/node/bin/npm\n/home/manta-worker/.local/bin/pnpm\n")
+PASS  TAG-bad: it runs on the server  (c705d0e4:1)
+PASS  TAG-bad: one result, and the agent is told of a failed install once  (1 results, told 1 time(s); the agent's shell saw "ms\n/opt/manta-releases/r1/node/bin/npm\n/home/manta-worker/.local/bin/pnpm\n")
+[261s] == line 2: a repair that the safety check refuses, then a good one
+PASS  TAG-held: it runs on the server  (e7934767:1)
+[296s] repair: Downloading Manta... | Installing... | The server was not added: the walls don't work on this server: the cloud's metadata address can be reached
+PASS  a refused repair ends as not_isolated  (ready running 0 → updating running 0)
+PASS  a new task runs on the box meanwhile
+PASS  a follow-up of a task it holds runs on the box too  ([true,null,null])
+[385s] repair: Downloading Manta... | Installing... | This server is added. Manta prepares it now.
+PASS  a good repair ends ready  (unused not_isolated running 0 → ready running 0)
+[397s] a good repair of a safe server: Downloading Manta... | Installing... | This server is added. Manta prepares it now.
+PASS  a good repair of a safe server never shows not_isolated  (ready running 0)
+[437s] == line 5: removed with a running task, the box restarts in between
+PASS  TAG-remove: it runs on the server  (e4622610:1)
+PASS  TAG-remove: running, a commit delivered and a file only in its workspace
+PASS  Remove answers at once, with no clean-up command  ({"ok":true})
+PASS  the row says removing, with its task  (removing running 1)
+PASS  a new task runs on the box
+PASS  after a box restart it is still being removed and its task still runs  (removing running 1 → removing running 1)
+PASS  the task ended there: one result, one round, its commit on the box once  (1 results, done)
+PASS  then the row goes
+FAIL  nothing of Manta is left on the server  (manta-login.service.d)
+PASS  the coordinator's files of it are gone
+[592s] == removed while a launch is on its way; the clean-up fails, then works
+[622s] add: Downloading Manta... | Installing... | This server is added. Manta prepares it now.
+PASS  added again: the row appears with the command's id  ({"id":"srv-ce9404c8d267602d","name":"4d60e1a99f71","addedAt":1798288714547,"addId":"4ad1583d05336715","state":"ready","running":0,"places":10,"cpuPct":4,"memUsedPct":8,"diskFreeGb":52,"unsaved":[]})
+PASS  again: a task runs on the box until the project is copied, then on the server  (first task on the box)
+[646s] the launch went to the server {"ok":true}
+PASS  a clean-up that failed is said  (unused clean_failed running 0 unsaved TAG-race)
+PASS  the task launched meanwhile gave one result  (1 results, done:machine)
+FAIL  Remove again cleans it  (no row; manta-login.service.d; )
+[720s] == removed while silent, with a running task
+[751s] add: Downloading Manta... | Installing... | This server is added. Manta prepares it now.
+PASS  added a third time: the row appears with the command's id  ({"id":"srv-271d79aed924b47d","name":"4d60e1a99f71","addedAt":1798288843125,"addId":"e82a73d186b1c261","state":"ready","running":0,"places":10,"cpuPct":7,"memUsedPct":8,"diskFreeGb":52,"unsaved":[]})
+PASS  third: a task runs on the box until the project is copied, then on the server  (first task on the box)
+PASS  TAG-silent: it runs on the server  (538b3b86:1)
+PASS  TAG-silent: running, a commit delivered and a file only in its workspace
+PASS  unreachable, since when, and when its task moves  ({"id":"srv-271d79aed924b47d","name":"4d60e1a99f71","addedAt":1798288843125,"addId":"e82a73d186b1c261","state":"unreachable","since":1798288919113,"until":1798289570823,"running":1,"places":null,"cpuPct":null,"memUsedPct":null,"diskFreeGb":null,"unsaved":[]})
+PASS  Remove gives the clean-up command  ({"ok":true,"cleanupCommand":"sudo /opt/manta-releases/current/node/bin/node /opt/manta-releases/current/app/scripts/worker/server/manta-workspace uninstall"})
+FAIL  the chat is told once, and the task goes on once, on the box  (1 messages, failed:machine, after 27 s)
+PASS  the row and the coordinator's files are gone
+PASS  heard again, its tasks are stopped there  (0 processes)
+FAIL  the clean-up command leaves nothing  (manta-login.service.d)
+PASS  no model call without the login, none direct
+[968s] 4 FAILED
+## debian:12 ended with status 1
+
+# 2. ubuntu:24.04 at 74096453a2. The one FAIL looked for a file in a task folder that is already cleaned up; run 3 checks the branch instead
+## server: Ubuntu 24.04.5 LTS, systemd 255 (255.4-1ubuntu8.19)
+[10s] == with no server
+PASS  an empty list, it can add, and nothing of the feature on disk  ({"canAdd":true,"servers":[],"adding":[],"box":{"name":"freestyle-vm","running":0,"places":10,"cpuPct":13,"memUsedPct":8,"diskFreeGb":53}})
+[10s] == add
+[44s] add: Downloading Manta... | Installing... | This server is added. Manta prepares it now.
+PASS  add: the row appears with the command's id  ({"id":"srv-ba972f5ead2750b2","name":"a3c3a3fc2098","addedAt":1798289276223,"addId":"0c59e0baa95d57a4","state":"ready","running":0,"places":10,"cpuPct":14,"memUsedPct":7,"diskFreeGb":52,"unsaved":[]})
+PASS  ready, with its readings  ({"id":"srv-ba972f5ead2750b2","name":"a3c3a3fc2098","addedAt":1798289276223,"addId":"0c59e0baa95d57a4","state":"ready","running":0,"places":10,"cpuPct":14,"memUsedPct":7,"diskFreeGb":52,"unsaved":[]})
+[46s] npm on the server's own PATH: none
+PASS  npm project: a task runs on the box until the project is copied, then on the server  (first task on the box)
+[68s] == line 9: an install at a task's start
+PASS  TAG-good: it runs on the server  (e3ec0d5a:1)
+PASS  TAG-good: one result, and the agent is told of a failed install never  (1 results, told 0 time(s); the agent's shell saw "is-number\nis-odd\nms\n/opt/manta-releases/r1/node/bin/npm\n/home/manta-worker/.local/bin/pnpm\n")
+PASS  TAG-bad: it runs on the server  (73b04dd1:1)
+PASS  TAG-bad: one result, and the agent is told of a failed install once  (1 results, told 1 time(s); the agent's shell saw "/opt/manta-releases/r1/node/bin/npm\n/home/manta-worker/.local/bin/pnpm\n")
+[136s] == line 2: a repair that the safety check refuses, then a good one
+PASS  TAG-held: it runs on the server  (2269f59e:1)
+[171s] repair: Downloading Manta... | Installing... | The server was not added: the walls don't work on this server: the cloud's metadata address can be reached
+PASS  a refused repair ends as not_isolated  (ready running 0 → updating running 0)
+PASS  a new task runs on the box meanwhile
+PASS  a follow-up of a task it holds runs on the box too  ([true,null,null])
+[260s] repair: Downloading Manta... | Installing... | This server is added. Manta prepares it now.
+PASS  a good repair ends ready  (unused not_isolated running 0 → ready running 0)
+[272s] a good repair of a safe server: Downloading Manta... | Installing... | This server is added. Manta prepares it now.
+PASS  a good repair of a safe server never shows not_isolated  (ready running 0)
+[312s] == line 5: removed with a running task, the box restarts in between
+PASS  TAG-remove: it runs on the server  (e307efe3:1)
+PASS  TAG-remove: running, a commit delivered and a file only in its workspace
+PASS  Remove answers at once, with no clean-up command  ({"ok":true})
+PASS  the row says removing, with its task  (removing running 1)
+PASS  a new task runs on the box
+PASS  after a box restart it is still being removed and its task still runs  (removing running 1 → removing running 1)
+PASS  the task ended there: one result, one round, its commit on the box once  (1 results, done)
+PASS  then the row goes
+PASS  nothing of Manta is left on the server
+PASS  the coordinator's files of it are gone
+[468s] == removed while a launch is on its way; the clean-up fails, then works
+[495s] add: Downloading Manta... | Installing... | This server is added. Manta prepares it now.
+PASS  added again: the row appears with the command's id  ({"id":"srv-0e71c6cf17ad2534","name":"a3c3a3fc2098","addedAt":1798289734056,"addId":"ad63c6ecba7e5810","state":"ready","running":0,"places":10,"cpuPct":6,"memUsedPct":8,"diskFreeGb":52,"unsaved":[]})
+PASS  again: a task runs on the box until the project is copied, then on the server  (first task on the box)
+[518s] the launch went to the server {"ok":true}
+PASS  a clean-up that failed is said  (unused clean_failed running 0 unsaved TAG-race)
+PASS  the task launched meanwhile gave one result  (1 results, done:machine)
+PASS  Remove again cleans it  (no row; ; )
+[593s] == removed while silent, with a running task
+[623s] add: Downloading Manta... | Installing... | This server is added. Manta prepares it now.
+PASS  added a third time: the row appears with the command's id  ({"id":"srv-d606558143fd516c","name":"a3c3a3fc2098","addedAt":1798289858674,"addId":"1f80d119c38efe49","state":"ready","running":0,"places":10,"cpuPct":8,"memUsedPct":8,"diskFreeGb":52,"unsaved":[]})
+PASS  third: a task runs on the box until the project is copied, then on the server  (first task on the box)
+PASS  TAG-silent: it runs on the server  (e333b505:1)
+PASS  TAG-silent: running, a commit delivered and a file only in its workspace
+PASS  unreachable, since when, and when its task moves  ({"id":"srv-d606558143fd516c","name":"a3c3a3fc2098","addedAt":1798289858674,"addId":"1f80d119c38efe49","state":"unreachable","since":1798289936003,"until":1798290590030,"running":1,"places":null,"cpuPct":null,"memUsedPct":null,"diskFreeGb":null,"unsaved":[]})
+PASS  Remove gives the clean-up command  ({"ok":true,"cleanupCommand":"sudo /opt/manta-releases/current/node/bin/node /opt/manta-releases/current/app/scripts/worker/server/manta-workspace uninstall"})
+PASS  the chat is told once, and nothing is repeated by itself: part of its record never reached the box  (1 messages, failed:machine, after 29 s)
+FAIL  continued from the chat, it goes on once on the box, from its delivered commit  ([true,null,null,"tag-silent-slowreply-run-echo-e333b505"])
+PASS  the row and the coordinator's files are gone
+PASS  heard again, its tasks are stopped there  (0 processes)
+PASS  the clean-up command leaves nothing
+PASS  no model call without the login, none direct
+[845s] 1 FAILED
+## ubuntu:24.04 ended with status 1
+
+# 3. ubuntu:24.04 at 74096453a2, ONLY_SILENT=1, the check corrected
+## server: Ubuntu 24.04.5 LTS, systemd 255 (255.4-1ubuntu8.19)
+[10s] == with no server
+PASS  an empty list, it can add, and nothing of the feature on disk  ({"canAdd":true,"servers":[],"adding":[],"box":{"name":"freestyle-vm","running":0,"places":10,"cpuPct":11,"memUsedPct":8,"diskFreeGb":53}})
+[10s] == add
+[37s] add: Downloading Manta... | Installing... | This server is added. Manta prepares it now.
+PASS  add: the row appears with the command's id  ({"id":"srv-f56e6b19e1c1ee65","name":"461bcae9761f","addedAt":1798290254237,"addId":"6671916dc45d4d40","state":"ready","running":0,"places":10,"cpuPct":13,"memUsedPct":8,"diskFreeGb":52,"unsaved":[]})
+PASS  ready, with its readings  ({"id":"srv-f56e6b19e1c1ee65","name":"461bcae9761f","addedAt":1798290254237,"addId":"6671916dc45d4d40","state":"ready","running":0,"places":10,"cpuPct":13,"memUsedPct":8,"diskFreeGb":52,"unsaved":[]})
+[39s] npm on the server's own PATH: none
+[39s] == removed while silent, with a running task
+[45s] add: Downloading Manta... | Installing... | This server is added. Manta prepares it now.
+PASS  added a third time: the row appears with the command's id  ({"id":"srv-f56e6b19e1c1ee65","name":"461bcae9761f","addedAt":1798290254237,"addId":"564328a12453f1a0","state":"ready","running":0,"places":10,"cpuPct":13,"memUsedPct":7,"diskFreeGb":52,"unsaved":[]})
+PASS  third: a task runs on the box until the project is copied, then on the server  (first task on the box)
+PASS  TAG-silent: it runs on the server  (feb655a4:1)
+PASS  TAG-silent: running, a commit delivered and a file only in its workspace
+PASS  unreachable, since when, and when its task moves  ({"id":"srv-f56e6b19e1c1ee65","name":"461bcae9761f","addedAt":1798290254237,"addId":"564328a12453f1a0","state":"unreachable","since":1798290334984,"until":1798290984779,"running":1,"places":null,"cpuPct":null,"memUsedPct":null,"diskFreeGb":null,"unsaved":[]})
+PASS  Remove gives the clean-up command  ({"ok":true,"cleanupCommand":"sudo /opt/manta-releases/current/node/bin/node /opt/manta-releases/current/app/scripts/worker/server/manta-workspace uninstall"})
+PASS  the chat is told once, and nothing is repeated by itself: part of its record never reached the box  (1 messages, failed:machine, after 56 s)
+PASS  continued from the chat, it goes on once on the box, its delivered commit on its branch  (true place null rounds 2 log b1d8724 made, 8caedd0 first)
+PASS  the row and the coordinator's files are gone
+PASS  heard again, its tasks are stopped there  (0 processes)
+PASS  the clean-up command leaves nothing
+PASS  no model call without the login, none direct
+[294s] all passed
+## ubuntu:24.04 ended with status 0

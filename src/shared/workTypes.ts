@@ -28,7 +28,22 @@ export type WorkHome = {
   projects: Array<{ slug: string; name: string; status: WorkStatusState; facts: SentenceFacts; strip: number[] }>;
 };
 
+/**
+ * A failed task being recovered (capability `failure-recovery-1`; spec 2026-12-23 failed-tasks §8). Its raw `status` stays `failed`.
+ * `text` is the words after "Recovering · ", written by the box; with `step: "retry-at"` the client adds the time `at` in the user's zone. An
+ * unknown `step` is drawn as "look".
+ */
+export type Recovery = {
+  state: "recovering" | "asking" | "acting";
+  step: "resume" | "retry" | "retry-at" | "slot" | "check" | "look" | "answer";
+  at?: number;
+  text: string;
+  /** `asking`: the question it is in (`NeedsYou.itemWaits[].waitId`). */
+  waitId?: string;
+};
+
 export type NowRow = {
+  recovery?: Recovery;
   itemId: string;
   number: number;
   title: string;
@@ -178,7 +193,8 @@ export type QuestionContextText = {
   ledHere: Array<{ at: string; text: string }>;
   rule?: string;
   options: Array<{ label: string; cost?: string; effect: string; recommended: boolean }>;
-  ifItWaits: string;
+  /** Absent on a failure's question where the box's records don't say. */
+  ifItWaits?: string;
 };
 /** The label "The agent's own words": the fallback when nothing was written (or could be). `agentOwn` is null when even that was unavailable. */
 export type FallbackContextText = { agentOwn: string | null };
@@ -283,9 +299,13 @@ export type ItemHistoryRow = {
 
 /** `work:item` — the task side panel. */
 export type WorkItem = {
+  /** The project the task is in. Absent on an older box. */
+  project?: string;
   item: { id: string; number: number; title: string; state: string; priority: string; held?: { reason: string; text?: string | null; since?: number } | null };
   header: { pill: ItemPill; startedFrom?: { requestId: string; sessionId: string; messageId: string } | null };
   now?: NowRow | null;
+  /** A failed task being recovered. Absent otherwise, and on a box without recovery. */
+  recovery?: Recovery;
   /** The newest run failed and its failure still stands: the box's raw reason and what can be done. Absent when nothing stands, and on an older box. */
   failure?: { actions: FailureAction[]; endReason?: string; durationMs?: number; at: number; /** The failed run's own model (which provider's login Reconnect opens). */ model?: string } | null;
   /** `endReason` / `durationMs`: a failure with no report of its own (its `text` is the same words, raw); `workWords.failureReason` words them. Absent on an older box. */

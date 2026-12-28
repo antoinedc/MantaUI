@@ -50,6 +50,7 @@ export const CASES = [
   ...events,
   ...channels,
   t["projects-mutate"],
+  c["chat-thread"],
   pairing[2], // unpairs the whole box: always last
 ].filter(Boolean);
 

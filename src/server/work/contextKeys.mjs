@@ -4,6 +4,7 @@
 //   q:task:<questionId>            a question a background task asked (taskQuestions)
 //   q:chat:<questionId>            a question a chat, an agent's conversation or a subagent asked (taskQuestions); also a form nobody captured (the form's id)
 //   q:review:<jobId>               a finished task that ended on a decision for the user
+//   q:failure:<questionId>         the question of failed work being recovered; worded from its records at each read (recovery/context.mjs), never written
 import { isOpenDecision } from "../openDecision.mjs";
 import { raiseContext, settleContext } from "./contextText.mjs";
 
@@ -19,6 +20,8 @@ export const holdKey = (itemId, holdSeq) => `q:item:${itemId}:${holdSeq}`;
 export const taskQuestionKey = (questionId) => `q:task:${questionId}`;
 export const chatQuestionKey = (questionId) => `q:chat:${questionId}`;
 export const reviewKey = (jobId) => `q:review:${jobId}`;
+export const FAILURE_PREFIX = "q:failure:";
+export const failureKey = (questionId) => `${FAILURE_PREFIX}${questionId}`;
 /** A stored question (`taskQuestions` record): a job's is a task question, any other session's a chat question. */
 export const questionKey = (q) => (q?.rootJobId ? taskQuestionKey(q.id) : chatQuestionKey(q.id));
 

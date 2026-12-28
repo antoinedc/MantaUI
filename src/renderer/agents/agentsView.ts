@@ -7,6 +7,9 @@ import type { AgentChange, AgentProfile, AgentResearchEntry, FleetCell } from ".
 import { resolvePickerProject } from "../agentDispatch";
 import { agentChangeTitle } from "../agentChange";
 import { isUnknownChannelError } from "../chatUtils";
+import type { LogoState } from "../work/StatusLogo";
+import { beingRecovered } from "../work/recoveryState";
+import type { RunRecovery } from "../jobProgress";
 
 // ---- constants (contract §Constants) ----
 
@@ -86,10 +89,10 @@ export function dateLabel(ms: number): string {
 // ---- Fleet ----
 
 export type CellTone = "running" | "warn" | "ok" | "error" | "idle";
-export type CellView = { kind: "none" } | { kind: "cell"; title: string; line: string; tone: CellTone; openable: boolean };
+export type CellView = { kind: "none" } | { kind: "cell"; title: string; line: string; tone: CellTone; openable: boolean; logo?: { state: LogoState; label?: string } };
 
 /** One grid cell: "—" with no seat, else the task's title and its state line. */
-export function cellView(cell: FleetCell | null | undefined): CellView {
+export function cellView(cell: FleetCell | null | undefined, recovery?: RunRecovery): CellView {
   if (!cell) return { kind: "none" };
   const detail = (cell.detail ?? "").trim();
   const withDetail = (label: string) => (detail ? `${label} · ${detail}` : label);
@@ -100,8 +103,12 @@ export function cellView(cell: FleetCell | null | undefined): CellView {
       return { kind: "cell", title: cell.title, line: withDetail("Needs you"), tone: "warn", openable: !!cell.jobId };
     case "done":
       return { kind: "cell", title: cell.title, line: withDetail("Ended"), tone: "ok", openable: !!cell.jobId };
-    case "failed":
+    case "failed": {
+      // being recovered or asked about: said so, without the error
+      const r = beingRecovered(recovery);
+      if (r) return { kind: "cell", title: cell.title, line: r.words, tone: recovery === "asking" ? "warn" : "running", openable: !!cell.jobId, logo: { state: r.logo, label: r.label } };
       return { kind: "cell", title: cell.title, line: withDetail("Failed"), tone: "error", openable: !!cell.jobId };
+    }
     default:
       return { kind: "cell", title: cell.title || "Idle", line: detail || "Idle", tone: "idle", openable: false };
   }

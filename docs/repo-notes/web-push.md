@@ -4,14 +4,19 @@ Read this on demand: push, desktop presence, notification routing. Moved out of 
 
 ## Web Push notifications (`src/server/push.mjs`)
 
-**Work modes S3 (round 9 §3) changed what pings.** Only three things ping, decided by `src/server/work/pings.mjs` and routed here: a **decision** that needs the person
-(the project's first pings at once, "<Project> needs you"; ones that follow within 2 min of a ping are one ping, "<Project> · N decisions need you"), an **artifact** they asked for
-(held 5 min per request: "Ready: …"), and a **failure** nobody picked up 10 min after it ("<Project>: a check failed"; several of a project in one scan: "<Project> · N checks failed"). "Session done" (`session.idle`) and per-session errors no longer ping at all; `permission.asked` /
-`question.asked` are decision candidates (`firePush` hands them to `pingDecision`), and the Needs-you read feeds the rest (`work/pingReads.mjs`). The three kinds take the
-informational ladder below (desktop first, phone when away); only an urgent `notify` is blocking. `fireNotify` (the `notify` tool, reminders, system notices) is unchanged. Nothing is
-sent while the person is LOOKING at the project (`isViewingProject`: the beacon's `project` is it, the desk is `present`, input within the last 2 min, screen not locked): the ping is
-HELD and looked at again every 30 s, and goes out when they stop looking (unless answered, opened or picked up meanwhile). Mobile gets native push (APNs via the gateway) for what it sent.
-Replay of the rules over real data: `scripts/work-modes/ping-replay.mjs`.
+**The chat decides what is notified** (spec `docs/superpowers/specs/2026-12-26-notify-by-judgment.md`). The box sends on its own only:
+
+1. a turn frozen on a permission or an unstored question (`firePush` → `pingDecision`);
+2. a question in a project with no open led chat (`tracker/news.mjs` `boxSend` / `boxSendMessage`); its news stays waiting until the push went out;
+3. reminders, forge rules, and routines whose "Ping me" is "On every run" or "Only when a run fails" (under "When there's news": only a routine with no project chat, and a headless run waiting for input is always sent);
+4. a provider signed out, out of credit or with its plan used up, at most once per provider and state in 12 hours (`createProviderNotice`);
+5. a chat that stopped and can't be revived, and a warning from a box upgrade;
+6. the two one-time knowledge disclosures.
+
+No artifact, failure, weekly-summary, new-version or progress push exists. Needs you, Ready and the counts show everything. The box's decision ping (`work/pings.mjs`): a project's
+first goes at once ("<Project> needs you"), ones within 2 min are one ("<Project> · N decisions need you"), and it is HELD while the person is looking at the project
+(`isViewingProject`: the beacon's `project` is it, the desk is `present`, input within the last 2 min, screen not locked), looked at again every 30 s. It takes the informational
+ladder below (desktop first, phone when away); only an urgent `notify` is blocking.
 
 - **A decision candidate's session is resolved by `buildSessionLabel(projects, sid)`** over `tmux.listProjects()` (`workspace / session-name`). The lookup
   runs for the two asks only (`permission.asked`, `question.asked`) — never for the streaming-event firehose. An ask whose session no tmux window names is a subagent or an orphan and
@@ -55,13 +60,14 @@ Replay of the rules over real data: `scripts/work-modes/ping-replay.mjs`.
     replaced by one parked list + one 30s poller (`flushDeferredMobile` /
     `startDeferredMobilePoller`), re-evaluated against the live `awayAt` — no
     rescheduling as that instant moves. A lower incoming `idleSeconds` heartbeat
-    means "the user came back" and cancels all parked mobile pushes; a session
-    resuming / its ask being answered cancels by session. Invariant: the phone
+    means "the user came back" and cancels all parked mobile pushes; an ask being
+    answered cancels that chat's parked ping (a card's push by its tag). A chat
+    starting a turn cancels nothing. Invariant: the phone
     receives at most ONE delivery per notification.
   - **Blocking tier (an urgent notify) is unchanged:**
     both devices immediately, mobile suppressed only when the phone is
     foregrounded on that same session. Do not touch it.
-  - A `session.error` never pushes any more (S3: a failed run pings through the failure rule, so a `MessageAbortedError` — a user Stop — can never reach a phone).
+  - A `session.error` never pushes (so a `MessageAbortedError` — a user Stop — can never reach a phone).
   - Observability: the server logs `[push] desktop-presence idle=…s locked=…`
     on each heartbeat and `[push] route kind=… sid=… → desktop=… mobileNow=…
     deferMobile=…` on every decision — the load-bearing way to diagnose routing

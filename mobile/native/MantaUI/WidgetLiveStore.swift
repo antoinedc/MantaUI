@@ -39,6 +39,14 @@ final class WidgetLiveStore: ObservableObject {
     /// pressure) — they render the labelled `stopped` state, never a blank box.
     @Published private(set) var stoppedIDs: Set<String> = []
 
+    /// The height each widget's page last reported, kept by id so every state
+    /// and a recycled cell use the same one.
+    @Published private(set) var heights: [String: CGFloat] = [:]
+    private var heightBook = WidgetHeightBook()
+    /// Fires as a card's height changes, before the row is laid out again. It
+    /// never replays, so a re-subscribing view is not told twice.
+    let heightChanges = PassthroughSubject<Void, Never>()
+
     /// Widgets currently on screen (their cards reported via `setOnScreen`).
     /// Rule 2 of the live window: nothing ever goes dead while it is on screen.
     private var onScreen: Set<String> = []
@@ -106,10 +114,11 @@ final class WidgetLiveStore: ObservableObject {
     }
 
     /// A tap promoted a dormant widget into the live set (taps count against
-    /// the cap like any other activation). No-op for an unknown / already-live
-    /// widget.
+    /// the cap like any other activation). No-op for an already-live widget. It
+    /// need not have been announced: a card drawn from the transcript's
+    /// `view.widgets` never was.
     func activate(_ id: String) {
-        guard widgets[id] != nil, !liveIDs.contains(id) else { return }
+        guard !liveIDs.contains(id) else { return }
         stoppedIDs.remove(id)
         liveIDs = WidgetLiveWindow.resolve(existing: liveIDs, arriving: id, onScreen: onScreen)
     }
@@ -125,6 +134,26 @@ final class WidgetLiveStore: ObservableObject {
             onScreen.remove(id)
         }
         liveIDs = WidgetLiveWindow.resolve(existing: liveIDs, arriving: nil, onScreen: onScreen)
+    }
+
+    /// A live inline widget reported its content's height.
+    func reportHeight(_ id: String, _ height: CGFloat) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let wait = heightBook.offer(id: id, height: height, now: now) {
+            Task {
+                // Never cancelled, so the sleep cannot throw early.
+                try? await Task.sleep(for: .seconds(wait))
+                heightBook.flush(id: id, now: ProcessInfo.processInfo.systemUptime)
+                publishHeight(id)
+            }
+        }
+        publishHeight(id)
+    }
+
+    private func publishHeight(_ id: String) {
+        guard heights[id] != heightBook.applied[id] else { return }
+        heightChanges.send()
+        heights[id] = heightBook.applied[id]
     }
 
     /// Store a dormant widget's captured bitmap for the `snapshot` state.
@@ -161,6 +190,7 @@ final class WidgetLiveStore: ObservableObject {
     func ref(for id: String) -> WidgetRef? { widgets[id] }
     func isLive(_ id: String) -> Bool { liveIDs.contains(id) }
     func snapshot(for id: String) -> UIImage? { snapshots[id] }
+    func height(for id: String) -> CGFloat? { heights[id] }
     func isStopped(_ id: String) -> Bool { stoppedIDs.contains(id) }
 }
 

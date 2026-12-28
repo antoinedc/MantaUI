@@ -32,6 +32,9 @@ describe("teamAgents", () => {
 });
 
 describe("agentModelSelection", () => {
+  it("a conversation with the agent starts on its default effort too", () => {
+    expect(agentModelSelection("openai/gpt-6-sol", "high")).toEqual({ providerID: "openai", modelID: "gpt-6-sol", variant: "high" });
+  });
   it("the agent's own model setting as the conversation's default, split into provider and model", () => {
     expect(agentModelSelection("openai/gpt-6-sol")).toEqual({ providerID: "openai", modelID: "gpt-6-sol" });
     expect(agentModelSelection("openrouter/anthropic/claude-sonnet-5-5")).toEqual({ providerID: "openrouter", modelID: "anthropic/claude-sonnet-5-5" });

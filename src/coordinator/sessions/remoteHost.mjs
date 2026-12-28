@@ -45,13 +45,31 @@ export function createRemoteHost({ store, core, events, now = Date.now, tickMs =
   const childrenOf = (row) => rows().filter((r) => r.parent === row.id);
   const directoryOf = (row) => row.conv.open.workdir?.localPath ?? "";
 
+  /** A conversation and its subagents. */
+  const taskOf = (convId) => convId.split("/")[0];
+  const ofTask = (convId, root) => convId === root || convId.startsWith(`${root}/`);
+
+  /** A stored tool call is the machine's own writing: a session it names that is not the task's loses the name. */
+  function ownSessionsOnly(row, record) {
+    if (!Array.isArray(record.content)) return record;
+    const root = taskOf(row.id);
+    const foreign = (id) => id !== undefined && (typeof id !== "string" || !store.convIdsOfSession(id).some((c) => ofTask(c, root)));
+    const content = record.content.map((c) => {
+      const md = c?.state?.metadata;
+      if (!md || (!foreign(md.sessionID) && !foreign(md.sessionId))) return c;
+      const { sessionID, sessionId, ...rest } = md;
+      return { ...c, state: { ...c.state, metadata: rest } };
+    });
+    return { ...record, content };
+  }
+
   /** Records whose head has arrived, oldest first (era, then place). A note sent as a prompt reads as the note it is. */
   function records(row) {
     return joinRecords(store.parts(row.id))
       .filter((r) => r.type)
       .map((r) => {
         const note = row.sent?.[r.id];
-        return note?.type === "synthetic" && r.type === "user" ? { id: r.id, type: "synthetic", time: r.time, text: r.text, description: note.description, ...(note.metadata ? { metadata: note.metadata } : {}) } : r;
+        return note?.type === "synthetic" && r.type === "user" ? { id: r.id, type: "synthetic", time: r.time, text: r.text, description: note.description, ...(note.metadata ? { metadata: note.metadata } : {}) } : ownSessionsOnly(row, r);
       });
   }
 
@@ -252,14 +270,23 @@ export function createRemoteHost({ store, core, events, now = Date.now, tickMs =
     for (const [workerId, convIds] of byWorker) core.watch(workerId, convIds);
   }
 
+  /** A machine writes the ids of its commands: one that another task is running is not taken. */
+  function ownCommandIds(row, listed) {
+    if (!listed.length) return listed;
+    const root = taskOf(row.id);
+    const taken = new Set(liveRows().filter((r) => !ofTask(r.id, root)).flatMap((r) => (r.running ?? []).map((c) => c.id)));
+    return listed.filter((c) => !taken.has(c.id));
+  }
+
   /** A `conv.status` frame. → the same with the session's id and parent, for the server. */
   function status(frame) {
     const row = store.getConv(frame.convId);
     if (!row) return frame;
     const ended = frame.state !== "busy" && frame.state !== "retry";
+    const running = frame.running && ownCommandIds(row, frame.running);
     save(row.id, (r) => ({
       seen: true,
-      ...(frame.running ? { running: frame.running } : {}),
+      ...(running ? { running } : {}),
       ...(ended ? { over: r.conv.asks.filter((a) => !a.answered).map((a) => a.askId) } : {}),
     }));
     announced.add(row.id);

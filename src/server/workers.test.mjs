@@ -2,14 +2,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttp } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import ts from "typescript";
+import { statePath } from "../shared/paths.mjs";
 import { isPrivateServerUrl } from "../shared/transport.mjs";
 import { publicBaseUrl } from "./gatewayRegister.mjs";
 import { gitRun } from "./gitExec.mjs";
 import { createOwnFreestyleKey } from "./ownFreestyleKey.mjs";
+import { createOwnServers } from "./ownServers.mjs";
 import { _setWorkerTestOverrides, agentDefinition, createForgeFetch, createWorkers } from "./workers.mjs";
 
 const temp = (t) => {
@@ -18,7 +21,7 @@ const temp = (t) => {
   return dir;
 };
 
-async function world(t, { settings, jobs = [], forms = [], readSession, refused, publicUrl = () => "" } = {}) {
+async function world(t, { settings, jobs = [], forms = [], readSession, refused, publicUrl = () => "", ...more } = {}) {
   const dir = temp(t);
   const settingsFile = join(dir, "workers.json");
   if (settings) writeFileSync(settingsFile, JSON.stringify(settings));
@@ -56,6 +59,7 @@ async function world(t, { settings, jobs = [], forms = [], readSession, refused,
     settingsFile,
     log: () => {},
     start: (opts) => (seen.starts.push(opts), link),
+    ...more,
   });
   t.after(() => workers.close());
   return { workers, seen, settingsFile, dir };
@@ -128,6 +132,14 @@ test("a usage row of an attempt no record names lands on the task's newest round
   await handlers.usage({ id: 2, jobId: "j1", attempt: 2 });
   await handlers.usage({ id: 9, jobId: "k", attempt: 1 });
   assert.deepEqual(seen.usage, [["j1:3", 1], ["j1:2", 2]]);
+});
+
+test("the local worker's run number is not a newer round: a forgotten attempt's usage still lands on the newest machine round", async (t) => {
+  const jobs = [onMachine("j1", "j1:1000000", { local: true }), onMachine("j2", "j1:3")];
+  const { workers, seen } = await world(t, { settings: ON, jobs });
+  workers.start();
+  await seen.starts[0].handlers.usage({ id: 1, jobId: "j1", attempt: 2 });
+  assert.deepEqual(seen.usage, [["j1:3", 1]]);
 });
 
 test("a refused launch leaves the session to this box, whatever the coordinator says of it", async (t) => {
@@ -311,4 +323,187 @@ test("a server on Tailscale or macOS has no address for machines: Manta says so 
   assert.match(posts.join(), /machines can't reach this server, so tasks still run here/);
   assert.equal(await workers.remote().room({ id: "j1" }), "full");
   assert.equal(seen.starts.length, 0);
+});
+
+const oneServer = { list: () => [{ id: "srv1", address: "https://box.example", contact: "heard" }], ids: () => ["srv1"] };
+/** The coordinator, as far as servers go. */
+const serverLink = (over = {}) => ({ engine: () => null, abandon: async () => ({ ok: true }), close: async () => {}, capacity: async () => ({ room: 1 }), ownServers: async () => ({}), ownListed: async () => {}, ...over });
+
+test("tasks on the user's own server: on when a server is listed, also with no settings file; with none, nothing starts", async (t) => {
+  const none = await world(t, { ownServers: { list: () => [], ids: () => [] } });
+  assert.equal(none.workers.remote(), undefined);
+  none.workers.start();
+  assert.equal(none.seen.starts.length, 0);
+  assert.deepEqual(await none.workers.servers(), []);
+  assert.equal(none.seen.starts.length, 0, "reading the list of none starts nothing");
+  const on = await world(t, { ownServers: oneServer });
+  assert.ok(on.workers.remote());
+  on.workers.start();
+  const [{ config }] = on.seen.starts;
+  assert.match(config.plugin, /ownPlugin\.mjs$/);
+  assert.deepEqual(config.machines.own, { servers: [{ id: "srv1", address: "https://box.example" }], listed: ["srv1"] });
+});
+
+test("a joined server that never called gets no task; after its first call it can, without a box restart", async (t) => {
+  const dir = temp(t);
+  const box = createOwnServers({ releaseRoot: dir, boxId: () => "box-1", file: join(dir, "servers.json"), cacheDir: join(dir, "cache"), release: async () => "r1", pack: async (_root, out) => writeFileSync(out, "tar"), nodeSum: async () => "sum", holdMs: 10, log: () => {} });
+  const http = createHttp((req, res) => box.handle(req, res, req.url));
+  await new Promise((r) => http.listen(0, "127.0.0.1", r));
+  t.after(() => (box.wakeAll(), http.closeAllConnections(), http.close()));
+  const post = async (name, body, credential) => (await fetch(`http://127.0.0.1:${http.address().port}/worker/v1/server/${name}`, { method: "POST", headers: credential ? { authorization: `Server ${credential}` } : {}, body: JSON.stringify(body) })).json();
+  const { workers, seen } = await world(t, { ownServers: box });
+  workers.start();
+  const { command } = await box.mintCommand("https://box.example");
+  const { credential, serverId } = await post("join", { code: command.split("'").at(-2), hostname: "h" });
+  assert.equal(workers.remote(), undefined);
+  await post("poll", { release: "r1" }, credential);
+  assert.ok(workers.remote());
+  await workers.remote().free();
+  assert.deepEqual(seen.starts.at(-1).config.machines.own.servers, [{ id: serverId, address: "https://box.example" }]);
+});
+
+test("what a server's latest readings say of its safety check reaches the placement", async (t) => {
+  for (const [readings, free] of [[{ walls: false }, false], [{ walls: true }, true], [null, true]]) {
+    const ownServers = { ...oneServer, list: () => [{ ...oneServer.list()[0], readings }] };
+    const { workers } = await world(t, { ownServers, start: () => serverLink() });
+    workers.start();
+    assert.equal(await workers.remote().free(), free, JSON.stringify(readings));
+  }
+});
+
+test("the app's list and placement get the same state, with what runs there and the titles of the work only there", async (t) => {
+  const jobs = [{ id: "j1", title: "Fix the login", status: "done", place: { on: "machine", key: "j1:2" } }];
+  const link = serverLink({ ownServers: async () => ({ srv1: { running: 3, unsaved: ["j1", "gone"], copies: 0, lostAt: null } }) });
+  const ownServers = { ...oneServer, list: () => [{ ...oneServer.list()[0], readings: { walls: true, running: 2, max: 2 } }] };
+  const { workers } = await world(t, { ownServers, jobs, start: () => link });
+  const [row] = await workers.servers();
+  assert.deepEqual([row.state, row.running, row.unsaved], ["full", 3, ["Fix the login", "a task"]]);
+  workers.start();
+  assert.equal(await workers.remote().free(), false, "a full server takes nothing");
+});
+
+test("a coordinator that doesn't answer leaves the work only there unknown, not none", async (t) => {
+  const link = serverLink({ ownServers: async () => Promise.reject(new Error("gone")) });
+  const { workers } = await world(t, { ownServers: oneServer, start: () => link });
+  assert.equal((await workers.servers())[0].unsaved, null);
+});
+
+test("a server is busy while the coordinator has a task on it, and unknown is not idle", async (t) => {
+  let facts = { srv1: { running: 1 } };
+  const link = serverLink({ ownServers: async () => facts });
+  const { workers } = await world(t, { ownServers: oneServer, start: () => link });
+  assert.equal(await workers.serverBusy("srv1"), true);
+  facts = { srv1: { running: 0 } };
+  assert.equal(await workers.serverBusy("srv1"), false);
+  link.ownServers = async () => Promise.reject(new Error("gone"));
+  await assert.rejects(workers.serverBusy("srv1"), /gone/);
+});
+
+test("a server is busy while a launch is on its way to it, before the coordinator counts the task", async (t) => {
+  const dir = temp(t);
+  const credentialFile = join(dir, "login.json");
+  writeFileSync(credentialFile, JSON.stringify({ claudeAiOauth: { accessToken: "MARKER-login" } }));
+  process.env.MANTA_OPENCODE_CONFIG = join(dir, "opencode.json");
+  t.after(() => delete process.env.MANTA_OPENCODE_CONFIG);
+  writeFileSync(process.env.MANTA_OPENCODE_CONFIG, JSON.stringify({ agent: { "agent-dev": { prompt: "Build it." } } }));
+  const submitted = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  const link = serverLink({
+    ownServers: async () => ({ srv1: { running: 0 } }),
+    prepare: async () => ({ ready: true }),
+    holder: async () => null,
+    submit: async () => (submitted.resolve(), answer.promise),
+  });
+  const { workers } = await world(t, {
+    ownServers: oneServer,
+    start: () => link,
+    git: async () => ({ stdout: "x" }),
+    seats: () => ({ resolve: async () => ({ live: false, credentialFile }) }),
+  });
+  workers.start();
+  const job = { id: "a", childSessionID: "ses_a", parentDirectory: dir, agent: "agent-dev", isolation: "worktree", place: { on: "machine", key: "a:1" } };
+  const launch = workers.remote().launch(job, { model: { providerID: "anthropic", modelID: "m" }, prompt: "fix", baseCommit: "0".repeat(40) });
+  // (a launch that ends before it is sent fails here instead of hanging)
+  await Promise.race([submitted.promise, launch.then((r) => assert.fail(`not sent: ${r.why}`))]);
+  const busy = await workers.serverBusy("srv1");
+  // answered before anything is asserted: a launch left on its way holds the run open for its two minutes
+  answer.resolve({ ok: true });
+  assert.equal((await launch).accepted, true);
+  assert.equal(busy, true);
+  assert.equal(await workers.serverBusy("srv1"), false);
+});
+
+test("a removed server is named to the coordinator; a list that can't be read names nothing", async (t) => {
+  const told = [];
+  let ids = () => ["srv1"];
+  const ownServers = { ...oneServer, ids: () => ids() };
+  const { workers } = await world(t, { ownServers, start: () => serverLink({ ownListed: async (x) => told.push(x) }) });
+  workers.start();
+  ids = () => [];
+  await workers.serversRemoved();
+  ids = () => {
+    throw new Error("the list of own servers can't be read (not JSON)");
+  };
+  await workers.serversRemoved();
+  assert.deepEqual(told, [[]]);
+});
+
+test("a server list that can't be read does not stop the box's start, and nothing is forgotten", async (t) => {
+  const logged = [];
+  const broken = {
+    list: () => {
+      throw new Error("the list of own servers can't be read (not JSON)");
+    },
+    ids: () => broken.list(),
+  };
+  const index = statePath("coordinator-own-servers.json");
+  mkdirSync(dirname(index), { recursive: true });
+  writeFileSync(index, JSON.stringify({ srv1: "https://box.example" }));
+  t.after(() => rmSync(index, { force: true }));
+  const { workers, seen } = await world(t, { settings: ON, ownServers: broken, log: (l) => logged.push(l) });
+  workers.start();
+  assert.ok(workers.remote());
+  assert.equal(seen.starts[0].config.machines.own.listed, null);
+  await assert.rejects(workers.servers(), /can't be read/, "the app is told, not shown an empty list");
+});
+
+test("a question whose id another task holds is ignored", async (t) => {
+  const { workers, seen } = await world(t, { settings: ON, askHolder: (_kind, id) => (id === "per_a" ? "ses_a" : undefined) });
+  workers.start();
+  const { handlers } = seen.starts[0];
+  await handlers.question({ ask: { askId: "per_a", kind: "permission", body: { id: "per_a", sessionID: "ses_other" } } });
+  assert.deepEqual(seen.events, []);
+  await handlers.question({ ask: { askId: "per_a", kind: "permission", body: { id: "per_a", sessionID: "ses_a" } } });
+  assert.equal(seen.events.length, 1);
+});
+
+test("the pilot's variable is ignored: set to anything, a server takes tasks as with it unset", async (t) => {
+  const before = process.env.MANTA_OWN_SERVER_TASKS;
+  t.after(() => (before === undefined ? delete process.env.MANTA_OWN_SERVER_TASKS : (process.env.MANTA_OWN_SERVER_TASKS = before)));
+  for (const value of [undefined, "1", "os486-", "nonsense !"]) {
+    if (value === undefined) delete process.env.MANTA_OWN_SERVER_TASKS;
+    else process.env.MANTA_OWN_SERVER_TASKS = value;
+    const asked = [];
+    const logged = [];
+    const link = serverLink({ prepare: async (p) => (asked.push(p.server?.id), { ready: false }), capacity: async () => ({ room: 1, machines: 0, spentUsd: 0 }) });
+    const { workers } = await world(t, { ownServers: oneServer, log: (l) => logged.push(l), start: () => link });
+    workers.start();
+    await workers.remote().room({ name: "fix", isolation: "worktree", parentDirectory: "/repo", launch: { model: { providerID: "anthropic" } } });
+    assert.deepEqual([await workers.remote().free(), asked, logged.filter((l) => /OWN_SERVER/.test(l))], [true, ["srv1"], []], String(value));
+  }
+});
+
+test("sandboxes: one Freestyle entry; an unsaved task has its title and project", async (t) => {
+  const file = statePath("coordinator-machines.json");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ machines: { "job-1:1": { state: "paused", keep: true, deleteAt: Date.now() + 3600000, billing: null } }, builds: {} }));
+  t.after(() => rmSync(file, { force: true }));
+  const jobs = [onMachine("j1", "job-1:1", {})];
+  Object.assign(jobs[0], { title: "Retry payments", parentDirectory: "/x/web-shop" });
+  const { workers, seen } = await world(t, { jobs });
+  savedKey(t, workers);
+  const [entry] = await workers.sandboxes();
+  assert.equal(entry.state, "ready");
+  assert.deepEqual(entry.unsaved.first.map((u) => [u.title, u.project]), [["Retry payments", "web-shop"]]);
+  assert.equal(seen.starts.length, 1);
 });

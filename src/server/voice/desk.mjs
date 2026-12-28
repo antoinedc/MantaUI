@@ -1,0 +1,539 @@
+// The desk of one voice call (spec 2026-12-27-voice-mode-v1.md §4, §9): turns, the speech queue, the window's commands and every way a call
+// ends. It decides every word and action; the voice service only hears and speaks. Everything it touches is injected.
+//
+// A request is `open` (words are still coming) → `choosing` → done. Speech before the choice is used drops the choice and chooses the words
+// again together; speech that added no words keeps it. A command runs once, with an id made of the call and the request.
+import { DID_MS, FRAME_BYTES, FRAME_MS, HELLO_MS, SEND_NOTES_DID_MS, parseToBox } from "../../shared/voiceWire.mjs";
+import { checkChoice } from "./chooser.mjs";
+import { labelOf } from "./names.mjs";
+import { textsFor } from "./text.mjs";
+
+export const SILENCE_MS = 60_000;
+export const LIMIT_MS = 55 * 60_000;
+export const PING_MS = 5000;
+const MISSED_PINGS = 2;
+const TICK_MS = 1000;
+const ACK_WAIT_MS = 400;
+const BYE_PLAYED_MS = 4000;
+const SAY_MAX = 300;
+const SHOWN_MAX = 700; // the bar scrolls; what is spoken stays short
+export const realClock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (t) => clearTimeout(t),
+  setInterval: (fn, ms) => setInterval(fn, ms),
+  clearInterval: (t) => clearInterval(t),
+};
+
+// Only an error written for a person goes on the bar; anything else is logged by its code and the bar says no more than "That didn't work.".
+const reasonOf = (e) => (e && (e.name === "AgentError" || e.name === "ArtifactError") && typeof e.message === "string" ? e.message : undefined);
+
+const clip = (text, max = SAY_MAX) => {
+  const s = String(text ?? "").replace(/https?:\/\/\S+/g, "").replace(/[*_`#]+/g, "").replace(/\s+/g, " ").trim();
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max);
+  return cut.slice(0, Math.max(cut.lastIndexOf(". ") + 1, cut.lastIndexOf(" "))).trim();
+};
+
+/**
+ * One call.
+ * @param {object} deps
+ * @param {string} deps.callId
+ * @param {{ send(msg: object): void, sendAudio(pcm: Buffer): void, ping(): void, close(): void, terminate(): void }} deps.socket  the window
+ * @param {(a: { names: string[], on: object }) => Promise<object>} deps.openService  the voice service adapter
+ * @param {(a: object) => Promise<object>} deps.choose  the small model: → a choice (chooser.mjs), or throws
+ * @param {object[]} deps.commands
+ * @param {(channel: string, arg?: unknown) => Promise<any>} deps.rpc
+ * @param {(slug: string) => Promise<string|null>} deps.summaryOf
+ * @param {(question: object) => Promise<object>} deps.lookup  the answer to a question about a project (lookup.mjs)
+ * @param {() => Promise<{slug: string, name: string}[]>} deps.projects
+ * @param {(entry: object) => void} deps.log
+ * @param {"en"|"fr"} [deps.language]  what Manta says (text.mjs)
+ * @param {(text: string, names: string[]) => Promise<string>} [deps.translate]  English → French; throws when it can't
+ * @param {object} [deps.clock]
+ * @param {() => void} [deps.onEnd]
+ */
+export function createCall({ callId, socket, openService, choose, commands, rpc, summaryOf, lookup, projects, log, clock = realClock, onEnd = () => {}, language = "en", translate = null }) {
+  const t = textsFor(language);
+  const endMessage = (code) => (code === "service_refused" || code === "service_lost" ? t.serviceStopped : t.ends[code] ?? t.ends.user);
+  let screen = { view: "other", project: null, page: null };
+  let service = null;
+  let started = false;
+  let helloSeen = false;
+  let ended = false;
+  let muteTimer = null;
+  let helloTimer = null;
+  let ticker = null;
+  let startedAt = 0;
+  let lastAddressed = 0;
+  let missedPings = 0;
+  let lastPing = 0;
+
+  let state = null;
+  let userSpeaking = false;
+  let running = 0;
+
+  // speech out
+  const queue = []; // { id, text, shown, end }
+  let speaking = null; // the sentence at the service
+  let playing = false; // the window may still be playing
+  let flushNo = 0;
+  let saidNo = 0;
+  let ackNo = 0;
+  let stops = 0; // times he told Manta to stop talking
+  let ending = null; // { code, timer } : end once the goodbye has played
+
+  // requests
+  let request = null; // { id, segments: Map(turn → text), typed: [], state, seq, stash }
+  let requestNo = 0;
+  const seenTurns = new Set();
+  const seenTexts = new Set();
+  const history = [];
+  // what the commands remember of this call: the last project talked about (a command's, or where the screen moved, whichever is later),
+  // the last question asked about one, and how to stop the lookup under way
+  const talk = { project: null, last: null, lookup: null };
+  let carry = null; // { words, question } after an `unclear`
+
+  // window commands
+  const pending = new Map(); // id → resolve
+  let doNo = 0;
+
+  const send = (msg) => {
+    if (!ended) socket.send(msg);
+  };
+
+  function updateState() {
+    if (!started || ended) return;
+    const next = speaking || queue.length ? "speaking" : request?.state === "choosing" || running > 0 ? "thinking" : "listening";
+    if (next !== state) send({ t: "state", state: (state = next) });
+  }
+
+  // ---------- speech ----------
+
+  function pump() {
+    if (ended || speaking || userSpeaking || !queue.length) return updateState();
+    speaking = queue.shift();
+    send({ t: "said", id: speaking.id, text: speaking.shown });
+    updateState();
+    service.say(speaking.id, speaking.text);
+  }
+
+  function speak(text, { detail = "", end = null } = {}) {
+    if (ended) return;
+    const said = clip(text);
+    queue.push({ id: `s${++saidNo}`, text: said, shown: clip(detail ? `${said} ${detail}` : said, SHOWN_MAX), end });
+    pump();
+  }
+
+  /** Stops what is being said at once. What was still to be said stays on the bar. */
+  function hush() {
+    if (speaking) service.hush();
+    if (speaking || playing) {
+      send({ t: "flush", n: ++flushNo });
+      playing = false;
+    }
+    for (const item of queue.splice(0)) {
+      send({ t: "said", id: item.id, text: item.shown });
+      if (item.end) end(item.end);
+    }
+    updateState();
+  }
+
+  function sayDone({ id }) {
+    if (speaking?.id !== id) return;
+    const item = speaking;
+    speaking = null;
+    lastAddressed = clock.now();
+    if (item.end) return endAfterPlayback(item.end);
+    pump();
+  }
+
+  function endAfterPlayback(code) {
+    if (!playing) return end(code);
+    ending = { code, timer: clock.setTimeout(() => end(code), BYE_PLAYED_MS) };
+  }
+
+  // ---------- the window's commands ----------
+
+  function inWindow(name, args) {
+    if (ended) return Promise.resolve({ timedOut: true });
+    const id = `d${++doNo}`;
+    return new Promise((resolve) => {
+      const timer = clock.setTimeout(() => {
+        pending.delete(id);
+        resolve({ timedOut: true });
+      }, name === "send_notes" ? SEND_NOTES_DID_MS : DID_MS);
+      pending.set(id, (answer) => {
+        clock.clearTimeout(timer);
+        pending.delete(id);
+        resolve(answer);
+      });
+      send({ t: "do", id, name, args });
+    });
+  }
+
+  // ---------- requests ----------
+
+  const wordsOf = (r) => [...r.segments.values(), ...r.typed].map((s) => s.trim()).filter(Boolean).join(" ");
+
+  function openRequest() {
+    if (request && request.state !== "done") return request;
+    request = { id: ++requestNo, segments: new Map(), typed: [], state: "open", seq: 0, stash: null, endAt: null };
+    return request;
+  }
+
+  const heard = (r, final) => send({ t: "heard", id: `h${r.id}`, text: wordsOf(r), final });
+
+  // Nothing here is expected to throw. If it does, he is told: a request never just disappears.
+  function failed(e) {
+    log({ event: "desk_failed", error: String(e?.name ?? "error"), message: String(e?.message ?? e) });
+    speak(t.didntWork);
+  }
+
+  // A box error is written in English. In a French call it is translated for the bar; if that fails, the English reason beats none.
+  async function reasonInLanguage(reason) {
+    if (!reason || !translate) return reason;
+    try {
+      return await translate(reason, []);
+    } catch (e) {
+      log({ event: "translation_failed", error: String(e?.name ?? "error") });
+      return reason;
+    }
+  }
+
+  async function chooseFor(r) {
+    const words = wordsOf(r);
+    const seq = ++r.seq;
+    r.state = "choosing";
+    r.stash = null;
+    r.endAt ??= clock.now();
+    updateState();
+    heard(r, true);
+    let result;
+    const list = { projects: [] };
+    try {
+      list.projects = await projects();
+      const choice = await choose({
+        words, screen, projects: list.projects, history: [...history], question: carry?.question ?? null, behind: carry?.words || null, lastProject: talk.project,
+      });
+      result = { choice };
+    } catch (e) {
+      log({ event: "chooser_failed", turn: r.id, error: e?.name === "TimeoutError" ? "timeout" : e?.status ? `status ${e.status}` : "error" });
+      result = { failed: true };
+    }
+    if (ended || r.seq !== seq || r.state !== "choosing") return;
+    const use = () => act(r, words, result, list.projects);
+    // he went on talking: keep the choice until his turn ends (dropped if he added words)
+    if (userSpeaking) r.stash = use;
+    else await use();
+  }
+
+  async function act(r, words, result, list) {
+    r.state = "done";
+    const at = clock.now();
+    const entry = { event: "turn", turn: r.id, words, choiceMs: at - r.endAt };
+    const exchange = { words, said: "" };
+    history.push(exchange);
+    while (history.length > 3) history.shift();
+
+    // "Send it or not?" is answered by his very next words or never: whatever becomes of them, it and the words behind it are gone.
+    const asked = carry;
+    if (asked?.question === t.sendOrNot) carry = null;
+
+    const stopsBefore = stops;
+    // `remember`: what later choices are told was said, when the sentence itself must not go back to the voice service's maker
+    const finish = (text, { detail = "", end: code = null, remember = null } = {}) => {
+      exchange.said = remember ?? text;
+      log({ ...entry, said: detail ? `${text} ${detail}` : text, resultMs: clock.now() - r.endAt, billedSeconds: service.seconds() });
+      // told to stop while this was on its way: it goes on the bar and isn't spoken
+      if (stops !== stopsBefore && !code) return send({ t: "said", id: `s${++saidNo}`, text: clip(detail ? `${clip(text)} ${detail}` : text, SHOWN_MAX) });
+      speak(text, { detail, end: code });
+    };
+
+    if (result.failed) {
+      lastAddressed = at;
+      entry.result = "failed";
+      return finish(t.didntGoThrough);
+    }
+    const prior = asked?.words ?? "";
+    const chosen = result.choice;
+    const choice = checkChoice(chosen, {
+      words: prior ? `${prior} ${words}` : words, latest: words, question: asked?.question ?? null, projects: list, commands, screen, language,
+    });
+    entry.result = choice.kind === "command" ? choice.name : choice.kind;
+    if (choice.kind !== chosen.kind) entry.checkFailed = chosen.name;
+
+    if (choice.kind === "not_for_manta") {
+      if (choice.declined) carry = null;
+      log({ ...entry, billedSeconds: service.seconds() });
+      return updateState();
+    }
+    lastAddressed = at;
+    if (choice.kind === "unclear") {
+      carry = { words: choice.drop ? "" : [carry?.words, words].filter(Boolean).join(" "), question: choice.question };
+      return finish(choice.question);
+    }
+    carry = null;
+    if (choice.kind === "declined") return finish(t.leftIt);
+    if (choice.kind === "no_such_command") return finish(choice.wanted ? t.cant(choice.wanted) : t.cantThat);
+
+    const command = commands.find((c) => c.name === choice.name);
+    const ack = command.ack === "check" ? t.letMeCheck : command.ack === "doing" ? t.acks[ackNo++ % t.acks.length] : null;
+    const ctx = {
+      screen, projects: list, callId, turn: r.id, at: r.endAt, t, log, language, talk, clock,
+      words: prior ? `${prior} ${words}` : words,
+      translate: translate ? (text) => translate(text, list.map((p) => p.name)) : null,
+      rpc, summaryOf, lookup, window: inWindow,
+      hush: () => {
+        stops++;
+        hush();
+      },
+    };
+    running++;
+    updateState();
+    let outcome = null;
+    const run = (async () => {
+      try {
+        return await command.run(ctx, choice.args);
+      } catch (e) {
+        log({ event: "command_failed", turn: r.id, command: command.name, error: String(e?.code ?? e?.name ?? "error") });
+        return { say: t.didntWork, detail: await reasonInLanguage(reasonOf(e)), plain: true };
+      }
+    })().then((o) => (outcome = o));
+
+    let acked = false;
+    if (ack) {
+      await Promise.race([run, new Promise((resolve) => clock.setTimeout(resolve, ACK_WAIT_MS))]);
+      if (!outcome && !ended) {
+        acked = true;
+        speak(ack);
+      }
+    }
+    await run;
+    running--;
+    if (ended) {
+      log({ ...entry, said: "", ended: true });
+      return;
+    }
+    if (!outcome.say) {
+      log({ ...entry, billedSeconds: service.seconds() });
+      return updateState();
+    }
+    const prefix = ack && !acked && !outcome.plain ? `${ack} ` : "";
+    // the command asks him something back (which project?): the next words answer it, with these behind them
+    if (outcome.ask && requestNo === r.id) carry = { words: [prior, words].filter(Boolean).join(" "), question: outcome.say };
+    finish(`${prefix}${outcome.say}`, { detail: outcome.detail, end: outcome.end ?? null, remember: outcome.remember });
+  }
+
+  // ---------- what the voice service hears ----------
+
+  const on = {
+    speechStart() {
+      userSpeaking = true;
+      hush();
+    },
+    speechEnd() {},
+    words({ turn, text }) {
+      if (ended || seenTurns.has(turn)) return;
+      const r = openRequest();
+      r.segments.set(turn, text);
+      if (r.state === "choosing" && text.trim()) {
+        r.stash = null;
+        r.state = "open"; // the choice being made is for fewer words than he has said
+      }
+      heard(r, false);
+    },
+    turnEnd({ turn }) {
+      userSpeaking = false;
+      if (ended || seenTurns.has(turn)) return pump();
+      seenTurns.add(turn);
+      const r = request;
+      if (r?.state === "open" && wordsOf(r)) {
+        chooseFor(r).catch(failed);
+      } else if (r?.state === "choosing" && r.stash) {
+        const use = r.stash;
+        r.stash = null;
+        use().catch(failed);
+      }
+      pump();
+    },
+    audio(pcm) {
+      if (ended || !speaking) return;
+      playing = true;
+      socket.sendAudio(pcm);
+    },
+    sayDone,
+    problem(message) {
+      log({ event: "service_problem", message });
+    },
+    closed({ code }) {
+      end(code === "lost" ? "service_lost" : "service_refused");
+    },
+  };
+
+  // ---------- the window ----------
+
+  function typed(msg) {
+    if (seenTexts.has(msg.id)) return;
+    seenTexts.add(msg.id);
+    hush();
+    const r = openRequest();
+    r.typed.push(msg.text);
+    r.seq++;
+    r.stash = null;
+    r.state = "open";
+    r.endAt = null;
+    chooseFor(r).catch(failed);
+  }
+
+  function mute(isOn) {
+    if (isOn === !!muteTimer) return;
+    if (isOn) muteTimer = clock.setInterval(() => service.audio(Buffer.alloc(FRAME_BYTES)), FRAME_MS);
+    else {
+      clock.clearInterval(muteTimer);
+      muteTimer = null;
+    }
+  }
+
+  async function start() {
+    let list = [];
+    try {
+      list = await projects();
+    } catch (e) {
+      log({ event: "projects_failed", error: String(e?.name ?? "error") });
+    }
+    let opened;
+    try {
+      opened = await openService({ names: list.map(labelOf), on, language });
+    } catch (e) {
+      log({ event: "service_open_failed", code: e?.code ?? "error", message: e?.message });
+      return end(e?.code === "lost" ? "service_lost" : "service_refused");
+    }
+    if (ended) return void opened.close();
+    service = opened;
+    started = true;
+    startedAt = lastAddressed = lastPing = clock.now();
+    send({ t: "ready", callId });
+    updateState();
+  }
+
+  function tick() {
+    const now = clock.now();
+    if (now - lastPing >= PING_MS) {
+      lastPing = now;
+      if (missedPings >= MISSED_PINGS) {
+        socket.terminate();
+        return end("user", { silent: true });
+      }
+      missedPings++;
+      socket.ping();
+      // the window can't see pings: the state again tells it the box is still there
+      if (state) send({ t: "state", state });
+    }
+    if (!started) return;
+    if (now - startedAt >= LIMIT_MS) return end("limit");
+    const busy = userSpeaking || speaking || queue.length || running > 0 || request?.state === "choosing";
+    if (!busy && now - lastAddressed >= SILENCE_MS) end("silence");
+  }
+
+  /** Ends the call. `silent`: the window is already gone. */
+  function end(code, { silent = false } = {}) {
+    if (ended) return Promise.resolve();
+    if (!silent) send({ t: "ended", code, message: endMessage(code) });
+    ended = true;
+    talk.lookup?.abort();
+    clock.clearTimeout(helloTimer);
+    clock.clearInterval(ticker);
+    if (muteTimer) clock.clearInterval(muteTimer);
+    if (ending) clock.clearTimeout(ending.timer);
+    for (const resolve of [...pending.values()]) resolve({ timedOut: true });
+    log({ event: "ended", code, billedSeconds: service?.seconds() ?? 0 });
+    socket.close();
+    onEnd();
+    const closing = service?.close() ?? Promise.resolve();
+    return closing.catch((e) => log({ event: "service_close_failed", error: String(e?.name ?? "error") }));
+  }
+
+  helloTimer = clock.setTimeout(() => end("bad_hello"), HELLO_MS);
+  ticker = clock.setInterval(tick, TICK_MS);
+  lastPing = clock.now();
+
+  return {
+    end,
+    /** A text frame from the window. */
+    text(raw) {
+      if (ended) return;
+      const msg = parseToBox(raw);
+      if (!msg) return; // an unknown `t` is ignored (§5.2)
+      if (msg.t === "hello") {
+        if (helloSeen) return;
+        helloSeen = true;
+        clock.clearTimeout(helloTimer);
+        screen = msg.screen;
+        talk.project = screen.project;
+        return void start().catch((e) => {
+          failed(e);
+          end("service_lost");
+        });
+      }
+      if (!started) return;
+      switch (msg.t) {
+        case "screen":
+          if (msg.screen.project && msg.screen.project !== screen.project) talk.project = msg.screen.project;
+          screen = msg.screen;
+          return;
+        case "text":
+          return typed(msg);
+        case "mute":
+          return mute(msg.on);
+        case "played":
+        case "flushed":
+          playing = msg.t === "flushed" ? msg.playing : false;
+          if (msg.t === "played") lastAddressed = clock.now(); // the minute of silence starts when Manta has been heard out
+          if (ending) end(ending.code);
+          return;
+        case "did": {
+          const resolve = pending.get(msg.id);
+          if (resolve) resolve(msg.ok ? { ok: true, data: msg.data } : { ok: false, code: msg.code, message: msg.message });
+          return;
+        }
+        case "end":
+          return end("user");
+        default:
+      }
+    },
+    /** A binary frame from the window. */
+    audio(pcm) {
+      if (ended || !started || muteTimer) return;
+      service.audio(pcm);
+    },
+    pong() {
+      missedPings = 0;
+    },
+    /** The window's socket closed. */
+    gone() {
+      return end("user", { silent: true });
+    },
+  };
+}
+
+/** One call at a time: a new window takes over, and the first says so (§9). */
+export function createDesk() {
+  let current = null;
+  return {
+    /** `make(onEnd)` builds the call. */
+    start(make) {
+      current?.end("taken_over");
+      const call = make(() => {
+        if (current === call) current = null;
+      });
+      current = call;
+      return call;
+    },
+    /** The box is stopping. */
+    close() {
+      return current?.end("box_stopping") ?? Promise.resolve();
+    },
+    active: () => current !== null,
+  };
+}

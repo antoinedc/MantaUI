@@ -234,8 +234,8 @@ private enum LinkifyDetector {
 /// does not use them.
 enum TranscriptMarkdownLinks {
 
-    static func autolinked(_ markdown: String) -> String {
-        guard TranscriptLinkify.mayContainLink(markdown) else { return markdown }
+    static func autolinked(_ markdown: String, server: URL? = nil) -> String {
+        guard TranscriptLinkify.mayContainLink(markdown) || markdown.contains(PageAddress.prefix) else { return markdown }
         var tracker = FenceTracker()
         var out: [String] = []
         for part in markdown.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -243,7 +243,7 @@ enum TranscriptMarkdownLinks {
             if tracker.isCode(line) || isDefinitionOrHTML(line) {
                 out.append(line)
             } else {
-                out.append(rewrite(line))
+                out.append(PageMarkdown.rewrite(rewrite(line), server: server))
             }
         }
         return out.joined(separator: "\n")

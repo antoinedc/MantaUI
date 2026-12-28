@@ -428,11 +428,13 @@ type Kind =
   | "runningSet"
   | "sync"
   | "routines.updated"
+  | "servers.changed"
   | "agentChange"
   | "taskQuestion"
   | "agentFleet"
   | "work.changed"
   | "artifacts.changed"
+  | "asks.changed"
   | "needs.context";
 
 // Stream-kind listeners receive the DERIVED envelope `{sub, sessionId, payload}`
@@ -467,11 +469,13 @@ const listeners: Record<Kind, Set<(p: unknown) => void>> = {
   runningSet: new Set(),
   sync: new Set(),
   "routines.updated": new Set(),
+  "servers.changed": new Set(),
   agentChange: new Set(),
   taskQuestion: new Set(),
   agentFleet: new Set(),
   "work.changed": new Set(),
   "artifacts.changed": new Set(),
+  "asks.changed": new Set(),
   "needs.context": new Set(),
 };
 
@@ -815,6 +819,9 @@ async function upgradeReclaimAction(): Promise<ReclaimResult> {
   return { ok: false, error: json.error || `HTTP ${res.status}` };
 }
 
+/** One request of a large upload. */
+export const UPLOAD_CHUNK_BYTES = 16 * 1024 * 1024;
+
 export const httpApi: Api = {
   // -- config --
   // configGet gates the app shell; a stalled connection must fail fast (and be
@@ -868,6 +875,7 @@ export const httpApi: Api = {
 
   // -- repo probe (BET-786) --
   forgeProbe: () => rpc(IPC.forgeProbe),
+  projectsStartTarget: (input) => rpc(IPC.projectsStartTarget, input),
 
   // -- forge read path (BET-788) --
   forgeStatus: (opts) => rpc(IPC.forgeStatus, opts),
@@ -953,21 +961,38 @@ export const httpApi: Api = {
    * The preload packs args as a single object { projectName, filename, buffer }.
    * We match that exactly; the return value is the remote path string.
    */
-  uploadBuffer: async ({ projectName, filename, buffer }) => {
+  uploadBuffer: async ({ projectName, filename, buffer, signal }) => {
     const url = `${serverBase()}/api/upload?session=${encodeURIComponent(projectName)}`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: authHeaders(clientToken(), {
-        "x-filename": encodeURIComponent(filename),
-        "content-type": "application/octet-stream",
-      }),
-      body: buffer,
-    });
-    if (res.status === 401) throw new AuthRequiredError();
-    let json: { path?: string; error?: string } = {};
-    try { json = (await res.json()) as { path?: string; error?: string }; } catch { /* non-JSON body (proxy/HTML error) */ }
-    if (!res.ok || json.error) throw new Error(json.error ?? `HTTP ${res.status}`);
-    return json.path ?? "";
+    const send = async (body: ArrayBuffer | Blob, name: string, headers: Record<string, string> = {}) => {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: authHeaders(clientToken(), {
+          "x-filename": encodeURIComponent(name),
+          "content-type": "application/octet-stream",
+          ...headers,
+        }),
+        body,
+        signal,
+      });
+      if (res.status === 401) throw new AuthRequiredError();
+      let json: { path?: string; size?: number; error?: string } = {};
+      try { json = (await res.json()) as typeof json; } catch { /* non-JSON body (proxy/HTML error) */ }
+      if (!res.ok || json.error) throw new Error(json.error ?? `HTTP ${res.status}`);
+      return json;
+    };
+    // A large file goes in pieces, read from disk as they are sent: a tunnel caps one request at 100 MB.
+    if (!(buffer instanceof Blob) || buffer.size <= UPLOAD_CHUNK_BYTES) return (await send(buffer, filename)).path ?? "";
+    const batch = { "x-batch-id": `${Date.now()}${Math.floor(Math.random() * 1e6)}` };
+    const first = await send(buffer.slice(0, UPLOAD_CHUNK_BYTES), filename, { ...batch, "x-upload-size": String(buffer.size) });
+    // A box that doesn't say the size can't take pieces: send the file in one request, as before.
+    if (first.size !== UPLOAD_CHUNK_BYTES || !first.path) return (await send(buffer, filename)).path ?? "";
+    const saved = first.path.slice(first.path.lastIndexOf("/") + 1);
+    for (let offset = UPLOAD_CHUNK_BYTES; offset < buffer.size; offset += UPLOAD_CHUNK_BYTES) {
+      const end = Math.min(offset + UPLOAD_CHUNK_BYTES, buffer.size);
+      const next = await send(buffer.slice(offset, end), saved, { ...batch, "x-upload-offset": String(offset) });
+      if (next.size !== end) throw new Error("The upload is incomplete. Attach the file again.");
+    }
+    return first.path;
   },
 
   // Electron-only: returns the OS path for a File object.
@@ -1271,6 +1296,12 @@ export const httpApi: Api = {
   routinesMoveBack: (id) => rpc(IPC.routinesMoveBack, id),
   onRoutinesUpdated: (cb) => on<RoutinesUpdatedPayload>("routines.updated", cb),
 
+  // -- the user's own servers (#486) --
+  serversList: () => rpc(IPC.serversList),
+  serversAddCommand: () => rpc(IPC.serversAddCommand),
+  serversRemove: (id) => rpc(IPC.serversRemove, { id }),
+  onServersChanged: (cb) => on("servers.changed", () => cb()),
+
 
   // -- subscription plan usage (manta-server owned; in-process on mobile) --
   usageList: () => rpc(IPC.usageList),
@@ -1376,6 +1407,8 @@ export const httpApi: Api = {
   agentsQuestionAnswer: (input) => rpc("agents:question-answer", input),
   agentsQuestionDismiss: (input) => rpc("agents:question-dismiss", input),
   agentsNeedsYou: () => rpc("agents:needs-you"),
+  voiceStatus: () => rpc("voice:status"),
+  voiceUrl: () => withTokenParam(serverBase().replace(/^http/, "ws") + "/voice", clientToken()),
   agentsItemWaitAnswer: (input) => rpc("agents:item-wait-answer", input),
   agentsItemWaitDismiss: (input) => rpc("agents:item-wait-dismiss", input),
   agentsTrackerItem: (input) => rpc("agents:tracker-item", input),
@@ -1415,6 +1448,9 @@ export const httpApi: Api = {
   workDrop: (input) => rpc("work:drop", input),
   workLooked: (input) => rpc("work:looked", input),
   needsContext: (input) => rpc("needs:context", input),
+  asksList: (input) => rpcOptional("asks:list", { enabled: false }, input),
+  asksSeen: (input) => rpc("asks:seen", input),
+  onAsksChanged: (cb) => on("asks.changed", cb),
   artifactsReady: (input) => rpc("artifacts:ready", input ?? {}),
   artifactsAll: (input) => rpc("artifacts:all", input ?? {}),
   artifactsGet: (input) => rpc("artifacts:get", input),
@@ -1487,6 +1523,7 @@ export const httpApi: Api = {
   // REST routes, plus the single `handoff` bus kind published on every record
   // change. Channel names are literal here — the IPC table in shared/types.ts is
   // the desktop-main vestige and the box owns these.
+  threadGet: (sessionId) => rpc("thread:get", sessionId),
   handoffCreate: (input) => rpc("handoff:create", input),
   // Fired on every chat-panel mount, so a box that predates the feature (unknown
   // channel) reads as "no handoffs" instead of a red 500 per panel.

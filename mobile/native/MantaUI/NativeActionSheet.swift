@@ -90,6 +90,12 @@ enum SessionConfirmCopy {
         message: "Starts a fresh session in this window. The transcript stays on the server.",
         destructiveTitle: "Clear session"
     )
+    /// Manta's and a project's own conversation, in the desktop's words.
+    static let summarize = Copy(
+        title: "Summarize earlier messages now?",
+        message: "The agent goes on from a summary of the earlier messages. You can still read them.",
+        destructiveTitle: "Summarize"
+    )
     static let delete = Copy(
         title: "Delete this session?",
         message: "Removes the session and its window. This cannot be undone.",

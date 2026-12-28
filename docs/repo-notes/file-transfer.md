@@ -31,6 +31,22 @@ empty session dirs. Threshold is `uploadCleanupHours` in config (default 1,
 `0` disables). Sweep runs once at app load + every hour after; worst-case
 staleness ≈ `uploadCleanupHours + 1h`.
 
+**Kept files** (`<session>/kept/[<ses_…>/]<batch>-<inode>/`, `uploads.mjs`): the
+same hourly tick removes an attachment's folder when nothing in it was attached
+or opened for 30 days (not under `0` = Never), and `session.deleted` removes the
+conversation's folder, with the original upload when no other chat keeps it.
+Not while a fork of it exists (a fork names the same files): they are then left
+to the 30-day rule, as when the history can't be read. OpenCode 2 records a fork
+in `session_v2.fork_session_id` (`fork.sessionID`), not `parent_id`; it stays
+when the source is deleted, and deleting the source doesn't delete the fork.
+"Last used" is the later of the file's atime and mtime. A Mac records a read only
+when atime < mtime, so attaching and each sweep re-date opened files. A folder
+directly under `kept/` that isn't a conversation's follows the age rule only.
+
+**Full disk**: `/api/upload` refuses (507, a sentence the apps show) a file over
+16 MB that would leave under 2 GB free, checked on the first request
+(`X-Upload-Size`) and on each later piece.
+
 **Agent → laptop push (outbox / download).** The reverse of drag-in: the remote
 AI sends a file via the `send_file` tool, which manta-server copies into
 `~/.manta-outbox/<sessionID>/` (the workspace-linked artifact mailbox; the AI
@@ -129,8 +145,14 @@ require-confirm toast the user hasn't answered isn't re-offered every 3s.
 
 Three upload paths all land in `~/.manta-uploads/<session>/<ts>/` on the remote:
 
-1. **Drag-drop** — `image/*`, PDF, audio, video → FilePart chip.
-   Everything else → `@<abs-path>` text appended to textarea.
+1. **Drag-drop / attach** — any type and size → a chip, sent as a file. The box
+   decides what goes inside the message and what is kept in `kept/` and only
+   named to the agent (`promptAttachments.mjs`); the composer refuses nothing.
+   A file over 16 MB goes to `/api/upload` in pieces (`X-Upload-Offset`), since a
+   tunnel caps one request at 100 MB; ✕ on the chip aborts it. An `@agent` task
+   takes words only: each file goes as `@path`, and `agents:dispatch` (`files`)
+   moves those paths to the kept copies. Such a task stays on the box (`boxFiles`,
+   never a task machine), and read-only and Architect tasks may open `kept/`.
 2. **Paste** (`⌘V` in chat input) — intercepts `image/*` clipboard items,
     calls `uploadBuffer` IPC (bytes → Mac tmpfile → HTTP `POST /api/upload`).
     Same chip as drag-drop.

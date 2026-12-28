@@ -17,6 +17,8 @@ import type {
   SendToChatInput,
   SendToChatResult,
 } from "./routines.js";
+import type { AsksChangedHint, AsksList } from "./askTypes.js";
+import type { ServersAddCommand, ServersError, ServersList, ServersRemoved } from "./servers.js";
 import type {
   AccountsRowStates,
   SessionClosePreview,
@@ -136,6 +138,7 @@ import type {
   DirListing,
   WorktreeInfo,
   ForgeProbeResult,
+  StartTarget,
   ForgeStatusResult,
   ForgePullRequestResult,
   ForgeRefTarget,
@@ -768,11 +771,23 @@ export interface HandoffEventPayload {
   rewriteEstimate?: HandoffRewriteEstimate;
 }
 
+/** `thread:get` (handoff-thread-1): the sessions that form one conversation, and what its handoff is doing. */
+export interface SessionThread {
+  /** The oldest session of the conversation. */
+  threadId: string;
+  liveSessionId: string;
+  /** Oldest first, live last (at most 1000 earlier parts). */
+  parts: { sessionId: string }[];
+  handoff: null | { id: string; state: "suggested" | "waiting" | "running" | "failed"; paused: boolean; reason?: string };
+}
+
 export interface HandoffCreateInput {
   sessionId: string;
   trigger: "user" | "button";
   action: "suggest";
   goal?: string;
+  /** Hand off by itself (once the turn under way ends) instead of showing a card to review. Send only with `handoff-run-1`. */
+  start?: boolean;
 }
 
 export interface HandoffStartInput {
@@ -868,6 +883,8 @@ export interface Api {
     windowIndex?: number;
     dirtyWorktree?: "remove" | "keep";
     deleteConversation?: boolean;
+    /** With `deleteConversation`: delete every part of a conversation that handoffs continued, not just the live one. */
+    wholeThread?: boolean;
     /** The window the user confirmed (from its row): the box refuses if the index now names another window. */
     expect?: { opencodeSessionId?: string | null; worktreePath?: string | null };
   }): Promise<SessionCloseResult>;
@@ -920,6 +937,8 @@ export interface Api {
   // BET-786: probe the box for git repos + read origins + detect the gh CLI.
   // Server-side only; the box caches the result in memory for 60s.
   forgeProbe(): Promise<ForgeProbeResult>;
+  // Capability `project-start-1`: which of your projects a folder is (or a project's folder), and its workspace. Creates nothing.
+  projectsStartTarget(input: { project: string } | { directory: string }): Promise<StartTarget>;
 
   // BET-788: forge read path (box-side only — a token never leaves the box).
   // forgeStatus reports connected/login; forgePullRequest takes a session cwd
@@ -997,6 +1016,10 @@ export interface Api {
   voiceListNotes(sessionId: string): Promise<VoiceNoteRecord[]>;
   voiceRetryNote(id: string): Promise<VoiceRetryResult>;
   voiceFetchNote(id: string): Promise<Blob>;
+  /** Whether a voice call can be started on this box (`voice:status`). An older box has no such channel. */
+  voiceStatus(): Promise<{ available: boolean; reason?: "off" | "no_key"; language?: "fr" }>;
+  /** The address of the call's WebSocket (`/voice`), signed in like `/events`. */
+  voiceUrl(): string;
 
   clipboardWriteText(text: string): Promise<void>;
   clipboardReadImage(): Promise<ArrayBuffer | null>;
@@ -1014,7 +1037,9 @@ export interface Api {
   uploadBuffer(input: {
     projectName: string;
     filename: string;
-    buffer: ArrayBuffer;
+    /** A Blob (a picked File) over 16 MB is sent in pieces without being loaded whole. */
+    buffer: ArrayBuffer | Blob;
+    signal?: AbortSignal;
   }): Promise<string>;
   // Electron 31+ removed File.path; webUtils.getPathForFile is the replacement.
   // Returns "" for files that don't have an OS path (e.g. dragged from a
@@ -1325,6 +1350,14 @@ export interface Api {
   /** The box published a routines change hint (`{kind:"routines.updated"}`); refetch. */
   onRoutinesUpdated(cb: (p: RoutinesUpdatedPayload) => void): () => void;
 
+  // The user's own servers (#486; shapes in servers.ts). A failed call answers `{ok:false, code, message}`.
+  serversList(): Promise<ServersList | ServersError>;
+  serversAddCommand(): Promise<ServersAddCommand | ServersError>;
+  /** Answers as soon as the removal has begun; the end arrives through the list. */
+  serversRemove(id: string): Promise<ServersRemoved | ServersError>;
+  /** The box published `{kind:"servers.changed"}`: read the list again. */
+  onServersChanged(cb: () => void): () => void;
+
   // Subscription plan usage (manta-server owned; BET-737). Read-only —
   // snapshots are produced by the box's usage poller (src/server/usage.mjs),
   // never written through this channel. NOT the context-window indicator.
@@ -1408,6 +1441,8 @@ export interface Api {
   // returns a no-op unsubscribe).
   onAppControl(cb: (payload: AppControlPayload) => void): () => void;
 
+  /** handoff-thread-1: accepts any session of the conversation. */
+  threadGet(sessionId: string): Promise<SessionThread>;
   // Auto-handoff (spec §15). All eight are `/rpc` channels, implemented once on
   // the box next to the REST routes. rpc errors reject with the box's error
   // code as the message (`busy`, `not_ready`, `already_started`, `expired`, …).
@@ -1420,7 +1455,11 @@ export interface Api {
   handoffRewrite(input: { id: string }): Promise<{ handoff: HandoffRecord }>;
   handoffDraftConsumed(input: { id: string; draftRevision: number }): Promise<void>;
   /** Dismiss a ready/failed card and stop unasked handoff proposals in its session. */
-  handoffDismiss(input: { id: string }): Promise<{ handoff: HandoffRecord }>;
+  handoffDismiss(input: {
+    id: string;
+    /** `false` only removes the row; unasked suggestions stay on. */
+    silence?: boolean;
+  }): Promise<{ handoff: HandoffRecord }>;
   /** Set one session's handoff mode (never the box default). */
   handoffSetMode(input: { sessionId: string; mode: HandoffMode }): Promise<{ mode: HandoffMode }>;
   // The box publishes `{kind:"handoff", payload}` on every record change. No-op
@@ -1525,8 +1564,8 @@ export interface Api {
   agentsDispatch(input: AgentDispatchInput): Promise<{ jobId: string }>;
   /** Opens an agent's conversation in a window: `sessionId` names one of its conversations; none → its current one (or a first). */
   agentsOpenChat(input: { slug: string; sessionId?: string }): Promise<{ tmuxSession: string; windowIndex: number }>;
-  /** Needs you's Open conversation for a question Manta holds: the project's most recent chat with Manta (null project: the most recent anywhere), else a new one in the project. */
-  agentsOpenProjectChat(input: { project: string | null }): Promise<{ tmuxSession: string; windowIndex: number }>;
+  /** Needs you's Open conversation for a question Manta holds: the project's designated thread, else its most recent chat with Manta (null project: the most recent anywhere), else a new one in the project. */
+  agentsOpenProjectChat(input: { project: string | null }): Promise<{ sessionId?: string; tmuxSession: string; windowIndex: number }>;
   agentsOpenSessionChat(input: { sessionId: string }): Promise<{ tmuxSession: string; windowIndex: number }>;
   /** One field of an agent saved from its profile, through the change flow. `waiting`: an isolation raise, which waits for a click in Needs you. */
   agentsSettingsSet(input: { slug: string; field: AgentSettingsField; value: string | null }): Promise<{ outcome: "saved" | "waiting" | "unchanged"; change: AgentChange | null }>;
@@ -1624,6 +1663,12 @@ export interface Api {
   workDrop(input: { item: string | number; project?: string }): Promise<{ ok: true }>;
   /** Write: the project's Overview has been on screen. Monotonic on the box. */
   workLooked(input: { project: string; at: number }): Promise<{ lastLookedAt: number | null }>;
+  /** A project's list of asks (side chats). `{enabled: false}` where it is off, and on a box without it. */
+  asksList(input: { project: string }): Promise<AsksList>;
+  /** Write: this finished line has been on screen. Idempotent; an open ask stays unseen. */
+  asksSeen(input: { ask: string }): Promise<{ ok: true }>;
+  /** Bus kind `asks.changed`: a line of this project changed. A hint: refetch. */
+  onAsksChanged(cb: (p: AsksChangedHint) => void): () => void;
   /** A decision's context (W5b; capability `needs-context-1`). `pending` = not written yet: the caller shows the fallback at once. */
   needsContext(input: { key: string }): Promise<NeedsContext>;
   artifactsReady(input?: { project?: string }): Promise<ArtifactsReady>;
@@ -1731,6 +1776,8 @@ export interface Api {
     scope?: "all";
     primarySessionId?: string;
     sessionIds?: string[];
+    /** With `scope: "all"`: also search the earlier parts of each conversation. */
+    thread?: boolean;
   }): Promise<{
     supported: boolean;
     hits: TranscriptHit[];

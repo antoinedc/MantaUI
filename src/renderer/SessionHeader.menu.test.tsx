@@ -1,9 +1,6 @@
 // @vitest-environment jsdom
 //
-// BET-467: the AI-CLI launcher entry point (removed by BET-459's header
-// collapse) lives in the session ⋯ menu. These mount the real <ChatPanel> via
-// the render harness, open the session menu, and assert that the launcher
-// entries (a) render and (b) switching one calls onModeChange("tui:<id>").
+// The session ⋯ menu. It has no Mode section any more (spec 2026-12-23, AC-1.2: no Chat / Terminal / AI-CLI rows), only the session actions.
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { act } from "react";
@@ -15,7 +12,6 @@ import {
   mountSessionHeader,
   type Harness,
 } from "./testHarness";
-import type { AvailableLauncher } from "../shared/types";
 
 const PROPS = {
   sessionId: "ses_test",
@@ -25,11 +21,6 @@ const PROPS = {
   isActive: true,
   projectName: "proj",
   winName: "chat-1",
-  mode: "chat" as const,
-  availableLaunchers: [
-    { id: "claude", label: "Claude", flags: [] },
-    { id: "opencode", label: "Opencode", flags: [] },
-  ] as AvailableLauncher[],
 };
 
 function openMenu(h: Harness) {
@@ -45,18 +36,7 @@ function openMenu(h: Harness) {
 // to read the harness container now read the whole body (container ⊂ body).
 const bodyText = () => document.body.textContent ?? "";
 
-// The launcher button whose text begins with `label` (the icon renders no
-// text, the label text starts the button's text content). The menu (and its
-// buttons) are portalled to <body> by Popover, so this searches document.body.
-function launcherButton(label: string): HTMLButtonElement {
-  const btn = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
-    (b) => b.textContent?.trim()?.startsWith(label),
-  );
-  expect(btn, `expected a "${label}" menu button`).not.toBeUndefined();
-  return btn!;
-}
-
-describe("SessionHeader session menu launcher entries (BET-467)", () => {
+describe("SessionHeader session menu", () => {
   let h: Harness | null = null;
 
   beforeEach(() => {
@@ -69,63 +49,21 @@ describe("SessionHeader session menu launcher entries (BET-467)", () => {
     h = null;
   });
 
-  it("shows Chat / Terminal / each launcher when a session is active", async () => {
-    h = mount(<ChatPanel {...PROPS} onModeChange={() => {}} />);
-    await h!.flush();
-    openMenu(h!);
-
-    const text = bodyText();
-    expect(text).toContain("Mode");
-    expect(text).toContain("Chat");
-    expect(text).toContain("Terminal");
-    expect(text).toContain("AI-CLI");
-    expect(text).toContain("Claude");
-    expect(text).toContain("Opencode");
-  });
-
-  it("has no request-tracking action: every conversation is tracked on the box, nothing to turn on", async () => {
-    h = mount(<ChatPanel {...PROPS} onModeChange={() => {}} />);
-    await h!.flush();
-    openMenu(h!);
-    expect(bodyText()).not.toContain("Track requests");
-  });
-
-  it("switching a launcher calls onModeChange with the tui:<id> mode", async () => {
-    let changed: unknown = null;
-    h = mount(
-      <ChatPanel
-        {...PROPS}
-        onModeChange={(m) => {
-          changed = m;
-        }}
-      />,
-    );
-    await h!.flush();
-    openMenu(h!);
-
-    act(() => launcherButton("Claude").click());
-    expect(changed).toBe("tui:claude");
-  });
-
-  it("marks the currently active mode in the menu", async () => {
-    h = mount(<ChatPanel {...PROPS} mode="tui:claude" onModeChange={() => {}} />);
-    await h!.flush();
-    openMenu(h!);
-
-    const active = launcherButton("Claude");
-    expect(active.textContent).toContain("✓");
-  });
-
-  it("omits the mode section when the caller owns mode elsewhere (mobile)", async () => {
+  it("has no Mode section: no Chat, Terminal or AI CLI rows, only the session actions", async () => {
     h = mount(<ChatPanel {...PROPS} />);
     await h!.flush();
     openMenu(h!);
 
-    // No onModeChange → no Mode group, no launcher entries; the session
-    // actions still render.
+    expect([...document.body.querySelectorAll('[role="menuitem"]')].map((i) => i.textContent?.trim())).toEqual(["Fork session", "Compact context", "Clear session", "Delete session"]);
+    expect(bodyText()).not.toContain("Mode");
     expect(bodyText()).not.toContain("AI-CLI");
-    expect(bodyText()).not.toContain("Claude");
-    expect(bodyText()).toContain("Fork session");
+  });
+
+  it("has no request-tracking action: every conversation is tracked on the box, nothing to turn on", async () => {
+    h = mount(<ChatPanel {...PROPS} />);
+    await h!.flush();
+    openMenu(h!);
+    expect(bodyText()).not.toContain("Track requests");
   });
 });
 
@@ -146,7 +84,7 @@ describe("SessionHeader session menu — WAI-ARIA focus (BET-741)", () => {
   });
 
   it("moves focus into the menu surface on open", async () => {
-    h = mount(<ChatPanel {...PROPS} onModeChange={() => {}} />);
+    h = mount(<ChatPanel {...PROPS} />);
     await h!.flush();
     openMenu(h!);
 
@@ -157,7 +95,7 @@ describe("SessionHeader session menu — WAI-ARIA focus (BET-741)", () => {
   });
 
   it("returns focus to the trigger on Escape", async () => {
-    h = mount(<ChatPanel {...PROPS} onModeChange={() => {}} />);
+    h = mount(<ChatPanel {...PROPS} />);
     await h!.flush();
     const trigger = openMenu(h!);
 

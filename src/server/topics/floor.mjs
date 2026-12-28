@@ -7,6 +7,7 @@
 //
 // The floor is driven by facts the box already keeps, not by a hook inside the delegate engine: the sweep (and a debounced nudge on `delegate.updated`
 // / `schedule.updated`) lists jobs and schedules made in the last day, and a durable link row (`topic_job`, `topic_schedule`) says which ones are done.
+import { OPEN } from "../../shared/attachedFiles.mjs";
 import { displayTitle } from "../jobTitle.mjs";
 import { isPlaceholderTitle } from "./titles.mjs";
 
@@ -21,7 +22,8 @@ const clip = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 const looksLikeSlug = (s) => /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/.test(String(s ?? "").trim());
 /** The first sentence of a text, as a topic title (≤ 80 characters, never a slug). */
 export function titleFromText(text, fallback = "New topic") {
-  const first = clip(String(text ?? "").split(/(?<=[.!?])\s|\n/)[0], 80);
+  // the attached-files note is not the person's words (it may arrive cut short, so everything from its marker goes)
+  const first = clip(String(text ?? "").split(OPEN)[0].split(/(?<=[.!?])\s|\n/)[0], 80);
   return first && !looksLikeSlug(first) ? first : fallback;
 }
 

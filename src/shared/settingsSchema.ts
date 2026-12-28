@@ -50,6 +50,7 @@ export type SettingPlatform = "both" | "desktop" | "mobile";
 export type SettingSectionId =
   | "general"
   | "box"
+  | "servers"
   | "accounts"
   | "models"
   | "background"
@@ -79,6 +80,8 @@ export type SettingEntry = {
   label: string;
   /** Longer help copy shown under the control. Empty string = none. */
   help: string;
+  /** Also found by search; never shown. */
+  keywords?: string;
   control: SettingControl;
   /** AppConfig key this entry reads/writes via configUpdate. null for
    *  `custom` entries (rendered by the surface itself). */
@@ -106,6 +109,7 @@ export type SettingEntry = {
 export const SETTING_SECTIONS: SettingSection[] = [
   { id: "general", label: "General" },
   { id: "box", label: "Box", group: "SETUP" },
+  { id: "servers", label: "Servers", group: "SETUP" },
   { id: "accounts", label: "Accounts", group: "SETUP" },
   { id: "models", label: "Models", group: "SETUP", wide: true },
   { id: "background", label: "Background work", group: "SETUP" },
@@ -255,6 +259,20 @@ export const SETTINGS: SettingEntry[] = [
     configKey: "opencodePort",
     platform: "desktop",
     default: 14096,
+  },
+
+  // ----- servers (the user's own, #486) -----
+  // One custom anchor: ServersCard draws the page (list, Add server, Remove).
+  {
+    id: "serversCard",
+    section: "servers",
+    label: "Servers",
+    help: "Your own servers for handed-off tasks: add one with a command, see whether it takes work, or remove it.",
+    keywords: "sandbox Freestyle usage cost",
+    control: "custom",
+    configKey: null,
+    platform: "desktop",
+    default: null,
   },
 
   // ----- accounts (subscriptions + custom endpoints — one list) -----
@@ -426,7 +444,7 @@ export const SETTINGS: SettingEntry[] = [
     id: "uploadCleanupHours",
     section: "files",
     label: "Upload cleanup interval",
-    help: "How long files you drag into a session stay on the box before the hourly sweep deletes them. 0 disables cleanup (keep everything). Box-server setting — applies to uploads from both desktop and mobile.",
+    help: "How long files you send stay on the server before they are deleted. Files too large, or of a type the model can't read, stay until unused for 30 days. Never keeps everything.",
     control: "segmented",
     configKey: "uploadCleanupHours",
     platform: "both",
@@ -509,16 +527,6 @@ export const SETTINGS: SettingEntry[] = [
     platform: "mobile",
     default: null,
   },
-  {
-    id: "launcherFlagsMobile",
-    section: "extensions",
-    label: "CLI launch options",
-    help: "Flags used when a session starts an AI CLI such as Claude Code.",
-    control: "custom",
-    configKey: null,
-    platform: "mobile",
-    default: null,
-  },
 
   // ----- voice (Groq STT) -----
   {
@@ -594,7 +602,7 @@ export function searchSettings(
   const q = query.trim().toLowerCase();
   if (!q) return [];
   return settingsForPlatform(entries, platform).filter((e) => {
-    const hay = `${e.label}\n${e.help}`.toLowerCase();
+    const hay = `${e.label}\n${e.help}\n${e.keywords ?? ""}`.toLowerCase();
     return hay.includes(q);
   });
 }

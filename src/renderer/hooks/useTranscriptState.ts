@@ -20,6 +20,7 @@
 //     unless a host calls catchUp())
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { joinTail } from "../threadParts";
 import type { OpencodeMessage } from "../../shared/types";
 import { forgetRunSession, opencodeMessageTracked, opencodeMessagesTracked } from "../runEpoch";
 import {
@@ -43,6 +44,12 @@ export type CatchUpResult =
 
 export type TranscriptState = {
   messages: OpencodeMessage[] | null;
+  /** The list as held, with the session it was read for: in the render where the session changes it is still the old one. */
+  stored: { sid: string; messages: OpencodeMessage[] | null };
+  /** Set by useThreadParts while earlier parts are shown above: a tail refetch then keeps the loaded head. */
+  keepHeadRef: React.MutableRefObject<boolean>;
+  /** The held list may miss changes (a refetch owed or still pending, or a placeholder not yet replaced). */
+  isStale: () => boolean;
   setMessages: React.Dispatch<React.SetStateAction<OpencodeMessage[] | null>>;
   refreshing: boolean;
   setRefreshing: React.Dispatch<React.SetStateAction<boolean>>;
@@ -64,6 +71,8 @@ export type TranscriptState = {
   // so the TaskCard's "Load earlier" button can disable + show feedback.
   childLoadedAllRef: React.MutableRefObject<Map<string, boolean>>;
   loadingChildEarlier: Set<string>;
+  showChild: (childId: string) => void;
+  failedChildren: Set<string>;
   isActiveRef: React.MutableRefObject<boolean>;
   refetchOwedWhileInactive: React.MutableRefObject<boolean>;
   wantQuestionScroll: React.MutableRefObject<boolean>;
@@ -104,14 +113,29 @@ export function useTranscriptState(params: {
   const { sessionId, isActive, motionStateRef } = params;
   if (motionStateRef) motionStateRef.current ??= createEntryMotionState();
 
-  const [messages, setMessages] = useState<OpencodeMessage[] | null>(null);
+  // The list belongs to the session it was read for. A panel outlives a handoff, so the previous session's list reads
+  // as "not loaded" here, and a late write made for it (an old fetch, splice or send) is dropped.
+  const [stored, setStored] = useState<TranscriptState["stored"]>({ sid: sessionId, messages: null });
+  const messages = stored.sid === sessionId ? stored.messages : null;
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const setMessages = useCallback<TranscriptState["setMessages"]>(
+    (value) => {
+      setStored((prev) => {
+        if (sessionIdRef.current !== sessionId) return prev;
+        const current = prev.sid === sessionId ? prev.messages : null;
+        const next = typeof value === "function" ? value(current) : value;
+        return next === current && prev.sid === sessionId ? prev : { sid: sessionId, messages: next };
+      });
+    },
+    [sessionId],
+  );
   const [refreshing, setRefreshing] = useState(false);
   // The transcript as committed, for a catch-up's "before" snapshot (read at the
   // moment its fetch starts, never from a stale closure).
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
-  const sessionIdRef = useRef(sessionId);
-  sessionIdRef.current = sessionId;
+  const keepHeadRef = useRef(false);
   // Catch-up state. `catchUpGenRef` is the generation token (B1): deactivation,
   // session change and a newer catch-up all bump it, and a result is applied
   // only while its token is still current. `catchUpDoneRef` is false while a
@@ -190,7 +214,27 @@ export function useTranscriptState(params: {
       return next ?? prev;
     });
     return unmatchedCount;
-  }, []);
+  }, [setMessages]);
+
+  // What a tail-or-whole fetch leaves on screen. With earlier parts above, a tail that no longer overlaps what is
+  // loaded would leave a gap: keep what is there and read the whole part.
+  const applyFetched = useCallback(
+    (fetched: OpencodeMessage[], retry: () => void): OpencodeMessage[] => {
+      let next = fetched;
+      if (keepHeadRef.current && !loadedAllRef.current) {
+        const joined = joinTail(messagesRef.current, fetched, TRANSCRIPT_TAIL_LIMIT);
+        if (!joined) {
+          loadedAllRef.current = true;
+          retry();
+          return messagesRef.current ?? fetched;
+        }
+        next = joined;
+      }
+      setMessages(next);
+      return next;
+    },
+    [setMessages],
+  );
 
   const scheduleRefetch = useCallback(() => {
     // A late caller (a fetch answer that schedules "one more", see below) must not arm a timer after unmount: it would
@@ -213,7 +257,7 @@ export function useTranscriptState(params: {
       // answer carrying a membership a rebuild has retired schedules one more fetch.
       opencodeMessagesTracked(sessionId, fetchOpts(), scheduleRefetch)
         .then((m) => {
-          setMessages(m);
+          applyFetched(m, scheduleRefetch);
           // A later full refetch succeeding clears a catch-up failure (B2).
           setCatchUpStatus((s) => (s === "failed" ? "idle" : s));
           for (const cid of collectChildSessionIds(m)) {
@@ -223,7 +267,7 @@ export function useTranscriptState(params: {
         .catch(() => { /* keep last-known state */ })
         .finally(() => setRefreshing(false));
     }, 300);
-  }, [sessionId, setRefreshing, fetchOpts]);
+  }, [sessionId, setRefreshing, fetchOpts, applyFetched]);
 
   // Pull the canonical transcript NOW because the panel just became active
   // with a refetch owed (B1/B5). Supersedes any pending ordinary-refetch timer.
@@ -253,14 +297,14 @@ export function useTranscriptState(params: {
     try {
       const after = await opencodeMessagesTracked(sid, fetchOpts(), scheduleRefetch);
       if (!isCurrent()) return discard();
-      setMessages(after);
+      const shown = applyFetched(after, scheduleRefetch);
       for (const cid of collectChildSessionIds(after)) {
         childSessionIds.current.add(cid);
       }
       catchUpDoneRef.current = true;
       setCatchUpStatus("idle");
       setRefreshing(false);
-      return { ok: true, before, after };
+      return { ok: true, before, after: shown };
     } catch {
       if (!isCurrent()) return discard();
       refetchOwedWhileInactive.current = true;
@@ -268,7 +312,7 @@ export function useTranscriptState(params: {
       setCatchUpStatus("failed");
       return { ok: false };
     }
-  }, [sessionId, setRefreshing, fetchOpts, scheduleRefetch]);
+  }, [sessionId, setRefreshing, fetchOpts, scheduleRefetch, applyFetched]);
 
   // Deactivation / session change: any in-flight catch-up result is now stale.
   // The refetch stays owed unless the last catch-up succeeded.
@@ -352,7 +396,18 @@ export function useTranscriptState(params: {
           .catch(() => scheduleRefetch());
       }, 300),
     );
-  }, [sessionId, scheduleRefetch]);
+  }, [sessionId, scheduleRefetch, setMessages]);
+
+  const [failedChildren, setFailedChildren] = useState<Set<string>>(new Set());
+  const markChild = useCallback((childId: string, failed: boolean) => {
+    setFailedChildren((prev) => {
+      if (prev.has(childId) === failed) return prev;
+      const next = new Set(prev);
+      if (failed) next.add(childId);
+      else next.delete(childId);
+      return next;
+    });
+  }, []);
 
   const fetchChildTranscript = useCallback((childId: string) => {
     // Tail-first, matching the main session: the first fetch pulls only the
@@ -367,9 +422,11 @@ export function useTranscriptState(params: {
           next.set(childId, m);
           return next;
         });
+        markChild(childId, false);
       })
-      .catch(() => { /* non-fatal */ });
-  }, []);
+      // Kept: whoever shows the child says it couldn't be read.
+      .catch(() => markChild(childId, true));
+  }, [markChild]);
 
   const loadEarlierChildTranscript = useCallback((childId: string) => {
     setLoadingChildEarlier((prev) => new Set(prev).add(childId));
@@ -401,6 +458,12 @@ export function useTranscriptState(params: {
     });
   }, [fetchChildTranscript]);
 
+  const showChild = useCallback((childId: string) => {
+    childSessionIds.current.add(childId);
+    setExpandedTasks((prev) => (prev.has(childId) ? prev : new Set(prev).add(childId)));
+    fetchChildTranscript(childId);
+  }, [fetchChildTranscript]);
+
   // Session-change reset
   useEffect(() => {
     loadedAllRef.current = false;
@@ -409,6 +472,8 @@ export function useTranscriptState(params: {
     catchUpDoneRef.current = true;
     refetchOwedWhileInactive.current = false;
     setCatchUpStatus("idle");
+    if (refetchTimerRef.current) clearTimeout(refetchTimerRef.current);
+    refetchTimerRef.current = null;
     childLoadedAllRef.current.clear();
     setLoadingChildEarlier(new Set());
     // Cancel any in-flight per-message splice from the PREVIOUS session so a
@@ -419,15 +484,19 @@ export function useTranscriptState(params: {
     spliceFirstScheduledAt.current.clear();
   }, [sessionId]);
 
-  // The run values of a session (and its subagent children) this hook stops showing are dropped with it — the map is
-  // per-session app-lifetime state and would otherwise hold every run ever seen.
+  // The run values of the sessions this panel showed (and their subagent children) are dropped when it goes away —
+  // the map is per-session app-lifetime state and would otherwise hold every run ever seen. Not on a session change:
+  // an earlier part stays on screen and is drawn from its own runs.
+  const shownSessions = useRef(new Set<string>());
+  shownSessions.current.add(sessionId);
   useEffect(() => {
+    const sessions = shownSessions.current;
     const children = childSessionIds.current;
     return () => {
-      forgetRunSession(sessionId);
+      for (const sid of sessions) forgetRunSession(sid);
       for (const cid of children) forgetRunSession(cid);
     };
-  }, [sessionId]);
+  }, []);
 
   // Unmount cleanup — clear EVERY pending debounce timer. A timer surviving
   // unmount fires against a torn-down environment (CI flake: "window is not
@@ -444,8 +513,20 @@ export function useTranscriptState(params: {
     };
   }, []);
 
+  const isStale = useCallback(
+    () =>
+      refetchOwedWhileInactive.current ||
+      refetchTimerRef.current != null ||
+      spliceTimers.current.size > 0 ||
+      !isActiveRef.current,
+    [],
+  );
+
   return {
     messages,
+    stored,
+    keepHeadRef,
+    isStale,
     setMessages,
     refreshing,
     setRefreshing,
@@ -468,6 +549,8 @@ export function useTranscriptState(params: {
     fetchChildTranscript,
     loadEarlierChildTranscript,
     toggleTaskExpand,
+    showChild,
+    failedChildren,
     loadedAllRef,
     fetchOpts,
     childLoadedAllRef,

@@ -1,0 +1,95 @@
+# 1 A JOIN CUT DURING Installing...
+## uncut, timed
+  Downloading Manta... | Installing... | This server is added. Manta prepares it now.
+  exit 0  21.8s
+{"ok":true}
+  OK   nothing left, rows on the box: 0
+## Ctrl-C after 0.1 s
+  Downloading Manta... | Installing... | ^CInterrupt
+  exit 130 fired 5.6s
+  OK   nothing left, rows on the box: 0
+## Ctrl-C after 1 s
+  Downloading Manta... | Installing... | ^CInterrupt
+  exit 130 fired 7.0s
+  OK   nothing left, rows on the box: 0
+## Ctrl-C after 3 s
+  Downloading Manta... | Installing... | ^Crm: cannot remove '/opt/manta-releases/r1.new/home/.npm/_cacache/content-v2/sha512': Directory not empty | Interrupt
+  exit 130 fired 9.4s
+  OK   nothing left, rows on the box: 0
+## Ctrl-C after 5 s
+  Downloading Manta... | Installing... | ^Crm: cannot remove '/opt/manta-releases/r1.new/app/node_modules/effect/src': Directory not empty | Interrupt
+  exit 130 fired 11.2s
+  OK   nothing left, rows on the box: 0
+## Ctrl-C after 7 s
+  Downloading Manta... | Installing... | ^CInterrupt
+  exit 130 fired 13.0s
+  OK   nothing left, rows on the box: 0
+## Ctrl-C after 8 s
+  Downloading Manta... | Installing... | ^CInterrupt
+  exit 130 fired 14.2s
+  OK   nothing left, rows on the box: 0
+## Ctrl-C after 9 s
+  Downloading Manta... | Installing... | ^CInterrupt
+  exit 130 fired 15.1s
+  OK   nothing left, rows on the box: 0
+## Ctrl-C after 10 s
+  Downloading Manta... | Installing... | ^CInterrupt
+  exit 130 fired 16.6s
+  OK   nothing left, rows on the box: 0
+## Ctrl-C after 11 s
+  Downloading Manta... | Installing... | ^CInterrupt
+  exit 130 fired 17.3s
+  OK   nothing left, rows on the box: 0
+## Ctrl-C after 12 s
+  Downloading Manta... | Installing... | ^CInterrupt
+  exit 130 fired 18.2s
+  OK   nothing left, rows on the box: 0
+## Ctrl-C after 13 s
+  Downloading Manta... | Installing... | ^CInterrupt
+  exit 130 fired 19.7s
+  OK   nothing left, rows on the box: 0
+## Ctrl-C after 14 s
+  Downloading Manta... | Installing... | ^CInterrupt
+  exit 130 fired 20.8s
+  OK   nothing left, rows on the box: 0
+## the terminal is lost after 0.5 s
+  Downloading Manta... | Installing...
+  exit 129 fired 21.8s
+  OK   nothing left, rows on the box: 0
+## the terminal is lost after 4 s
+  Downloading Manta... | Installing...
+  exit 129 fired 31.5s
+  OK   nothing left, rows on the box: 0
+## the terminal is lost after 8 s
+  Downloading Manta... | Installing...
+  exit 129 fired 22.6s
+  OK   nothing left, rows on the box: 0
+## the terminal is lost after 10 s
+  Downloading Manta... | Installing...
+  exit 129 fired 20.4s
+  OK   nothing left, rows on the box: 0
+## the terminal is lost after 12 s
+  Downloading Manta... | Installing...
+  exit 129 fired 20.6s
+  OK   nothing left, rows on the box: 0
+## the setup alone is killed after 1 s
+  Downloading Manta... | Installing... | main: line 81: 10424 Done                    printf '{"url":"%s","serverId":"%s","credential":"%s","boxId":"%s","releaseId":"%s","releaseSha256":"%s","nodeVersion":"%s","nodeSha256":"%s"}' "$url" "$server_id" "$credential" "$box_id" "$release" "$release_sum" "$node" "$node_sum" |      10425 Killed                  | "$staging/node/bin/node" "$staging/app/scripts/worker/server/release.mjs" setup
+  exit 137 fired 6.6s
+  OK   nothing left, rows on the box: 0
+## the setup alone is killed after 6 s
+  Downloading Manta... | Installing... | main: line 81: 10535 Done                    printf '{"url":"%s","serverId":"%s","credential":"%s","boxId":"%s","releaseId":"%s","releaseSha256":"%s","nodeVersion":"%s","nodeSha256":"%s"}' "$url" "$server_id" "$credential" "$box_id" "$release" "$release_sum" "$node" "$node_sum" |      10536 Killed                  | "$staging/node/bin/node" "$staging/app/scripts/worker/server/release.mjs" setup
+  exit 137 fired 12.5s
+  LEFT users=[] units=[] dirs=[] procs=[10557 /opt/manta-releases/r1.new/node/bin/node /opt/manta-releases/r1.new/app/scripts/opencode-v2/fetch-binary.mjs] rows=0
+## the setup alone is killed after 10 s
+  Downloading Manta... | Installing... | main: line 81: 10662 Done                    printf '{"url":"%s","serverId":"%s","credential":"%s","boxId":"%s","releaseId":"%s","releaseSha256":"%s","nodeVersion":"%s","nodeSha256":"%s"}' "$url" "$server_id" "$credential" "$box_id" "$release" "$release_sum" "$node" "$node_sum" |      10663 Killed                  | "$staging/node/bin/node" "$staging/app/scripts/worker/server/release.mjs" setup | rm: cannot remove '/opt/manta-releases/r1.new': Directory not empty
+  exit 137 fired 16.4s
+  OK   nothing left, rows on the box: 0
+## the same server joins after all that
+  | Downloading Manta...
+  | Installing...
+  | This server is added. Manta prepares it now.
+  exit 0
+[{"id":"srv-ddb4fc46d52c27c6","hostname":"freestyle-vm","addedAt":1798175090133,"heardAt":1798175109505,"release":"r1","readings":{"ok":true,"memoryTotal":16769875968,"memoryAvailable":16139362304,"load":1.07,"cores":8,"diskFree":53212246016,"running":0,"max":10,"walls":true}}]
+{"ok":true}
+  OK   nothing left, rows on the box: 0
+# DONE

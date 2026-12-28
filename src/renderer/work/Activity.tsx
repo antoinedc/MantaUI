@@ -15,6 +15,7 @@ import { loadActivity } from "./activityLoad";
 import { catalogueOf, earlierLines, earlierRowView, nextRowViews, nowRowView, rangeOptions, rangeStart, type Range, type RowView } from "./projectView";
 import { openWorkItem } from "./taskPanelStore";
 import { useWorkRead } from "./useWorkRead";
+import { useRecoveryOn } from "./workModes";
 
 type Earlier = WorkProject["earlier"];
 
@@ -28,7 +29,8 @@ function RowLi({ r, label, first, last, gap, project }: { r: RowView; label: str
           {r.title}
         </span>
         {r.sub && (
-          <span className="wm-s wm-1line" title={r.sub}>
+          <span className={r.recovering ? "wm-s wm-rec-line" : "wm-s wm-1line"} title={r.sub}>
+            {r.recovering && <><b>Recovering</b> · </>}
             {r.sub}
           </span>
         )}
@@ -44,7 +46,7 @@ function RowLi({ r, label, first, last, gap, project }: { r: RowView; label: str
       <span className={`wm-ph${r.phase === "now" ? " on" : ""}`}>{label}</span>
       <span className="wm-rl">
         <span className="wm-dotbg">
-          <StatusLogo state={r.logo} />
+          <StatusLogo state={r.logo} label={r.recovering ? "Recovering" : undefined} />
         </span>
       </span>
       {r.item != null ? (
@@ -74,7 +76,8 @@ export function Activity({ project, data, earlier }: {
   const now = nowMs();
 
   const options = rangeOptions({ lastLookedAt: data.lastLookedAt, earlier });
-  const summary = range === "look" ? earlierLines(earlier) : null;
+  const recovery = useRecoveryOn();
+  const summary = range === "look" ? earlierLines(earlier, undefined, { recovery }) : null;
   // the rows of the window: asked for only when they are shown (Show all, or a range of its own); the box's hints refetch them like any other read
   const after = rangeStart(range, earlier?.since ?? null, now);
   const wantRows = range !== "look" || (expanded && summary != null);
@@ -82,7 +85,7 @@ export function Activity({ project, data, earlier }: {
 
   const nowRows = data.now.map((r) => nowRowView(r, now, catalogue));
   const nextRows = nextRowViews(data.next, now, catalogue);
-  const earlierRows = wantRows ? (rows.data ?? []).map((r) => earlierRowView(r, now, catalogue)) : [];
+  const earlierRows = wantRows ? (rows.data ?? []).map((r) => earlierRowView(r, now, catalogue, recovery)) : [];
 
   // the rows, in the order they are drawn, each knowing whether it opens a phase (its label, its gap) and whether it is the first or last of the line
   const drawn: Array<{ r: RowView; label: string | null; gap: boolean }> = [];

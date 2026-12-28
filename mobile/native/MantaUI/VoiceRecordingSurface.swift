@@ -345,7 +345,7 @@ enum VoiceHapticPlayer {
     }
 }
 
-/// Voice messages go by themselves when the box can be reached again: on each
+/// Voice messages and answers go by themselves when the box can be reached again: on each
 /// (re)connect, on coming back to the app, and every 30 s for a send that failed
 /// while the connection stayed up. Applied once, at the app root.
 @MainActor
@@ -356,14 +356,21 @@ struct VoiceAutoSend: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onReceive(events.$connectionState.removeDuplicates()) { state in
-                if state == .connected { Task { await VoiceSender.shared.reconnected() } }
+                if state == .connected {
+                    Task { await VoiceSender.shared.reconnected() }
+                    Task { await AnswerSender.shared.run() }
+                }
             }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active { Task { await VoiceSender.shared.reconnected() } }
+                if phase == .active {
+                    Task { await VoiceSender.shared.reconnected() }
+                    Task { await AnswerSender.shared.run() }
+                }
             }
             .task {
                 while !Task.isCancelled {
                     do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
+                    Task { await AnswerSender.shared.run() }
                     await VoiceSender.shared.flush()
                 }
             }

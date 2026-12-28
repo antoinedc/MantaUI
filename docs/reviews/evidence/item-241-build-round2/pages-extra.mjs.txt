@@ -1,0 +1,9 @@
+const doc=(css,b)=>`<!doctype html><style>body{margin:0;font:14px/20px sans-serif}${css}</style><body>${b}</body>`;
+const L=Array.from({length:60},(_,i)=>`<div>row ${i+1}</div>`).join("");
+const P={};
+P.item241={html:doc(".w{min-height:100vh;padding:24px}#p{height:400px}",`<div class=w><button style="height:30px" onclick="p.hidden=!p.hidden">Go</button><div id=p hidden>panel</div></div>`),steps:Array(5).fill([40,35])};
+P.plainLog120={html:doc(".l{height:120px;overflow:auto}",`<div style=height:16px></div><div class=l>${L}</div>`),steps:["wait"]};
+P.varInline={html:doc(":root{--h:60vh}",`<div style=height:40px></div><div style="max-height:var(--h);overflow:auto">${L}</div>`),steps:["wait"]};
+P.nestedMedia={html:doc("@media (min-width:1px){main{ .l{height:calc(100vh - 60px);overflow:auto}}}",`<div style=height:40px></div><main><div class=l>${L}</div></main>`),steps:["wait"]};
+P.shell={html:doc(".s{height:100vh;display:flex;flex-direction:column}.l{flex:1;overflow:auto}",`<div class=s><div style=height:40px></div><div class=l>${L}</div></div>`),steps:["wait"]};
+export const PAGES=P;

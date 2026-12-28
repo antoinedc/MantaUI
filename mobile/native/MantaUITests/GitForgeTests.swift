@@ -1,157 +1,17 @@
 import XCTest
 @testable import MantaUI
 
-/// WS05 — decoding the box's forge views, plus the KEEP-CLIENT logic (connect
-/// offer, merge snapshot, ship-preview sequencing, composer policy, draft
-/// reconciliation). The rules themselves (order, tone, gate, copy, placement)
-/// are the box's and are tested in `src/server/forge/*.test.mjs`. Pure — runs
-/// under `verify.sh`.
+/// WS05 — decoding the box's review views, plus the KEEP-CLIENT logic (draft
+/// reconciliation). The rules themselves (placement, copy) are the
+/// box's and are tested in `src/server/forge/*.test.mjs`. Pure — runs under
+/// `verify.sh`.
 final class GitForgeTests: XCTestCase {
 
     private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         try JSONDecoder().decode(type, from: Data(json.utf8))
     }
 
-    // MARK: pull-request view
-
-    private let prJSON = #"""
-    {
-      "pr": { "number": 412, "title": "Fix the thing", "url": "https://gh/pr/412", "state": "open",
-              "headRef": "feat/x", "baseRef": "main", "headSha": "abc123", "reviewers": ["ann"],
-              "mergeable": true, "mergeBlockedReason": null, "unresolvedThreads": 0 },
-      "checks": [
-        { "name": "build", "status": "completed", "conclusion": "failure", "url": "https://ci/b", "tone": "error" },
-        { "name": "lint", "status": "in_progress", "tone": "running" },
-        { "name": "test", "status": "completed", "conclusion": "success", "tone": "ok" }
-      ],
-      "rollup": "red", "stale": false, "error": null, "branch": "feat/x", "base": "main", "aheadCount": 2,
-      "view": {
-        "panel": "pr", "chipLabel": "feat/x · #412",
-        "ship": { "state": "has-pr", "copy": null },
-        "merge": { "can": false, "reason": "checks failing", "mergeable": { "text": "mergeable", "tone": "ok" } },
-        "checks": {
-          "counts": { "passed": 1, "failed": 1, "running": 1 },
-          "chip": { "glyph": "✗", "label": "✗ 1 failed", "tone": "danger" },
-          "failuresPrompt": "Checks are failing on this pull request:\n- build (https://ci/b)\n\nPlease investigate and fix them.",
-          "logsUrl": "https://ci/b"
-        }
-      }
-    }
-    """#
-
-    func testDecodePullRequestViewFull() throws {
-        let r = try decode(GitPullRequestResult.self, prJSON)
-        XCTAssertEqual(r.pr?.number, 412)
-        XCTAssertEqual(r.pr?.headSha, "abc123")
-        XCTAssertEqual(r.pr?.reviewers, ["ann"])
-        XCTAssertEqual(r.pr?.mergeable, true)
-        XCTAssertEqual(r.rollup, .red)
-        XCTAssertEqual(r.aheadCount, 2)
-        let view = try XCTUnwrap(r.view)
-        XCTAssertEqual(view.panel, .pr)
-        XCTAssertTrue(view.panel.isInteractive)
-        XCTAssertEqual(view.chipLabel, "feat/x · #412")
-        XCTAssertEqual(view.ship.state, .hasPR)
-        XCTAssertNil(view.ship.copy)
-        XCTAssertEqual(view.merge?.can, false)
-        XCTAssertEqual(view.merge?.reason, "checks failing")
-        XCTAssertEqual(view.merge?.mergeable, GitMergeableLine(text: "mergeable", tone: .ok))
-        XCTAssertEqual(view.checks.counts, GitChecksCounts(passed: 1, failed: 1, running: 1))
-    }
-
-    func testDecodeViewMissingIsNil() throws {
-        let r = try decode(GitPullRequestResult.self, #"{ "pr": null, "checks": [], "rollup": "none", "stale": false, "error": null, "branch": "x", "base": "main", "aheadCount": 1 }"#)
-        XCTAssertNil(r.view, "a box without the capability sends no view")
-        XCTAssertNil(r.pr)
-        XCTAssertEqual(r.rollup, GitRollup.none)
-        XCTAssertEqual(r.branch, "x")
-    }
-
-    func testDecodeUnknownPanelAndToneKept() throws {
-        let r = try decode(GitPullRequestResult.self, #"""
-        { "pr": null, "checks": [ { "name": "a", "tone": "sparkly" } ], "rollup": "purple", "branch": "x",
-          "view": { "panel": "teleport", "ship": { "state": "warp" }, "checks": { "chip": { "glyph": "?", "label": "?", "tone": "odd" } } } }
-        """#)
-        XCTAssertEqual(r.view?.panel, .other("teleport"))
-        XCTAssertFalse(r.view?.panel.isInteractive ?? true, "an unknown panel renders as a plain label")
-        XCTAssertEqual(r.view?.ship.state, .other("warp"))
-        XCTAssertEqual(r.checks.first?.tone, .other("sparkly"))
-        XCTAssertEqual(r.view?.checks.chip?.tone, .other("odd"))
-        XCTAssertEqual(r.rollup, GitRollup.none, "an unknown rollup is none")
-    }
-
-    func testDecodeChecksKeepServerOrderAndTone() throws {
-        let r = try decode(GitPullRequestResult.self, prJSON)
-        XCTAssertEqual(r.checks.map(\.name), ["build", "lint", "test"], "the box's order is kept, never re-sorted")
-        XCTAssertEqual(r.checks.map(\.tone), [.error, .running, .ok])
-        XCTAssertEqual(r.checks[0].rawState, "failure")
-        XCTAssertEqual(r.checks[1].rawState, "in_progress")
-        XCTAssertEqual(r.checks[0].url, "https://ci/b")
-    }
-
-    func testDecodeChecksChipNilWhenAbsent() throws {
-        let r = try decode(GitPullRequestResult.self, #"{ "pr": { "number": 1 }, "checks": [], "rollup": "none", "view": { "panel": "pr", "checks": { "counts": { "passed": 0, "failed": 0, "running": 0 }, "chip": null, "failuresPrompt": null, "logsUrl": null } } }"#)
-        XCTAssertNil(r.view?.checks.chip)
-        XCTAssertNil(r.view?.checks.failuresPrompt)
-        XCTAssertNil(r.view?.checks.logsUrl)
-    }
-
-    func testDecodeFailuresPromptAndLogsUrl() throws {
-        let r = try decode(GitPullRequestResult.self, prJSON)
-        XCTAssertEqual(
-            r.view?.checks.failuresPrompt,
-            "Checks are failing on this pull request:\n- build (https://ci/b)\n\nPlease investigate and fix them."
-        )
-        XCTAssertEqual(r.view?.checks.logsUrl, "https://ci/b")
-        XCTAssertEqual(r.view?.checks.chip?.label, "✗ 1 failed")
-    }
-
-    func testDecodeMergeableNullMeansComputing() throws {
-        let pr = try decode(GitPullRequest.self, #"{ "number": 3, "mergeable": null }"#)
-        XCTAssertNil(pr.mergeable)
-        let t = try decode(GitPullRequest.self, #"{ "number": 3, "mergeable": true }"#)
-        XCTAssertEqual(t.mergeable, true)
-    }
-
-    func testDecodeToleratesMissingFieldsAndNumericDoubles() throws {
-        let pr = try decode(GitPullRequest.self, #"{ "number": 7.0 }"#)
-        XCTAssertEqual(pr.number, 7)
-        XCTAssertEqual(pr.reviewers, [])
-        XCTAssertEqual(pr.unresolvedThreads, 0)
-        XCTAssertEqual(pr.state, "open")
-    }
-
     // MARK: write results
-
-    func testDecodeMergeFailureMessage() throws {
-        let failed = try decode(GitMergeResult.self, #"{ "ok": false, "error": "blocked", "kind": "blocked", "message": "Can't merge yet: checks failing" }"#)
-        guard case .failed(let failure) = failed else { return XCTFail("expected failed") }
-        XCTAssertEqual(failure.kind, "blocked")
-        XCTAssertEqual(failure.message, "Can't merge yet: checks failing")
-        XCTAssertEqual(failure.display, "Can't merge yet: checks failing")
-
-        let oldBox = try decode(GitMergeResult.self, #"{ "ok": false, "error": "head sha moved", "kind": "sha_mismatch" }"#)
-        guard case .failed(let raw) = oldBox else { return XCTFail("expected failed") }
-        XCTAssertEqual(raw.display, "head sha moved", "without a message the raw error is shown")
-
-        XCTAssertEqual(try decode(GitMergeResult.self, #"{ "ok": true, "data": {} }"#), .ok)
-    }
-
-    func testDecodeShipFailureMessage() throws {
-        let failed = try decode(GitShipResult.self, #"{ "ok": false, "error": "no_forge", "message": "This folder isn't linked to a GitHub repository." }"#)
-        guard case .failed(let failure) = failed else { return XCTFail("expected failed") }
-        XCTAssertEqual(failure.display, "This folder isn't linked to a GitHub repository.")
-
-        let stopped = try decode(GitShipResult.self, #"{ "ok": false, "error": "secret_found", "message": "m", "secretCheck": { "sha": "abc", "title": "T", "detail": "D" } }"#)
-        XCTAssertEqual(stopped, .stopped(GitSecretCheck(sha: "abc", title: "T", detail: "D")))
-        let ok = try decode(GitShipResult.self, #"{ "ok": true, "pr": { "number": 9, "url": "https://gh/9" }, "url": "https://gh/9" }"#)
-        XCTAssertEqual(ok, .ok(pr: GitPullRequest(number: 9, url: "https://gh/9"), url: "https://gh/9"))
-
-        let preview = try decode(GitShipPreviewResult.self, #"{ "ok": true, "head": "feat/x", "base": "main", "fileCount": 3, "title": "T", "body": "B" }"#)
-        XCTAssertEqual(preview, .ok(GitShipPreview(head: "feat/x", base: "main", fileCount: 3, title: "T", body: "B")))
-        let previewFail = try decode(GitShipPreviewResult.self, #"{ "ok": false, "error": "unknown_base", "message": "Couldn't tell which branch to target." }"#)
-        XCTAssertEqual(previewFail, .failed(GitFailure(error: "unknown_base", message: "Couldn't tell which branch to target.")))
-    }
 
     func testDecodeReviewFailureMessage() throws {
         let submit = try decode(GitDraftSubmitResult.self, #"{ "ok": false, "error": "x", "kind": "http_422", "message": "GitHub rejected the review — a comment may point at a line that's no longer in the pull request. Your comments are kept." }"#)
@@ -161,142 +21,6 @@ final class GitForgeTests: XCTestCase {
         let reply = try decode(GitThreadReplyResult.self, #"{ "ok": false, "error": "empty reply", "message": "Write a reply first." }"#)
         XCTAssertEqual(reply, .failed(GitFailure(error: "empty reply", message: "Write a reply first.")))
         XCTAssertEqual(try decode(GitThreadReplyResult.self, #"{ "ok": true, "message": null }"#), .ok)
-    }
-
-    // MARK: connect offer
-
-    func testConnectOfferShouldShow() {
-        XCTAssertTrue(GitConnectOffer.shouldShow(connected: false, forgeKind: "github", dismissed: false))
-        XCTAssertFalse(GitConnectOffer.shouldShow(connected: true, forgeKind: "github", dismissed: false))
-        XCTAssertFalse(GitConnectOffer.shouldShow(connected: false, forgeKind: "github", dismissed: true))
-        XCTAssertFalse(GitConnectOffer.shouldShow(connected: false, forgeKind: nil, dismissed: false))
-    }
-
-    func testStateCopiesFieldsAndKindIsNilForNoForge() throws {
-        let r = try decode(GitPullRequestResult.self, prJSON)
-        let s = GitForgeState(status: ForgeConnectionStatus(connected: true, login: "ann", kind: "github"), result: r)
-        XCTAssertTrue(s.connected)
-        XCTAssertEqual(s.kind, "github")
-        XCTAssertEqual(s.pr?.number, 412)
-        XCTAssertEqual(s.branch, "feat/x")
-        XCTAssertEqual(s.view?.panel, .pr)
-
-        let noForge = GitForgeState(status: ForgeConnectionStatus(connected: true), result: GitPullRequestResult(error: "no_forge"))
-        XCTAssertNil(noForge.kind)
-        XCTAssertTrue(noForge.boxLacksPullRequestView, "connected but no view = an older box")
-        XCTAssertFalse(s.boxLacksPullRequestView)
-    }
-
-    // MARK: merge snapshot
-
-    private func state(pr: GitPullRequest?, can: Bool?) -> GitForgeState {
-        let merge = can.map { GitMergeView(can: $0, reason: $0 ? nil : "checks failing", mergeable: GitMergeableLine(text: "mergeable", tone: .ok)) }
-        let view = GitPullRequestView(panel: .pr, merge: merge)
-        return GitForgeState(connected: true, kind: "github", pr: pr, checks: [], stale: false, branch: "feat/x",
-                             base: "main", aheadCount: 1, view: view, error: nil)
-    }
-
-    func testMergeTargetNilWithoutPRAndWhenBoxSaysCannot() {
-        XCTAssertNil(GitMergeTarget.target(state: state(pr: nil, can: nil), cwd: "/r"))
-        let pr = GitPullRequest(number: 9, title: "T", baseRef: "main", headSha: "sha9")
-        XCTAssertNil(GitMergeTarget.target(state: state(pr: pr, can: false), cwd: "/r"))
-        XCTAssertNil(GitMergeTarget.target(state: state(pr: pr, can: nil), cwd: "/r"), "no merge view = no merge")
-    }
-
-    func testMergeTargetCapturesHeadSha() throws {
-        let pr = GitPullRequest(number: 9, title: "T", baseRef: "main", headSha: "sha9")
-        let target = try XCTUnwrap(GitMergeTarget.target(state: state(pr: pr, can: true), cwd: "/r"))
-        XCTAssertEqual(target, GitMergeTarget(cwd: "/r", number: 9, title: "T", base: "main", headSha: "sha9"))
-        // A later poll with another PR does not change what was captured.
-        let later = GitPullRequest(number: 10, title: "U", baseRef: "main", headSha: "sha10")
-        _ = GitMergeTarget.target(state: state(pr: later, can: true), cwd: "/r")
-        XCTAssertEqual(target.number, 9)
-        XCTAssertEqual(target.headSha, "sha9")
-    }
-
-    // MARK: ship preview sequencing
-
-    private let keyA = GitShipKey(cwd: "/r", branch: "feat/a", base: "main")
-    private let keyB = GitShipKey(cwd: "/r", branch: "feat/b", base: "main")
-
-    private func preview(_ title: String = "T", head: String = "feat/a") -> GitShipPreview {
-        GitShipPreview(head: head, base: "main", fileCount: 2, title: title, body: "B")
-    }
-
-    func testShipPreviewDiscardsLateResponseForOldBranch() {
-        // The user switched to feat/b while feat/a's preview was drafting.
-        XCTAssertNil(GitShipPreviewState.accept(response: .ok(preview()), for: keyA, current: keyB))
-        XCTAssertNil(GitShipPreviewState.accept(response: .ok(preview()), for: keyA, current: nil))
-        XCTAssertEqual(GitShipPreviewState.accept(response: .ok(preview()), for: keyA, current: keyA), .ready(keyA, preview()))
-        XCTAssertEqual(
-            GitShipPreviewState.accept(response: .failed(GitFailure(error: "x", message: "Couldn't push")), for: keyA, current: keyA),
-            .failed(keyA, "Couldn't push")
-        )
-    }
-
-    func testShipPreviewInvalidatedBySameCwdBranchSwitch() {
-        let ready = GitShipPreviewState.ready(keyA, preview())
-        XCTAssertEqual(ready.invalidated(by: keyB), .idle, "a branch switch in the same folder drops the old title")
-        XCTAssertEqual(ready.invalidated(by: keyA), ready)
-        XCTAssertEqual(ready.invalidated(by: nil), .idle)
-        XCTAssertEqual(GitShipPreviewState.idle.invalidated(by: keyB), .idle)
-        XCTAssertEqual(GitShipPreviewState.loading(keyA).invalidated(by: GitShipKey(cwd: "/r", branch: "feat/a", base: "develop")), .idle)
-    }
-
-    func testCanCreateFalseUntilPreviewMatchesCurrentBranch() {
-        XCTAssertFalse(GitShipPreviewState.idle.canCreate(current: keyA))
-        XCTAssertFalse(GitShipPreviewState.loading(keyA).canCreate(current: keyA))
-        XCTAssertFalse(GitShipPreviewState.failed(keyA, "no").canCreate(current: keyA))
-        XCTAssertFalse(GitShipPreviewState.ready(keyA, preview()).canCreate(current: keyB), "a preview of another branch")
-        XCTAssertFalse(GitShipPreviewState.ready(keyA, preview()).canCreate(current: nil))
-        XCTAssertTrue(GitShipPreviewState.ready(keyA, preview()).canCreate(current: keyA))
-    }
-
-    func testPreviewTitleFallsBackToHead() {
-        XCTAssertEqual(preview("  ", head: "feat/a").effectiveTitle, "feat/a")
-        XCTAssertEqual(preview("", head: "feat/a").effectiveTitle, "feat/a")
-        XCTAssertEqual(preview("Add x", head: "feat/a").effectiveTitle, "Add x")
-        XCTAssertTrue(GitShipPreviewState.ready(keyA, preview("")).canCreate(current: keyA), "the branch name stands in")
-    }
-
-    func testShipPreviewCoversTheKeyItIsFetchingOrHolds() {
-        XCTAssertTrue(GitShipPreviewState.loading(keyA).covers(keyA))
-        XCTAssertTrue(GitShipPreviewState.ready(keyA, preview()).covers(keyA))
-        XCTAssertFalse(GitShipPreviewState.loading(keyA).covers(keyB))
-        XCTAssertFalse(GitShipPreviewState.failed(keyA, "x").covers(keyA), "a failed preview is re-fetched on demand")
-        XCTAssertFalse(GitShipPreviewState.idle.covers(keyA))
-    }
-
-    func testShipKeyNeedsABranch() {
-        let none = GitForgeState.empty
-        XCTAssertNil(GitShipKey.current(state: none, cwd: "/r"))
-        var s = GitForgeState.empty
-        s.branch = "feat/a"
-        s.base = "main"
-        XCTAssertEqual(GitShipKey.current(state: s, cwd: "/r"), keyA)
-    }
-
-    // MARK: composer policy
-
-    func testCanInsertPolicyTruthTable() {
-        for readOnly in [false, true] {
-            for hasController in [false, true] {
-                for accepts in [false, true] {
-                    let expected = !readOnly && hasController && accepts
-                    XCTAssertEqual(
-                        GitComposerPolicy.canInsert(readOnly: readOnly, hasController: hasController, acceptsInput: accepts),
-                        expected,
-                        "readOnly=\(readOnly) controller=\(hasController) accepts=\(accepts)"
-                    )
-                }
-            }
-        }
-    }
-
-    func testSendResultMessages() {
-        XCTAssertNil(GitSendResult.added.failureMessage)
-        XCTAssertEqual(GitSendResult.readOnly.failureMessage, "This chat is read-only.")
-        XCTAssertEqual(GitSendResult.rejected.failureMessage, "Couldn't add it to your message.")
     }
 
     // MARK: session lookup
@@ -513,43 +237,6 @@ final class GitForgeTests: XCTestCase {
         XCTAssertFalse(ReviewNoteIndex(threads: [], draft: nil).hasUnplaced)
     }
 
-    // MARK: a just-created PR stays on screen
-
-    func testPinningShowsThePRViewImmediately() {
-        var s = GitForgeState.empty
-        s.branch = "feat/x"
-        s.view = GitPullRequestView(panel: .noPR, ship: GitShipView(state: .ready))
-        let pr = GitPullRequest(number: 5, title: "T", headRef: "feat/x", baseRef: "main", headSha: "s5")
-        let pinned = s.pinning(pr)
-        XCTAssertEqual(pinned.pr?.number, 5)
-        XCTAssertEqual(pinned.view?.panel, .pr)
-        XCTAssertEqual(pinned.view?.chipLabel, "feat/x · #5")
-        XCTAssertEqual(pinned.view?.ship.state, .hasPR)
-        XCTAssertNil(pinned.view?.merge, "the gate arrives with the next poll")
-    }
-
-    func testPinIsKeptUntilAPollReturnsThePROrTheBranchMoves() {
-        let pr = GitPullRequest(number: 5, headRef: "feat/x")
-        let pin = GitPinnedPR(pr: pr, branch: "feat/x")
-        var lagging = GitForgeState.empty
-        lagging.branch = "feat/x"
-        let kept = pin.resolve(lagging)
-        XCTAssertTrue(kept.keep)
-        XCTAssertEqual(kept.state.pr?.number, 5, "a poll that doesn't list the new PR yet does not remove it")
-
-        var arrived = lagging
-        arrived.pr = GitPullRequest(number: 5, title: "from the forge")
-        let done = pin.resolve(arrived)
-        XCTAssertFalse(done.keep)
-        XCTAssertEqual(done.state.pr?.title, "from the forge")
-
-        var moved = GitForgeState.empty
-        moved.branch = "feat/other"
-        let dropped = pin.resolve(moved)
-        XCTAssertFalse(dropped.keep)
-        XCTAssertNil(dropped.state.pr)
-    }
-
     // MARK: rate-limited review read + lossy decode
 
     func testRateLimitedEmptyIsOnlyStaleNoFilesNoError() throws {
@@ -570,7 +257,5 @@ final class GitForgeTests: XCTestCase {
         XCTAssertEqual(r.files?.first?.rows.count, 1)
         XCTAssertEqual(r.threads.map(\.id), ["t1", "t2"])
         XCTAssertEqual(r.draft?.comments.map(\.id), ["c1"])
-        let pr = try decode(GitPullRequestResult.self, #"{ "checks": [ { "name": "ok" }, { "status": "x" } ] }"#)
-        XCTAssertEqual(pr.checks.map(\.name), ["ok"])
     }
 }

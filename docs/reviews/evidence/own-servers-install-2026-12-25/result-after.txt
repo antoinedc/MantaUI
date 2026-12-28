@@ -1,0 +1,11 @@
+npm | install exit 0 | then `npm test` exit 0 | 
+pnpm-unpinned | install exit 0 | then `pnpm test` exit 0 | 
+pnpm-pinned | install exit 0 | then `pnpm test` exit 0 | 
+yarn1 | install exit 0 | then `yarn test` exit 0 | 
+yarn4 | install exit 0 | then `yarn test` exit 0 | 
+bun-today | install exit 127 | then `npm test` exit 1 | /var/tmp/matrix-8095cede/bun-today.install: line 1: bun: command not found
+bun-proposed | install exit 0 | then `bun run test` exit 0 | 
+this-repo-bun | install exit 1 | then `npm run test:file -- src/coordinator/runs/ownPlugin.test.mjs` exit 0 | error: lockfile had changes, but lockfile is frozen
+this-repo-npm | install exit 1 | then `npm run test:file -- src/coordinator/runs/ownPlugin.test.mjs` exit 0 | npm error gyp ERR! stack Error: Could not find any Python installation to use
+this-repo-npm-with-compiler | install exit 0 | then `npm run test:file -- src/coordinator/runs/ownPlugin.test.mjs` exit 0 | 
+this repo, lock file last committed: package-lock.json

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createSqliteStore } from "../store/sqliteStore.mjs";
@@ -50,6 +51,10 @@ for (const victim of ["the coordinator process", "the server"]) {
     for (const m of machines) await m.finish();
     await until(() => new Set(stack.notes().filter((n) => n.type === "result").map((n) => n.key)).size === 3);
     await until(() => machines.every((m) => m.journal.pending().length === 0));
+    // the server notes a result before the coordinator has stored that it was taken
+    const live = new DatabaseSync(stack.dbPath, { readOnly: true });
+    await until(() => live.prepare("SELECT count(*) AS n FROM result WHERE delivered = 0").get().n === 0);
+    live.close();
     stack.child.kill("SIGKILL");
     await sleep(500);
     const store = createSqliteStore(stack.dbPath);
@@ -128,6 +133,19 @@ test("every link route needs the secret; only the tool token passes the server's
   const pid = coordinator.child().pid;
   await coordinator.close();
   assert.throws(() => process.kill(pid, 0));
+});
+
+test("with servers of the user's own, the server can ask who holds a job and what each server does, and name the ones it lists", { timeout: 30_000 }, async (t) => {
+  const dir = temp(t);
+  const plugin = fileURLToPath(new URL("../runs/ownPlugin.mjs", import.meta.url));
+  const machines = { url: "https://box.example", box: "b", stateFile: join(dir, "m.json"), releaseRoot: dir, settings: { projects: {} }, own: { servers: [{ id: "s1", address: "https://box.example" }] } };
+  const link = startCoordinator({ config: { ...config(dir), plugin, machines }, log: () => {} });
+  t.after(() => link.close());
+  assert.equal(await link.holder("j1"), null);
+  assert.deepEqual(await link.ownServers(), { s1: { running: 0, unsaved: [], copies: 0, lostAt: null } });
+  await link.ownListed([]);
+  assert.deepEqual(await link.ownServers(), {}, "a server the box lists no more is forgotten");
+  assert.equal(existsSync(join(dir, "coordinator-own-servers.json")), false);
 });
 
 test("a login is answered ok only when something applied it", async (t) => {

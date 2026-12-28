@@ -145,10 +145,12 @@ test("isPublicAssetPath only exempts the favicon (web/PWA client retired, BET-55
 // query-param token fallback — /events + /pty (BET-51; /pty re-added in BET-158)
 // ----------------------------------------------------------------------------
 
-test("queryTokenAllowedForPath allows /events and /pty only", () => {
+test("queryTokenAllowedForPath allows /events, /pty and /voice only", () => {
   assert.equal(queryTokenAllowedForPath("/events"), true);
   // BET-158: /pty is back (binary-safe terminal WS that the relay bridges).
   assert.equal(queryTokenAllowedForPath("/pty"), true);
+  // voice mode (spec 2026-12-27-voice-mode-v1 §5.2): signed in like /events
+  assert.equal(queryTokenAllowedForPath("/voice"), true);
   // the retired voice-call WS no longer takes a query token
   assert.equal(queryTokenAllowedForPath("/call"), false);
   // every other route must present a real Bearer header
@@ -158,7 +160,7 @@ test("queryTokenAllowedForPath allows /events and /pty only", () => {
   assert.equal(queryTokenAllowedForPath("/"), false);
   assert.equal(queryTokenAllowedForPath("/events/../api/projects"), false);
   // exactly the three paths, nothing more
-  assert.deepEqual([...QUERY_TOKEN_PATHS].sort(), ["/events", "/pty"]);
+  assert.deepEqual([...QUERY_TOKEN_PATHS].sort(), ["/events", "/pty", "/voice"]);
 });
 
 test("authorizationForRequest: header always wins on any route", () => {

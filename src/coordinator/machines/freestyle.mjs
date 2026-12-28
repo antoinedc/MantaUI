@@ -1,11 +1,12 @@
 // Task machines on Freestyle: the provider of `provider.mjs`. Ids and slugs, ownership, the machines' own timers, the firewall,
-// the login rule at Freestyle's edge, the enrol command, pause and wake, and how a project's image is built on a throwaway machine.
+// the login rule at Freestyle's edge and the check that a call from the machine gets it, the enrol command, pause and wake, and how a project's image is built on a throwaway machine.
 // Every machine carries its own expiry (ttl, max run, auto delete), so nothing stays when this server is down.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { hardenGitArgs } from "../../server/gitHardening.mjs";
 import { createFreestyleClient } from "./client.mjs";
-import { checkRules, edgeRules, HOSTS, OPENCODE_GO, rotate } from "./edge.mjs";
+import { checkRules, edgeRules, HOSTS, loginCheck, OPENCODE_GO, rotate } from "./edge.mjs";
 
 const HOUR = 3600;
 const TTL_SECONDS = 30 * HOUR;
@@ -17,6 +18,7 @@ const PROFILE = `${WORKER_HOME}/.manta-worker/default`;
 const IN = "/root/manta-in";
 const PART_BYTES = 32 * 1048576;
 const MIN_STORAGE_GIB = 32;
+const LOGIN_TRIES = 3;
 /** Smallest first: a machine can grow, never shrink. */
 const BASES = [
   { snapshotId: "freestyle/ubuntu-sm", cpu: 2, memoryGiB: 4, storageGiB: 16 },
@@ -55,7 +57,13 @@ function modelEnv(hosts) {
 /** Ours = our slug AND this box's id. A delete that isn't sure does nothing. */
 const ownsVm = (vm, { prefix, box }) => (vm.slug.startsWith(`${prefix}task-`) || vm.slug.startsWith(`${prefix}build-`)) && vm.metadata.owner === "manta" && vm.metadata.box === box;
 
-export function createFreestyleProvider({ client, box, prefix = "manta-", hosts = HOSTS, runningLimit = 400, imageTtlSeconds, partBytes = PART_BYTES, log = () => {} }) {
+/** What a machine of a project that asks for `cpu` and `memoryGiB` is made with. */
+export function sizesOf({ cpu, memoryGiB }) {
+  const base = baseFor({ cpu, memoryGiB });
+  return { cpu: Math.max(base.cpu, cpu), memoryGiB: Math.max(base.memoryGiB, memoryGiB), storageGiB: Math.max(base.storageGiB, MIN_STORAGE_GIB) };
+}
+
+export function createFreestyleProvider({ client, box, prefix = "manta-", hosts = HOSTS, runningLimit = 400, imageTtlSeconds, partBytes = PART_BYTES, loginRetryMs = 2000, log = () => {} }) {
   if (!box || box.length > 63) throw new Error("machines need this box's id (1 to 63 characters)");
   const scope = { prefix, box };
   const owned = `${prefix}snap-${hash(box).slice(0, 8)}-`;
@@ -88,15 +96,26 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", hosts 
     await client.exec(vmId, `cd ${IN} && cat project.bundle.* >joined && rm project.bundle.* && mv joined project.bundle`, { timeoutMs: 300000 });
   }
 
+  /** Before a machine's worker may make a call: the rule read back from Freestyle doesn't say that the edge applies it. */
+  async function checkLoginAdded(vmId) {
+    const command = loginCheck(hosts);
+    if (!command) return;
+    for (let tries = 1; ; tries++) {
+      const failed = await client.exec(vmId, command, { timeoutMs: 15000 });
+      if (!failed) return;
+      if (tries === LOGIN_TRIES) throw new Error(`the model login is not added to this machine's calls (${failed})`);
+      await sleep(loginRetryMs);
+    }
+  }
+
   return {
     machineName: (kind, id) => `${prefix}${kind}-${id.slice(-12).toLowerCase()}`,
     imageName: (projectId, key, id) => `${owned}${slugPart(projectId)}-${key.slice(0, 8)}-${id}`,
     refusal,
     checkLogin: (login) => void edgeRules(login, {}, hosts),
-    sizes({ cpu, memoryGiB }) {
-      const base = baseFor({ cpu, memoryGiB });
-      return { cpu: Math.max(base.cpu, cpu), memoryGiB: Math.max(base.memoryGiB, memoryGiB), storageGiB: Math.max(base.storageGiB, MIN_STORAGE_GIB) };
-    },
+    /** The key of its usage ledger (`usage.mjs`). */
+    usageId: "freestyle",
+    sizes: sizesOf,
     async room({ id } = {}) {
       const account = await client.listVms();
       const vm = account.vms.find((v) => v.id === id);
@@ -129,6 +148,7 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", hosts 
       return { id: vm.id, kind: KIND };
     },
     async start(id, { url, code, workerId }, { timeoutMs }) {
+      await checkLoginAdded(id);
       await client.exec(id, enrolCommand(hosts), { stdin: JSON.stringify({ url, code, kind: KIND, vmId: id, workerId }), timeoutMs });
     },
     async rest(id, { forMs, ageMs, expiring, unsure }) {
@@ -148,8 +168,11 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", hosts 
       await rotate(client, id, login, hosts);
       ready();
       await client.startVm(id);
+      await checkLoginAdded(id);
       await client.exec(id, "systemctl start manta-worker");
     },
+    // counted from the start of this run, and honoured on a running machine
+    extend: async (id, { limitMs }) => void (await client.updateVm(id, { maxRunSeconds: limitMs / 1000 })),
     login: (id, login) => rotate(client, id, login, hosts),
     async remove(ref) {
       const vm = await client.getVm(ref);

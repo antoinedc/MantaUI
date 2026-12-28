@@ -78,7 +78,8 @@ function lockForPath(path) {
 // ENOENT into a poller or clobber the final file. A stale temp from a previous
 // crash never overwrites a live `path`. When `mode` is supplied it is applied
 // to the temp file (and re-asserted via chmod, since writeFile's mode is only
-// honoured on create) so the renamed final file carries it.
+// honoured on create) so the renamed final file carries it. `flush` (off by
+// default) syncs the temp file to disk before the rename.
 export function writeJsonAtomic(path, data, opts) {
   const write = writeJsonAtomicNow(path, data, opts);
   pendingWrites.add(write);
@@ -96,12 +97,21 @@ export async function settleJsonWrites() {
   await Promise.allSettled([...pendingWrites]);
 }
 
-async function writeJsonAtomicNow(path, data, { mode } = {}) {
+async function writeJsonAtomicNow(path, data, { mode, flush = false } = {}) {
   await lockForPath(path).runExclusive(async () => {
     await mkdir(dirname(path), { recursive: true });
     const tmp = `${path}.tmp-${process.pid}-${Date.now()}-${(tmpSeq++).toString(36)}`;
     try {
-      if (mode !== undefined) {
+      if (flush) {
+        const handle = await open(tmp, "w", mode);
+        try {
+          await handle.writeFile(data);
+          await handle.sync(); // on disk before the file appears under its name
+        } finally {
+          await handle.close();
+        }
+        if (mode !== undefined) await chmod(tmp, mode).catch(() => {});
+      } else if (mode !== undefined) {
         await writeFile(tmp, data, { mode });
         await chmod(tmp, mode).catch(() => {});
       } else {

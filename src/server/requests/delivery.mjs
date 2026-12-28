@@ -42,6 +42,9 @@ export async function verifyRequestCall(listMessages, tool, input, { replay = fa
 const OPEN_LAUNCH = "json_extract(data,'$.reply') IS NULL OR json_extract(data,'$.reply.code')='START_UNKNOWN'";
 export const OPEN_LAUNCHES_SQL = `SELECT data FROM request_delivery WHERE kind=? AND (${OPEN_LAUNCH}) ORDER BY rowid`;
 
+// The job records of one session, found by their index instead of reading every job record. The partial index and the query repeat the same words.
+const JOB_SESSION = "json_extract(data,'$.childSessionId')";
+
 export function createDeliveryJournal(store, path = statePath("requests", "state.sqlite")) {
   let db;
   function open() {
@@ -50,6 +53,7 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
       db = new DatabaseSync(path);
       db.exec("PRAGMA busy_timeout=1000; CREATE TABLE IF NOT EXISTS request_delivery (kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(kind,id))");
       db.exec(`CREATE INDEX IF NOT EXISTS request_delivery_open ON request_delivery(kind) WHERE ${OPEN_LAUNCH}`);
+      db.exec(`CREATE INDEX IF NOT EXISTS request_delivery_job_child ON request_delivery(${JOB_SESSION}) WHERE kind='job'`);
     }
     return db;
   }
@@ -80,6 +84,7 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
     rows(kind) { return open().prepare("SELECT data FROM request_delivery WHERE kind=? ORDER BY rowid").all(kind).map((r) => JSON.parse(r.data)); },
     /** The launch records still waiting for an answer: no reply, or an unconfirmed one. The database picks them, so the long history of replied launches is never parsed. */
     openLaunches(kind) { return open().prepare(OPEN_LAUNCHES_SQL).all(kind).map((r) => JSON.parse(r.data)); },
+    jobsOfChild(sessionId) { return open().prepare(`SELECT data FROM request_delivery WHERE kind='job' AND ${JOB_SESSION}=? ORDER BY rowid`).all(sessionId).map((r) => JSON.parse(r.data)); },
     entries(kind) { return open().prepare("SELECT id,data FROM request_delivery WHERE kind=? ORDER BY rowid").all(kind).map((r) => ({ id: r.id, data: JSON.parse(r.data) })); },
     /** True when no operation of the request is still going (prepared, launching, started, unknown or waiting to bind). An operation still
      * waiting to bind has no request yet, so it could end up on any: while one exists no request can be shown to be settled. */
@@ -355,10 +360,10 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     return reply;
   }
   // ---- retrying an operation by its id (`resumeOperationId`)
-  // A retry names an operation of this conversation and runs ITS STORED input, never the retry's: the words of a brief (and a title)
-  // may be reworded by whoever retries, every other field that is given must be what was stored (a different agent, project, model or
-  // tool is a different launch and is refused). Tracking hints are ignored. The retry's own call is still verified like any live call.
-  const RETRY_TEXT_FIELDS = ["brief", "prompt", "title"];
+  // A retry names an operation of this conversation and runs ITS STORED input, never the retry's: the words of a brief (and a title, the
+  // sub-line and how the ask is named) may differ on a retry, every other field that is given must be what was stored (a different agent,
+  // project, model or tool is a different launch and is refused). Tracking hints are ignored. The retry's own call is still verified.
+  const RETRY_TEXT_FIELDS = ["brief", "prompt", "title", "now", "ask"];
   const sameIntent = (stored, input) => Object.keys(publicInput(input))
     .filter((k) => k !== "resumeOperationId" && !TRACKING_FIELDS.includes(k) && !RETRY_TEXT_FIELDS.includes(k))
     .every((k) => canonical(stored[k]) === canonical(input[k]));
@@ -451,7 +456,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
   // ---- starting a failed handed-off task again, for the person (`work:run-again`)
   // The launch a failed run came from, as its conversation made it: the `agent_handoff` call's stored input (the brief as the lead wrote it) and the proof of that call. Found from the run's `job` receipt
   // by primary keys alone. null when none is kept: the task was launched untracked (no receipt), or by another tool.
-  const RERUN_FIELDS = ["sessionID", "agent", "title", "brief", "model", "effort", "project", "base", "source", "requestId"];
+  const RERUN_FIELDS = ["sessionID", "agent", "title", "brief", "model", "effort", "project", "base", "source", "requestId", "ask"];
   function storedLaunchOf(jobId) {
     const operationId = journal.get("job", jobId)?.tracking?.operationId;
     const rec = operationId ? journal.dispatchOfOperation(operationId) : null;
@@ -527,7 +532,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     if (codeVersionId !== null && !version) refuse("invalid_input", "That code version isn't part of this request");
     // Two plain facts about the reporting work's own checkout, taken now: it began on the named code version, and it still is
     // what it began as. A lead has no checkout, so neither applies to it.
-    const prepared = scope.attemptId ? journal.rows("job").find((j) => j.childSessionId === input.sessionID && j.tracking.attemptId === scope.attemptId) : null;
+    const prepared = scope.attemptId ? journal.jobsOfChild(input.sessionID).find((j) => j.tracking.attemptId === scope.attemptId) : null;
     const startedFromCodeVersion = version && prepared ? prepared.before.commitSha === version.payload.commitSha : null;
     let checkoutUnchanged = null;
     if (prepared && prepared.before.commitSha !== null) {
@@ -583,6 +588,8 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       if (job.status === "done") throw e;
       warn("[requests] couldn't read the ended job's checkout:", e?.code ?? e?.message);
     }
+    // A task on a machine is read here from a fresh checkout, always clean: what it left only on its machine is on its record.
+    if (job.place?.onlyThere === true) record(t, `ended-uncommitted:${job.id}`, "ended-uncommitted", "Ended with uncommitted changes", { reason: "uncommitted-changes" }, at);
     record(t, `work-ended:${job.id}`, "work-ended", `Work ended (${job.status})`, { jobId: job.id, childSessionId: job.childSessionID, status: job.status, endedBlocked: !!job.endedBlocked, ...(job.commandsAtEnd ? { commandsAtEnd: job.commandsAtEnd } : {}) }, at);
     const op = store.resolvePending(t.operationId);
     if (op.status === "launching") store.transitionOperation(op.operationId, "unknown");

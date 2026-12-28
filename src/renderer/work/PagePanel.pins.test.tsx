@@ -930,16 +930,16 @@ describe("pinned feedback in the page panel", () => {
       expect(dialog().querySelectorAll(".wm-pmenu .wm-pmi").length, "the new version is there").toBe(4);
     };
 
-    it("the list opens by itself when a new version arrives while the page is open and there are notes to see", async () => {
+    it("the list stays shut when a new version arrives, also with notes to see", async () => {
       putNote("lin_onboarding", note(1, { sent: { version: 3 } }));
       await mountPanel();
       await show();
       await loadFrame();
       await newVersionArrives();
-      expect(popoverShown).toContain(notesList());
+      expect(popoverShown).not.toContain(notesList());
     });
 
-    it("...but not over a note being written: it stays open with its words", async () => {
+    it("...and a note being written stays open with its words", async () => {
       putNote("lin_onboarding", note(1, { sent: { version: 3 } }));
       await commenting();
       await fromFrame(freePin());
@@ -948,14 +948,6 @@ describe("pinned feedback in the page panel", () => {
       await newVersionArrives();
       expect(popoverShown).not.toContain(notesList());
       expect(editor()!.querySelector("textarea")!.value).toBe("Half a thou");
-    });
-
-    it("...and stays shut when there are no notes (nothing to see)", async () => {
-      await mountPanel();
-      await show();
-      await loadFrame();
-      await newVersionArrives();
-      expect(popoverShown).not.toContain(notesList());
     });
   });
 

@@ -12,7 +12,7 @@
 // one shared AskCardShell below (BET-458). BET-415 gave them the 30px icon
 // badge, plain-language titles, checkbox question options and a button ladder.
 
-import { useId, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
 import { DraftingCompass, Shield, HelpCircle, Check, Send, ChevronDown, ArrowUpRight, Link2 } from "lucide-react";
 import type { PermissionRequest, ProgressRecord, QuestionRequest, OpencodeModel } from "../shared/types";
 import {
@@ -324,6 +324,8 @@ export function QuestionCard({
   /**
    * Needs you's card for a task's question with several parts or a multiple choice: no card chrome of its own, and several questions start folded behind the first one.
    * While folded the primary shows them all instead of submitting: an answer the person hasn't seen (a preselected recommended one) is never sent.
+   * Unfolding moves focus to the second question, so a second Enter doesn't press the Submit that took that button's place.
+   * Typing in a single choice clears its chosen option: the typed answer is sent alone.
    */
   bare?: boolean;
   request: QuestionRequest;
@@ -393,6 +395,10 @@ export function QuestionCard({
   const fieldRef = useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
   const [expanded, setExpanded] = useState(false);
   const folded = bare && rawQuestions.length > 1 && !expanded;
+  const secondRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (expanded) secondRef.current?.focus();
+  }, [expanded]);
   const groupRef = useRef<HTMLDivElement | null>(null);
   // an empty Submit shows what is missing (and moves focus to it, which is what announces it); typing or choosing clears it
   const [missing, setMissing] = useState(false);
@@ -411,9 +417,11 @@ export function QuestionCard({
       (parsedQuestions[0]?.options.length ? groupRef.current?.querySelector("input") : fieldRef.current)?.focus();
       return;
     }
-    onReply(buildQuestionAnswers(selected, customValues), {
+    // typing clears a single choice (bare form), so an option still chosen there was picked after the typing: the later answer is the one sent
+    const typed = customValues.map((v, i) => (bare && !parsedQuestions[i].info.multiple && selected[i].size > 0 ? "" : v));
+    onReply(buildQuestionAnswers(selected, typed), {
       selected: Array.from(selected[0] ?? []),
-      typed: (customValues[0] ?? "").trim(),
+      typed: (typed[0] ?? "").trim(),
     });
   }
   const answeredCount = selected.filter(
@@ -551,11 +559,10 @@ export function QuestionCard({
           value={customValues[qIdx]}
           onChange={(e) => {
             const v = e.target.value;
-            setCustomValues((prev) => {
-              const next = [...prev];
-              next[qIdx] = v;
-              return next;
-            });
+            setValue(v);
+            if (bare && !parsedQuestions[qIdx].info.multiple && v.trim()) {
+              setSelected((prev) => prev.map((s, i) => (i === qIdx ? new Set<string>() : s)));
+            }
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && canSubmit) {
@@ -586,7 +593,10 @@ export function QuestionCard({
             {(folded ? parsedQuestions.slice(0, 1) : parsedQuestions).map(({ info, options }, qIdx) => {
               const multiple = info.multiple ?? false;
               return (
-                <div key={qIdx}>
+                <div
+                  key={qIdx}
+                  {...(bare && qIdx === 1 ? { ref: secondRef, tabIndex: -1, role: "group", "aria-labelledby": `${uid}-q2` } : {})}
+                >
                   {/* Multi-question: a numbered `.qb` block with a circular */}
                   {/* badge + question + `em` context, separated by `.qsep`. */}
                   {isMulti && (
@@ -598,7 +608,7 @@ export function QuestionCard({
                         </span>
                         <div className="min-w-0">
                           {/* bare: the page already says who asks (the header), so the question itself is the heading */}
-                          <div className="text-text font-semibold text-label leading-snug">
+                          <div id={bare && qIdx === 1 ? `${uid}-q2` : undefined} className="text-text font-semibold text-label leading-snug">
                             {bare ? info.question : info.header}
                           </div>
                           {!bare && (

@@ -3,7 +3,7 @@
 
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -437,7 +437,7 @@ describe("seat resolver", () => {
     assert.equal(a.ok, true);
     assert.equal(a.result.seatId, "seat-2");
     assert.equal(f.calls[0].path, "/api/accounts/resolve");
-    assert.deepEqual(f.calls[0].query, { provider: "claude", sessionID: "s1", model: "claude-haiku-5-5" });
+    assert.deepEqual(f.calls[0].query, { provider: "claude", sessionID: "s1", model: "claude-haiku-5-5", own: "1" });
     assert.equal(f.calls[0].headers.authorization, "Bearer TOK");
     await r.seatFor("claude", ids);
     assert.equal(f.calls.length, 1, "cached");
@@ -447,6 +447,19 @@ describe("seat resolver", () => {
     t += 2;
     await r.seatFor("claude", ids);
     assert.equal(f.calls.length, 2, "expired after 30 s");
+  });
+
+  // the box's resolve answer says why it moved a conversation (`moveReason`); its limit answer says `moved`
+  for (const said of [{ moveReason: "manual" }, { moved: true }]) test(`an answer that says the conversation moved (${Object.keys(said)[0]}) drops the conversation's other cached answers`, async () => {
+    let moved = false;
+    const f = fakeFetch(() => jres({ seatId: moved ? "seat-2" : "seat-1", live: true, conversation: "root", ...(moved ? said : {}) }));
+    const r = seats.createSeatResolver({ fetch: f, base: () => "http://x", token: () => null });
+    await r.seatFor("claude", { sessionID: "one", parentSessionID: "root", model: null });
+    moved = true;
+    await r.seatFor("claude", { sessionID: "two", parentSessionID: "root", model: null });
+    const again = await r.seatFor("claude", { sessionID: "one", parentSessionID: "root", model: null });
+    assert.equal(again.result.seatId, "seat-2", "not the old account from the cache");
+    assert.equal(f.calls.length, 3);
   });
 
   test("a sub-agent shares its parent's cache key and sends parentSessionID", async () => {
@@ -558,7 +571,7 @@ describe("seat resolver", () => {
     // no cached answer + a short budget → the failure says it was a timeout
     const t1 = Date.now();
     assert.deepEqual(await r.seatFor("claude", { sessionID: "fresh", parentSessionID: null }, { budgetMs: 200 }), { ok: false, why: "timeout" });
-    assert.ok(Date.now() - t1 < 1_000);
+    assert.ok(Date.now() - t1 < seats.RESOLVE_BUDGET_MS / 2, "the short budget was used, not the full one");
   });
 
   test("cache is capped at 500 entries (oldest evicted)", async () => {
@@ -1165,6 +1178,42 @@ describe("exchange (request + response hooks)", () => {
     assert.equal(await bad("a"), null);
   });
 
+  describe("login added at the edge (a task machine)", () => {
+    // what the shipped worker service sets for the engine, and what provision.sh writes as the machine's only login
+    const unit = readFileSync(new URL("../worker/snapshot/manta-worker.service", import.meta.url), "utf8");
+    const env = { ...Object.fromEntries([...unit.matchAll(/^Environment=(MANTA_CLAUDE_\w+)=(.*)$/gm)].map((m) => [m[1], m[2]])), ANTHROPIC_CLI_VERSION: "2.1.300" };
+    const placeholderFile = join(scratch, "ex-placeholder.json");
+    writeFileSync(placeholderFile, JSON.stringify({ claudeAiOauth: { accessToken: "PLACEHOLDER", expiresAt: 4102444800000 } }));
+    const machine = () =>
+      make(fakeResolver(), undefined, { env, credentials: creds.createCredentialReader({ rootDir: () => join(scratch, "no-seats"), liveFile: () => placeholderFile }) });
+    const shapeOf = async (req) => {
+      const headers = Object.fromEntries(req.headers);
+      delete headers["x-client-request-id"]; // new on every call
+      return { url: req.url, headers, body: await req.clone().text() };
+    };
+
+    test("the call after a 401 is signed and shaped exactly as the one before it", async () => {
+      const ex = machine();
+      const first = { request: anthropicRequest(), sessionID: "s" };
+      await ex.onRequest(first);
+      const before = await shapeOf(first.request);
+      await ex.onResponse({ request: first.request, response: new Response('{"error":"Invalid bearer token"}', { status: 401 }) });
+
+      const next = { request: anthropicRequest(), sessionID: "s" };
+      await ex.onRequest(next);
+      assert.equal(bearerOf(next.request), "Bearer PLACEHOLDER");
+      assert.match(next.request.headers.get("anthropic-beta"), /oauth-2025-04-20/);
+      assert.equal(next.request.headers.get("x-app"), "cli");
+      assert.equal(next.request.headers.get("user-agent"), "claude-cli/2.1.300 (external, sdk-cli)");
+      assert.equal(next.request.headers.get("x-api-key"), null);
+      assert.equal(new URL(next.request.url).searchParams.get("beta"), "true");
+      const sent = JSON.parse(await next.request.clone().text());
+      assert.match(sent.system[0].text, /^x-anthropic-billing-header: /);
+      assert.equal(sent.tools[0].name, "mcp_Shell");
+      assert.deepEqual(await shapeOf(next.request), before);
+    });
+  });
+
   describe("login proxy (a workspace on the user's own server)", () => {
     const PROXY = "http://127.0.0.1:8790";
     const env = { ANTHROPIC_CLI_VERSION: "2.1.300", MANTA_CLAUDE_LOGIN_PROXY: PROXY };
@@ -1191,6 +1240,68 @@ describe("exchange (request + response hooks)", () => {
       await new Promise((r) => setImmediate(r));
       assert.equal(results.length, 1);
       assert.deepEqual([results[0][0], results[0][1].read, results[0][1].write], ["f1", 3, 2]);
+    });
+
+    test("a refused placeholder is not a dead login: the next call still goes to the proxy, and succeeds once it is renewed", async () => {
+      const ex = make(fakeResolver(), undefined, { env });
+      await expiredOn(ex); // the box has not renewed the login yet: the proxy passes Anthropic's 401 on
+      const event = { request: anthropicRequest(), sessionID: "s" };
+      await ex.onRequest(event);
+      assert.equal(event.request.url, `${PROXY}/v1/messages?beta=true`);
+      assert.equal(bearerOf(event.request), "Bearer LIVE-TOKEN");
+      const res = { request: event.request, response: new Response("{}") }; // renewed behind the proxy: the same placeholder
+      await ex.onResponse(res);
+      assert.equal(res.response.status, 200);
+    });
+
+    test("no login to sign with: the call goes to the proxy unsigned and the add-on's own error answers", async () => {
+      const ex = make(fakeResolver(), undefined, { env, credentials: { readSeat: () => null, readLive: () => null, invalidate() {}, hasSeats: () => false } });
+      const event = { request: anthropicRequest(), sessionID: "s" };
+      await ex.onRequest(event);
+      assert.equal(new URL(event.request.url).origin, PROXY);
+      assert.equal(event.request.headers.get("x-api-key"), null);
+      const res = { request: event.request, response: new Response("no", { status: 401 }) };
+      await ex.onResponse(res);
+      assert.match(await res.response.text(), /no usable Claude seat/);
+    });
+
+    test("a call with no session, or one the hook fails on, goes to the proxy and nowhere else", async () => {
+      const failing = make(fakeResolver(), undefined, {
+        env,
+        parentOf: async () => {
+          throw new Error("boom");
+        },
+      });
+      for (const [ex, event] of [
+        [make(fakeResolver(), undefined, { env }), { request: anthropicRequest() }],
+        [failing, { request: anthropicRequest(), sessionID: "s" }],
+      ]) {
+        await ex.onRequest(event);
+        assert.equal(new URL(event.request.url).origin, PROXY);
+        assert.equal(event.request.headers.get("x-api-key"), null);
+        assert.equal(bearerOf(event.request), null);
+        assert.ok((await event.request.text()).includes("messages"));
+      }
+    });
+
+    test("a call that can't be rebuilt is still not sent directly: the proxy gets an empty one and refuses it", async () => {
+      const ex = make(fakeResolver(), undefined, { env });
+      const request = anthropicRequest();
+      await request.text(); // its body is gone, so neither the signing nor the move to the proxy can read it
+      const event = { request, sessionID: "s" };
+      await ex.onRequest(event);
+      assert.equal(event.request.url, `${PROXY}/v1/messages`);
+      assert.equal(event.request.headers.get("x-api-key"), null);
+      assert.equal(bearerOf(event.request), null);
+    });
+
+    test("without the proxy, a call that can't be rebuilt is left as it was", async () => {
+      const ex = make(fakeResolver());
+      const request = anthropicRequest();
+      await request.text();
+      const event = { request, sessionID: "s" };
+      await ex.onRequest(event);
+      assert.equal(event.request, request);
     });
 
     test("off without the variable, and only a port on 127.0.0.1 is accepted", () => {

@@ -4,8 +4,8 @@
 // Load rule (§0.3, §9): nothing here opens the job store, the routines store or the opencode database. Every statement below starts from an index and is
 // bounded; `SQL` lists them all so `statusPlans.test.mjs` can run EXPLAIN QUERY PLAN on each. Runs are never read one by one: the strip and the finished-since-look
 // counts are counted in SQL, from covering indexes (`item_run_strip`, `item_run_done`), so a cold read costs the same at ten times today's history (`statusTiming.test.mjs`). One snapshot answers both reads for the whole box. It is kept until
-// a write moves the box's version, the Needs-you counts change, the hour turns (the strip), a failure leaves its 24 hours, or a minute has passed (the project
-// list and names are read from the registry, which has no hint here).
+// a write moves the box's version, the Needs-you counts change, the set of projects with a workspace changes (a project just set up is listed at once), the hour
+// turns (the strip), a failure leaves its 24 hours, or a minute has passed (the project list and names are read from the registry, which has no hint here).
 import { BOX_ID, slugFor } from "../knowledge/identity.mjs";
 import { statusOf } from "./statusRule.mjs";
 import { FAILED_WINDOW_MS as WINDOW_MS, STANDING_FAILURE } from "./failureRule.mjs";
@@ -15,7 +15,7 @@ export const DAY_MS = 24 * HOUR_MS;
 /** How far back "finished since you last looked" reaches, and the window when nothing was ever looked at is the last day. */
 export const SINCE_LOOK_CAP_MS = 7 * DAY_MS;
 export const FAILED_WINDOW_MS = WINDOW_MS;
-/** The longest a snapshot is kept without a hint (the registry's project list is the only input with none). */
+/** The longest a snapshot is kept without a hint (the registry's project list and names have none). */
 export const MAX_AGE_MS = 60_000;
 const FAILED_ROWS_MAX = 500;
 
@@ -72,10 +72,11 @@ export const createProjectNames = (projects) => async (slugs) => {
  * @param {{ box: () => number, of?: (project: string) => number }} deps.versions
  * @param {{ get: () => Promise<{ stamp: number, counts: { byProject: Record<string, number>, total: number } }> }} deps.needs
  * @param {() => { byProject: Record<string, number>, total: number }} deps.readyCounts
- * @param {() => Promise<Array<{ slug: string, name: string, real?: boolean }>>} deps.projects the registry's projects, in its order; `real: false` leaves one out (unless it needs you, has an unread Ready artifact or an open failure)
+ * @param {(() => Promise<Array<{ slug: string, name: string, real?: boolean }>>) & { openKey?: () => Promise<string> }} deps.projects the registry's projects, in its order; `real: false` leaves one out (unless it needs you, has an unread Ready artifact or an open failure). `openKey` moves when the list must be read again
+ * @param {{ counts: () => Map<string, number> }|null} [deps.recovery]  failure recovery, when it is on (recovery/view.mjs): no project is then failed
  * @param {() => number} [deps.now]
  */
-export function createStatusReads({ handle, versions, needs, readyCounts, projects, now = Date.now }) {
+export function createStatusReads({ handle, versions, needs, readyCounts, projects, recovery = null, now = Date.now }) {
   let kept = null; // { key, expiresAt, snapshot }
   let inflight = null;
 
@@ -86,7 +87,9 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
     const hourEnd = Math.floor(t / HOUR_MS) * HOUR_MS + HOUR_MS;
     const stripStart = hourEnd - 24 * HOUR_MS;
     const live = by(handle.all(SQL.live));
-    const failed = by(handle.all(SQL.failed, t - FAILED_WINDOW_MS));
+    // with recovery on, a failure is being recovered (counted as running) or asked about: none stands by itself
+    const failed = by(recovery ? [] : handle.all(SQL.failed, t - FAILED_WINDOW_MS));
+    const recovering = recovery?.counts() ?? new Map();
     const ready = readyCounts();
     // a project the registry marks not real (`real: false`, realProjects.mjs) is left out of the rail and Home, unless something waits on the person in it:
     // a decision (needs), an unread Ready artifact, or a failure nobody picked up
@@ -101,7 +104,8 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
     let oldestFailed = Infinity;
     const out = [];
     for (const { slug, name } of list) {
-      const running = count(live.get(slug), "running");
+      const recoveringHere = recovering.get(slug) ?? 0;
+      const running = count(live.get(slug), "running") + recoveringHere;
       const queued = count(live.get(slug), "queued");
       const failedRuns = failed.get(slug) ?? [];
       for (const f of failedRuns) oldestFailed = Math.min(oldestFailed, f.ended_at);
@@ -115,6 +119,7 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
       out.push({
         slug, name, status, running, needs: needsHere, ready: ready.byProject[slug] ?? 0,
         facts: {
+          ...(recovery ? { recovering: recoveringHere } : {}),
           running, queued, launchable: launchable.get(slug) ?? 0, finishedSinceLook, needs: needsHere, ready: ready.byProject[slug] ?? 0, failedOpen: failedRuns.length,
           waits: [...planWaits, ...gateWaits],
         },
@@ -129,7 +134,7 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
     }
     const box = {
       needs: needsNow.counts.total, ready: ready.total,
-      facts: { running: sum((p) => p.running), queued: sum((p) => p.facts.queued), launchable: sum((p) => p.facts.launchable), finishedSinceLook: sum((p) => p.facts.finishedSinceLook), needs: needsNow.counts.total, ready: ready.total, failedOpen: sum((p) => p.facts.failedOpen), waits: [...waits.values()] },
+      facts: { ...(recovery ? { recovering: sum((p) => p.facts.recovering) } : {}), running: sum((p) => p.running), queued: sum((p) => p.facts.queued), launchable: sum((p) => p.facts.launchable), finishedSinceLook: sum((p) => p.facts.finishedSinceLook), needs: needsNow.counts.total, ready: ready.total, failedOpen: sum((p) => p.facts.failedOpen), waits: [...waits.values()] },
     };
     return {
       version, stripStart,
@@ -160,7 +165,7 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
   async function snapshot() {
     const version = versions.box(); // read before the build: a write during it leaves the snapshot older than the box, so the next read builds again
     const needsNow = await needs.get();
-    const key = `${version}:${needsNow.stamp}`;
+    const key = `${version}:${needsNow.stamp}:${(await projects.openKey?.()) ?? ""}`;
     if (kept && kept.key === key && now() < kept.expiresAt) return kept;
     if (inflight?.key === key) return inflight.promise;
     const promise = (async () => {

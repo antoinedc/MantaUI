@@ -246,6 +246,11 @@ describe("describeUpdateBanner", () => {
     });
   });
 
+  it("a failed box update offers Retry, not the desktop download", () => {
+    const banner = describeUpdateBanner([], { mandatory: false, failure: "fetch failed", failureSource: "box" });
+    expect(banner?.actionLabel).toBe("Retry");
+  });
+
   it("failure outranks mandatory and every count", () => {
     const banner = describeUpdateBanner(
       [t("desktop", "Manta Desktop", true)],

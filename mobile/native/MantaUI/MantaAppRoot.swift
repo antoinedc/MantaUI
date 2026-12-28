@@ -159,6 +159,7 @@ struct MantaAppRoot: View {
         .environmentObject(navigator)
         .environmentObject(capabilities)
         .modifier(VoiceAutoSend())
+        .modifier(BoxPageLinks())
         .onReceive(store.$connectionState) { state in
             guard paired, scene == nil, state == .connected else { return }
             Task { await capabilities.refresh() }
@@ -207,6 +208,8 @@ struct MantaAppRoot: View {
             Task { await upgradeStore.refresh() }
         }
         .onOpenURL { url in
+            // A page link tapped in a chat (`PageMarkdown`), else a pairing link.
+            if paired, PagePresenter.open(url: url) { return }
             _ = MantaPairingRouter.route(url)
         }
         .onReceive(MantaPairingRouter.shared.$pendingPayload) { payload in

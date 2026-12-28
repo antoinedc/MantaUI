@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HARDENED_GIT_CONFIG } from "./gitHardening.mjs";
@@ -34,6 +34,8 @@ import {
   findWindowBySessionId,
   killSession,
   renameSession,
+  renameWindow,
+  restoreChatWindow,
   _resetOwnedSessionsCache,
   _setOwnedSessionsPath,
 } from "./tmux.mjs";
@@ -1346,5 +1348,62 @@ test("createStampedChatWindow allocates in the exact session when a window name 
     assert.ok(!before.some((l) => l.startsWith(`${idx}:`)), "took a free index");
     assert.ok(after.includes(`${idx}:stamp-tmp`));
     for (const l of before) assert.ok(after.includes(l), `existing window ${l} untouched`);
+  });
+});
+
+// ---- `#` in a name or folder is plain text ------------------------------------
+//
+// tmux expands formats in -s / -n / -c and in the new name of a rename. Every function that
+// passes one of those is driven here against real tmux: add the call here when adding one to tmux.mjs.
+
+test("every name and folder handed to tmux is kept exactly as written", { skip: !tmuxAvailable }, async () => {
+  await withDisposableTmux(async ({ home }) => {
+    const root = await realpath(home);
+    // an expanded `#(…)` would leave a file behind; the rest are other format forms, `#` runs and the `#[` style
+    const name = (label) => `${label} #(touch ${root}/ran-${label}) C#S ##S #{pid} #[x] ##[y] #`;
+    const folder = async (label) => {
+      const dir = join(root, `${label} C#S ##S #{pid} #[x] #`);
+      await mkdir(dir);
+      return dir;
+    };
+    const at = async (session, index) =>
+      (await spawnRun("tmux", ["list-windows", "-t", `=${session}:`, "-F", "#{window_index}\t#{session_name}\t#{window_name}\t#{pane_start_path}"]))
+        .stdout.split("\n").map((l) => l.split("\t")).find((w) => w[0] === String(index)).slice(1);
+    const oc = { createSession: async () => ({ id: "ses_hash" }) };
+
+    const s1 = name("sess");
+    const cwd1 = await folder("new-session");
+    const first = await newSession({ name: s1, cwd: cwd1, windowName: name("first"), chatMode: true, oc });
+    assert.deepEqual(await at(s1, first.windowIndex), [s1, name("first"), cwd1], "newSession");
+
+    const cwd2 = await folder("new-window");
+    const second = await newWindow({ sessionName: s1, windowName: name("window"), cwd: cwd2, chatMode: true, existingSessionId: "ses_2" });
+    assert.deepEqual(await at(s1, second.windowIndex), [s1, name("window"), cwd2], "newWindow");
+
+    await renameWindow({ sessionName: s1, windowIndex: second.windowIndex, newName: name("renamed") });
+    assert.equal((await at(s1, second.windowIndex))[1], name("renamed"), "renameWindow");
+
+    const cwd3 = await folder("stamped");
+    const stamped = await createStampedChatWindow({ sessionName: s1, tempName: name("temp"), cwd: cwd3, sessionId: "ses_3" });
+    assert.deepEqual(await at(s1, stamped), [s1, name("temp"), cwd3], "createStampedChatWindow");
+
+    const cwd4 = await folder("respawn");
+    await rebaseHolder(s1, stamped, cwd4);
+    assert.equal((await at(s1, stamped))[2], cwd4, "rebaseHolder");
+
+    const s2 = name("restored");
+    const cwd5 = await folder("restore-session");
+    await restoreChatWindow({ createSession: true, sessionName: s2, windowIndex: 3, windowName: name("restored-first"), cwd: cwd5, opencodeSessionId: "ses_4" });
+    assert.deepEqual(await at(s2, 3), [s2, name("restored-first"), cwd5], "restoreChatWindow, new session");
+
+    const cwd6 = await folder("restore-window");
+    await restoreChatWindow({ sessionName: s2, windowIndex: 5, windowName: name("restored-next"), cwd: cwd6, opencodeSessionId: "ses_5" });
+    assert.deepEqual(await at(s2, 5), [s2, name("restored-next"), cwd6], "restoreChatWindow, new window");
+
+    await renameSession({ oldName: s2, newName: name("moved") });
+    assert.equal((await at(name("moved"), 5))[0], name("moved"), "renameSession");
+
+    await new Promise((r) => setTimeout(r, 500)); // format jobs are asynchronous
+    assert.deepEqual((await readdir(root)).filter((f) => f.startsWith("ran-")), [], "nothing was expanded");
   });
 });

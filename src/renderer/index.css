@@ -18,7 +18,9 @@
 @import "./work/wmSchedules.css";
 @import "./work/wmRoutineReport.css";
 @import "./work/wmRoutineSettings.css";
+@import "./asks/asks.css";
 @import "./work/workConversation.css";
+@import "./voiceCall/voiceBar.css";
 
 @tailwind base;
 @tailwind components;
@@ -432,13 +434,6 @@ html, body, #root {
   .manta-palette-panel-out { animation: none; }
 }
 
-/* Handoff card: the copy confirmation check pops in over the Copy label. */
-.manta-check-in { animation: manta-check-in var(--motion-fast) var(--ease-out); }
-@keyframes manta-check-in { from { opacity: 0; transform: scale(0.5); } }
-@media (prefers-reduced-motion: reduce) {
-  .manta-check-in { animation: none; }
-}
-
 /* D2 — menus/popovers enter with a 120ms rise; exit stays instant (snappy close). */
 .manta-menu-in {
   animation: manta-menu-in var(--motion-fast) var(--ease-out);
@@ -608,3 +603,18 @@ html, body, #root {
 .composer-saving-pill{display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:2px 9px;border-radius:var(--r-full);background:var(--accent-bg);color:var(--accent);border:1px solid rgb(var(--accent-rgb) / 0.4);white-space:nowrap}
 .composer-saving-pill .tx-faint{color:var(--tx4);font-weight:400}
 .opt-compact-line{font-size:11.5px;color:var(--tx4);font-family:var(--font-mono);padding:8px 12px;border:1px solid var(--border-subtle);border-radius:var(--r-lg);background:var(--card)}
+
+/* The handoff row opens with a short slide where the engine can size to content (progressive: otherwise at once). */
+@media (prefers-reduced-motion: no-preference) {
+  .manta-handoff-row::details-content {
+    block-size: 0;
+    overflow: clip;
+    interpolate-size: allow-keywords;
+    transition:
+      block-size 0.2s ease,
+      content-visibility 0.2s allow-discrete;
+  }
+  .manta-handoff-row[open]::details-content {
+    block-size: auto;
+  }
+}

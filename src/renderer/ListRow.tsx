@@ -35,6 +35,8 @@ export function ListRow({
   onClick,
   title,
   className,
+  current = false,
+  busy = false,
 }: {
   /** The row's leading slot: a checkbox, a status dot, or nothing. */
   leading?: ReactNode;
@@ -48,6 +50,10 @@ export function ListRow({
   onClick?: () => void;
   title?: string;
   className?: string;
+  /** The row is the one chosen now (`aria-current`, and a resting fill). */
+  current?: boolean;
+  /** The row's action is under way (`aria-busy`). */
+  busy?: boolean;
 }) {
   return (
     <div
@@ -81,10 +87,13 @@ export function ListRow({
           : undefined
       }
       title={title}
+      aria-current={current || undefined}
+      aria-busy={busy || undefined}
       className={
         "flex items-center gap-[9px] px-[10px] py-2 rounded-md text-[13px] " +
         (onClick ? "cursor-pointer " : "") +
         "hover:bg-fill-hover " +
+        (current ? "bg-fill " : "") +
         (className ?? "")
       }
     >

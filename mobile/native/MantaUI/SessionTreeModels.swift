@@ -216,7 +216,8 @@ struct SessionTreeDescendant: Equatable, Sendable {
 
 enum SessionTreeRows {
 
-    /// The rows a project shows, in order.
+    /// The rows a project shows, in order. A window with no conversation (a terminal) is never one of them: the
+    /// app no longer opens terminals (spec 2026-12-23).
     ///
     /// Without a tree (an older box) this is today's list: the windows minus the job windows. With one it is the
     /// tree's ROOTS, verbatim — a window root whose window is gone from `windows` is skipped (nothing to open), a virtual
@@ -226,7 +227,8 @@ enum SessionTreeRows {
     static func rows(for project: MantaProject) -> [SessionListRow] {
         let legacyHidden = SessionJobWindows.hiddenIndices(project: project)
         guard let tree = project.tree else {
-            return project.windows.filter { !legacyHidden.contains($0.index) }.map { SessionListRow.window($0) }
+            return project.windows.filter { !legacyHidden.contains($0.index) && $0.hasChatSession }
+                .map { SessionListRow.window($0) }
         }
         var byIndex: [Int: MantaWindow] = [:]
         for w in project.windows where byIndex[w.index] == nil { byIndex[w.index] = w }
@@ -241,13 +243,13 @@ enum SessionTreeRows {
                 guard let sid = root.sessionId, !sid.isEmpty else { continue }
                 row = .virtual(SessionVirtualRow(key: root.key, sessionId: sid, title: root.title, outside: root.outside, job: root.job))
             } else {
-                guard let index = root.windowIndex, let window = byIndex[index] else { continue }
+                guard let index = root.windowIndex, let window = byIndex[index], window.hasChatSession else { continue }
                 row = .window(window)
             }
             if seen.insert(row.id).inserted { rows.append(row) }
         }
         for w in project.windows.sorted(by: { $0.index < $1.index })
-        where !mentioned.contains(w.index) && !legacyHidden.contains(w.index) {
+        where !mentioned.contains(w.index) && !legacyHidden.contains(w.index) && w.hasChatSession {
             let row = SessionListRow.window(w)
             if seen.insert(row.id).inserted { rows.append(row) }
         }

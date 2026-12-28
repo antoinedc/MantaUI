@@ -23,6 +23,7 @@ function setup(over = {}, extra = {}) {
     prepare: async () => ({ ready: true }),
     capacity: async () => ({ machines: 0, spentUsd: 0 }),
     submit: async (s) => (calls.push(["submit", s]), { ok: true, key: "j1:1", fresh: true }),
+    holder: async () => null,
     abandon: async (key) => (calls.push(["abandon", key]), { ok: true }),
     stop: async (key) => calls.push(["stop", key]),
     ...over,
@@ -432,6 +433,15 @@ test("room: whether a machine can take a queued task now, without submitting any
   assert.deepEqual(calls, []);
 });
 
+test("the daily limit counts the asking project's machine: too large for what is left goes to the box, and holds no other project back", async () => {
+  // project "p"'s machine would pass the limit; the cheapest one would not
+  const { remote, calls } = setup({ capacity: async (projectId) => ({ machines: 0, spentUsd: projectId === "p" ? 31 : 29 }) });
+  assert.equal(await remote.room(job), "no", '"full" would stop the whole line');
+  assert.equal(await remote.free(), true, "a machine is still open to another project");
+  assert.equal((await remote.launch(job, opts)).accepted, false);
+  assert.equal(calls.some(([n]) => n === "submit"), false, "nothing is prepared for it");
+});
+
 /** The box these briefs talk about: path → where it really is. */
 const onBox = new Map(["/home/me", "/tmp", "/repo", "/home/me/.secrets/token", "/tmp/dump.sql", "/sibling", "/home/me/.local/bin/tool", "/home/me/.manta/agents/dev/agent.md"].map((p) => [p, p]));
 onBox.set("/home/me/linked-repo", "/repo");
@@ -552,4 +562,175 @@ test("a first round whose uploads all failed: the follow-up still gets its commi
       await rm(dir, { recursive: true, force: true });
     }
   }
+});
+
+test("a task given attached files stays on the box, whatever the brief's path looks like", async () => {
+  for (const name of ["clip.mp4", "my holiday clip.mp4"]) {
+    const { remote, calls } = setup();
+    const withFiles = { ...job, boxFiles: true, plainBrief: `@dev look @/home/me/.manta-uploads/p/kept/1/${name}` };
+    assert.equal(await remote.room(withFiles), "no", name);
+    assert.deepEqual(await remote.launch(withFiles, opts), { accepted: false, why: "the brief names a file that is only on the box" }, name);
+    assert.equal(calls.some(([n]) => n === "submit"), false, name);
+  }
+});
+
+// ---- the user's own servers (#486) ----
+
+const GB = 1e9;
+/** A server as `servers()` tells it: ready, with a little work, unless `over` says so. `running`: sets how it ranks. */
+const view = (id, { running = 0, ...over } = {}) => ({ id, address: "https://box.example", addedAt: 1, state: "ready", readings: { running, max: 10, memoryAvailable: 8 * GB, memoryTotal: 16 * GB, load: 0, cores: 8 }, ...over });
+
+/** Every `prepare`, `capacity` and `submit` the link gets. No Freestyle unless `settings` says so. */
+function withServers(views, { link: over = {}, holder = null, ...extra } = {}) {
+  const asked = [];
+  const sent = [];
+  const lines = [];
+  const counted = [];
+  const made = setup(
+    {
+      prepare: async (p) => (asked.push(["prepare", p.server?.id]), { ready: true }),
+      capacity: async (_slug, server) => (asked.push(["capacity", server?.id]), { room: 1, machines: 0, spentUsd: 0 }),
+      submit: async (x) => (asked.push(["submit", x.server?.id]), sent.push(x.server), { ok: true, fresh: true }),
+      holder: async () => holder,
+      ...over,
+    },
+    { settings: () => null, servers: async () => views(), started: (id, ok) => counted.push([id, ok]), log: (l) => lines.push(l), ...extra },
+  );
+  return { ...made, asked, sent, lines, counted };
+}
+const task = { ...job, launch: { model: opts.model } };
+const roundTwo = { ...task, permission: [], place: { on: "machine", key: "j1:2" } };
+
+test("a suitable task goes to a ready server first, and one line says where", async () => {
+  const { remote, sent, lines } = withServers(() => [view("a")]);
+  assert.equal(await remote.room(task), "yes");
+  assert.equal((await remote.launch(task, opts)).accepted, true);
+  assert.deepEqual(sent, [{ id: "a", address: "https://box.example" }]);
+  assert.deepEqual(lines.filter((l) => l.includes("run j1:1")), ["[workers] run j1:1 goes to server a (score 0.41)"]);
+});
+
+test("the ready servers are asked best first; the first with the project prepared and a place takes it", async () => {
+  const views = () => [view("busy", { running: 6 }), view("best"), view("second", { running: 1 }), view("full", { state: "full" })];
+  const { remote, asked, lines } = withServers(views, {
+    link: {
+      prepare: async (p) => (asked.push(["prepare", p.server.id]), { ready: p.server.id !== "best" }),
+      capacity: async (_slug, server) => ({ room: server.id === "second" ? 0 : 1 }),
+    },
+  });
+  assert.equal((await remote.launch(task, opts)).accepted, true);
+  assert.deepEqual(asked.filter(([n]) => n === "prepare").map(([, id]) => id), ["best", "second", "busy"]);
+  const [line] = lines.filter((l) => l.includes("run j1:1"));
+  assert.match(line, /goes to server busy .*passed over: full: full; best \(score [\d.]+\): the project is not prepared on the server; second \(score [\d.]+\): the server is full/);
+});
+
+test("no ready server: the task stays on the box, saying why each was passed over", async () => {
+  const views = () => [view("a", { state: "unused", reason: "low_disk" }), view("b", { state: "updating" })];
+  const { remote, asked } = withServers(views);
+  assert.equal(await remote.free(), false);
+  assert.equal(await remote.room(task), "no");
+  assert.deepEqual(await remote.launch(task, opts), { accepted: false, why: "no server: a: low_disk; b: updating" });
+  assert.deepEqual(asked, []);
+});
+
+test("one start attempt, then the box; only a start that failed counts against a server", async () => {
+  for (const [submit, counted] of [
+    [async () => Promise.reject(new Error("could not make it")), [["a", false]]],
+    [async () => ({ ok: false, code: "full", error: "no room" }), []],
+    [async () => ({ ok: true, fresh: true }), [["a", true]]],
+  ]) {
+    let submits = 0;
+    const w = withServers(() => [view("a"), view("b", { running: 3 })], { link: { submit: async (x) => (submits++, submit(x)) } });
+    await w.remote.launch(task, opts);
+    assert.equal(submits, 1);
+    assert.deepEqual(w.counted, counted);
+  }
+});
+
+test("a free place on a ready server counts as a free machine", async () => {
+  assert.equal(await withServers(() => [view("a")]).remote.free(), true);
+  assert.equal(await withServers(() => [view("a")], { link: { capacity: async () => ({ room: 0 }) } }).remote.free(), false);
+});
+
+test("a follow-up is judged by the server that holds its workspace, whichever server is the unsafe one", async () => {
+  for (const [unsafe, holder] of [["a", "a"], ["b", "a"], ["a", "b"], ["b", "b"]]) {
+    const views = () => ["a", "b"].map((id) => view(id, id === unsafe ? { state: "unused", reason: "not_isolated" } : {}));
+    const { remote, sent } = withServers(views, { holder });
+    await remote.nextRound(roundTwo, { text: "again" });
+    assert.deepEqual(sent, [{ id: holder, address: "https://box.example", ...(unsafe === holder ? { refuse: "the server's safety check failed" } : {}) }], `${unsafe} unsafe, ${holder} holds`);
+  }
+});
+
+test("a follow-up is also sent to a holder that is full, preparing or low, and refused by one that takes nothing", async () => {
+  const sentTo = async (state, reason) => {
+    const { remote, sent } = withServers(() => [view("a", { state, reason }), view("b")], { holder: "a" });
+    await remote.nextRound(roundTwo, { text: "again" });
+    return sent[0].refuse === undefined;
+  };
+  for (const [state, reason] of [["ready"], ["full"], ["preparing"], ["unused", "low_memory"], ["unused", "low_disk"]]) assert.equal(await sentTo(state, reason), true, reason ?? state);
+  for (const [state, reason] of [["removing"], ["unused", "clean_failed"], ["reconnecting"], ["unreachable"], ["updating"], ["unused", "starts_failed"]]) assert.equal(await sentTo(state, reason), false, reason ?? state);
+});
+
+test("a follow-up whose workspace nobody holds is placed as a new task", async () => {
+  const { remote, sent } = withServers(() => [view("a", { state: "full" }), view("b")]);
+  assert.equal((await remote.nextRound(roundTwo, { text: "again" })).accepted, true);
+  assert.deepEqual(sent, [{ id: "b", address: "https://box.example" }]);
+});
+
+test("a follow-up of a Freestyle task is not sent to a server", async () => {
+  const off = () => ({ enabled: false, projects: { p: { setup: "npm ci" } } });
+  const { remote, sent } = withServers(() => [view("a")], { holder: "freestyle", settings: off });
+  await remote.nextRound({ ...roundTwo, branch: "fix-j1" }, { text: "again" });
+  assert.deepEqual(sent, [undefined]);
+});
+
+test("a task the lead kept on the box stays there, also from the queue and in its follow-up", async () => {
+  const kept = { ...task, onBox: true };
+  const settings = () => ({ enabled: true, projects: { p: { setup: "npm ci" } }, agents: ["dev"], maxMachines: 3, dailyUsd: 30 });
+  for (const over of [{}, { settings }]) {
+    const { remote, sent } = withServers(() => [view("a")], over);
+    assert.equal(await remote.room(kept), "no");
+    assert.deepEqual(await remote.launch(kept, opts), { accepted: false, why: "the lead kept it on the box" });
+    assert.equal((await remote.nextRound({ ...roundTwo, onBox: true }, { text: "again" })).accepted, false);
+    assert.deepEqual(sent, []);
+  }
+});
+
+// ---- time limits: 45 s for a launch, 2.5 minutes for one that goes to the user's own server ----
+
+const tick = () => new Promise((r) => setImmediate(r));
+/** A launch or follow-up whose submission is answered after `ms` of mocked time. → what it answered, and the calls */
+async function answeredAfter(t, ms, how, { own = true, freestyleHolds = false } = {}) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let land;
+  let submits = 0;
+  const counted = [];
+  const { remote, calls } = setup(
+    { submit: () => (submits++, new Promise((resolve) => (land = resolve))), holder: async () => (freestyleHolds ? "freestyle" : null), capacity: async () => ({ machines: 0, spentUsd: 0, room: 1 }) },
+    own ? { servers: async () => [view("srv1")], started: (id, ok) => counted.push([id, ok]) } : {},
+  );
+  const followUp = { ...job, place: { on: "machine", key: "j1:2" }, launch: { model: opts.model }, permission: [] };
+  let answer;
+  void (how === "launch" ? remote.launch(job, opts) : remote.nextRound(followUp, { text: "again" })).then((a) => (answer = a));
+  while (!land) await tick();
+  t.mock.timers.tick(ms);
+  await tick();
+  land({ ok: true, fresh: true });
+  while (!answer) await tick();
+  return { accepted: answer.accepted, submits, abandoned: calls.filter(([n]) => n === "abandon").length, ...(counted.length ? { counted } : {}) };
+}
+
+for (const how of ["launch", "follow-up"]) {
+  test(`a ${how} that goes to the user's own server has 2.5 minutes, then the box takes it once`, async (t) => {
+    assert.deepEqual(await answeredAfter(t, 149_000, how), { accepted: true, submits: 1, abandoned: 0, counted: [["srv1", true]] });
+    t.mock.timers.reset();
+    assert.deepEqual(await answeredAfter(t, 150_000, how), { accepted: false, submits: 1, abandoned: 1, counted: [["srv1", false]] });
+  });
+
+  test(`a ${how} that does not go to a server keeps 45 s`, async (t) => {
+    assert.deepEqual(await answeredAfter(t, 45_000, how, { own: false }), { accepted: false, submits: 1, abandoned: 1 });
+  });
+}
+
+test("a follow-up of a Freestyle task keeps 45 s also with a server listed", async (t) => {
+  assert.deepEqual(await answeredAfter(t, 45_000, "follow-up", { freestyleHolds: true }), { accepted: false, submits: 1, abandoned: 1 });
 });

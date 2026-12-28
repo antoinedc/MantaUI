@@ -7,6 +7,7 @@ import type { JobPanelRef } from "./jobPanelStore";
 import type { LogoState } from "./StatusLogo";
 import { elapsedText, modelText, timeText, type PillTone } from "./projectView";
 import { lineWords, type LineState } from "./taskLines";
+import type { RunRecovery } from "../jobProgress";
 import type { Facts, HistoryView } from "./taskPanelView";
 
 const TERMINAL: Record<string, string> = { done: "completed", failed: "failed", stopped: "stopped" };
@@ -25,8 +26,8 @@ export const jobCanOpen = (s: LineState): boolean => s.phase !== "starting" && s
 const TONE: Record<LogoState, PillTone> = { run: "you", you: "you", wait: "wait", ok: "ok", bad: "bad", queued: "idle", idle: "idle" };
 
 /** The pill: the chip's own state words, capitalised ("Running", "Done", "Failed to start"). */
-export function jobPill(s: LineState): { tone: PillTone; label: string } {
-  const w = lineWords(s);
+export function jobPill(s: LineState, recovery?: RunRecovery): { tone: PillTone; label: string } {
+  const w = lineWords(s, recovery);
   return { tone: TONE[w.tone], label: w.words.charAt(0).toUpperCase() + w.words.slice(1) };
 }
 

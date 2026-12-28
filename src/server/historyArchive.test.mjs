@@ -2,12 +2,16 @@
 // history file; the shapes are compared with the real one by scripts/opencode-v2/history-archive.e2e.mjs.
 import { test } from "node:test";
 import { strict as assert } from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { archiveFixtureSessions, createFixtureDb, withFixtureDb } from "./fixtures/opencodeV2DbFixture.mjs";
 import { createHistoryArchive, RETURN_FAILED_MESSAGE, UNREADABLE_MESSAGE } from "./historyArchive.mjs";
 import { archivePath } from "./historyArchiveFile.mjs";
 import { runDbTask } from "./dbOffload.mjs";
+import { forgetKeptFiles } from "./uploads.mjs";
 
 const BASE = "http://oc";
 const seed = () => ({
@@ -143,6 +147,98 @@ test("two changes at once import each conversation once", () =>
     assert.equal(oc.imports(), 2);
   }));
 
+// The two orderings of "two changes at once" a loaded machine can produce, forced: the history reads are held back by hand.
+const gate = () => {
+  let open;
+  const opened = new Promise((r) => (open = r));
+  return { open, opened };
+};
+/** `run` for createHistoryArchive: `hold(task, nth, read)` decides when the nth read of a task runs and is answered. */
+const heldRun = (hold) => {
+  const seen = new Map();
+  return (task, args, opts) => {
+    seen.set(task, (seen.get(task) ?? 0) + 1);
+    return hold(task, seen.get(task), () => runDbTask(task, args, opts));
+  };
+};
+
+// Both forced orderings name their reads by the order they are ASKED for (the first change's first), never by which finishes first.
+test("a change whose read of the tree is answered after another change brought it back is still sent", { timeout: 30_000 }, () => {
+  const secondLooked = gate(); // the second change has seen the conversation as archived
+  const firstAskedTree = gate();
+  const secondReadTree = gate();
+  const firstSent = gate();
+  return world(
+    async ({ oc, ask }) => {
+      const first = ask("POST", "/api/session/ses_other/prompt", { text: "a" }).finally(firstSent.open);
+      const second = ask("POST", "/api/session/ses_other/compact");
+      assert.deepEqual((await Promise.all([first, second])).map((r) => r.status), [200, 200]);
+      assert.equal(oc.imports(), 1);
+      assert.equal(oc.calls.at(-1), "POST /api/session/ses_other/compact");
+    },
+    {
+      deps: {
+        run: heldRun(async (task, nth, read) => {
+          if (task === "archiveTree" && nth === 1) firstAskedTree.open();
+          // nothing is imported before the second change has read the tree
+          if (task === "archiveImportBody") await secondReadTree.opened;
+          const out = await read();
+          if (task === "archiveState" && nth === 1) await secondLooked.opened;
+          if (task === "archiveState" && nth === 2) {
+            secondLooked.open();
+            await firstAskedTree.opened;
+          }
+          if (task === "archiveTree" && nth === 2) {
+            secondReadTree.open();
+            await firstSent.opened;
+          }
+          return out;
+        }),
+      },
+    },
+  );
+});
+
+test("a change that finds the conversation live while it is still being brought back waits for the return", { timeout: 30_000 }, () => {
+  const imported = gate();
+  const secondLooked = gate();
+  return world(
+    async ({ fx, oc, history }) => {
+      let seq = 10;
+      // as OpenCode: a prompt adds a message, so one sent too early makes the returned copy differ from the archived one
+      const forward = async (url, init) => {
+        const res = await oc.forward(url, init);
+        if (url.endsWith("/import")) imported.open();
+        if (url.endsWith("/prompt")) {
+          const db = new DatabaseSync(fx.dbPath);
+          db.prepare("INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, 'ses_other', 'user', ?, 99, 99, '{}')").run(`msg_${JSON.parse(init.body).text}`, ++seq);
+          db.close();
+        }
+        return res;
+      };
+      const send = (text) => history.request(`${BASE}/api/session/ses_other/prompt`, { method: "POST", body: JSON.stringify({ text }) }, forward);
+      assert.deepEqual((await Promise.all([send("a"), send("b")])).map((r) => r.status), [200, 200]);
+    },
+    {
+      deps: {
+        run: heldRun(async (task, nth, read) => {
+          if (task === "archiveState" && nth === 2) {
+            await imported.opened;
+            const out = await read();
+            secondLooked.open();
+            return out;
+          }
+          if (task === "archiveCompare") {
+            await secondLooked.opened;
+            await new Promise((r) => setImmediate(r)); // whatever the second change does with its answer happens first
+          }
+          return read();
+        }),
+      },
+    },
+  );
+});
+
 test("every other method, and any other read, counts as a change", () =>
   world(async ({ oc, ask }) => {
     await ask("PATCH", "/api/session/ses_other", { title: "x" });
@@ -212,6 +308,31 @@ test("deleting an archived conversation removes the tree's copy, brings nothing 
     assert.deepEqual(archivedIds(fx), ["ses_other"]);
     assert.deepEqual(oc.calls, []);
   }));
+
+test("an archived conversation's kept files survive the move's own 'deleted'; deleting it for good removes them", async () => {
+  const root = await mkdtemp(join(tmpdir(), "manta-kept-"));
+  const file = join(root, "p", "kept", "ses_root", "1700000000000-1", "a.zip");
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, "x");
+  const forgotten = [];
+  const forget = (id) => forgotten.push(forgetKeptFiles(id, { root }));
+  await world(
+    async ({ history, ask }) => {
+      await history.load();
+      // As the server's event pump does: a swallowed event reaches no reaction.
+      const event = { type: "session.deleted", data: { sessionID: "ses_root" } };
+      if (!history.swallows(event)) forget(event.data.sessionID);
+      await Promise.all(forgotten);
+      assert.equal(existsSync(file), true, "moved to the archive");
+
+      await ask("DELETE", "/api/session/ses_root");
+      await Promise.all(forgotten);
+      assert.equal(existsSync(file), false, "deleted for good");
+    },
+    { deps: { onDeleted: forget } },
+  );
+  await rm(root, { recursive: true });
+});
 
 test("deleting a conversation that is in both files drops the copy first, then asks OpenCode", () =>
   world(

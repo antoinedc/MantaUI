@@ -19,7 +19,7 @@ async function boot({ withHeld }) {
         // the first step hook of a replacement is "fence": the window in which admissions are held
         if (withHeld && !injected) {
           injected = true;
-          await e1.admitPrompt({ sessionId: "ses_p", text: "typed during the handoff", messageID: "msg_held" });
+          await e1.admitOwnedPrompt({ sessionId: "ses_p", text: "typed during the handoff", messageID: "msg_held" });
         }
         if (w.crashAt === n) throw new Crash(n);
       },
@@ -102,7 +102,7 @@ test("a fence that was persisted is in force from the first admission after a re
   w.crashAt = null;
   const e2 = w.build();
   assert.equal(e2.resolveAdmissionTarget("ses_p").fenced, true);
-  const res = await e2.admitPrompt({ sessionId: "ses_p", text: "right after the restart", messageID: "msg_after" });
+  const res = await e2.admitOwnedPrompt({ sessionId: "ses_p", text: "right after the restart", messageID: "msg_after" });
   assert.equal(res.held, true, "held, not posted to the predecessor");
   assert.equal(w.acceptedIds("ses_p").length, 0);
   await e2.recover();
@@ -116,7 +116,7 @@ test("armed claim persisted, process died before the post: recovery reconciles b
   const out = await e1.start(r.id, { how: "clear", disposition: "armed", origin: "auto" });
   const succ = out.successorId;
   w.crashAt = "claim";
-  void e1.admitPrompt({ sessionId: succ, text: "first message", messageID: "msg_a" }); // dies inside; never settles
+  void e1.admitOwnedPrompt({ sessionId: succ, text: "first message", messageID: "msg_a" }); // dies inside; never settles
   await settle();
   assert.equal(w.accepted(succ).length, 0, "died before the post");
   assert.ok(JSON.parse(w.disk.json).continuations[succ].claim, "the claim is durable");
@@ -135,7 +135,7 @@ test("armed claim that DID land before the crash: recovery finds it by id and do
   const out = await e1.start(r.id, { how: "clear", disposition: "armed", origin: "auto" });
   const succ = out.successorId;
   w.crashAt = "release-post"; // after the post was accepted and the item shifted, before that was persisted
-  void e1.admitPrompt({ sessionId: succ, text: "first message", messageID: "msg_a" });
+  void e1.admitOwnedPrompt({ sessionId: succ, text: "first message", messageID: "msg_a" });
   await settle();
   assert.equal(w.accepted(succ).length, 1, "it landed");
   w.crashAt = null;

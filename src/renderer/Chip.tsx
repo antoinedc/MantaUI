@@ -44,6 +44,7 @@ export function Chip({
   hook,
   disabled = false,
   pressed,
+  label,
 }: {
   /** The "on"/active state — accent border + accent-bg surface. Default off. */
   on?: boolean;
@@ -72,6 +73,8 @@ export function Chip({
    * `aria-pressed` so a group of chips is announced as a set of toggles.
    */
   pressed?: boolean;
+  /** Accessible name, when the visible content alone doesn't say what a press does. */
+  label?: string;
 }) {
   const tone = disabled
     ? `${on ? CHIP_ON : CHIP_REST} opacity-50 cursor-not-allowed`
@@ -86,6 +89,7 @@ export function Chip({
       onClick={disabled ? undefined : onClick}
       disabled={disabled}
       title={title}
+      aria-label={label}
       className={className}
       {...pressedAria}
     >
@@ -311,9 +315,11 @@ export function SplitChip({
       <button ref={leftBtnRef} type="button" onClick={onLeftClick} title={leftTitle} className={leftClass} {...leftListbox} {...leftAria}>
         {left}
       </button>
-      <button ref={rightBtnRef} type="button" onClick={onRightClick} title={rightTitle} className={rightClass} {...rightListbox} {...rightAria}>
-        {right}
-      </button>
+      {right !== undefined && (
+        <button ref={rightBtnRef} type="button" onClick={onRightClick} title={rightTitle} className={rightClass} {...rightListbox} {...rightAria}>
+          {right}
+        </button>
+      )}
       {extra !== undefined && (
         <button
           type="button"

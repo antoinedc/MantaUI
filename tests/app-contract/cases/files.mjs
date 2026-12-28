@@ -77,8 +77,10 @@ export const cases = [
       ctx.expect(wid.output.includes("Widget registered"), "widget_show reports the widget");
       const wurl = wid.output.match(/https?:\/\/[^\s]+\/widgets\/([0-9a-z-]+)/)?.[1];
       ctx.expect(wurl, `widget url found in ${wid.output}`);
-      const served = await ctx.http("GET", `/widgets/${wurl}`, { auth: false, name: "fetch a widget (public, sandboxed)", keepHeaders: ["content-type", "content-security-policy"], binary: true });
+      const served = await ctx.http("GET", `/widgets/${wurl}`, { auth: false, name: "fetch a widget (public, sandboxed)", keepHeaders: ["content-type", "content-security-policy"], binary: true, volatile: ["body.size", "body.sha256"] });
       ctx.expect(served.status === 200 && /connect-src 'none'/.test(served.headers["content-security-policy"] ?? ""), "a widget is served with the no-network CSP");
+      // the box adds its own scripts to a served widget, so its bytes move with them: what counts is that the widget's html is in it
+      ctx.expect(served.raw.toString().includes("second widget"), "the served widget carries its html");
       await ctx.http("GET", "/widgets/not-a-widget-id", { auth: false, name: "fetch an unknown widget", mode: "status" });
       await ctx.http("POST", "/api/widgets", { body: { html: "" }, name: "a widget without html (refused)", mode: "status" });
 

@@ -1,9 +1,9 @@
 // blockProfiler.mjs — an automatic CPU profile whenever manta-server's main thread freezes for more than 2 seconds.
 //
 // WHY (send-responsiveness spec, step 2). The thread stops for 3–7 s every 2–3 minutes and the `[mem]` gauge only shows THAT it did. This
-// names WHO: a watchdog worker (blockWatchdog.worker.mjs) sees the main thread's heartbeat stop, samples the frozen thread through an
-// inspector session, and when the freeze lasts past the threshold writes the profile and logs one `[cpu-profile]` line with the top 10
-// functions by self time. Bounds and the privacy rule are in cpuProfile.mjs; the directory is `MANTA_PROFILE_DIR` (the box's data volume),
+// shows WHERE it was (after a database read, which cannot be interrupted, the function that ran next, not the one that read): a watchdog worker (blockWatchdog.worker.mjs) sees the main thread's heartbeat stop, samples the frozen thread through an
+// inspector session, and when the freeze lasts past the threshold writes the profile and logs one `[cpu-profile]` line with where
+// the thread was when first interrupted and the top 10 functions by self time. Bounds and the privacy rule are in cpuProfile.mjs; the directory is `MANTA_PROFILE_DIR` (the box's data volume),
 // else `cpu-profiles` inside the config's `trialDir` (the box's big-disk folder), else `~/.manta/cpu-profiles`. With under 5 GiB free
 // there the sampling and the log line still happen, only the file is skipped.
 //

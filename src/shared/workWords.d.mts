@@ -7,6 +7,8 @@ export type SentenceFacts = {
   needs: number;
   ready: number;
   failedOpen: number;
+  /** Failed tasks being recovered, already counted in `running`. Absent on a box without failure recovery. */
+  recovering?: number;
   waits: WorkWait[];
 };
 export function defaultTimeFormat(ms: number, locale?: string | string[]): string;
@@ -22,7 +24,8 @@ export const slotsText: (n: number) => string;
 export const failedText: (n: number) => string;
 export const needsText: (n: number) => string;
 export function cardLine(facts: SentenceFacts, opts?: { fmt?: (ms: number) => string; lastActiveAt?: number | null }): string;
-export function earlierLines(earlier: EarlierInput | null | undefined, fmt?: (ms: number) => string): { line1: string; line2: string | null } | null;
+export function earlierLines(earlier: EarlierInput | null | undefined, fmt?: (ms: number) => string, opts?: { recovery?: boolean }): { line1: string; line2: string | null } | null;
+export function recoveryText(recovery: { step: string; text: string; at?: number }, fmt?: (ms: number) => string): string;
 export function modelLabel(
   key: string | null | undefined,
   catalogue?: Map<string, string> | Record<string, string> | Array<{ id?: string; key?: string; name: string }> | null,

@@ -65,6 +65,7 @@ import {
 import { createSeenIdFilter } from "./seenIds.mjs";
 import { activityTarget, activityTimeoutMs } from "./jobLiveness.mjs";
 import { createRunLedger } from "./runLedger.mjs";
+import { isHiddenTool } from "./hiddenAsk.mjs";
 import { isDelegateTool, isHandoffToolPart, isAgentChangeToolPart } from "./transcriptRuns.mjs";
 import { buildContextPayload } from "./sessionContext.mjs";
 import { randomUUID } from "node:crypto";
@@ -231,6 +232,8 @@ export function createStreamInterpreter({
   listInbox = null,
   // Minted once per manta-server process: a restarted server is "newer" to a client.
   epoch = randomUUID(),
+  // A session a handoff has replaced: it no longer asks for the user by itself. Its open cards are still sent and answerable.
+  isRetired = () => false,
   // Which model a session's context is measured against (WS11 D2): selected →
   // default → the last reply's model (sessionContext.mjs). The default answers
   // with the last-used model so a bare interpreter still emits a labelled context.
@@ -366,7 +369,7 @@ export function createStreamInterpreter({
   });
   const LEDGER_OUTPUT_MAX = 4096;
   function ledgerTool(sid, tool) {
-    if (!tool?.name || tool.name === "todo_write" || tool.name === "todowrite") return;
+    if (!tool?.name || tool.name === "todo_write" || tool.name === "todowrite" || isHiddenTool(tool.name)) return;
     const part = {
       type: "tool",
       id: tool.idx,
@@ -443,9 +446,11 @@ export function createStreamInterpreter({
   // The one "the turn is blocked on the user" badge: a pending question wins
   // over a pending permission (same precedence as peers.mjs), null when neither
   // is pending. Emitted on change only.
+  const attentionOf = (sid, st) => (isRetired(sid) ? null : st.questions.length > 0 ? "question" : st.permissions.length > 0 ? "permission" : null);
+
   function emitAttention(sid, st) {
     st.rev = ++revSeq;
-    const kind = st.questions.length > 0 ? "question" : st.permissions.length > 0 ? "permission" : null;
+    const kind = attentionOf(sid, st);
     if (kind === st.attention) return;
     st.attention = kind;
     emit(sid, "attention", { kind });
@@ -537,6 +542,7 @@ export function createStreamInterpreter({
   // tool's input is; `toolPresentationHint` carries it, same as the transcript
   // part's `state.title`.
   function announceTool(sid, tool, status) {
+    if (isHiddenTool(tool.name)) return; // no chat shows it: none of its frames goes out
     emit(sid, "toolStarted", {
       sessionId: sid,
       idx: tool.idx,
@@ -582,7 +588,7 @@ export function createStreamInterpreter({
 
   // Deliver `text` as incremental tool output, honouring the per-tool cap.
   function emitToolText(sid, tool, text) {
-    if (!text) return;
+    if (!text || isHiddenTool(tool.name)) return;
     if (tool.truncated) {
       tool.sent += text.length; // cap already hit: advance silently
       return;
@@ -697,6 +703,11 @@ export function createStreamInterpreter({
     if (ok && isDelegateTool(tool.name)) {
       const out = toolOutputText(tool.v2Name, d.content);
       if (out) tool.output = out.length > LEDGER_OUTPUT_MAX ? out.slice(0, LEDGER_OUTPUT_MAX) : out;
+    }
+    if (isHiddenTool(tool.name)) {
+      noteMessageChanged(sid, d.assistantMessageID ?? tool.messageID);
+      releaseEndedTool(st, tool);
+      return;
     }
     ledgerTool(sid, tool);
     emit(sid, "toolEnded", { sessionId: sid, idx: tool.idx, ok, ...(tool.truncated ? { truncated: true } : {}) });
@@ -1399,6 +1410,11 @@ export function createStreamInterpreter({
     /** Text streamed so far for the session's still-open text/reasoning parts, in creation order (a copy). */
     inFlightText: (sid) => [...(inFlight.get(sid)?.values() ?? [])].map((p) => ({ ...p })),
     knownSessionIds: () => [...sessions.keys()],
+    /** `sid` has just been replaced: take its mark down. */
+    retireAttention(sid) {
+      const st = sessions.get(sid);
+      if (st) emitAttention(sid, st);
+    },
     // Replay current edge-only state for the bus's connect-time snapshot
     // (BET-913 + BET-916 + BET-922). These frames are emitted only on an EDGE —
     // their current value is never re-sent on its own — so a client that
@@ -1430,7 +1446,7 @@ export function createStreamInterpreter({
       for (const [sid, st] of sessions) {
         // Same precedence as the live `attention` frame (question over
         // permission) so a reconnecting sidebar shows the badge.
-        const attention = st.questions.length > 0 ? "question" : st.permissions.length > 0 ? "permission" : null;
+        const attention = attentionOf(sid, st);
         if (attention) {
           out.push({ kind: "stream", sub: "attention", sessionId: sid, payload: { kind: attention } });
         }

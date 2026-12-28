@@ -1,0 +1,2 @@
+task machines right after the tasks were deleted: 1 [m10], of 10 made; kept by design (work not delivered): 0; left for the search: 1; minutes into the sweeper's quarter: 8.5
+at the end, besides the server VM and its two names: machines [] snapshots [dev-mantaui-e2e-snap-c58bcf72-app-211294bcb5-00ded91e-vtgj6s] rules []

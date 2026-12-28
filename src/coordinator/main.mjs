@@ -25,7 +25,7 @@ const die = (e) => {
 };
 
 export async function run(config) {
-  const { secret, api, toolToken, dbPath, logDir, tmpDir, filesDir, accept, desired, kinds = ["freestyle-task", "local"], limits } = config;
+  const { secret, api, toolToken, dbPath, logDir, tmpDir, filesDir, accept, desired, kinds = ["freestyle-task", "byo", "local"], limits } = config;
   const store = createSqliteStore(dbPath);
   let core, gateway, sessions;
   let plugin = {};
@@ -53,10 +53,10 @@ export async function run(config) {
     setTimer: (k, ms, fn) => (clearTimer(k), timers.set(k, setTimeout(() => (timers.delete(k), fn()), ms))),
     clearTimer,
     host: {
-      // a worker made for one task gets only that task; one that was not, only runs in a folder beside the server
+      // a worker made for one task gets only that task's machine runs; one that was not, only runs in a folder beside the server
       pick: (workerId) => {
         const { jobId } = store.getWorker(workerId) ?? {};
-        return store.liveRuns().filter((r) => r.run.status === "queued" && (jobId ? r.run.jobId === jobId : forFolder(r.params))).map((r) => r.key);
+        return store.liveRuns().filter((r) => r.run.status === "queued" && (jobId ? r.run.jobId === jobId && !forFolder(r.params) : forFolder(r.params))).map((r) => r.key);
       },
       callTool: (c) => tools.callTool(c),
       onResult: async (r) => {
@@ -94,7 +94,7 @@ export async function run(config) {
     store,
     log,
     ...(limits ? { limits: { ...GATEWAY_LIMITS, ...limits } } : {}),
-    host: { repoDir, fetchForge: link.fetchForge, boxSession: link.boxSession, fatal: die },
+    host: { repoDir, fetchForge: link.fetchForge, boxSession: link.boxSession, enrolled: (workerId) => store.getWorker(workerId)?.link.kind === "local" || plugin.worker?.("enrolled", workerId), fatal: die },
     bundles: createBundles({ store, repoDir, fetchForge: link.fetchForge, log, ...(tmpDir ? { tmpRoot: () => tmpDir } : {}) }),
     logs: createEngineLogs({ store, log, ...(logDir ? { dir: () => logDir } : {}) }),
   });

@@ -98,7 +98,11 @@ export function createAccountsRouteHandler({ seatAssigner, readJson, respondJson
   }
 
   /** @returns {Promise<boolean>} true when the path was one of ours (and answered) */
-  return async function handleAccountsRoute(req, res, url) {
+  // Does the Claude plugin that is running keep a task on its own account? It says so on each lookup; an older one (still loaded after an
+  // update) says nothing, and nothing has been asked since a restart of the box: then no account choice is offered or made.
+  let keepsTaskAccounts = false;
+
+  async function handleAccountsRoute(req, res, url) {
     const path = url.pathname;
     if (!ACCOUNTS_ROUTE_PATHS.includes(path)) return false;
     if (!isDirectLoopbackRequest(req)) {
@@ -119,6 +123,7 @@ export function createAccountsRouteHandler({ seatAssigner, readJson, respondJson
         respondJson(res, 400, { error: "invalid" });
         return true;
       }
+      if (provider === "claude") keepsTaskAccounts = url.searchParams.get("own") === "1";
       try {
         const answer = await seatAssigner.resolve(provider, sessionID, parentSessionID, { model: validModel(url.searchParams.get("model")) });
         respondJson(res, 200, named(answer, sessionID, parentSessionID));
@@ -167,5 +172,8 @@ export function createAccountsRouteHandler({ seatAssigner, readJson, respondJson
     }
     respondJson(res, 200, result);
     return true;
-  };
+  }
+
+  handleAccountsRoute.keepsTaskAccounts = () => keepsTaskAccounts;
+  return handleAccountsRoute;
 }

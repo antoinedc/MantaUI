@@ -70,7 +70,7 @@ const sessionsOfThread = (t) => new Set([t.liveSessionId, ...(Array.isArray(t.li
  * @param {boolean} [i.chatsReady]  the facts a chat row's role depends on (routine runs, agent homes, topics) are loaded
  * @param {Array<{ sessionId: string, windowIndex: number|null, live?: boolean, empty?: boolean, activity?: number }>} [i.chats]  the chat-role roots of the workspace's tree
  * @param {(sessionId: string) => "waiting"|"running"|"idle"} [i.rowDot]  the conversation row's own status
- * @returns {{ sessionId: string, windowIndex: number|null, kind: "project"|"workspace"|"manta", dot: "waiting"|"running"|"idle" }|null}
+ * @returns {{ sessionId: string, windowIndex: number|null, kind: "project"|"workspace"|"manta", slug?: string, dot: "waiting"|"running"|"idle" }|null}  `slug`: the project, on `kind: "project"` only
  */
 export function decideWorkspaceConversation(i) {
   const rowDot = i.rowDot ?? (() => "idle");
@@ -95,7 +95,7 @@ export function decideWorkspaceConversation(i) {
       }
     }
   }
-  if (thread) return { sessionId: thread.liveSessionId, windowIndex, kind: "project", dot: strongestDot(rowDot(thread.liveSessionId), threadDot(thread), hiddenChatsDot(i, sessionsOfThread(thread), rowDot)) };
+  if (thread) return { sessionId: thread.liveSessionId, windowIndex, kind: "project", slug: thread.project, dot: strongestDot(rowDot(thread.liveSessionId), threadDot(thread), hiddenChatsDot(i, sessionsOfThread(thread), rowDot)) };
 
   // a workspace with no project chat: its newest chat. Needs the facts a chat row's role is decided from.
   if (i.chatsReady !== true) return null;

@@ -62,8 +62,7 @@ enum StepStatusFromTool {
 }
 
 /// Whether a step row renders expanded, given its state and the user's manual
-/// override. Pure so it is unit-testable with no view dependencies (mirrors the
-/// `BranchFreshnessPolicy` shape in ChatScreen.swift).
+/// override. Pure so it is unit-testable with no view dependencies.
 enum StepDisclosure {
     /// User intent always wins: a row someone opened must never close under
     /// them, and a row they closed must stay closed. Only when the user has
@@ -170,6 +169,12 @@ struct TranscriptMapOptions: Equatable, Sendable {
     /// Ids of assistant messages that held a pending question at some point (live): a background message whose reply is
     /// one of them is never folded.
     var askingMessageIDs: Set<String> = []
+    /// The artifacts of the project whose conversation this is (empty otherwise): a card under the reply that delivers one.
+    var artifacts: [ReadyArtifact] = []
+    /// Ids of the jobs the job list holds for this session.
+    var storedJobIDs: Set<String> = []
+    /// Those jobs, by id, as far as a task pill reads them (`TaskPills.facts`).
+    var jobs: [String: DelegateJob] = [:]
 
     /// The options every legacy overload forwards: the persisted reasoning switch
     /// and nothing live.
@@ -235,7 +240,7 @@ enum ChatTranscriptMapper {
         options: TranscriptMapOptions
     ) -> [TranscriptBlock] {
         let voiceMap = buildVoiceNoteMap(messages: messages, notes: voiceNotes)
-        let widgetMap = buildWidgetMap(widgets)
+        let widgetMap = TranscriptViewWidgets.byMessage(messages, live: widgets)
         // An assistant message still streaming (time.completed == nil) is
         // skipped whole: its text arrives live via `stream.flush` and its
         // still-moving tool calls via the live frames. Emitting it now would
@@ -267,6 +272,25 @@ enum ChatTranscriptMapper {
             messages: messages,
             context: BackgroundPlanContext(names: options.backgroundNames, askingMessageIDs: options.askingMessageIDs))
 
+        // Matched over every message: a reply still running can be the one that delivers.
+        let delivered = ArtifactMatch.match(messages, rows: options.artifacts, stored: options.storedJobIDs)
+
+        // The unfinished tasks, each after the last message that existed when it started. A finished one is the pill of
+        // its `background-result` part. Anchored over every message, drawn once that message has settled.
+        var pills: [String: [TaskPill]] = [:]
+        if let sessionId = messages.first?.info.sessionID, !options.jobs.isEmpty {
+            var finishedJobs = Set<String>()
+            var finishedChildren = Set<String>()
+            for part in messages.flatMap(\.parts) where part.type == "background-result" {
+                if let id = ChatJSON.string(part.extra["jobId"]) { finishedJobs.insert(id) }
+                if let id = ChatJSON.string(part.extra["childSessionId"]) { finishedChildren.insert(id) }
+            }
+            pills = TaskPills.anchor(
+                TaskPills.live(jobs: options.jobs, sessionId: sessionId, finishedJobs: finishedJobs,
+                               finishedChildren: finishedChildren),
+                messages: messages.map { (id: $0.info.id, created: $0.info.time?.created) })
+        }
+
         var blocks: [TranscriptBlock] = []
         // Each settled message's own blocks, kept apart only when a background row may take some of them inside it.
         var byMessage: [String: [TranscriptBlock]] = [:]
@@ -287,7 +311,10 @@ enum ChatTranscriptMapper {
                     let files = TranscriptUserFiles(messageID: msg.info.id, refs: refs)
                     own.append(.file(TranscriptAttachment(kind: .userFiles(files))))
                 }
-                if !text.isEmpty {
+                if msg.view?.handoff == true {
+                    // The handoff text the box sent to open this part: a thin row, the text behind it.
+                    own.append(.handoffRow(TranscriptHandoffRow(sessionId: msg.info.sessionID, text: text)))
+                } else if !text.isEmpty {
                     // A prompt is timestamped when it was WRITTEN; a reply when
                     // it finished. Both are what the reader means by "when did
                     // this happen".
@@ -319,6 +346,17 @@ enum ChatTranscriptMapper {
                     own.append(.file(TranscriptAttachment(kind: .media(entry))))
                 }
                 let blocksStart = own.count
+                for part in msg.parts where part.type == "background-result" {
+                    own.append(.taskPill(TaskPills.finished(
+                        TaskResultFacts(
+                            partId: part.id, jobId: ChatJSON.string(part.extra["jobId"]),
+                            childSessionId: ChatJSON.string(part.extra["childSessionId"]),
+                            name: ChatJSON.string(part.extra["name"]), agent: ChatJSON.string(part.extra["agent"]),
+                            state: ChatJSON.string(part.extra["state"]),
+                            endedBlocked: { if case .bool(let b)? = part.extra["endedBlocked"] { return b } else { return false } }(),
+                            at: msg.info.time?.created),
+                        jobs: options.jobs)))
+                }
                 for block in layout.blocksByMessage[msg.info.id] ?? [] {
                     switch block {
                     case .tools(let run):
@@ -337,6 +375,7 @@ enum ChatTranscriptMapper {
                 // A turn's widgets follow its tools/prose: the model rendered
                 // them as part of that assistant message.
                 appendWidgets(widgetMap[msg.info.id], into: &own)
+                own += (delivered[msg.info.id] ?? []).map { .artifact($0) }
                 appendFooter(
                     for: msg,
                     turnProse: turnProse,
@@ -346,16 +385,33 @@ enum ChatTranscriptMapper {
             default:
                 break
             }
+            // Before the reply's footer, like everything else the reply made.
+            let started = (pills[msg.info.id] ?? []).map { TranscriptBlock.taskPill($0) }
+            if case .turnFooter? = own.last {
+                own.insert(contentsOf: started, at: own.count - 1)
+            } else {
+                own += started
+            }
             blocks.append(contentsOf: own)
             if plan.hasBackground { byMessage[msg.info.id] = own }
         }
         guard plan.hasBackground else { return blocks }
 
         // A background message and its reply become ONE row (a run of them, one block); the blocks of the reply ride inside.
-        return BackgroundAssembly.assemble(plan: plan, messageIDs: settled.map(\.info.id), blocksByMessage: byMessage).map { item -> TranscriptBlock in
+        return BackgroundAssembly.assemble(plan: plan, messageIDs: settled.map(\.info.id), blocksByMessage: byMessage).flatMap { item -> [TranscriptBlock] in
             switch item {
-            case .block(let block): return block
-            case .row(let draft): return .background(TranscriptBackgroundRow(draft))
+            case .block(let block): return [block]
+            case .row(let draft):
+                // A task stays in view: its pill follows the row, not folded inside it.
+                var tasks: [TranscriptBlock] = []
+                let row = TranscriptBackgroundRow(draft).mapMembers { replies, _ in
+                    replies.filter { block in
+                        guard case .taskPill = block else { return true }
+                        tasks.append(block)
+                        return false
+                    }
+                }
+                return [.background(row)] + tasks
             }
         }
     }
@@ -433,19 +489,6 @@ enum ChatTranscriptMapper {
             ids.insert(footer.messageID)
         }
         return ids
-    }
-
-    /// messageId → widgets claimed onto that message. A widget whose message is
-    /// outside the loaded window (or missing) is dropped, exactly like a voice
-    /// note that matches nothing — it carries no id-based claim of its own.
-    static func buildWidgetMap(_ widgets: [WidgetRef]) -> [String: [WidgetRef]] {
-        var map: [String: [WidgetRef]] = [:]
-        for w in widgets {
-            if let mid = w.messageId, !mid.isEmpty {
-                map[mid, default: []].append(w)
-            }
-        }
-        return map
     }
 
     private static func appendWidgets(_ widgets: [WidgetRef]?, into blocks: inout [TranscriptBlock]) {
@@ -572,6 +615,7 @@ enum ChatTranscriptMapper {
                     guard let segmentID else { return true }
                     return (part.segmentId ?? runID) == segmentID
                 }
+                .filter { !canonicalIDs.contains("rt-" + $0.id) }
                 guard !members.isEmpty else { continue }
                 let rowParts = members.map(makePart)
                 let stored = runs[runID]?.summary(forSegment: segmentID)
@@ -616,8 +660,12 @@ enum ChatTranscriptMapper {
             if !tail.inCanonical {
                 blocks.remove(at: tail.index)
                 trailing = tail.run
-            } else if tail.index == canonicalOut.count - 1 && blocks.isEmpty {
-                canonicalOut.removeLast()
+            } else if blocks.isEmpty && canonicalOut[(tail.index + 1)...].allSatisfy({
+                // A task the run started is drawn after it and doesn't end it.
+                if case .taskPill = $0 { return true }
+                return false
+            }) {
+                canonicalOut.remove(at: tail.index)
                 trailing = tail.run
             }
         }
@@ -626,11 +674,18 @@ enum ChatTranscriptMapper {
 
     /// Whether the canonical blocks already draw every block of the live layout (every run row, text part and reasoning part):
     /// the turn is over and the ledger can be forgotten.
-    static func coversLayout(canonical: [TranscriptBlock], layout: [LiveBlock], showReasoning: Bool) -> Bool {
+    static func coversLayout(canonical: [TranscriptBlock], layout: [LiveBlock], showReasoning: Bool,
+                             parts: [LiveRunPart] = []) -> Bool {
         let ids = Set(canonical.flattened.map(\.stableScrollID))
         for item in TranscriptLiveTailPlan.items(layout: layout, showReasoning: showReasoning) {
             switch item {
-            case .run(let rowID, _, _): if !ids.contains(rowID) { return false }
+            case .run(let rowID, let runID, let segmentID):
+                if ids.contains(rowID) { continue }
+                // A run of routine calls only draws as their cards.
+                let members = parts.filter {
+                    $0.runId == runID && (segmentID == nil || ($0.segmentId ?? runID) == segmentID)
+                }
+                if members.isEmpty || !members.allSatisfy({ ids.contains("rt-" + $0.id) }) { return false }
             case .text(let partID): if !ids.contains("p" + partID) { return false }
             case .reasoning(let partID): if !ids.contains("r" + partID) { return false }
             }
@@ -660,10 +715,8 @@ enum ChatTranscriptMapper {
     /// message level (user files, media), never as a catch-all.
     private static func process(_ part: OpencodePart, at: Date?, into blocks: inout [TranscriptBlock]) {
         if part.ignored == true || part.synthetic == true { return }
-        // A `handoff` tool call draws its card from the record the tool's marker
-        // names. The row id is the PART id: deterministic across a refetch.
-        if let handoff = HandoffToolRef.from(part: part) {
-            blocks.append(.handoff(handoff))
+        if let routine = RoutineToolRef.from(part: part) {
+            blocks.append(.routine(routine))
             return
         }
         // A blank/whitespace-only text part is paragraph noise — opencode
@@ -744,7 +797,7 @@ enum ChatTranscriptMapper {
     /// duplicated part-filtering logic anywhere else.
     static func userTurnTexts(from messages: [OpencodeMessage]) -> [String] {
         messages
-            .filter { $0.info.role.rawValue == "user" }
+            .filter { $0.info.role.rawValue == "user" && $0.view?.handoff != true }
             .map { concatUserMessageText($0).trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
     }

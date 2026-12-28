@@ -17,7 +17,7 @@ enum BoxViewFixture {
             var view = m.view ?? TranscriptMessageView()
             view.turn = turns[m.info.id] ?? view.turn
             view.truncation = truncation(of: m) ?? view.truncation
-            copy.view = (view.turn == nil && view.truncation == nil && view.media.isEmpty) ? nil : view
+            copy.view = (view.turn == nil && view.truncation == nil && view.media.isEmpty && view.widgets.isEmpty) ? nil : view
             return copy
         }
     }

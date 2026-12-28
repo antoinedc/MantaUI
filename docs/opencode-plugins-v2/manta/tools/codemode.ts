@@ -73,6 +73,8 @@ export const CODE_MODE_TOOLS: readonly string[] = [
  */
 export const KEPT_DIRECT_BY_NAME: readonly string[] = [
   "question_withdraw", // the box proves the calling session from this call, under this name
+  "ask", // the box proves the call and drops it from what clients get, both by this name
+  "ask_line", // the same two, as `ask`
   "todo_write",
   "send_file",
   "serve_page",

@@ -535,3 +535,47 @@ describe("a step row opens its run's tool output, in place", () => {
     expect(q(".wm-step-out")!.children.length).toBeGreaterThan(0);
   });
 });
+
+describe("a failed task's line while the box recovers it", () => {
+  const failed = (id: string, over: Record<string, unknown> = {}) => job({ id, status: "failed", childSessionID: null, ...over });
+  const jobs = [
+    failed("f", { recovery: { state: "recovering", step: "look", text: "Manta is looking into it" } }),
+    failed("a", { recovery: { state: "asking", step: "look", text: "Waiting for your answer" } }),
+    failed("o", { supersededBy: "n" }),
+    failed("p"),
+  ];
+  const cards = jobs.map((j) => ({ kind: "failed", key: j.id, jobId: j.id, name: j.id, createdAt: T0, error: "Boom" }) as BackgroundCard);
+  const seen = async (capabilities: string[]) => {
+    await installWork(noTask({ getServerVersion: () => Promise.resolve({ version: "0.0.0", minClient: "0.0.0", opencodeVersion: "0.0.0", capabilities: ["work-reads-1", "transcript-runs-1", ...capabilities] }) }));
+    await openAsProject("envie");
+    mountWith({ cards, job: null });
+    await act(async () => useStore.getState().setJobs(jobs));
+    await settle();
+    const lines = qa(".wm-st-text").map((e) => e.textContent);
+    const logos = qa(".wm-st [role=img]").map((e) => e.getAttribute("aria-label"));
+    const pills: (string | null)[] = [];
+    for (let i = 0; i < cards.length; i++) {
+      await pressChip(i);
+      pills.push(jobPanel().querySelector(".wm-pill")!.textContent);
+      expect(jobPanel().querySelector('[data-testid="background-failure"]')!.textContent).toBe("Boom"); // the error stays
+      closeJobPanel();
+    }
+    return { lines, logos, pills };
+  };
+
+  it("says recovering, waiting for your answer or stopped, on the line and on its panel", async () => {
+    expect(await seen(["failure-recovery-1"])).toEqual({
+      lines: ["f · recovering", "a · waiting for your answer", "o · stopped", "p · failed to start"],
+      logos: ["Recovering", "Needs you", "Idle", "Failed"],
+      pills: ["Recovering", "Waiting for your answer", "Stopped", "Failed to start"],
+    });
+  });
+
+  it("is unchanged with recovery off", async () => {
+    expect(await seen([])).toEqual({
+      lines: ["f · failed to start", "a · failed to start", "o · failed to start", "p · failed to start"],
+      logos: ["Failed", "Failed", "Failed", "Failed"],
+      pills: ["Failed to start", "Failed to start", "Failed to start", "Failed to start"],
+    });
+  });
+});

@@ -1,0 +1,39 @@
+// The list's line says what a conversation, a task or a question card does now (read.mjs), and none of those announces itself to the
+// list. This watches the box's own bus and publishes `asks.changed` for the ask's project, only while side chats are on for it.
+
+/**
+ * @param {object} deps
+ * @param {ReturnType<import("./store.mjs").createAskStore>} deps.store
+ * @param {(sessionID: string) => object|null} deps.askOfSession  the ask a conversation is the working one of
+ * @param {() => Promise<string[]>} deps.lineProjects
+ * @param {(project: string) => Promise<boolean>} deps.lineEnabled
+ * @param {(event: {kind: string, payload: object}) => void} deps.publish
+ * @returns {(event: object) => Promise<void>}
+ */
+export function createListChanges({ store, askOfSession, lineProjects, lineEnabled, publish }) {
+  const last = new Map(); // what each conversation, task and card was last: these are said again and again
+
+  const askOfLink = (kind, ref) => {
+    const id = store.link(kind, ref)?.ask_id;
+    return id ? store.survivor(id) : null;
+  };
+
+  function factOf(evt) {
+    const p = evt?.payload;
+    if (evt?.kind === "stream" && (evt.sub === "running" || evt.sub === "turnComplete") && evt.sessionId) {
+      return { key: `turn:${evt.sessionId}`, value: p?.running === true, ask: () => askOfSession(evt.sessionId) };
+    }
+    if (evt?.kind === "delegate.updated" && p?.id && p.status) return { key: `run:${p.id}`, value: p.status, ask: () => askOfLink("run", p.id) };
+    if (evt?.kind === "taskQuestion" && p?.id) return { key: `card:${p.id}`, value: p.state, ask: () => askOfLink("card", p.id) };
+    return null;
+  }
+
+  return async (evt) => {
+    const fact = factOf(evt);
+    if (!fact || last.get(fact.key) === fact.value) return;
+    last.set(fact.key, fact.value);
+    if (!(await lineProjects()).length) return;
+    const project = fact.ask()?.project_slug;
+    if (project && (await lineEnabled(project))) publish({ kind: "asks.changed", payload: { project } });
+  };
+}

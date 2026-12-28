@@ -659,6 +659,9 @@ test("lookup: the same topic in two scopes resolves to the most recently checked
     await save(f, { scope: "project", topic: "Site audit", summary: "Ours." });
     assert.equal((await f.lib.lookup({ project: "proj-1", refs: ["Site audit"] }))[0].entry.summary, "Ours.");
     assert.equal((await f.lib.lookup({ project: "proj-2", refs: ["Site audit"] }))[0].entry.summary, "General.");
+    // several projects: the first one, in the order given, that sees an entry answers
+    assert.equal((await f.lib.lookup({ projects: ["proj-2", "proj-1"], refs: ["Site audit"] }))[0].entry.summary, "General.");
+    assert.equal((await f.lib.lookup({ projects: ["proj-1", "proj-2"], refs: ["Site audit"] }))[0].entry.summary, "Ours.");
     await writeFile(f.file, "{ not json");
     await assert.rejects(f.lib.lookup({ project: "proj-1", refs: ["Site audit"] }), /couldn't be read/);
   } finally {

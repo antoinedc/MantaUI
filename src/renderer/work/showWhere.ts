@@ -18,6 +18,6 @@ export function requestShowWhere(from: { sessionId: string; messageId: string })
   listeners.forEach((l) => l());
 }
 
-/** The message to show in this conversation, when the task panel asked for one in it. */
-export const useShowWhere = (sessionId: string | null): ShowWhereTarget | null =>
-  useSyncExternalStore(subscribe, () => (target && target.sessionId === sessionId ? target : null), () => null);
+/** The message to show in this conversation, when the task panel asked for one in it. `sessionIds`: every session of the conversation, comma-separated. */
+export const useShowWhere = (sessionIds: string | null): ShowWhereTarget | null =>
+  useSyncExternalStore(subscribe, () => (target && sessionIds?.split(",").includes(target.sessionId) ? target : null), () => null);

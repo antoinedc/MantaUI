@@ -8,6 +8,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createProductionHandoff } from "./wiring.mjs";
+import { createHandoffStore } from "./store.mjs";
+import { memoryFiles } from "./memoryFiles.mjs";
 import { FULL_BODY, settle } from "./testWorld.mjs";
 
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -353,4 +355,47 @@ test("index.mjs wires where a chat started into the agents engine, the handoff a
   assert.match(src, /chatOrigin: \(sessionID, directory\) => knowledgeEngine\.chatOrigin\(sessionID, directory\)/);
   assert.match(src, /inheritChatOrigin: \(pred, succ, directory\) => knowledgeEngine\.inheritChatOrigin\(pred, succ, directory\)/);
   assert.match(src, /forgeSaveRulesFromTool\(body, \{ scopeOf: agentsEngine\.forgeRulesScope/);
+});
+
+test("a one-press on a transcript read that never answers is answered, and the deadline cancels the read itself", async () => {
+  const deadlines = [];
+  let readSignal;
+  let clock = 1_000;
+  const f = fakes();
+  f.p.oc.listRawTimeline = async () => [];
+  f.p.oc.listMessages = (sid, opts) => new Promise(() => (readSignal = opts?.signal));
+  const realSetTimeout = globalThis.setTimeout;
+  const realNow = Date.now;
+  // the production engine's own clock and deadline timer
+  Date.now = () => clock;
+  globalThis.setTimeout = (fn, ms, ...a) => (ms >= 60_000 ? (deadlines.push(fn), { unref() {} }) : realSetTimeout(fn, ms, ...a));
+  try {
+    const engine = createProductionHandoff(f.p);
+    const rec = await engine.create({ sessionId: "ses_p", trigger: "button", start: true });
+    await new Promise((r) => realSetTimeout(r, 50));
+    assert.equal(readSignal?.aborted, false, "the read is under way");
+    clock += 6 * 60_000;
+    for (const fn of deadlines) fn();
+    await new Promise((r) => realSetTimeout(r, 50));
+    assert.equal(readSignal.aborted, true);
+    assert.equal(engine.get(rec.id).state, "failed");
+    assert.equal(f.calls.some((c) => c[0] === "generate"), false);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    Date.now = realNow;
+  }
+});
+
+test("on the box's store, a committed handoff is read back whole by the next engine", async () => {
+  const files = memoryFiles();
+  const make = () => createHandoffStore({ files });
+  const store = make();
+  const f = fakes({ configGet: async () => ({ handoffMode: "auto" }), loadState: () => store.load(), snapshotState: (state) => store.snapshot(state), saveState: (snapshot) => store.write(snapshot) });
+  const { rec, engine } = await commitHandoff(f);
+  await settle(10);
+  await engine._persist();
+  assert.deepEqual(JSON.parse(files.main).records, {}, "the finished record is in its own file");
+  const next = make();
+  const again = createProductionHandoff({ ...f.p, loadState: () => next.load() });
+  assert.deepEqual(again.get(rec.id), engine.get(rec.id));
 });

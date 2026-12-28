@@ -2,7 +2,9 @@
 // worker takes it): what a profile says in one line, whether one may be taken now, and writing it without ever filling a disk.
 //
 // WHY. manta-server's one thread freezes for 3–7 s every 2–3 minutes and nothing says who does it (send-responsiveness spec, §2.1 "Not yet
-// attributed"). A CPU profile of a freeze names it. NO BUDGET ON HOW OFTEN (owner decision 2026-12-20: "if we need a profile and if we need
+// attributed"). A CPU profile of a freeze shows where the thread was, with one limit: V8 cannot interrupt a database read, so after one the
+// profile starts in the function that ran NEXT, and "top self time" lists the work that followed. Its first sample (`stopped in:`) is the
+// closest to the cause: check that function's query and the one before it. NO BUDGET ON HOW OFTEN (owner decision 2026-12-20: "if we need a profile and if we need
 // some tracing, we should be able to do it"): there is no cooldown, no daily cap, no count limit. Only the DISK is guarded, because the box's
 // root disk is at 95%: a profile is written only into a configured directory (the big volume), only when its filesystem has 5 GiB free, each
 // file at most `maxBytes` (64 MiB), and after every write the oldest files go until the directory totals at most `maxTotalBytes` (512 MiB).
@@ -45,10 +47,26 @@ function shortUrl(url) {
   return (at >= 0 ? parts.slice(at + 1) : parts.slice(-2)).join("/");
 }
 
+const SERVER_SCRIPT = /^(?!.*\/node_modules\/).*\/src\/(server|shared)\//;
+const whereOf = (cf) => (cf.url ? `${shortUrl(cf.url)}:${(Number(cf.lineNumber) || 0) + 1}` : "");
+
+/** The server's own functions on the stack of the first sample, innermost first, at most three: where the thread was when first interrupted. */
+function firstSampleStack(profile) {
+  const parent = new Map();
+  for (const n of profile?.nodes ?? []) for (const child of n.children ?? []) parent.set(child, n.id);
+  const byId = new Map((profile?.nodes ?? []).map((n) => [n.id, n.callFrame ?? {}]));
+  const out = [];
+  for (let id = profile?.samples?.[0]; byId.has(id) && out.length < 3; id = parent.get(id)) {
+    const cf = byId.get(id);
+    if (SERVER_SCRIPT.test(cf.url ?? "")) out.push(`${cf.functionName || "(anonymous)"} ${whereOf(cf)}`);
+  }
+  return out;
+}
+
 /**
  * Self time per function of a V8 `.cpuprofile`, largest first. A sample's duration is the gap to the NEXT sample (the interval its stack was
  * on top); the last sample uses its own delta. Functions are keyed by name + script + line, so two anonymous closures stay apart.
- * @returns {{totalMs:number, idleMs:number, samples:number, top:{name:string, where:string, selfMs:number, pct:number}[]}}
+ * @returns {{totalMs:number, idleMs:number, samples:number, stoppedIn:string[], top:{name:string, where:string, selfMs:number, pct:number}[]}}
  */
 export function summarizeProfile(profile, topN = 10) {
   const nodes = new Map();
@@ -64,7 +82,7 @@ export function summarizeProfile(profile, topN = 10) {
     const name = cf.functionName || (cf.url ? "(anonymous)" : "(unknown)");
     totalUs += us;
     if (IDLE_NAMES.has(name)) idleUs += us;
-    const where = cf.url ? `${shortUrl(cf.url)}:${(Number(cf.lineNumber) || 0) + 1}` : "";
+    const where = whereOf(cf);
     const key = `${name}|${where}`;
     const cur = byFn.get(key);
     if (cur) cur.selfUs += us;
@@ -74,7 +92,7 @@ export function summarizeProfile(profile, topN = 10) {
     .sort((a, b) => b.selfUs - a.selfUs)
     .slice(0, topN)
     .map((f) => ({ name: f.name, where: f.where, selfMs: f.selfUs / 1000, pct: totalUs > 0 ? Math.round((1000 * f.selfUs) / totalUs) / 10 : 0 }));
-  return { totalMs: totalUs / 1000, idleMs: idleUs / 1000, samples: samples.length, top };
+  return { totalMs: totalUs / 1000, idleMs: idleUs / 1000, samples: samples.length, stoppedIn: firstSampleStack(profile), top };
 }
 
 /**
@@ -98,7 +116,8 @@ const fileText = ({ file, bytes, why }) => {
 /** The one journal line for a taken profile. `file` is the path written, or null with `why` (too large, no room, write failed). */
 export function formatProfileLine({ blockedMs, startCostMs = 0, summary, file, bytes, why }) {
   const cost = startCostMs >= 50 ? ` (starting the profiler cost ${Math.round(startCostMs)}ms, not counted)` : "";
-  return `[cpu-profile] main thread frozen ${(blockedMs / 1000).toFixed(1)}s${cost}; sampled ${(summary.totalMs / 1000).toFixed(1)}s (${summary.samples} samples); top self time: ${topText(summary)}; ${fileText({ file, bytes, why })}`;
+  const stoppedIn = summary.stoppedIn.join(" < ") || "no server function";
+  return `[cpu-profile] main thread frozen ${(blockedMs / 1000).toFixed(1)}s${cost}; sampled ${(summary.totalMs / 1000).toFixed(1)}s (${summary.samples} samples); stopped in: ${stoppedIn}; top self time: ${topText(summary)}; ${fileText({ file, bytes, why })}`;
 }
 
 /**

@@ -1,0 +1,65 @@
+misses total 158 since 25 Dec 03:00 84
+all minutes since: p99 med/p90 (83, 175) max med/p90 (584, 1519)
+minutes of a miss: p99 (114, 203) max (788, 3248)
+server pids 61 ['25 03:04', '25 03:25', '25 03:34', '25 03:44', '25 04:40', '25 05:25', '25 06:26', '25 10:24', '25 11:20', '25 11:51', '25 12:21', '25 12:26', '25 13:11', '25 14:08', '25 14:14', '25 15:21', '25 16:20', '25 16:56', '25 17:14', '25 18:45', '25 19:52', '25 20:13', '25 21:25', '25 23:51', '26 00:45', '26 00:56']
+min since server start [0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 2, 3, 3, 3, 4, 5, 5, 7, 7, 7, 8, 8, 8, 10, 11, 11, 13, 13, 14, 15, 15, 16, 16, 18, 21, 21, 21, 22, 23, 24, 25, 25, 25, 27, 27, 28, 29, 29, 32, 32, 32, 38, 39, 40, 41, 42, 46, 46, 48, 51, 51, 51, 53, 54, 58, 59, 60, 60, 68, 77, 105, 117, 128, 128, 145, 149, 160, 162, 180, 192, 200, 210, 219, 222]
+follow-up rounds among cannot-do since 31 of 87
+project-b ok n 13 total s [6.5, 6.7, 7.3, 10.5, 10.7, 10.9, 11.1, 11.9, 14.8, 16.4, 18.5, 19.9, 21.3]
+mantaui-4c3c95a591 ok n 16 total s [7.2, 7.6, 7.8, 8.4, 9.1, 9.7, 10.3, 13.0, 13.1, 15.5, 16.2, 17.0, 17.6, 29.1, 31.1, 34.9]
+None ok n 6 total s [6.6, 6.7, 7.2, 7.3, 18.4, 25.4]
+project-c ok n 1 total s [31.7]
+project-b miss n 8 created→refused s [20.9, 21.8, 22.1, 22.7, 23.2, 23.4, 23.8, 35.0]
+None miss n 3 created→refused s [21.9, 23.3, 26.8]
+mantaui-4c3c95a591 miss n 4 created→refused s [23.5, 24.1, 27.8, 32.6]
+--- gap since last attempt of same project
+None 25 21:59:25 ok 7.2 gap min None
+None 25 22:11:11 MISS 21.9 gap min 11.8
+None 25 22:16:31 MISS 23.3 gap min 5.3
+None 25 22:25:03 MISS 26.8 gap min 8.5
+None 25 23:00:25 ok 18.4 gap min 35.4
+None 25 23:02:36 ok 25.4 gap min 2.2
+None 25 23:03:37 ok 6.6 gap min 1.0
+None 25 23:04:37 ok 6.7 gap min 1.0
+None 25 23:04:54 ok 7.3 gap min 0.3
+project-c 25 22:59:00 ok 31.7 gap min None
+mantaui-4 25 18:11:00 ok 10.3 gap min None
+mantaui-4 25 21:52:52 ok 17.6 gap min 221.9
+mantaui-4 25 22:31:42 ok 15.5 gap min 38.8
+mantaui-4 25 22:48:53 ok 8.4 gap min 17.2
+mantaui-4 25 23:03:34 ok 7.8 gap min 14.7
+mantaui-4 26 00:23:32 ok 9.7 gap min 80.0
+mantaui-4 26 00:23:40 ok 7.2 gap min 0.1
+mantaui-4 26 00:33:48 ok 16.2 gap min 10.1
+mantaui-4 26 00:34:40 ok 7.6 gap min 0.9
+mantaui-4 26 00:38:30 ok 29.1 gap min 3.8
+mantaui-4 26 00:39:30 ok 31.1 gap min 1.0
+mantaui-4 26 00:40:14 ok 34.9 gap min 0.7
+mantaui-4 26 00:43:19 ok 13.0 gap min 3.1
+mantaui-4 26 00:43:23 ok 17.0 gap min 0.1
+mantaui-4 26 00:43:27 ok 13.1 gap min 0.1
+mantaui-4 26 00:45:12 MISS 32.6 gap min 1.7
+mantaui-4 26 00:48:19 MISS 24.1 gap min 3.1
+mantaui-4 26 00:50:44 ok 9.1 gap min 2.4
+mantaui-4 26 00:51:48 MISS 23.5 gap min 1.1
+mantaui-4 26 00:56:04 MISS 27.8 gap min 4.3
+project-b 25 16:27:06 ok 10.5 gap min None
+project-b 25 21:46:21 MISS 22.1 gap min 319.3
+project-b 25 21:46:24 MISS 21.8 gap min 0.0
+project-b 25 21:54:31 MISS 23.4 gap min 8.1
+project-b 25 21:54:43 ok 21.3 gap min 0.2
+project-b 25 21:54:52 ok 11.9 gap min 0.1
+project-b 25 21:57:00 ok 10.9 gap min 2.1
+project-b 25 22:11:39 MISS 22.7 gap min 14.6
+project-b 25 22:13:06 ok 11.1 gap min 1.4
+project-b 25 22:15:50 ok 18.5 gap min 2.7
+project-b 25 22:27:23 ok 19.9 gap min 11.5
+project-b 25 23:03:26 ok 16.4 gap min 36.1
+project-b 25 23:19:57 ok 6.5 gap min 16.5
+project-b 25 23:22:40 MISS 20.9 gap min 2.7
+project-b 25 23:24:44 ok 6.7 gap min 2.1
+project-b 25 23:33:03 MISS 23.8 gap min 8.3
+project-b 25 23:36:15 ok 10.7 gap min 3.2
+project-b 26 00:12:57 MISS 23.2 gap min 36.7
+project-b 26 00:28:40 ok 7.3 gap min 15.7
+project-b 26 00:33:50 ok 14.8 gap min 5.2
+project-b 26 00:46:20 MISS 35.0 gap min 12.5

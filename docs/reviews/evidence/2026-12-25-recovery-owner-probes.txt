@@ -1,0 +1,113 @@
+// Owner probes for docs/reviews/2026-12-25-fix-design-one-sure-fresh-start.md. Not run by any suite. To run: append to
+// src/server/work/recovery/engine.test.mjs of 853c444c. P5 (a task with no item) cannot occur in production; P11 must stay green.
+// ---- owner probes ----
+const startsNone = (r) => assert.equal(r.calls("handOffAgain").length + r.calls("rerunTracked").length, 0, "started afresh without a word");
+test("P1 a run the user stopped in between: the third run never starts", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  await sentThenFresh(r, item);
+  nothingDone(r);
+  r.run("job_2", item, { status: "stopped", at: T0 + 5 * MIN });
+  await passes(r, MIN);
+  assert.equal(r.row().settled_as, "superseded");
+  r.run("job_3", item, { ...neverStarted, at: T0 + 8 * MIN });
+  for (let i = 0; i < 40; i++) await passes(r, MIN);
+  startsNone(r);
+}));
+test("P2 run 1 was never read: the lead started run 2 at once and it never started", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  r.run("job_1", item, { job: { error: "provider error 500" } });
+  await r.ledger.sweep();
+  assert.equal(r.row()?.latest_job_id, "job_1");
+  r.run("job_2", item, { ...neverStarted, at: T0 + MIN });
+  for (let i = 0; i < 60; i++) await passes(r, MIN);
+  startsNone(r);
+}));
+test("P3 settled as queued after 4 h: the tracker is still told", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  await sentThenFresh(r, item);
+  nothingDone(r);
+  r.run("job_2", item, neverStarted);
+  r.fx.handle.run("INSERT INTO label(id,project_slug,name,handlers,next) VALUES ('l','orchard','build','[]','[]')");
+  r.fx.handle.run("INSERT INTO dispatch(id,item_id,label_id,round,handler,state,job_id,session_id,message_id,completion_message_id,next_at) VALUES ('d1',?,'l',1,'dev','waiting','job_next','s','m','c',0)", item);
+  r.fx.handle.run("INSERT INTO tracker_wait(dispatch_id,kind,reason,since,last_at) VALUES ('d1','slots','full',?,?)", T0, T0);
+  await passes(r, 5 * MIN);
+  await passes(r, 5 * HOUR);
+  assert.equal(r.row().settled_as, "queued");
+  assert.equal(r.engine.sentEarlier("job_2"), true);
+}));
+test("P4 'send the rest' of run 2 says what run 1 sent", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  await sentThenFresh(r, item);
+  r.world.realGate = { history: [{ content: [{ type: "tool", name: "shell", state: { status: "running", input: { command: "python send.py" }, output: "6 of 10 sent" } }] }],
+    answer: { effect: "some", kind: "send", done: 6, total: 10, evidence: ["6 of 10 sent"], files: [] } };
+  r.restart();
+  r.run("job_2", item, { at: T0 + 5 * MIN, endReason: "time-limit" });
+  for (let i = 0; i < 40; i++) await passes(r, MIN);
+  const [wait] = await r.engine.waits();
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "send-rest" });
+  assert.match(r.calls("resume")[0][2].prompt, /sent 10 of 10 digests/);
+}));
+test("P5 no item: a continued task after a typed answer keeps it", () => world(finishedSend(), async (r) => {
+  await sentThenFresh(r, null);
+  await passes(r, 61 * MIN);
+  const [wait] = await r.engine.waits();
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, answer: "go on" });
+  nothingDone(r);
+  r.run("job_2", null, { ...neverStarted, at: T0 + 66 * MIN, job: { ...neverStarted.job, rootJobId: "job_1" } });
+  for (let i = 0; i < 40; i++) await passes(r, MIN);
+  startsNone(r);
+}));
+test("P6 the tracker's waiting retry after the question was dismissed", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  await sentThenFresh(r, item);
+  nothingDone(r);
+  r.run("job_2", item, neverStarted);
+  for (let i = 0; i < 60; i++) await passes(r, MIN);
+  const [wait] = await r.engine.waits();
+  await r.engine.dismiss({ waitId: wait.waitId, holdSeq: wait.holdSeq });
+  assert.equal(r.engine.sentEarlier("job_2"), true);
+}));
+test("P7 a known send is not replaced by 'its session can't be read'", () => world({}, async (r) => {
+  r.world.answers.set("job_1", DEPLOYED);
+  r.run("job_1", r.item(), { at: T0 - 16 * MIN, endReason: "time-limit" });
+  r.world.fail.resume = "the box is busy";
+  await r.pass();
+  r.world.unreadable = true;
+  for (let i = 0; i < 40; i++) await r.pass(MIN);
+  const [wait] = await r.engine.waits();
+  r.did.length = 0;
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, answer: "go on" });
+  assert.match(r.calls("tellLead")[0][1].text, /deployed v3/);
+}));
+test("P8 the session goes between the check and the start", () => world({ mayRepeat: "yes" }, async (r) => {
+  r.world.answers.set("job_1", DEPLOYED);
+  r.run("job_1", r.item(), { at: T0 - 16 * MIN, endReason: "time-limit" });
+  let n = 0;
+  Object.defineProperty(r.jobs[0], "childSessionID", { get: () => (n++ < 2 ? "ses_1" : null) });
+  await r.pass();
+  startsNone(r);
+}));
+
+test("P9 the user stopped run 2, which had sent; run 3 never starts", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  r.run("job_2", item, { status: "stopped", at: T0 - 30 * MIN });
+  r.run("job_3", item, { ...neverStarted, at: T0 - MIN });
+  for (let i = 0; i < 40; i++) await passes(r, MIN);
+  startsNone(r);
+}));
+test("P10 a run that failed while the box was off, with a newer one already there, is in no row", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  r.run("job_1", item, { at: T0 - 10 * MIN, job: { error: "provider error 500" } });
+  r.run("job_2", item, { ...neverStarted, at: T0 - MIN });
+  for (let i = 0; i < 40; i++) await passes(r, MIN);
+  startsNone(r);
+}));
+test("P11 a later round of the item whose earlier step is closed starts by itself (must stay so)", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  r.run("job_1", item, { at: T0 - 30 * MIN, job: { error: "provider error 500" } });
+  await passes(r, 0);
+  r.fx.handle.run("UPDATE recovery SET state='settled', settled_as='superseded'");
+  r.run("job_2", item, { ...neverStarted, at: T0 });
+  for (let i = 0; i < 40; i++) await passes(r, MIN);
+  assert.equal(r.calls("handOffAgain").length, 1);
+}));

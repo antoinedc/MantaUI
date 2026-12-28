@@ -12,12 +12,13 @@ import { ScheduleControls } from "./ScheduleControls";
 import { StatusLogo } from "./StatusLogo";
 import { useRoutineDetail } from "./useRoutineDetail";
 import { cadenceWords, nextRunRow, runRows, tellsYou } from "./schedulesView";
+import { useRecoveryOn } from "./workModes";
 
 const CAN_PRODUCE: ReadonlyArray<[string, string]> = [
-  ["A report", "Becomes a Report artifact of its project: shows in Ready for you and Artifacts, one ping."],
-  ["A question", "Goes to Needs you like any decision, one ping."],
+  ["A report", "Becomes a Report artifact of its project: shows in Ready for you and Artifacts. “Ping me” decides if you get a ping."],
+  ["A question", "Goes to Needs you like any decision."],
   ["Nothing to report", "Only listed here. No ping, no badge."],
-  ["A failure", "Red on its row and the sidebar count, a ping if nothing picks it up within 10 minutes."],
+  ["A failure", "Red on its row and the sidebar count. “Ping me” decides if you get a ping."],
 ];
 
 export function SchedulePage({ routineId, onBack, onOpenRun, onOpenSettings, onChanged, onOpenMenu, menuOpen = false }: {
@@ -33,6 +34,7 @@ export function SchedulePage({ routineId, onBack, onOpenRun, onOpenSettings, onC
   menuOpen?: boolean;
 }) {
   const { detail, error, load } = useRoutineDetail(routineId);
+  const recovery = useRecoveryOn();
 
   const top = (name: string | null) => (
     <div className="wm-top">
@@ -85,7 +87,7 @@ export function SchedulePage({ routineId, onBack, onOpenRun, onOpenSettings, onC
           <section className="wm-sec" aria-labelledby="wm-sched-runs-h">
             <h2 id="wm-sched-runs-h">Runs</h2>
             <div className="wm-card" data-testid="wm-schedule-runs">
-              {runRows(runs, now).map((r) => (
+              {runRows(runs, now, undefined, recovery).map((r) => (
                 <button key={r.id} type="button" className="wm-run-row" data-testid="wm-schedule-run" data-kind={r.kind} onClick={() => onOpenRun(r.id)}>
                   <div>
                     <StatusLogo state={r.logo} still />
@@ -117,7 +119,7 @@ export function SchedulePage({ routineId, onBack, onOpenRun, onOpenSettings, onC
           <section className="wm-sec" aria-labelledby="wm-sched-can-h">
             <h2 id="wm-sched-can-h">What a run can produce</h2>
             <div className="wm-card">
-              {CAN_PRODUCE.map(([what, how]) => (
+              {CAN_PRODUCE.filter(([what]) => !(recovery && what === "A failure")).map(([what, how]) => (
                 <div key={what} className="wm-srow">
                   <div>
                     <b>{what}</b>

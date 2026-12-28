@@ -1,4 +1,4 @@
-// The Sessions tab as rows (UI build plan P5: A5.1, row 12): which windows are conversations and terminals, the project's own first; running agent sessions before finished ones, the
+// The Sessions tab as rows (UI build plan P5: A5.1, row 12): which windows are conversations (terminals are never listed), the project's own first; running agent sessions before finished ones, the
 // finished folded under "N finished since …" and cut at the person's last look.
 
 import { describe, expect, it } from "vitest";
@@ -10,20 +10,18 @@ const names = (s: string) => (s === "dev" ? "dev" : s === "tech-lead" ? "tech le
 const CAT = new Map([["anthropic/claude-sonnet-5-5", "Sonnet 5.5"], ["anthropic/claude-opus-5-5", "Opus 5.5"]]);
 
 describe("windowRows", () => {
-  it("the project's own conversation is main; the other chats and the terminals are their own groups", () => {
+  it("the project's own conversation is main; the other chats follow; a terminal is not listed", () => {
     const w = windowRows(workspace(), 0);
     expect(w.main).toMatchObject({ windowIndex: 0, sessionId: "ses_envie" });
     expect(w.chats.map((c) => [c.windowIndex, c.name, c.sessionId])).toEqual([[1, "Reader debugging", "ses_reader"]]);
-    expect(w.terminals.map((t) => [t.windowIndex, t.name, t.path])).toEqual([[2, "zsh", "/home/dev/projects/envie"]]);
   });
 
-  it("a window that is an agent's job is neither a chat you started nor a terminal", () => {
+  it("a window that is an agent's job is not a chat you started", () => {
     const p = workspace();
     p.windows.push({ index: 3, name: "#210 build", active: false, paneCurrentPath: "/x", opencodeSessionId: "ses_210", job: { id: "job_210", status: "running", parentWindowIndex: null } });
     p.windows.push({ index: 4, name: "build job", active: false, paneCurrentPath: "/x", opencodeSessionId: null, job: { id: "job_x", status: "running", parentWindowIndex: null } });
     const w = windowRows(p, 0);
     expect(w.chats.map((c) => c.windowIndex)).toEqual([1]);
-    expect(w.terminals.map((c) => c.windowIndex)).toEqual([2]);
   });
 
   it("the box's own role for a window wins over what the window itself says", () => {
@@ -37,7 +35,6 @@ describe("windowRows", () => {
     const w = windowRows(p, 0);
     expect(w.chats).toEqual([]); // an agent's own conversation is not a chat you started
     expect(w.main?.windowIndex).toBe(0);
-    expect(w.terminals.map((t) => t.windowIndex)).toEqual([2]);
   });
 
   describe("the shared manta-agents workspace", () => {
@@ -61,22 +58,20 @@ describe("windowRows", () => {
       const w = windowRows(shared(), 0);
       expect(w.main?.windowIndex).toBe(0);
       expect(w.chats.map((c) => c.name)).toEqual(["Reader debugging"]);
-      expect(w.terminals.map((t) => t.windowIndex)).toEqual([5]);
     });
 
     it("with no conversation of the project's to go by there is no folder, and nothing is listed", () => {
-      expect(windowRows(shared(), 9)).toEqual({ main: null, chats: [], terminals: [] });
+      expect(windowRows(shared(), 9)).toEqual({ main: null, chats: [] });
     });
 
     it("a workspace that is the project's own lists every window, as before", () => {
       const w = windowRows(workspace(), 0);
       expect(w.chats).toHaveLength(1);
-      expect(w.terminals).toHaveLength(1);
     });
   });
 
   it("nothing yet for a workspace the store doesn't have", () => {
-    expect(windowRows(null, 0)).toEqual({ main: null, chats: [], terminals: [] });
+    expect(windowRows(null, 0)).toEqual({ main: null, chats: [] });
   });
 });
 

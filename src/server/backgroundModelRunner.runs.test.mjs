@@ -963,6 +963,102 @@ test("dispatchGate: the wait of a dispatched call is bounded by the time left (s
   ]);
 });
 
+// ---------------------------------------------------------------------------
+// #62: a run whose session could not be CREATED (nothing was sent, no model call spent) is tried once more
+// ---------------------------------------------------------------------------
+
+const CREATE_FAILED = { ok: false, code: "transport-error", createFailed: true, text: "", sid: null };
+
+// An oc whose first `failures.length` calls answer as listed, then the reply.
+function flakyOc(failures, reply = { text: "ok", sid: "s" }) {
+  const oc = { calls: [], async runEphemeralSession(o) { oc.calls.push(o); return failures[oc.calls.length - 1] ?? reply; } };
+  return oc;
+}
+
+test("a session that could not be created is tried once more, and the retry's answer is the run's", async () => {
+  const oc = flakyOc([CREATE_FAILED]);
+  const out = await runEphemeral({ taskClass: "nano-a", deps: { preflight: allow, oc, engineState: fakeEngineState(), resolveModel: async () => OPUS } });
+  assert.equal(oc.calls.length, 2);
+  assert.equal(out.ok, undefined, "the run succeeded");
+  assert.equal(out.text, "ok");
+  assert.deepEqual(oc.calls[1].model, oc.calls[0].model, "the same model");
+  assert.equal(oc.calls[1].instruction, oc.calls[0].instruction, "the same prompt");
+});
+
+test("the retry of a failed create takes no second allowance, asks no second budget check and books no cost for the failed try", async () => {
+  const oc = flakyOc([CREATE_FAILED]);
+  let taken = 0;
+  let asked = 0;
+  const reported = [];
+  const out = await runEphemeral({
+    taskClass: "nano-a",
+    deps: {
+      preflight: async () => (asked++, { ok: true }), oc, engineState: fakeEngineState(), resolveModel: async () => OPUS,
+      dispatchGate: { take: () => (taken++, { ok: true }), remainingMs: () => 60_000 },
+      reportCost: async (r) => void reported.push(r),
+    },
+  });
+  assert.equal(out.text, "ok");
+  assert.equal(oc.calls.length, 2);
+  assert.equal(taken, 1, "one allowance pays for the run, however many times its session had to be created");
+  assert.equal(asked, 1);
+  assert.equal(reported.length, 1, "only the try that reached a model is booked");
+});
+
+test("a create that fails twice ends the run with that failure: one retry, never a third try", async () => {
+  const oc = flakyOc([CREATE_FAILED, CREATE_FAILED]);
+  const out = await runEphemeral({ taskClass: "nano-a", deps: { preflight: allow, oc, engineState: fakeEngineState(), resolveModel: async () => OPUS } });
+  assert.equal(oc.calls.length, 2);
+  assert.equal(out.ok, false);
+  assert.equal(out.code, "transport-error");
+});
+
+test("the retry shares the two-call budget of the failover and the cascade untouched: a create retry does not use up the tier escalation", async () => {
+  const oc = flakyOc([CREATE_FAILED]);
+  const models = [];
+  const out = await runEphemeral({
+    taskClass: "nano-a",
+    deps: {
+      preflight: allow, oc, engineState: fakeEngineState(), resolveModel: tierModelResolver(),
+      validate: async (r) => (models.push(r.tier), models.length > 1),
+    },
+  });
+  assert.equal(oc.calls.length, 3, "create retry, then the invalid answer's escalation");
+  assert.deepEqual(models, ["nano", "mid"]);
+  assert.equal(out.ok, undefined);
+});
+
+test("only a failed create is retried: a transport error after the prompt went out, or any other local failure, is not", async () => {
+  for (const failure of [
+    { ok: false, code: "transport-error", text: "", sid: "s" },
+    { ok: false, code: "create-http", text: "", sid: null },
+    { ok: false, code: "timeout", text: "", sid: "s" },
+  ]) {
+    const oc = flakyOc([failure, failure]);
+    const out = await runEphemeral({ taskClass: "nano-a", deps: { preflight: allow, oc, engineState: fakeEngineState(), resolveModel: async () => OPUS } });
+    assert.equal(oc.calls.length, 1, `${failure.code}: one call`);
+    assert.equal(out.code, failure.code);
+  }
+});
+
+test("the retry waits no longer than the time left of the caller's allowance, and is not made once none is left", async () => {
+  const left = [60_000, 20_500];
+  const oc = flakyOc([CREATE_FAILED]);
+  await runEphemeral({
+    taskClass: "agent-learning",
+    deps: { preflight: allow, oc, engineState: fakeEngineState(), resolveModel: async () => null, dispatchGate: { take: () => ({ ok: true }), remainingMs: () => left.shift() } },
+  });
+  assert.deepEqual(oc.calls.map((o) => [o.timeoutMs, o.maxAttempts]), [[60_000, 60], [20_500, 20]]);
+
+  const spent = flakyOc([CREATE_FAILED]);
+  const out = await runEphemeral({
+    taskClass: "agent-learning",
+    deps: { preflight: allow, oc: spent, engineState: fakeEngineState(), resolveModel: async () => null, dispatchGate: { take: () => ({ ok: true }), remainingMs: (() => { const l = [60_000, 0]; return () => l.shift(); })() } },
+  });
+  assert.equal(spent.calls.length, 1, "the deadline had passed: no retry");
+  assert.equal(out.code, "transport-error");
+});
+
 test("no dispatchGate: the wait is the class's own, as before", async () => {
   const seen = [];
   const oc = { async runEphemeralSession(o) { seen.push(o); return { text: "x" }; } };

@@ -157,6 +157,20 @@ test("A3.1 a kind with nothing in it is absent from the counts, and failedThenPa
   assert.deepEqual(earlier.names, { kind: "failed", more: 0, items: [{ itemId: it.id, number: 1, title: "Only a failure" }] });
 }));
 
+test("Earlier: with recovery on, the line names the largest group other than failures; off, the failures as before", withFixture(async (w) => {
+  for (const n of [1, 2]) {
+    const it = w.item({ number: n, title: `Failure ${n}`, state: "active" });
+    w.run({ job: `f${n}`, item: it.id, status: "failed", createdAt: T - 3 * HOUR, endedAt: T - 2 * HOUR });
+  }
+  const shipped = w.item({ number: 3, title: "Shipped one", state: "done" });
+  w.event({ item: shipped.id, kind: "shipped", at: T - HOUR });
+  const earlierWith = async (recovery) => (await w.feed({ lastLooked: () => T - 4 * HOUR, recovery }).project({ project: P })).earlier;
+  assert.equal((await earlierWith(null)).names.kind, "failed");
+  const on = await earlierWith({ nowRows: () => [], byItem: () => null });
+  assert.deepEqual(on.names, { kind: "shipped", more: 0, items: [{ itemId: shipped.id, number: 3, title: "Shipped one" }] });
+  assert.equal(on.counts.failed, 2, "the counts are as they were");
+}));
+
 test("Earlier: a failure a later run has started again (going, queued, or its item waiting to launch) is counted apart from one that passed or was left; a stopped later run starts nothing", withFixture(async (w) => {
   const failure = (number, endReason = "the run was cut off — opencode stopped before it finished") => {
     const it = w.item({ number, title: `Failure ${number}`, state: "active" });
@@ -511,6 +525,7 @@ test("work:item: header pill, started-from, now, result, history (newest first, 
   const a1 = w.fx.book.record(input({ itemId: it.id, createdAt: T - 30 * MIN, title: "mock.html", forUser: true, versionKey: "k1" })).row;
   const panel = await w.feed({ liveLine: (id) => (id === "r2" ? "Writing tests" : null) }).item({ item: "#7", project: P });
   assert.deepEqual(panel.item, { id: it.id, number: 7, title: "Add a Report button", state: "active" });
+  assert.equal(panel.project, P); // where a failed-task alert leads on the phone
   assert.deepEqual(panel.header, { pill: "running", startedFrom: { requestId: "req_src", sessionId: "ses_lead", messageId: "msg_9" } });
   assert.deepEqual(panel.now, { itemId: it.id, number: 7, title: "Add a Report button", runs: 1, agent: "dev", agentName: "Dev", model: "anthropic/sonnet", startedAt: T - HOUR, line: "Writing tests", step: "Build", jobId: "r2", sessionId: "ses_r2" });
   assert.deepEqual(panel.result, { status: "done", at: T - 4 * HOUR, text: "Spec written and the mockup is ready" });

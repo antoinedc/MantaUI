@@ -72,7 +72,7 @@ after(async () => {
 });
 
 // Tools that never had a V1 file: V2 introduced them (routines: spec 2026-10-30; knowledge: spec 2026-11-16; agent_handoff: agents phase 2; agent_change: agents phase 4; agent_propose and research_*: agents phase 5A; agent_trial*: Architect v2; research_library_*: the research library).
-const V2_ONLY = ["agent_change", "agent_handoff", "agent_projects", "agent_propose", "agent_read", "agent_start_task", "agent_trial", "agent_trial_read", "agent_trial_wait", "deliver", "git_fetch", "git_merge", "git_publish", "handoff", "knowledge_note", "knowledge_read", "knowledge_search", "project_remove", "question_withdraw", "request_context", "request_report", "research_fetch", "research_library_find", "research_library_save", "research_read", "research_search", "research_source", "routine_create", "routine_delete", "routine_list", "routine_report", "routine_run", "routine_update", "secret_share", "session_link", "session_unlink", "skills_installed", "todo_write", "topic_done", "topic_start", "topic_suggest", "topic_title", "tracker_comment", "tracker_duty", "tracker_file", "tracker_label", "tracker_read", "tracker_set", "tracker_suggest"];
+const V2_ONLY = ["agent_change", "agent_handoff", "agent_projects", "agent_propose", "agent_read", "agent_start_task", "agent_trial", "agent_trial_read", "agent_trial_wait", "ask", "ask_line", "deliver", "git_fetch", "git_merge", "git_publish", "handoff", "knowledge_note", "knowledge_read", "knowledge_search", "project_remove", "question_withdraw", "request_context", "request_report", "research_fetch", "research_library_find", "research_library_save", "research_read", "research_search", "research_source", "routine_create", "routine_delete", "routine_list", "routine_report", "routine_run", "routine_update", "secret_share", "session_link", "session_unlink", "skills_installed", "todo_write", "topic_done", "topic_start", "topic_suggest", "topic_title", "tracker_comment", "tracker_duty", "tracker_file", "tracker_label", "tracker_read", "tracker_set", "tracker_suggest"];
 
 describe("tool inventory", () => {
   test("V1 inventory is the 43 tools the spec names", async () => {
@@ -238,6 +238,55 @@ describe("input schema parity (V2 JSON Schema vs the V1 zod args)", () => {
   });
 });
 
+describe("asks", () => {
+  const tool = (name) => v2.allTools.find((t) => t.name === name);
+
+  test("`ask` sends the operations exactly as written, bound to the calling step", async () => {
+    const calls = installFakeFetch(() => ({ status: 200, body: { v: 1, ok: true, results: [{ op: "none" }] } }));
+    const ops = [{ op: "none", messages: ["msg_1"] }];
+    assert.equal(await tool("ask").execute({ ops }, { ...CTX, callID: "call_1" }), '{"v":1,"ok":true,"results":[{"op":"none"}]}');
+    assert.deepEqual(calls.map((c) => [c.method, c.url, c.body]), [["POST", "http://manta.test/api/asks", { sessionID: CTX.sessionID, messageID: CTX.messageID, callID: "call_1", ops }]]);
+    assert.deepEqual(tool("ask").input.properties.ops.items.required, ["op"]);
+    assert.equal(Object.keys(tool("ask").input.properties.ops.items.properties)[0], "op", "op comes first: a strict provider drops an optional key written before it");
+  });
+
+  test("the launch tools and tracker_file send `ask` and `now` only when given", async () => {
+    for (const [name, args, fields] of [
+      ["agent_handoff", { agent: "dev", title: "t", brief: "b" }, { ask: "ask_1", now: "Starting." }],
+      ["agent_start_task", { project: "p", title: "t", brief: "b" }, { ask: "ask_1", now: "Starting." }],
+      ["delegate", { prompt: "x" }, { ask: "ask_1", now: "Starting." }],
+      ["delegate_send", { id: "j1", prompt: "x" }, { ask: "ask_1", now: "Starting." }],
+      ["tracker_file", { title: "t", why: "w" }, { ask: "ask_1" }],
+    ]) {
+      const calls = installFakeFetch(() => ({ status: 200, body: { ok: true } }));
+      await tool(name).execute({ ...args }, CTX);
+      await tool(name).execute({ ...args, ...fields }, CTX);
+      assert.ok(!("ask" in calls[0].body) && !("now" in calls[0].body), name);
+      for (const [k, v] of Object.entries(fields)) assert.equal(calls[1].body[k], v, `${name} ${k}`);
+      for (const k of Object.keys(fields)) assert.ok(!(tool(name).input.required ?? []).includes(k), `${name} ${k} is optional`);
+    }
+  });
+
+  test("a launch's reply carries the box's note about the ask", async () => {
+    const NOTE = "This launch is not tied to an ask.";
+    for (const [name, args, answer] of [
+      ["agent_handoff", { agent: "dev", title: "t", brief: "b" }, { ok: true, agentName: "Dev", jobId: "j1" }],
+      ["agent_handoff", { agent: "dev", title: "t", brief: "b" }, { ok: true, queued: true, jobId: "j1" }],
+      ["agent_start_task", { project: "p", title: "t", brief: "b" }, { ok: true, jobId: "j1", project: { name: "P" } }],
+      ["agent_start_task", { project: "p", title: "t", brief: "b" }, { ok: true, queued: true, jobId: "j1" }],
+      ["delegate", { prompt: "x" }, { job: { id: "j1", name: "n" } }],
+      ["delegate", { prompt: "x" }, { queued: true, job: { id: "j1" } }],
+      ["delegate_send", { id: "j1", prompt: "x" }, { job: { id: "j1" } }],
+      ["delegate_send", { id: "j1", prompt: "x" }, { steered: true }],
+    ]) {
+      installFakeFetch(() => ({ status: 200, body: answer }));
+      const without = await tool(name).execute({ ...args }, CTX);
+      installFakeFetch(() => ({ status: 200, body: { ...answer, askNote: NOTE } }));
+      assert.equal(await tool(name).execute({ ...args }, CTX), `${without} ${NOTE}`, `${name} ${JSON.stringify(answer)}`);
+    }
+  });
+});
+
 describe("todo_write", () => {
   test("input is identical to V1 TodoWrite and the result is `Todos updated`", async () => {
     const t = v2.allTools.find((x) => x.name === "todo_write");
@@ -288,6 +337,8 @@ const SCENARIOS = [
   ["delegate_list", {}, only("GET /api/delegate", { status: 200, body: { jobs: [] } })],
   ["delegate_send", { id: "abc12345", prompt: "fix the review findings" }],
   ["delegate_send", { id: "busy0000", prompt: "again" }],
+  ["delegate", { prompt: "for an ask", ask: "ask_1", now: "Starting on the calendar." }],
+  ["delegate_send", { id: "abc12345", prompt: "go on", ask: "Faster calendar", now: "Checking it." }],
   ["delegate", { prompt: "long job", maxDurationMinutes: 60 }],
   ["delegate", { prompt: "stacked job", base: "job-earlier" }],
   ["delegate_list", {}, only("GET /api/delegate", { status: 200, body: { jobs: [

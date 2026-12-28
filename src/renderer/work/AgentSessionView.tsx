@@ -1,10 +1,9 @@
-// An agent's session, read-only (UI build plan row 13, P5; round 9 §3, mockup `#session`): Manta's brief, then the steps, under a top bar of Task #n (the task panel), Terminal, Resume (a paused task) and Stop, and ONE
+// An agent's session, read-only (UI build plan row 13, P5; round 9 §3, mockup `#session`): Manta's brief, then the steps, under a top bar of Task #n (the task panel), Resume (a paused task) and Stop, and ONE
 // input, "Tell Manta about #n…". There is no composer bound to the agent's session: what is typed goes to the PROJECT's conversation, framed with the task's number, by the same send the Overview's
 // box makes (`InstructBox`, `instruct.ts`: a running turn takes it as a steer, the draft is kept on a failure). "Agents are steered through Manta."
 //
 // Reads: the box's `agents:tasks` (App's, handed in: the header, and whether it runs), and the session's messages (`opencode:messages`, with the box's run views), read again on the
-// box's stream frames for that session (a message changed, a run moved, the turn ended) and never on a timer. A control without its action is not drawn: Task #n needs a task, Terminal a
-// terminal to open, Stop a running task of its own and the call, the input a transport that can send to the project's conversation.
+// box's stream frames for that session (a message changed, a run moved, the turn ended) and never on a timer. A control without its action is not drawn: Task #n needs a task, Stop a running task of its own and the call, the input a transport that can send to the project's conversation.
 
 import { useMemo, useState } from "react";
 import type { FleetTasks } from "../../shared/types";
@@ -21,14 +20,14 @@ import { SessionBar } from "./SessionBar";
 import { StatusLogo } from "./StatusLogo";
 import { StepItem } from "./StepsLine";
 import { aboutSession, briefAndSteps, sessionHead } from "./agentSession";
-import { windowRows } from "./sessionsView";
-import { useResolvedWorkspace, useSessionWords } from "./sessionsWorkspace";
+import { useSessionWords } from "./sessionsWorkspace";
+import { useRunRecovery } from "./recoveryState";
 import { openWorkItem } from "./taskPanelStore";
 
 /** The stream frames that mean the session's messages changed (not the text deltas: the view draws no text). */
 const CHANGED = new Set(["messageChanged", "toolRuns", "running", "turnComplete"]);
 
-export function AgentSessionView({ slug, name, sessionKey, tasks, fromRun, onBack, onOpenTerminal, onOpenMenu, menuOpen }: {
+export function AgentSessionView({ slug, name, sessionKey, tasks, fromRun, onBack, onOpenMenu, menuOpen }: {
   slug: string;
   name: string;
   /** The row's key in `agents:tasks`. */
@@ -41,7 +40,6 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, fromRun, onBac
   fromRun?: { sessionId: string; title: string; backLabel: string; onBack: () => void };
   /** Back to the project's Sessions tab. */
   onBack: () => void;
-  onOpenTerminal: (tmuxSession: string, windowIndex: number) => void;
   onOpenMenu?: () => void;
   menuOpen?: boolean;
 }) {
@@ -50,17 +48,14 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, fromRun, onBac
   const run = tasks.data?.running.find((t) => rowKey(t) === sessionKey);
   const end = run ? undefined : tasks.data?.ended.find((t) => rowKey(t) === sessionKey);
   const row = run ? ({ kind: "running", task: run } as const) : end ? ({ kind: "ended", task: end } as const) : null;
-  const head = row ? sessionHead(row, now, catalogue, agentName) : null;
+  const recovery = useRunRecovery(row?.task.jobId);
+  const head = row ? sessionHead(row, now, catalogue, agentName, recovery) : null;
   const sessionId = row?.task.sessionId ?? fromRun?.sessionId ?? null;
 
   const read = useAgentsRead(sessionId ? () => opencodeMessagesTracked(sessionId, { view: true }) : null, sessionId, {
     hints: (fire) => [window.api.onStreamEvent?.((ev) => ev.sessionId === sessionId && CHANGED.has(ev.sub) && fire())],
   });
   const { brief, steps } = useMemo(() => (read.data ? briefAndSteps(read.data) : { brief: null, steps: [] }), [read.data]);
-
-  // Terminal: the project's own (its first terminal window), where it has one. The workspace is the one the Sessions tab resolved: this view asks the box nothing for it.
-  const ws = useResolvedWorkspace(slug);
-  const terminal = ws.workspace ? windowRows(ws.project, ws.workspace.mainIndex).terminals[0] : undefined;
 
   // Stop: today's confirmation, then the box's stop
   const canStop = typeof window.api.delegateStop === "function";
@@ -112,11 +107,6 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, fromRun, onBac
             Task #{head.number}
           </Button>
         )}
-        {terminal && ws.workspace && (
-          <Button tone="ghost" onClick={() => onOpenTerminal(ws.workspace!.tmuxSession, terminal.windowIndex)}>
-            Terminal
-          </Button>
-        )}
         {head?.paused && head.isTask && canResume && !stop.done && (
           <Button tone="ghost" onClick={() => void doResume()} disabled={resume.busy}>
             {resume.busy ? "Resuming…" : "Resume"}
@@ -145,7 +135,7 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, fromRun, onBac
             <>
               {head && (
                 <div className="wm-sesshead">
-                  <StatusLogo state={head.logo} />
+                  <StatusLogo state={head.logo} label={head.logoLabel} />
                   <span>
                     <b>{head.state}</b> · {head.line}
                   </span>

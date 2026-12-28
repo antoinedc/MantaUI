@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // The real-data coverage check of the work-modes backend (spec docs/superpowers/specs/2026-12-18-work-modes-backend.md §8 A1.11, W7). It reports, over the last N days:
-// the share of runs that have an item, artifact counts by kind, every project's status, and the Overview (`work:project`) of one project (Envie by default).
+// the share of runs that have an item, which items filed for a task the closing rule would close and why the rest stay open (a dry run; the landed
+// check only reads the repositories, apart from the one unreferenced object a squash probe makes), artifact counts by kind, every project's status, and the Overview (`work:project`) of one project (Envie by default).
 //
 //   node scripts/work-modes/coverage-gate.mjs [--days 7] [--project <slug>] [--no-needs] [--strict] [--json]
-//     [--store ~/.manta/requests/state.sqlite] [--jobs ~/.manta/delegate-jobs.json] [--projects ~/.manta/knowledge/projects.json] [--routines ~/.manta/routines.json]
+//     [--store ~/.manta/requests/state.sqlite] [--jobs ~/.manta/delegate-jobs.json] [--projects ~/.manta/knowledge/projects.json] [--routines ~/.manta/routines.json] [--questions ~/.manta/agents/.questions.json]
 //
 // SAFE ON THE BOX: it copies first and never writes a live store. The request store is read through a read-only connection into a temp folder, the JSON files are
 // copied there, and everything runs on the copies (the run table and artifact backfill the live box doesn't have yet are made in the copy). The one call to the live
@@ -20,7 +21,7 @@ const argv = process.argv.slice(2);
 const flag = (name) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : null; };
 const has = (name) => argv.includes(`--${name}`);
 const live = { ...liveStores() };
-for (const k of ["store", "jobs", "projects", "routines"]) if (flag(k)) live[k] = flag(k);
+for (const k of ["store", "jobs", "projects", "routines", "questions"]) if (flag(k)) live[k] = flag(k);
 const server = process.env.MANTA_SERVER_URL || "http://127.0.0.1:8787";
 
 async function needsYou() {

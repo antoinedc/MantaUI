@@ -68,7 +68,7 @@ export function addressOf(req) {
 
 /**
  * `host.repoDir(run)` → the run's repository on the box; `host.fetchForge(dir)` → { repo, branch }: the server's own fetch of the forge
- * into its copy of the project; `host.boxSession(sessionId)` → is it a session of the box's own engine (rejects when it can't say); `host.fatal(error)`: the core could not write, the process must end.
+ * into its copy of the project; `host.boxSession(sessionId)` → is it a session of the box's own engine (rejects when it can't say); `host.enrolled(workerId)` (optional): that worker has just enrolled; `host.fatal(error)`: the core could not write, the process must end.
  */
 export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS, now = Date.now, log = (level, msg) => console[level === "info" ? "log" : level](`[workers] ${msg}`), bundles = createBundles({ store, repoDir: (run) => host.repoDir(run), fetchForge: (dir) => host.fetchForge(dir), log }), logs = createEngineLogs({ store, log, now }), files = createRunFiles() }) {
   const fatal = host.fatal ?? ((e) => queueMicrotask(() => { throw e; }));
@@ -363,6 +363,7 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
     if (links.has(workerId)) core.disconnected(links.get(workerId).conn);
     close(workerId, CLOSE.refused, "enrolled again");
     reply(res, 200, { workerId, credential });
+    host.enrolled?.(workerId);
   }
 
   // ---- bundles and pack files ----

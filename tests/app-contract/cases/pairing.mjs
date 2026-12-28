@@ -3,6 +3,16 @@
 
 import { sleep } from "./_kit.mjs";
 
+// The capability names a desktop or iOS build gates a feature on: losing one hides that feature. A new one is not a change to them.
+const GATED_CAPABILITIES = [
+  "chat-cards-1", "artifacts-list-1", "models-table-1", "models-picker-1", "models-unidentified-1", "models-price-form-1",
+  "ledger-view-1", "optimizer-view-1", "usage-resume-view-1", "usage-alerts-1", "usage-window-tone-1", "search-scope-all-1",
+  "forge-pr-view-1", "forge-diff-view-1", "forge-inbox-view-1", "forge-messages-1", "cache-stale-at-1",
+  "context-selected-model-1", "devices-view-1", "forge-status-secondary-1", "update-targets-view-1", "upgrade-view-1",
+  "launchers-flags-1", "accounts-copy-1", "sessions-naming-1", "forge-clone-view-1", "sessions-close-1",
+  "sessions-window-status-1", "transcript-view-1", "questions-plan-1", "transcript-runs-1", "work-reads-1", "needs-context-1",
+];
+
 export const cases = [
   {
     id: "pairing-flow",
@@ -55,9 +65,10 @@ export const cases = [
       "rpc:plugins:registry", "http:GET /api/plugins/registry",
     ],
     async run(ctx) {
-      const v = await ctx.http("GET", "/api/version", { name: "GET /api/version", volatile: ["body.version", "body.opencodeVersion", "body.opencode.version"] });
+      const v = await ctx.http("GET", "/api/version", { name: "GET /api/version", volatile: ["body.version", "body.opencodeVersion", "body.opencode.version", "body.capabilities"] });
       ctx.expect(v.status === 200 && Array.isArray(v.body.capabilities) && typeof v.body.minClient === "string", "version carries minClient and capabilities");
-      ctx.expect(v.body.capabilities.includes("transcript-view-1") && v.body.capabilities.includes("sessions-close-1"), "the capability names the apps gate on are advertised");
+      const missing = GATED_CAPABILITIES.filter((c) => !v.body.capabilities.includes(c));
+      ctx.expect(missing.length === 0, `the capability names the apps gate on are advertised, missing: ${missing.join(", ")}`);
       await ctx.rpc("server:version", [], { mode: "schema", name: "server:version" });
       await ctx.http("GET", "/api/upgrade", { mode: "schema", name: "GET /api/upgrade" });
       await ctx.http("POST", "/api/upgrade", { body: { action: "nope" }, mode: "status", name: "POST /api/upgrade with an unknown action" });

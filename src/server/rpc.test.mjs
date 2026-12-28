@@ -161,6 +161,7 @@ test("agent screens: every agents:* channel of the spec calls the engine with it
     questions: rec("questions", []),
     questionAnswer: rec("questionAnswer", { id: "tq_1" }),
     questionDismiss: rec("questionDismiss", { id: "tq_1" }),
+    questionRead: rec("questionRead", { question: null, closed: null }),
     itemWaitAnswer: rec("itemWaitAnswer", { ok: true, route: "sorter" }),
     itemWaitDismiss: rec("itemWaitDismiss", { ok: true, route: "sorter" }),
     trackerItem: rec("trackerItem", { ok: true, item: { id: "itm_1" } }),
@@ -189,6 +190,7 @@ test("agent screens: every agents:* channel of the spec calls the engine with it
   assert.deepEqual(await handlers["agents:questions"]({ sessionID: "s" }), []);
   assert.deepEqual(await handlers["agents:question-answer"]({ id: "tq_1", answers: [["a"]] }), { id: "tq_1" });
   await handlers["agents:question-dismiss"]({ id: "tq_1" });
+  assert.deepEqual(await handlers["agents:question-get"]({ id: "tq_1" }), { question: null, closed: null });
   assert.deepEqual(await handlers["agents:item-wait-answer"]({ waitId: "itm_1", holdSeq: 3, answer: "x" }), { ok: true, route: "sorter" });
   assert.deepEqual(await handlers["agents:item-wait-dismiss"]({ waitId: "itm_1", holdSeq: 3 }), { ok: true, route: "sorter" });
   assert.deepEqual(await handlers["agents:tracker-item"]({ itemId: "itm_1" }), { ok: true, item: { id: "itm_1" } });
@@ -216,6 +218,7 @@ test("agent screens: every agents:* channel of the spec calls the engine with it
     ["questions", { sessionID: "s" }],
     ["questionAnswer", { id: "tq_1", answers: [["a"]] }],
     ["questionDismiss", { id: "tq_1" }],
+    ["questionRead", { id: "tq_1" }],
     ["itemWaitAnswer", { waitId: "itm_1", holdSeq: 3, answer: "x" }],
     ["itemWaitDismiss", { waitId: "itm_1", holdSeq: 3 }],
     ["trackerItem", { itemId: "itm_1" }],
@@ -2638,6 +2641,13 @@ test("run-command: an ordinary command (and a same-named skill) keeps the normal
   assert.ok(calls.run.every((r) => r.noSync === undefined));
 });
 
+test("run-command: what the app's user sends is marked as typed by them, whatever the client says (Ask: chatCommandRules.mjs)", async () => {
+  const { handlers, calls } = bgDeps({ background: ["bgcmd"] });
+  await handlers["opencode:run-command"]({ sessionId: "ses_a", command: "review", arguments: "", userTyped: false });
+  await handlers["opencode:run-command"]({ sessionId: "ses_a", command: "bgcmd", arguments: "" });
+  assert.deepEqual(calls.run.map((r) => r.userTyped), [true, true]);
+});
+
 test("run-command: an unreadable N3 source never blocks a command", async () => {
   const { deps, calls } = bgDeps();
   deps.backgroundCommandNames = async () => { throw new Error("config unreadable"); };
@@ -2829,10 +2839,11 @@ test("opencode:messages passes the interpreter's running flag (never the client'
   deps.oc.getMessage = async (sid, mid, opts) => ((gotOpts = opts), null);
   const handlers = buildHandlers({ ...deps, streamInterp: { getState: (sid) => (sid === "ses_run" ? { running: true } : undefined) } });
   await handlers["opencode:messages"]("ses_run", { view: true, running: false });
-  await handlers["opencode:messages"]("ses_idle", { view: true });
-  assert.deepEqual(seen, [{ view: true, running: true, ledger: null }, { view: true, running: false, ledger: null }]);
-  await handlers["opencode:message"]("ses_run", "m1", { view: true });
-  assert.deepEqual(gotOpts, { view: true, ledger: null });
+  await handlers["opencode:messages"]("ses_idle", { view: true, client: false });
+  // client: true whatever the caller sends: the calls no chat shows are dropped from every client read
+  assert.deepEqual(seen, [{ view: true, running: true, ledger: null, client: true }, { view: true, running: false, ledger: null, client: true }]);
+  await handlers["opencode:message"]("ses_run", "m1", { view: true, client: false });
+  assert.deepEqual(gotOpts, { view: true, ledger: null, client: true });
 });
 
 // ---- routines:* channels (spec §5.1) ----------------------------------------
@@ -3025,4 +3036,14 @@ test("profile redesign: agents:settings-set, agents:clear-chat and agents:chats 
     throw new Error("EACCES: /home/dev/.manta/agents/dev/.chat.json");
   };
   await assert.rejects(handlers["agents:clear-chat"]({ slug: "dev" }), (e) => e.rpcStatus === 500 && !/EACCES|\.chat\.json/.test(e.message));
+});
+
+test("servers:* go to the servers' calls, and say so when the box has none", async () => {
+  const asked = [];
+  const servers = { list: async () => "list", addCommand: async () => "command", remove: async (input) => (asked.push(input), "removed") };
+  const handlers = buildHandlers({ ...makeDeps([]), servers });
+  assert.deepEqual([await handlers["servers:list"](), await handlers["servers:addCommand"](), await handlers["servers:remove"]({ id: "s1" })], ["list", "command", "removed"]);
+  assert.deepEqual(asked, [{ id: "s1" }]);
+  const none = buildHandlers(makeDeps([]));
+  assert.equal((await none["servers:list"]()).ok, false);
 });

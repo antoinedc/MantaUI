@@ -12,42 +12,6 @@ import Foundation
 
 extension MantaAPIClient {
 
-    /// `forge:pull-request` — the PR for the session's branch, its checks, and the
-    /// box's `view` of both.
-    func forgePullRequest(cwd: String) async throws -> GitPullRequestResult {
-        try await callRequired("forge:pull-request", args: [["cwd": cwd]], as: GitPullRequestResult.self)
-    }
-
-    /// `forge:ship-preview` — the drafted title / body for the branch, BEFORE
-    /// anything is pushed. `model` is the chat's model OVERRIDE (as the desktop
-    /// sends it), so the box drafts with it out of band.
-    func forgeShipPreview(cwd: String, model: OpencodeModelID?, sessionId: String?) async throws -> GitShipPreviewResult {
-        var input: [String: Any] = ["cwd": cwd]
-        if let model {
-            input["model"] = ["providerID": model.providerID, "modelID": model.modelID]
-        }
-        if let sessionId, !sessionId.isEmpty { input["sessionId"] = sessionId }
-        return try await callRequired("forge:ship-preview", args: [input], as: GitShipPreviewResult.self)
-    }
-
-    /// `forge:ship` — push the branch and open the pull request. `pushAnywaySha` is
-    /// the owner's "Push anyway" for the commits the secret check warned about.
-    func forgeShip(cwd: String, title: String, body: String, pushAnywaySha: String? = nil) async throws -> GitShipResult {
-        var input = ["cwd": cwd, "title": title, "body": body]
-        if let pushAnywaySha { input["pushAnywaySha"] = pushAnywaySha }
-        return try await callRequired("forge:ship", args: [input], as: GitShipResult.self)
-    }
-
-    /// `forge:merge` — always with the head SHA the user confirmed; the box
-    /// re-checks the gate and the SHA before it merges.
-    func forgeMerge(cwd: String, number: Int, sha: String) async throws -> GitMergeResult {
-        try await callRequired(
-            "forge:merge",
-            args: [["cwd": cwd, "number": number, "method": "merge", "sha": sha]],
-            as: GitMergeResult.self
-        )
-    }
-
     /// `forge:diff` — the diff rows, placed threads and the reconciled draft, in
     /// one call.
     func forgeDiff(_ ref: GitRef) async throws -> GitDiffResult {

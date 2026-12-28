@@ -3,12 +3,13 @@
 // A job id is 8 hex characters (`genId`) OR `job_<uuid>`: a request-tracked job (every handoff of Manta's lead and every task an agent
 // starts from its own conversation) takes the id its durable reservation minted (`mint("job")` in requests/store.mjs). The route used to
 // accept the 8-hex form only, so those jobs answered 404 to stop / send / extend and a chat could not end the tasks it had handed off.
+// A routine's run is `job_<32 hex>` (routines.mjs).
 
 import { verifyRequestCall } from "./requests/delivery.mjs";
 import { RequestError } from "./requests/errors.mjs";
 import { displayTitle } from "./jobTitle.mjs";
 
-const JOB_ID = "[0-9a-f]{8}|job_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const JOB_ID = "[0-9a-f]{8}|job_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|job_[0-9a-f]{32}";
 const JOB_PATH_RE = new RegExp(`^/api/delegate/(${JOB_ID})(?:/(stop|send|extend))?$`);
 
 /** `{ id, action }` for a job path (`action` undefined for the bare `/api/delegate/:id`), else null. */
@@ -61,11 +62,11 @@ export async function delegateSteerResponse(engine, id, body, { listMessages }) 
   if (!job || job.status !== "running") return null;
   const refused = await refuseUnverifiedCall(listMessages, "delegate_send", { ...body, sessionID, id }, { doing: "sending to this job", undone: "sent" });
   if (refused) return refused;
-  const result = await engine.steerOwnedJob(id, { sessionID, prompt: body?.prompt });
+  const result = await engine.steerOwnedJob(id, { sessionID, prompt: body?.prompt, now: body?.now });
   // it ended while the call was verified: this is a steer, never a follow-up round, so the chat is told and nothing is started
   if (result.notRunning) return { status: 409, body: { ok: false, error: "that job just finished, so it can't take a message — its result is coming back, or send it another round once it has" } };
   if (!result.ok) return { status: result.status ?? 409, body: { ok: false, error: result.error } };
-  return { status: 200, body: { ok: true, steered: true } };
+  return { status: 200, body: { ok: true, steered: true, ...(result.askNote ? { askNote: result.askNote } : {}) } };
 }
 
 /** `GET /api/delegate?sessionID=`: the session's jobs, each with `title` = the plain-language title (never the slug in `name`). */

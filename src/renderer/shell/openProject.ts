@@ -9,7 +9,8 @@ import { useSyncExternalStore } from "react";
 import { openConversation } from "../agents/conversationActions";
 import { openChatWindow } from "../agents/useOpenTask";
 import { errText } from "../agents/agentsView";
-import { resolveSessionOwner, useStore } from "../store";
+import { useStore } from "../store";
+import { findConversationOwner } from "../threadOwner";
 
 export type OpenedProject = { slug: string; tmuxSession: string; windowIndex: number } | null;
 
@@ -66,7 +67,8 @@ export async function openProject(slug: string, isCurrent: () => boolean = () =>
  */
 export async function openSessionWindow(slug: string, sessionId: string): Promise<{ own: boolean }> {
   await useStore.getState().refresh();
-  const owner = resolveSessionOwner(useStore.getState().projects, sessionId);
+  // The message may be in a session the conversation was since handed off from.
+  const owner = await findConversationOwner(sessionId);
   if (!owner) throw new Error("that conversation isn’t open any more");
   const mine = await window.api.agentsOpenProjectChat({ project: slug });
   const own = mine.tmuxSession === owner.tmuxSession && mine.windowIndex === owner.windowIndex;

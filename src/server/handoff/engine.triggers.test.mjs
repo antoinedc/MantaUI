@@ -230,8 +230,12 @@ test("an auto-degraded ready card does not wedge auto mode: the next qualifying 
   release();
   await settle(10);
   const [old] = records(w);
-  assert.equal(old.state, "ready");
+  assert.equal(old.state, "cancelled");
   assert.equal(old.reason, "you kept working");
+  assert.equal(w.engine.thread("ses_p").handoff, null);
+  // a leftover card as an older version wrote it
+  w.engine._state.records[old.id].state = "ready";
+  w.published.length = 0;
   w.generateText = body;
   w.clock += 1; // (no successor yet, so no cooldown applies)
   await turn(w.engine, "ses_p");
@@ -278,7 +282,7 @@ test("in suggest mode an unanswered automatic card is not regenerated every turn
   assert.equal(records(f).length, 2);
 });
 
-test("the user kept working while the handoff was being written: the automatic start aborts to a ready card", async () => {
+test("the user kept working while the handoff was being written: the automatic start is withdrawn", async () => {
   const w = standardWorld();
   let release;
   const parked = new Promise((r) => (release = r));
@@ -292,8 +296,9 @@ test("the user kept working while the handoff was being written: the automatic s
   release();
   await settle(10);
   const [rec] = records(w);
-  assert.equal(rec.state, "ready");
+  assert.equal(rec.state, "cancelled");
   assert.equal(rec.reason, "you kept working");
+  assert.equal(w.engine.thread("ses_p").handoff, null);
   assert.equal(w.created.length, 0);
   assert.equal(w.acceptedIds("ses_p").length, 1, "their message went to the conversation they are still in");
 });

@@ -64,6 +64,7 @@ the running-jobs cap is ten (`MAX_RUNNING_JOBS`), not five.
 | `docs/repo-notes/tool-serve-page.md` | 4614 |
 | `docs/repo-notes/voice.md` | 3606 |
 | `docs/repo-notes/web-push.md` | 4767 |
+| `docs/repo-notes/windows-store.md` | 3212 |
 | `docs/repo-notes/yaml-plugins.md` | 6671 |
 | `scripts/release/AGENTS.md` | 5143 |
 | `src/renderer/agents/AGENTS.md` | 1747 |

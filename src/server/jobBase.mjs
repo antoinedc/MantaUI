@@ -102,7 +102,7 @@ async function remoteOf(git, repoRoot) {
 }
 
 /** The remote's default branch: its HEAD symref as last recorded locally, else asked of the remote. `{ branch }` or `{ error }`. */
-async function defaultBranchOf(git, repoRoot, remote, singleFlightMs) {
+export async function defaultBranchOf(git, repoRoot, remote, singleFlightMs) {
   try {
     const ref = await text(git, ["-C", repoRoot, "symbolic-ref", "--quiet", `refs/remotes/${remote}/HEAD`]);
     const prefix = `refs/remotes/${remote}/`;

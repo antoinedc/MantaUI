@@ -8,9 +8,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "../requests/store.mjs";
+import { createDeliveryJournal } from "../requests/delivery.mjs";
+import { requestTitleOfChild, sourceMessageOfChild } from "../topics/requestFacts.mjs";
 import { createTrackerEngine } from "./engine.mjs";
 import { seq } from "../work/scaleFixture.mjs";
-import { unkeyedLookups } from "../work/queryPlan.mjs";
+import { planOf, unkeyedLookups } from "../work/queryPlan.mjs";
 
 const NOW = 1_800_000_000_000;
 const P = "proj-1";
@@ -27,7 +29,7 @@ function trackerStore(path) {
   h.tx(() => {
     h.run("INSERT INTO label(id,project_slug,name,handlers,next) VALUES ('lab_1',?,'L1','[\"h1\"]','[]')", P);
     h.run(`${seq(items)} INSERT INTO item(id,project_slug,number,title,why,filer_kind,filer_id,state_category,suggested,dedupe_key,created_at,updated_at,held)
-      SELECT 'itm_'||n, '${P}', n, 'Item '||n, 'why', 'box', 'launch', 'open', '{}', 'k'||n, ${NOW} - n*60000, ${NOW} - n*30000,
+      SELECT 'itm_'||n, '${P}', n, 'Item '||n, 'why', CASE WHEN n>${LABELLED} AND n<=${ENDED} THEN 'agent' ELSE 'box' END, 'launch', 'open', '{}', 'k'||n, ${NOW} - n*60000, ${NOW} - n*30000,
         CASE WHEN n<=${ENDED} THEN NULL WHEN n%3=0 THEN '{"reason":"stuck","text":"x","manta":{"leadAt":1}}' WHEN n%3=1 THEN '{"reason":"scope","text":"x","labelId":"lab_1","round":1}' ELSE '{"reason":"scope","text":"x"}' END FROM c`);
     h.run(`${seq(ENDED)} INSERT INTO dispatch(id,item_id,label_id,round,state,handler,job_id,session_id,message_id,completion_message_id,next_at)
       SELECT 'dsp_'||n, 'itm_'||n, 'lab_1', 1, 'ended', 'h1', 'job_'||n, 'ses_'||n, 'm'||n, 'c'||n, ${NOW} FROM c`);
@@ -114,4 +116,138 @@ test("one tracker pass over a live-sized history takes well under the freeze it 
 test("a pass opens no transaction for a finished item whose lines were already looked at", async (t) => {
   const { tx } = await onePass(t);
   assert.ok(tx < LOOKED_AT, `${tx} transactions for ${LOOKED_AT} such items (each one reads the whole store again)`);
+});
+
+/** A store opened by the real code (request store and delivery journal), in a folder of its own. */
+function openedStore(t) {
+  const dir = mkdtempSync(join(tmpdir(), "manta-lookup-plans-"));
+  const path = join(dir, "state.sqlite");
+  const store = createRequestStore({ path, now: () => NOW });
+  const journal = createDeliveryJournal(store, path);
+  journal.get("job", "none");
+  t.after(() => { journal.close(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+  return { path, store, journal };
+}
+
+/** The statements prepared while `fn` runs. */
+function preparedBy(t, fn) {
+  const seen = [];
+  const prepare = DatabaseSync.prototype.prepare;
+  const mock = t.mock.method(DatabaseSync.prototype, "prepare", function (sql) { seen.push(sql); return prepare.call(this, sql); });
+  try { fn(); } finally { mock.mock.restore(); }
+  return seen;
+}
+
+test("the launch, title and report look-ups of a task search their session's index", (t) => {
+  const { path, journal } = openedStore(t);
+  const launchLookUps = (read) => preparedBy(t, () => read("ses_x", { path })).filter((sql) => /FROM operation o/.test(sql));
+  const reportLookUps = preparedBy(t, () => journal.jobsOfChild("ses_x"));
+  const db = new DatabaseSync(path, { readOnly: true });
+  t.after(() => db.close());
+  for (const [what, sqls, index] of [
+    ["launch", launchLookUps(sourceMessageOfChild), "SEARCH o USING INDEX operation_child (child_session_id=?)"],
+    ["title", launchLookUps(requestTitleOfChild), "SEARCH o USING INDEX operation_child (child_session_id=?)"],
+    ["report", reportLookUps, "SEARCH request_delivery USING INDEX request_delivery_job_child (<expr>=?)"],
+  ]) {
+    assert.equal(sqls.length, 1, `${what}: one statement`);
+    const plan = planOf(db, sqls[0]);
+    assert.ok(plan.includes(index), `${what}: ${plan.join(" | ")}`);
+  }
+});
+
+test("a store made before the session indexes gets both on first open, and a second open changes nothing", (t) => {
+  const { path, store, journal } = openedStore(t);
+  journal.close(); store.close();
+  const raw = (fn) => { const db = new DatabaseSync(path); try { return fn(db); } finally { db.close(); } };
+  raw((db) => db.exec("DROP INDEX IF EXISTS operation_child; DROP INDEX IF EXISTS request_delivery_job_child"));
+  const schema = () => raw((db) => ({ version: db.prepare("PRAGMA schema_version").get().schema_version, indexes: db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name IN ('operation_child','request_delivery_job_child') ORDER BY name").all().map((r) => r.name) }));
+  const open = () => { const s = createRequestStore({ path, now: () => NOW }), j = createDeliveryJournal(s, path); j.get("job", "none"); j.close(); s.close(); return schema(); };
+  assert.deepEqual(schema().indexes, []);
+  const first = open();
+  assert.deepEqual(first.indexes, ["operation_child", "request_delivery_job_child"]);
+  assert.deepEqual(open(), first);
+});
+
+/** The tracker's two queries for finished tasks that still owe something, as a pass issues them (from a pass over `store`). */
+async function endedQueries(t, store) {
+  const seen = new Set();
+  const engine = createTrackerEngine({
+    requestStore: recording(store, seen, { tx: 0 }), setup: async () => ({ labels: [], rules: [] }), now: () => NOW, autoKick: false, landed: async () => false,
+    setTimer: () => ({ unref() {} }), clearTimer: () => {}, log: { warn() {} },
+  });
+  t.after(() => engine.stop());
+  await engine.tick();
+  const only = (fragment) => {
+    const found = [...seen].filter((sql) => sql.includes(fragment));
+    assert.equal(found.length, 1, `one statement with ${fragment}`);
+    return found[0];
+  };
+  return { settle: only("e.kind='handler-settled'"), stranded: only("e.kind='end-checked'") };
+}
+
+test("neither query for finished tasks walks them all by state: both start from the open items", async (t) => {
+  const { store } = openedStore(t);
+  for (const [what, sql] of Object.entries(await endedQueries(t, store))) {
+    const plan = planOf(store.trackerHandle(), sql);
+    assert.ok(!plan.some((step) => step.includes("dispatch_state")), `${what}: ${plan.join(" | ")}`);
+    assert.ok(plan.some((step) => /^SEARCH d USING INDEX \S+ \(item_id=\?\)$/.test(step)), `${what}: ${plan.join(" | ")}`);
+  }
+});
+
+// The two queries as they were before they started from the items: the rows, and their order, must not change.
+const ENDED_OF_OPEN_ITEM = `FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.state='ended' AND d.handler<>'manta' AND i.held IS NULL AND i.state_category IN ('open','active')
+  AND EXISTS (SELECT 1 FROM item_label il WHERE il.item_id=d.item_id AND il.label_id=d.label_id AND il.round=d.round AND il.removed_at IS NULL)`;
+const BEFORE = {
+  settle: `SELECT d.id AS id ${ENDED_OF_OPEN_ITEM}
+    AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='handler-owed' AND json_extract(e.data,'$.dispatchId')=d.id)
+    AND NOT EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='handler-settled' AND json_extract(e.data,'$.dispatchId')=d.id)`,
+  stranded: `SELECT d.* ${ENDED_OF_OPEN_ITEM}
+    AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='work-ended' AND json_extract(e.data,'$.jobId')=d.job_id AND json_extract(e.data,'$.status')='failed')
+    AND NOT EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='end-checked' AND json_extract(e.data,'$.dispatchId')=d.id AND json_extract(e.data,'$.jobId')=d.job_id)`,
+};
+
+test("the queries for finished tasks give the same rows in the same order as before", async (t) => {
+  const { store } = openedStore(t);
+  const now = await endedQueries(t, store);
+  const h = store.trackerHandle();
+  h.tx(() => {
+    h.run("INSERT INTO label(id,project_slug,name,handlers,next) VALUES ('lab_1',?,'L1','[]','[]'),('lab_2',?,'L2','[]','[]')", P, P);
+    let number = 0;
+    const item = (id, state = "open", held = null) => h.run("INSERT INTO item(id,project_slug,number,title,why,filer_kind,filer_id,state_category,suggested,dedupe_key,created_at,updated_at,held) VALUES (?,?,?,'t','w','box','b',?,'{}',?,?,?,?)", id, P, ++number, state, id, NOW, NOW, held);
+    const event = (itemId, kind, data) => h.run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,?,'{}',?,?)", itemId, kind, JSON.stringify(data), NOW);
+    /** One round of a label on an item that ended: it owes its handler decision and its run failed. */
+    const ended = (id, itemId, { label = "lab_1", round = 1, state = "ended", handler = "h1", nextAt = 100, removed = false } = {}) => {
+      h.run("INSERT INTO dispatch(id,item_id,label_id,round,state,handler,job_id,session_id,message_id,completion_message_id,next_at) VALUES (?,?,?,?,?,?,?,'s','m','c',?)", id, itemId, label, round, state, handler, `job_${id}`, nextAt);
+      h.run("INSERT INTO item_label(item_id,label_id,round,added_at,removed_at) VALUES (?,?,?,?,?)", itemId, label, round, NOW, removed ? NOW : null);
+      event(itemId, "handler-owed", { dispatchId: id });
+      event(itemId, "work-ended", { jobId: `job_${id}`, status: "failed" });
+    };
+    // made in this order, so rows sharing a time are told apart by the order they were written in
+    for (const [id, state, held] of [["open", "open"], ["active", "active"], ["held", "open", '{"reason":"stuck"}'], ["done", "done"], ["dropped", "dropped"], ["rounds", "open"], ["unlabelled", "open"], ["settled", "open"], ["checked", "open"], ["manta", "open"], ["running", "open"], ["two", "open"]]) item(id, state, held);
+    ended("d_open", "open", { nextAt: 300 });
+    ended("d_active", "active", { nextAt: 100 });
+    ended("d_held", "held");
+    ended("d_done", "done");
+    ended("d_dropped", "dropped");
+    ended("d_round1", "rounds", { removed: true });
+    ended("d_round2", "rounds", { round: 2, nextAt: 200 });
+    ended("d_unlabelled", "unlabelled", { removed: true });
+    ended("d_settled", "settled");
+    event("settled", "handler-settled", { dispatchId: "d_settled" });
+    ended("d_checked", "checked", { nextAt: 50 });
+    event("checked", "end-checked", { dispatchId: "d_checked", jobId: "job_d_checked" });
+    ended("d_manta", "manta", { handler: "manta" });
+    ended("d_running", "running", { state: "launched" });
+    ended("d_two_b", "two", { label: "lab_2", nextAt: 100 });
+    ended("d_two_a", "two", { nextAt: 100 });
+  });
+  const expected = {
+    settle: ["d_checked", "d_active", "d_two_b", "d_two_a", "d_round2", "d_open"],
+    stranded: ["d_active", "d_settled", "d_two_b", "d_two_a", "d_round2", "d_open"],
+  };
+  for (const what of ["settle", "stranded"]) {
+    const rows = h.all(now[what]);
+    assert.deepEqual(rows, h.all(BEFORE[what]), what);
+    assert.deepEqual(rows.map((r) => r.id), expected[what], what);
+  }
 });

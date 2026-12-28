@@ -23,6 +23,7 @@ import {
 const voiceParams = vi.hoisted(() => ({
   latest: null as null | {
     submitRef: { current: (() => void) | null };
+    sendAloneRef: { current: (text: string) => void };
     setPendingVoiceNote: (p: unknown) => void;
   },
 }));
@@ -378,11 +379,73 @@ describe("ChatPanel session catch-up", () => {
       );
       await click(retry ?? null);
       await sleep(10);
-      expect(textarea().value).toBe("retried words");
+      expect(textarea().value).toBe(""); // a retried take is its own message
       expect(promptTexts()).toEqual([]);
       expect(heldSend()).not.toBeNull();
       await resolveCatchUp(T1);
       expect(promptTexts()).toEqual(["retried words"]);
+    });
+
+    // A take that goes on its own (what useVoice calls when the composer changed while it was transcribed).
+    async function takeAlone(words = "spoken words") {
+      await act(async () => voiceParams.latest!.sendAloneRef.current(words));
+      await h!.flush();
+    }
+    async function failCatchUp() {
+      await act(async () => pending[0].reject(new Error("box unreachable")));
+      await sleep(10);
+    }
+
+    it("a take on its own whose catch-up fails lands in the composer under the draft; Enter sends it once", async () => {
+      await reactivate();
+      await type("newer draft");
+      await takeAlone();
+      await failCatchUp();
+      expect(promptTexts()).toEqual([]);
+      expect(textarea().value).toBe("newer draft\n\nspoken words");
+      expect(sendError()).toBe(HELD_COPY);
+      await key("Enter");
+      expect(promptTexts()).toEqual(["newer draft\n\nspoken words"]);
+    });
+
+    it("…and Retry of the catch-up does not send those words again", async () => {
+      await reactivate();
+      await takeAlone();
+      await failCatchUp();
+      expect(textarea().value).toBe("spoken words");
+      await click(pillButton("Retry"));
+      await act(async () => pending[1].resolve(T1));
+      await sleep(10);
+      expect(promptTexts()).toEqual([]);
+      expect(textarea().value).toBe("spoken words");
+    });
+
+    it("a take whose wait is cancelled lands in the composer too", async () => {
+      await reactivate();
+      await takeAlone();
+      await click(heldSend());
+      expect(textarea().value).toBe("spoken words");
+      await resolveCatchUp(T1);
+      expect(promptTexts()).toEqual([]);
+    });
+
+    it("a take still waiting when the panel is hidden lands in the composer", async () => {
+      await reactivate();
+      await takeAlone();
+      await act(async () => { h!.rerender(<ChatPanel {...PROPS} isActive={false} />); });
+      await h!.flush();
+      expect(textarea().value).toBe("spoken words");
+      expect(promptTexts()).toEqual([]);
+    });
+
+    it("a take that finds another message already waiting lands in the composer", async () => {
+      await reactivate();
+      await takeAlone("first take");
+      await takeAlone("second take");
+      expect(textarea().value).toBe("second take");
+      await resolveCatchUp(T1);
+      expect(promptTexts()).toEqual(["first take"]);
+      expect(textarea().value).toBe("second take");
     });
   });
 });

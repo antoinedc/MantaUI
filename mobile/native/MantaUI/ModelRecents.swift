@@ -14,7 +14,7 @@ import Foundation
 // `modelID` in a choice is ALWAYS the base (non-`-fast`) id: fast is an
 // orthogonal mode bit, not a separate model, so the same model at the same
 // effort with fast off/on is a distinct entry. Dedup/ordering/cap logic is
-// pure (mirrors `BranchFreshnessPolicy` in ChatScreen.swift).
+// pure.
 // ===========================================================================
 
 /// One remembered (model, effort, fast) selection, most recent first.

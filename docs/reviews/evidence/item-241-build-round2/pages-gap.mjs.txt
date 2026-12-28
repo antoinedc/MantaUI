@@ -1,0 +1,7 @@
+const doc=(css,b)=>`<!doctype html><style>body{margin:0;font:14px/20px sans-serif}${css}</style><body>${b}</body>`;
+const L=Array.from({length:60},(_,i)=>`<div>row ${i+1}</div>`).join("");
+const P={};
+P.zeroAtStart={html:doc(".l{height:calc(100vh - 300px);overflow:auto}",`<div style=height:40px></div><div class=l>${L}</div>`),steps:["wait"]};
+P.varPxLog={html:doc(":root{--h:120px}.l{height:var(--h);overflow:auto}",`<div style=height:16px></div><div class=l>${L}</div>`),steps:["wait"]};
+P.varVhList={html:doc(":root{--a:60vh;--h:var(--a)}.l{max-height:var(--h);overflow:auto}",`<div style=height:40px></div><div class=l>${L}</div>`),steps:["wait"]};
+export const PAGES=P;

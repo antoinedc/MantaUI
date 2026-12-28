@@ -40,6 +40,7 @@ export function ModelMenu({
   presetLabel,
   autoReason,
   footerNote,
+  hideDefaultRow = false,
 }: {
   groups: Array<[string, OpencodeModel[]]> | null;
   modelOverride: ModelSelection | null;
@@ -74,6 +75,8 @@ export function ModelMenu({
    * active and a decision exists.
    */
   autoReason?: string;
+  /** No "Server default" row: for a setting that has no such choice (an agent's model: a model or Auto). */
+  hideDefaultRow?: boolean;
   /** A muted line above "Manage models…" (the "Update your box…" note on an older box). */
   footerNote?: string;
   /**
@@ -173,10 +176,12 @@ export function ModelMenu({
       select: () => { onSelectAuto!(); onClose(); },
     });
   }
-  flatOptions.push({
-    id: "server-default",
-    select: () => { onSelect(null); onClose(); },
-  });
+  if (!hideDefaultRow) {
+    flatOptions.push({
+      id: "server-default",
+      select: () => { onSelect(null); onClose(); },
+    });
+  }
   for (const [, ms] of filtered ?? []) {
     for (const m of ms) {
       const id = `${m.providerID}/${m.id}`;
@@ -339,17 +344,19 @@ export function ModelMenu({
               }}
             />
           )}
-          <MenuOption
-            id="server-default"
-            selected={serverSelected}
-            active={highlight === optionIndexById.get("server-default")}
-            label={defaultLabel}
-            sub={defaultSub}
-            onSelect={() => {
-              onSelect(null);
-              onClose();
-            }}
-          />
+          {!hideDefaultRow && (
+            <MenuOption
+              id="server-default"
+              selected={serverSelected}
+              active={highlight === optionIndexById.get("server-default")}
+              label={defaultLabel}
+              sub={defaultSub}
+              onSelect={() => {
+                onSelect(null);
+                onClose();
+              }}
+            />
+          )}
         </>
       }
       footer={

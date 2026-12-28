@@ -560,3 +560,13 @@ test("an event naming a subagent that is refused is never passed on, and held ev
   await sync(2);
   assert.deepEqual(names(), ["progress ses_three"], "the oldest of three made room for the third");
 });
+
+test("a good enrolment is told to the host, a refused one is not", async (t) => {
+  const rig = await createRig(t);
+  const told = [];
+  rig.host.enrolled = (workerId) => told.push(workerId);
+  const { code } = await rig.enrol("w1");
+  assert.deepEqual(told, ["w1"]);
+  assert.equal((await rig.http("POST", HTTP.enroll, { body: JSON.stringify({ code }) })).status, 403);
+  assert.deepEqual(told, ["w1"]);
+});

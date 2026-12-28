@@ -1,6 +1,12 @@
 import SwiftUI
 import UIKit
 
+/// A project's Sessions: the workspace the box holds them in, and its own conversation's folder.
+private struct SessionScope {
+    var tmuxSession: String
+    var folder: String
+}
+
 // ===========================================================================
 // S3 — session list (BET-595). Implements DECISIONS.md §7.
 //
@@ -28,6 +34,8 @@ struct SessionListView: View {
     @EnvironmentObject private var capabilities: BoxCapabilitiesStore
     @Environment(\.colorScheme) private var colorScheme
 
+    /// A project's or Manta's conversation is being asked for.
+    @State private var openingConversation = false
     @State private var searchText = ""
     // ONE sheet binding. Three separate `.sheet` modifiers used to sit on the
     // same view, and SwiftUI honours only one of them — which is why the `+`
@@ -56,12 +64,8 @@ struct SessionListView: View {
     @State private var settingsSection: String?
     /// The project close the user is being asked to confirm.
     @State private var closeProjectPrompt: CloseProjectPrompt?
-    /// A session opened in a saved AI-CLI mode whose installation can't be
-    /// confirmed yet; settled when the catalog turns authoritative.
-    @State private var waitingMode: (sessionID: String, launcherID: String)?
-    /// The session a `.message` route last put on screen, so a repeat doesn't
-    /// rebuild the stack under the chat.
-    @State private var routedSessionID: String?
+    /// Which incoming link is the newest: an older lookup that answers late is dropped.
+    @State private var routes = ThreadRoutes()
     @State private var handledInitialRoute = false
     /// The row that carries the `fill` background while its session is OPEN.
     /// Cleared the moment you come back to the list: a highlight there reads as
@@ -85,77 +89,41 @@ struct SessionListView: View {
     /// How the list is ordered (spec §3). Device-local; an unrecognised stored
     /// value falls back to `.created`.
     @AppStorage("sessionListOrder") private var listOrder: SessionListOrdering = .created
+    /// Home's data, kept while other screens are pushed over it.
+    @StateObject private var home = HomeModel.live()
+    /// Is a project's Sessions page in front (the age chips tick there too).
+    @State private var sessionsShown = false
+
+    private var firstScreen: FirstScreen {
+        FirstScreen.of(capabilities.state, remembered: UserDefaults.standard.object(forKey: rememberedKey) as? Bool)
+    }
+
+    private var rememberedKey: String { "workReads.\(KeychainCredentialStore.shared.boxId ?? "")" }
+
+    private var listInFront: Bool { sessionsShown || (firstScreen == .sessionList && path.isEmpty) }
 
     var body: some View {
         NavigationStack(path: $path) {
             Group {
-                // Three distinct nothing-on-screen cases, and they used to
-                // collapse into one. `projects.isEmpty && !loading` rendered
-                // the inviting "No sessions yet. Tap + to create one." whether
-                // the box really had no sessions, the fetch had FAILED, or it
-                // had never run — which is exactly how a box full of sessions
-                // came up blank and reassuring. A search that matches nothing
-                // rendered a totally bare screen with no message at all.
-                // Gated on loadError, NOT on `loading`: the first frame renders
-                // before `.task` has flipped `loading`, so a `loading`-based
-                // gate flashes the failure state on every cold launch.
-                if !store.loadedOnce && store.loadError == nil {
-                    loadingState
-                } else if !store.loadedOnce {
-                    unreachableState
-                } else if store.visibleProjectRows.isEmpty {
-                    // Visible, not raw: a box whose only windows are background
-                    // jobs has no sessions to list, and "nothing named …" below
-                    // would be the wrong message for it.
-                    emptyState
-                } else if filteredProjects.isEmpty {
-                    noMatchState
-                } else {
-                    list
+                switch firstScreen {
+                case .home:
+                    HomeScreen(model: home, eventStore: eventStore, actions: homeActions,
+                               stoppedCount: store.unarmedStoppedCount)
+                        .toolbar(.hidden, for: .navigationBar)
+                case .sessionList:
+                    sessionList(only: nil)
+                case .unknown:
+                    ProgressView().accessibilityLabel("Loading")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(tokens.canvas)
+                        .task { await capabilities.refresh() }
                 }
             }
-            .navigationTitle("Sessions")
-            .navigationBarTitleDisplayMode(.inline)
-            .mantaNavigationBarBackground(tokens)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        SessionHaptics.fire(.selection, enabled: store.hapticsEnabled)
-                        settingsSection = nil
-                        showSettings = true
-                    } label: {
-                        Image(systemName: "gearshape")
-                            .foregroundColor(tokens.tx2)
-                    }
-                    .accessibilityLabel("Settings")
-                }
-                if store.unarmedStoppedCount > 0 {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        UsageStoppedCapsule(count: store.unarmedStoppedCount) {
-                            UsageAlertsStore.shared.presentResume()
-                        }
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    orderMenu
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        SessionHaptics.fire(.selection, enabled: store.hapticsEnabled)
-                        presentCreateMenu()
-                    } label: {
-                        Image(systemName: "plus")
-                            .foregroundColor(tokens.tx2)
-                    }
-                    .accessibilityLabel("New session")
-                }
-            }
-            .refreshable { await store.refresh() }
-            .safeAreaInset(edge: .bottom) { searchBar }
-            .safeAreaInset(edge: .top) { filterRow }
-            .overlay(alignment: .top) { errorBanner }
             .navigationDestination(for: SessionOpenTarget.self) { target in
                 destination(for: target)
+            }
+            .navigationDestination(for: HomeRoute.self) { route in
+                homeDestination(route)
             }
             // The sheet hangs off the stack's CONTENT, not off the stack
             // itself. A single view can only run one presentation, and the
@@ -164,6 +132,11 @@ struct SessionListView: View {
             // was silently dead and the `+` looked like it did nothing.
             .sheet(item: $sheetRoute) { route in
                 sheetContent(route)
+            }
+        }
+        .onChange(of: capabilities.state, initial: true) { _, state in
+            if let box = state.known {
+                UserDefaults.standard.set(box.has(.workReads), forKey: rememberedKey)
             }
         }
         .overlay(alignment: .bottom) { undoToast }
@@ -206,8 +179,8 @@ struct SessionListView: View {
         // (src/renderer/clock.ts, AGE_TICK_MS). Ungated: an idle list is exactly
         // the list whose ages must keep moving. — BET-1084.
         // Runs only while the app is active AND the list is in front (nothing pushed); one immediate tick on return.
-        .task(id: MantaPollPolicy.shouldRun(sceneActive: scenePhase == .active, visible: path.isEmpty)) {
-            guard MantaPollPolicy.shouldRun(sceneActive: scenePhase == .active, visible: path.isEmpty) else { return }
+        .task(id: MantaPollPolicy.shouldRun(sceneActive: scenePhase == .active, visible: listInFront)) {
+            guard MantaPollPolicy.shouldRun(sceneActive: scenePhase == .active, visible: listInFront) else { return }
             while !Task.isCancelled {
                 now = Date()
                 try? await Task.sleep(nanoseconds: UInt64(MantaPollPolicy.ageLabelSeconds * 1_000_000_000))
@@ -220,7 +193,6 @@ struct SessionListView: View {
             // Back on the list means nothing is open, so nothing is highlighted — and no chat needs heavy frames.
             eventStore.clearAllFocus()
             openRow = nil
-            routedSessionID = nil
             // …and it is the one moment the list is on screen again after an
             // unknown amount of time inside a session, during which windows may
             // have been created, renamed or killed. Nothing else fetches on this
@@ -249,8 +221,6 @@ struct SessionListView: View {
         // session; this is the one place that owns the stack and so acts on it.
         .onChange(of: navigator.pending) { _, route in handleRoute(route) }
         .onChange(of: navigator.pendingDraft) { _, draft in handleDraft(draft) }
-        // A saved AI-CLI mode waiting on the installed list resolves here.
-        .onChange(of: store.launcherCatalog) { _, _ in settleWaitingMode() }
         // Real close outcomes drive the haptic and the toast — never "an RPC was
         // sent".
         .onChange(of: store.closeFeedback) { _, items in
@@ -265,6 +235,146 @@ struct SessionListView: View {
             guard let message, !message.isEmpty else { return }
             showFeedback(message)
             store.actionMessage = nil
+        }
+    }
+
+    // MARK: - Session list
+
+    /// The session list: the first screen of a box without the work reads, and,
+    /// limited to one project's workspace, that project's Sessions.
+    private func sessionList(only: SessionScope?) -> some View {
+        Group {
+                // Three distinct nothing-on-screen cases, and they used to
+                // collapse into one. `projects.isEmpty && !loading` rendered
+                // the inviting "No sessions yet. Tap + to create one." whether
+                // the box really had no sessions, the fetch had FAILED, or it
+                // had never run — which is exactly how a box full of sessions
+                // came up blank and reassuring. A search that matches nothing
+                // rendered a totally bare screen with no message at all.
+                // Gated on loadError, NOT on `loading`: the first frame renders
+                // before `.task` has flipped `loading`, so a `loading`-based
+                // gate flashes the failure state on every cold launch.
+                if !store.loadedOnce && store.loadError == nil {
+                    loadingState
+                } else if !store.loadedOnce {
+                    unreachableState
+                } else if visibleRows(only).isEmpty {
+                    // Visible, not raw: a box whose only windows are background
+                    // jobs has no sessions to list, and "nothing named …" below
+                    // would be the wrong message for it.
+                    emptyState
+                } else if filteredProjects(only).isEmpty {
+                    noMatchState
+                } else {
+                    list(only)
+                }
+            }
+            .navigationTitle("Sessions")
+            .navigationBarTitleDisplayMode(.inline)
+            .mantaNavigationBarBackground(tokens)
+            .toolbar {
+                // With Home, Settings is under More and this page has a back button.
+                if only == nil {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            SessionHaptics.fire(.selection, enabled: store.hapticsEnabled)
+                            settingsSection = nil
+                            showSettings = true
+                        } label: {
+                            Image(systemName: "gearshape")
+                                .foregroundColor(tokens.tx2)
+                        }
+                        .accessibilityLabel("Settings")
+                    }
+                }
+                if store.unarmedStoppedCount > 0 {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        UsageStoppedCapsule(count: store.unarmedStoppedCount) {
+                            UsageAlertsStore.shared.presentResume()
+                        }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    orderMenu
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        SessionHaptics.fire(.selection, enabled: store.hapticsEnabled)
+                        presentCreateMenu(in: only?.tmuxSession)
+                    } label: {
+                        Image(systemName: "plus")
+                            .foregroundColor(tokens.tx2)
+                    }
+                    .accessibilityLabel("New session")
+                }
+            }
+            .refreshable { await store.refresh() }
+            // Search moved to More; a box without Home keeps it here.
+            .safeAreaInset(edge: .bottom) {
+                if only == nil { searchBar }
+            }
+            .safeAreaInset(edge: .top) { filterRow }
+            .overlay(alignment: .top) { errorBanner }
+    }
+
+    // MARK: - Home
+
+    private var homeActions: HomeActions {
+        HomeActions(
+            open: { path.append($0) },
+            openConversation: { openConversation($0) },
+            openSession: openMessageRoute,
+            more: { sheetRoute = .more })
+    }
+
+    @ViewBuilder
+    private func homeDestination(_ route: HomeRoute) -> some View {
+        switch route {
+        case .project(let slug, let name):
+            ProjectPageScreen(slug: slug, name: name, eventStore: eventStore, actions: homeActions)
+        case .sessions(_, _, let tmuxSession, let folder):
+            sessionList(only: SessionScope(tmuxSession: tmuxSession, folder: folder))
+                .onAppear {
+                    sessionsShown = true
+                    Task { await store.refresh() }
+                }
+                .onDisappear { sessionsShown = false }
+        case .artifacts(let slug):
+            ArtifactsScreen(slug: slug, eventStore: eventStore)
+                .safeAreaInset(edge: .bottom) {
+                    // A project's list has no bar: its conversation is where to talk to it.
+                    if slug == nil {
+                        TalkDock(target: .manta, cardVoice: .constant(nil), model: nil,
+                                 onOpenConversation: { openConversation($0) })
+                    }
+                }
+        case .files(let slug, let name, let root, let folder):
+            FolderScreen(slug: slug, projectName: name, root: root, folder: folder)
+        case .file(let path):
+            FileViewerScreen(path: path, open: homeActions.open)
+        }
+    }
+
+    private func projectName(_ slug: String) -> String {
+        home.home?.projects.first { $0.slug == slug }?.name ?? slug
+    }
+
+    private func openConversation(_ target: TalkTarget) {
+        guard !openingConversation else { return }
+        openingConversation = true
+        Task {
+            defer { openingConversation = false }
+            do {
+                let api = MantaAPIClient.paired()?.api ?? .live()
+                let found = try await TalkConversations.open(target, api: api)
+                await store.refresh()
+                let name = store.window(session: found.tmuxSession, index: found.windowIndex)?.name ?? "Manta"
+                push(SessionOpenTarget(project: found.tmuxSession, windowIndex: found.windowIndex,
+                                       name: name, sessionId: found.sessionId,
+                                       isProjectConversation: target.slug != nil))
+            } catch {
+                showFeedback("Couldn’t open the conversation: \(HomeErrors.words(error))")
+            }
         }
     }
 
@@ -302,6 +412,17 @@ struct SessionListView: View {
         case .confirmDelete(let window):
             confirmDeleteSheet(target: window)
                 .presentationDetents([.height(320)])
+        case .more:
+            MoreSheet(
+                onSearch: { sheetRoute = .conversationSearch(seed: "") },
+                onArtifacts: {
+                    sheetRoute = nil
+                    path.append(HomeRoute.artifacts(slug: nil))
+                },
+                onSettings: { Task { await presentSettings(section: nil) } },
+                onClose: { sheetRoute = nil })
+        case .reading(let reading):
+            ArtifactReadingSheet(reading: reading, tokens: tokens) { sheetRoute = nil }
         case .conversationSearch(let seed):
             // M-06-2: search every conversation's messages, seeded with the
             // session-list capsule's text (no conversation is favoured).
@@ -319,86 +440,32 @@ struct SessionListView: View {
         }
     }
 
-    // MARK: - Destinations (§2 mode-aware)
+    // MARK: - Destinations
 
     @ViewBuilder
     private func destination(for target: SessionOpenTarget) -> some View {
-        if let sessionId = target.sessionId, !sessionId.isEmpty {
-            let saved = target.mode ?? SessionModeStore.read(sessionID: sessionId)
-            switch SessionModeResolution.resolve(saved: saved, catalog: store.launcherCatalog) {
-            case .ready(.chat):
-                ChatScreen(sessionId: sessionId, title: target.name, projectName: target.project, eventStore: eventStore, path: $path, seed: target.seed ?? "", draft: target.draft)
-            case .ready(let mode):
-                terminalDestination(for: target, mode: mode, sessionID: sessionId)
-            case .waiting(let launcherID):
-                SessionModePendingView(launcherID: launcherID, name: target.name, sessionStore: store) {
-                    // A one-off choice: the saved mode is left alone, so the CLI
-                    // is back the next time the box confirms it.
-                    var next = NavigationPath()
-                    next.append(SessionOpenTarget(
-                        project: target.project, windowIndex: target.windowIndex,
-                        name: target.name, sessionId: sessionId, mode: .chat
-                    ))
-                    path = next
-                }
+        let window = store.window(session: target.project, index: target.windowIndex)
+        switch SessionDestination.resolve(sessionId: target.sessionId, window: window) {
+        case .chat(let sessionId):
+            ChatScreen(sessionId: sessionId, title: target.name, projectName: target.project, eventStore: eventStore, path: $path, seed: target.seed ?? "", draft: target.draft, isProjectConversation: target.isProjectConversation)
+        case .noConversation:
+            if window != nil {
+                NoConversationView(
+                    name: target.name,
+                    command: SessionDestination.attachCommand(project: target.project, windowIndex: target.windowIndex),
+                    sessionStore: store
+                )
+            } else {
+                SessionScreenPlaceholder(name: target.name)
             }
-        } else {
-            terminalDestination(for: target, mode: .terminal, sessionID: nil)
         }
     }
 
-    @ViewBuilder
-    private func terminalDestination(for target: SessionOpenTarget, mode: SessionMode, sessionID: String?) -> some View {
-        if let project = store.projects.first(where: { $0.tmuxSession == target.project }),
-           let window = project.windows.first(where: { $0.index == target.windowIndex }) {
-            // S6 (BET-598): a non-chat window opens the native terminal
-            // (xterm.js in a WKWebView + the key-row chrome).
-            TerminalScreen(window: window, project: project, sessionStore: store, mode: mode, sessionID: sessionID)
-        } else {
-            SessionScreenPlaceholder(name: target.name)
-        }
-    }
-
-    /// Push a session. Records it as recently opened, and — for a saved AI-CLI
-    /// mode — notes when the catalog can't confirm the CLI yet (the pending view
-    /// waits) or has just told us it is gone (opened in chat, said so).
+    /// Push a session and record it as recently opened.
     private func push(_ target: SessionOpenTarget) {
-        var target = target
         if !target.project.isEmpty { store.noteOpened(project: target.project, index: target.windowIndex) }
-        if let sid = target.sessionId, !sid.isEmpty {
-            // Resolve the saved mode INTO the value (mode is identity), so a row
-            // tap and a route to the same session in the same mode are equal.
-            let saved = target.mode ?? SessionModeStore.read(sessionID: sid)
-            target.mode = saved
-            noteResolution(sessionID: sid, saved: saved)
-        } else {
-            routedSessionID = nil
-        }
+        _ = routes.begin()
         path.append(target)
-    }
-
-    /// Records what is on top of the stack (for `.message`) and handles a saved
-    /// AI-CLI mode the catalog can't confirm yet, or has just told us is gone.
-    private func noteResolution(sessionID sid: String, saved: SessionMode) {
-        routedSessionID = nil
-        switch SessionModeResolution.resolve(saved: saved, catalog: store.launcherCatalog) {
-        case .waiting(let id):
-            waitingMode = (sid, id)
-        case .ready(.chat):
-            routedSessionID = sid
-            if case .cli(let id) = saved { showFeedback("\(id) isn't installed on your server — opened in chat") }
-        case .ready:
-            break
-        }
-    }
-
-    private func settleWaitingMode() {
-        guard let waiting = waitingMode else { return }
-        guard store.launcherCatalog.authoritativeIDs != nil else { return }
-        waitingMode = nil
-        if case .ready(.chat) = SessionModeResolution.resolve(saved: .cli(launcherID: waiting.launcherID), catalog: store.launcherCatalog) {
-            showFeedback("\(waiting.launcherID) isn't installed on your server — opened in chat")
-        }
     }
 
     // MARK: - C2 routes + drafts (§11, §12)
@@ -409,10 +476,10 @@ struct SessionListView: View {
         case .session(let key):
             navigator.pending = nil
             Task { await openSessionRoute(windowKey: key) }
-        case .message(let sessionID, _):
+        case .message(let sessionID, _, _):
             // Put the chat on screen and LEAVE the route pending: the chat screen
             // consumes it (scroll + highlight) and clears it.
-            openMessageRoute(sessionID: sessionID)
+            openMessageRoute(sessionID)
         case .settings(let section):
             navigator.pending = nil
             Task { await presentSettings(section: section) }
@@ -424,6 +491,7 @@ struct SessionListView: View {
     }
 
     private func openSessionRoute(windowKey: String) async {
+        _ = routes.begin()
         sheetRoute = nil
         showSettings = false
         var target = SessionRouteLogic.window(forKey: windowKey, in: store.projects)
@@ -435,37 +503,68 @@ struct SessionListView: View {
             showFeedback("That session is no longer open")
             return
         }
-        // The saved mode goes INTO the target: a mode switch then produces a value
-        // different from the one on screen (a real replace), where a plain route
-        // to a session already open in the same mode stays equal.
-        let opened = SessionOpenTarget.opened(
-            project: target.project, windowIndex: target.windowIndex, name: target.name, sessionId: target.sessionId
-        )
         var next = NavigationPath()
         openRow = SessionRowEntry.id(project: target.project, windowIndex: target.windowIndex)
         if !target.project.isEmpty { store.noteOpened(project: target.project, index: target.windowIndex) }
-        if let sid = target.sessionId, !sid.isEmpty, let mode = opened.mode {
-            noteResolution(sessionID: sid, saved: mode)
-        } else {
-            routedSessionID = nil
-        }
-        next.append(opened)
+        next.append(SessionOpenTarget(
+            project: target.project, windowIndex: target.windowIndex, name: target.name, sessionId: target.sessionId
+        ))
         path = next
     }
 
-    private func openMessageRoute(sessionID: String) {
+    /// Every session of the conversation whose chat is on screen.
+    private var onScreenThread: Set<String> {
+        guard !path.isEmpty, let visible = MantaPushRouter.shared.visibleSessionID else { return [] }
+        return MantaPushRouter.shared.visibleThreadIDs.union([visible])
+    }
+
+    private func openMessageRoute(_ sessionID: String) {
         sheetRoute = nil
         showSettings = false
-        guard routedSessionID != sessionID || path.isEmpty else { return }
-        routedSessionID = sessionID
-        var next = NavigationPath()
-        if let found = SessionRouteLogic.window(forSessionID: sessionID, in: store.projects) {
-            if !found.project.isEmpty { store.noteOpened(project: found.project, index: found.windowIndex) }
-            next.append(SessionOpenTarget(project: found.project, windowIndex: found.windowIndex, name: found.name, sessionId: sessionID, mode: .chat))
-        } else {
-            next.append(SessionOpenTarget(project: "", windowIndex: 0, name: "session", sessionId: sessionID, mode: .chat))
+        // The chat already on screen (it may have moved on since it was opened) takes the route itself.
+        if onScreenThread.contains(sessionID) {
+            _ = routes.begin()
+            return
         }
-        path = next
+        guard let ticket = routes.lookUp(sessionID) else { return }
+        Task {
+            let live = await liveSessionID(of: sessionID)
+            let landing = routes.landing(ticket, asked: sessionID, live: live, onScreen: onScreenThread)
+            switch landing {
+            case nil:
+                return
+            case .stay:
+                // The chat didn't know this session as its own: hand it the jump under the name it has.
+                // The newest link to that session counts: one tapped meanwhile waited for this lookup.
+                if case .message(sessionID, let latest, let part)? = navigator.pending {
+                    navigator.open(.message(sessionID: live, messageID: latest, partID: part ?? sessionID))
+                }
+                return
+            case .open:
+                break
+            }
+            var next = NavigationPath()
+            if let found = SessionRouteLogic.window(forSessionID: live, in: store.projects) {
+                if !found.project.isEmpty { store.noteOpened(project: found.project, index: found.windowIndex) }
+                next.append(SessionOpenTarget(project: found.project, windowIndex: found.windowIndex, name: found.name, sessionId: live))
+            } else {
+                next.append(SessionOpenTarget(project: "", windowIndex: 0, name: "session", sessionId: live))
+            }
+            path = next
+        }
+    }
+
+    /// A link to a session the conversation has since left opens its live one (`handoff-thread-1`).
+    private func liveSessionID(of sessionId: String) async -> String {
+        guard SessionRouteLogic.window(forSessionID: sessionId, in: store.projects) == nil,
+              BoxCapabilitiesStore.shared.has(.handoffThread) == true else { return sessionId }
+        do {
+            return try await MantaAPIClient.live().thread(sessionId: sessionId).liveSessionId
+        } catch {
+            // The chat asks again when it opens, and moves to the live session then.
+            NSLog("[thread] couldn't resolve %@: %@", sessionId, String(describing: error))
+            return sessionId
+        }
     }
 
     /// UIKit refuses a new presentation while another is still dismissing, so
@@ -519,18 +618,72 @@ struct SessionListView: View {
     private func consumePushLink() {
         guard let destination = pushRouter.pendingDestination else { return }
         pushRouter.pendingDestination = nil
-        guard case .session(let sessionId) = destination else {
-            // Home is this list: close what is over it and pop back.
-            Task {
-                await dismissPresentations()
-                path = NavigationPath()
+        Task { await open(destination) }
+    }
+
+    private func open(_ destination: AlertDestination) async {
+        await PagePresenter.dismiss()
+        let landing = await AlertLanding.of(
+            destination,
+            now: Date().timeIntervalSince1970 * 1000,
+            hasDecision: { key in
+                await home.load()
+                return home.canOpen(key)
+            },
+            artifact: { try await MantaAPIClient.live().artifactContent(id: $0) },
+            projectOfItem: { try await MantaAPIClient.live().workItemPlace($0).project })
+        switch landing {
+        case .session(let sessionId):
+            openSession(sessionId)
+        case .home(let failure):
+            await dismissPresentations()
+            path = NavigationPath()
+            if let failure { showFeedback(failure) }
+        case .decision(let key):
+            await dismissPresentations()
+            path = NavigationPath()
+            home.open(key)
+        case .project(let slug):
+            await dismissPresentations()
+            await home.load()
+            var next = NavigationPath()
+            next.append(HomeRoute.project(slug: slug, name: projectName(slug)))
+            path = next
+        case .artifacts(let project, let failure):
+            await showArtifacts(of: project)
+            if let failure { showFeedback(failure) }
+        case .report(let id, let project, let title, let body):
+            await showArtifacts(of: project)
+            sheetRoute = .reading(ArtifactReading(id: id, title: title, body: body))
+            await markSeen(id)
+        case .page(let id, let project, let title):
+            await showArtifacts(of: project)
+            // The viewer marks it seen once the page is on screen.
+            if !PagePresenter.open(.artifact(id: id, title: title)) { showFeedback("Couldn’t open the page.") }
+        case .link(let id, let project, let url):
+            await showArtifacts(of: project)
+            if !PagePresenter.open(url: url) {
+                guard await UIApplication.shared.open(url) else {
+                    showFeedback("Couldn’t open the link.")
+                    return
+                }
             }
-            return
+            await markSeen(id)
         }
-        // Resolve the row that fired the notification so the opened screen
-        // carries the right title/project; fall back to a bare session open
-        // (ChatScreen works off sessionId alone, so a not-yet-loaded list is
-        // still fine).
+    }
+
+    /// The chat a notification came from, under the name and project the list knows it by.
+    private func openSession(_ sessionId: String) {
+        let ticket = routes.begin()
+        guard !onScreenThread.contains(sessionId) else { return }
+        Task {
+            let live = await liveSessionID(of: sessionId)
+            guard routes.landing(ticket, asked: sessionId, live: live, onScreen: onScreenThread) == .open else { return }
+            pushSession(live)
+        }
+    }
+
+    private func pushSession(_ sessionId: String) {
         if let project = store.projects.first(where: { $0.windows.contains { $0.opencodeSessionId == sessionId } }),
            let window = project.windows.first(where: { $0.opencodeSessionId == sessionId }) {
             push(SessionOpenTarget(project: project.tmuxSession, windowIndex: window.index, name: window.name, sessionId: sessionId))
@@ -539,13 +692,28 @@ struct SessionListView: View {
         }
     }
 
+    private func showArtifacts(of project: String) async {
+        await dismissPresentations()
+        var next = NavigationPath()
+        next.append(HomeRoute.artifacts(slug: project))
+        path = next
+    }
+
+    private func markSeen(_ artifact: String) async {
+        do {
+            try await MantaAPIClient.live().artifactSeen(id: artifact)
+        } catch {
+            showFeedback("It worked, but it couldn’t be cleared from Ready: \(HomeErrors.words(error))")
+        }
+    }
+
     // MARK: - List
 
     @ViewBuilder
-    private var list: some View {
+    private func list(_ only: SessionScope?) -> some View {
         switch listOrder {
-        case .created: groupedList
-        case .activity: activityList
+        case .created: groupedList(only)
+        case .activity: activityList(only)
         }
     }
 
@@ -571,9 +739,9 @@ struct SessionListView: View {
         }
     }
 
-    private var groupedList: some View {
+    private func groupedList(_ only: SessionScope?) -> some View {
         List {
-            ForEach(filteredProjects) { project in
+            ForEach(filteredProjects(only)) { project in
                 Section {
                     ForEach(rowEntries(project)) { entry in
                         row(projectName: project.name, entry: entry, showsProject: false)
@@ -589,7 +757,7 @@ struct SessionListView: View {
                             )
                     }
                 } header: {
-                    groupHeader(project)
+                    groupHeader(project, wholeWorkspace: only.map { ProjectSessions.ownsWorkspace($0.tmuxSession) } ?? true)
                 }
             }
             messageSearchSection
@@ -604,8 +772,8 @@ struct SessionListView: View {
     /// Latest-activity ordering (spec §3): ONE flat card across every project,
     /// newest activity first, with the project named on each row's subtitle
     /// because there are no group headers to say it. Pins are not lifted.
-    private var activityList: some View {
-        let entries = activityEntries
+    private func activityList(_ only: SessionScope?) -> some View {
+        let entries = activityEntries(only)
         return List {
             Section {
                 ForEach(entries) { entry in
@@ -633,8 +801,8 @@ struct SessionListView: View {
 
     /// The flat list's rows. Search and the Recent filter have already run
     /// (`filteredProjects`), and job windows were removed before either.
-    private var activityEntries: [SessionRowEntry] {
-        let flat = SessionRowsLogic.flatten(filteredProjects) { _, row in
+    private func activityEntries(_ only: SessionScope?) -> [SessionRowEntry] {
+        let flat = SessionRowsLogic.flatten(filteredProjects(only)) { _, row in
             store.lastActivity(for: row)
         }
         let count = flat.count
@@ -658,8 +826,15 @@ struct SessionListView: View {
         }
     }
 
-    private var filteredProjects: [SessionProjectRows] {
-        let searched = SessionRowsLogic.search(store.visibleProjectRows, query: searchText)
+    private func visibleRows(_ only: SessionScope?) -> [SessionProjectRows] {
+        guard let only else { return store.visibleProjectRows }
+        return ProjectSessions.rows(store.visibleProjectRows, projects: store.projects,
+                                    tmuxSession: only.tmuxSession, folder: only.folder)
+    }
+
+    private func filteredProjects(_ only: SessionScope?) -> [SessionProjectRows] {
+        // The name field is only on the first screen's list.
+        let searched = SessionRowsLogic.search(visibleRows(only), query: only == nil ? searchText : "")
         let recencyFiltered = applyRecencyFilter(searched)
         return SessionRowsLogic.pinnedFirst(recencyFiltered, pinned: store.pinnedWindows)
     }
@@ -677,7 +852,7 @@ struct SessionListView: View {
     }
 
     @ViewBuilder
-    private func groupHeader(_ project: SessionProjectRows) -> some View {
+    private func groupHeader(_ project: SessionProjectRows, wholeWorkspace: Bool) -> some View {
         let running = store.runningCount(in: project)
         // The total chip counts VISIBLE rows: hidden background-job rows are
         // no longer counted, matching the running chip (BET-1213).
@@ -692,7 +867,7 @@ struct SessionListView: View {
                 chip("\(running) running", fg: tokens.accentTx, bg: tokens.accentSoft)
             }
             chip("\(visibleCount)", fg: tokens.tx4, bg: tokens.fill)
-            projectMenu(project.name)
+            projectMenu(project.name, wholeWorkspace: wholeWorkspace)
         }
         .padding(.top, Metrics.type.listGroupAbove)
         .padding(.bottom, Metrics.type.listGroupBelow)
@@ -716,23 +891,25 @@ struct SessionListView: View {
 
     /// The project header's actions (spec 04 §1/§7). Grouped ordering only — the
     /// flat ordering has no headers.
-    private func projectMenu(_ projectName: String) -> some View {
+    private func projectMenu(_ projectName: String, wholeWorkspace: Bool) -> some View {
         Menu {
             Button {
                 sheetRoute = .create(project: projectName, draft: nil, startNew: false)
             } label: {
                 Label("New session here", systemImage: "plus")
             }
-            Button {
-                sheetRoute = .renameProject(name: projectName)
-            } label: {
-                Label("Rename project…", systemImage: "pencil")
-            }
-            Divider()
-            Button(role: .destructive) {
-                beginCloseProject(projectName)
-            } label: {
-                Label("Close project…", systemImage: "xmark.circle")
+            if wholeWorkspace {
+                Button {
+                    sheetRoute = .renameProject(name: projectName)
+                } label: {
+                    Label("Rename project…", systemImage: "pencil")
+                }
+                Divider()
+                Button(role: .destructive) {
+                    beginCloseProject(projectName)
+                } label: {
+                    Label("Close project…", systemImage: "xmark.circle")
+                }
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -853,6 +1030,8 @@ struct SessionListView: View {
         // reads identically in both orderings (the raw tmux name stays the
         // row's identity for open/pin/delete below).
         let caption = showsProject ? titleCased(projectName) : nil
+        // Manta's own conversation can't be deleted (#589).
+        let canDelete = !MantaOwnChat.matches(project: projectName, window: window)
         Button {
             openRow = SessionRowEntry.id(project: projectName, windowIndex: window.index)
             push(SessionOpenTarget(project: projectName, windowIndex: window.index, name: window.name, sessionId: window.opencodeSessionId))
@@ -881,16 +1060,20 @@ struct SessionListView: View {
                 fork(window: window, projectName: projectName)
                 SessionHaptics.fire(.selection, enabled: store.hapticsEnabled)
             }
-            Divider()
-            Button("Delete", role: .destructive) {
-                requestDelete(window: window, projectName: projectName)
+            if canDelete {
+                Divider()
+                Button("Delete", role: .destructive) {
+                    requestDelete(window: window, projectName: projectName)
+                }
             }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            Button(role: .destructive) {
-                requestDelete(window: window, projectName: projectName)
-            } label: {
-                Label("Delete", systemImage: "trash")
+            if canDelete {
+                Button(role: .destructive) {
+                    requestDelete(window: window, projectName: projectName)
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
             }
         }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
@@ -1138,8 +1321,8 @@ struct SessionListView: View {
         }
     }
 
-    private func presentCreateMenu() {
-        sheetRoute = .create(project: store.projects.first?.tmuxSession, draft: nil, startNew: false)
+    private func presentCreateMenu(in project: String?) {
+        sheetRoute = .create(project: project ?? store.projects.first?.tmuxSession, draft: nil, startNew: false)
     }
 
     // MARK: - Fork
@@ -1491,6 +1674,8 @@ private enum SheetRoute: Identifiable {
     case renameProject(name: String)
     case confirmDelete(window: MantaWindow)
     case conversationSearch(seed: String)
+    case more
+    case reading(ArtifactReading)
     case review(sessionID: String)
 
     var id: String {
@@ -1501,6 +1686,8 @@ private enum SheetRoute: Identifiable {
         case .renameProject(let name): return "rename-project:\(name)"
         case .confirmDelete(let window): return "delete:\(window.index)"
         case .conversationSearch(let seed): return "search:\(seed)"
+        case .more: return "more"
+        case .reading(let reading): return "reading:\(reading.id)"
         case .review(let sessionID): return "review:\(sessionID)"
         }
     }
@@ -1517,8 +1704,7 @@ private struct CloseProjectPrompt: Equatable {
 /// different destination every time it is constructed.
 ///
 /// Internal (not `private`) so the chat screen can push routes onto the same
-/// NavigationStack path — fork lands on the new session, and "Open terminal"
-/// routes to the terminal surface for the same window.
+/// NavigationStack path — fork lands on the new session.
 struct SessionOpenTarget: Hashable {
     let project: String
     let windowIndex: Int
@@ -1529,24 +1715,64 @@ struct SessionOpenTarget: Hashable {
     /// destination regardless of seed (a seed only ever travels with a fresh
     /// fork, which already has its own sessionId).
     var seed: String? = nil
-    /// The mode to open the session in (spec 04 §2). nil = the device's saved
-    /// mode for the session. Unlike `seed`, mode IS part of identity: the same
-    /// session in a different mode is a different destination.
-    var mode: SessionMode? = nil
     /// The "start a new session with this" draft that seeds the composer ONCE
     /// (D2). Not identity, like `seed`.
     var draft: NewSessionDraft? = nil
+    /// Opened as a project's conversation, which has the short menu. Not identity, like `seed`.
+    var isProjectConversation = false
 
     static func == (lhs: SessionOpenTarget, rhs: SessionOpenTarget) -> Bool {
         lhs.project == rhs.project && lhs.windowIndex == rhs.windowIndex
-            && lhs.sessionId == rhs.sessionId && lhs.mode == rhs.mode
+            && lhs.sessionId == rhs.sessionId
     }
 
     func hash(into hasher: inout Hasher) {
         hasher.combine(project)
         hasher.combine(windowIndex)
         hasher.combine(sessionId)
-        hasher.combine(mode)
+    }
+}
+
+/// A window with no conversation (a terminal), reached anyway: it is still running on the server and the app says
+/// how to attach to it. No terminal is started. The loading state shows first, while the list is re-read, so a
+/// conversation just created (its id not listed yet) never reads this.
+private struct NoConversationView: View {
+    let name: String
+    let command: String
+    let sessionStore: SessionListStore
+    @State private var waited = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var tokens: Tokens { Tokens.scheme(colorScheme) }
+
+    var body: some View {
+        VStack(spacing: Metrics.spacing.sp3) {
+            if waited {
+                Text("Manta no longer opens terminals. This one is still running on your server. To use it, connect over SSH and run:")
+                    .font(.manta(size: Metrics.type.small))
+                    .foregroundColor(tokens.tx2)
+                    .multilineTextAlignment(.center)
+                Text(command)
+                    .font(.system(size: Metrics.type.small, design: .monospaced))
+                    .foregroundColor(tokens.tx1)
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+            } else {
+                MantaLoader(caption: "Loading session…", tokens: tokens, size: .screen)
+            }
+        }
+        .padding(.horizontal, Metrics.spacing.sp4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(tokens.canvas.ignoresSafeArea())
+        .navigationTitle(name)
+        .navigationBarTitleDisplayMode(.inline)
+        .accessibilityIdentifier("no-conversation")
+        .task {
+            async let refreshed: Void = sessionStore.refresh()
+            try? await Task.sleep(nanoseconds: SessionDestination.noConversationGraceSeconds * 1_000_000_000)
+            waited = true
+            await refreshed
+        }
     }
 }
 

@@ -113,6 +113,14 @@ export function providerContract(title, harness) {
     assert.ok(t.stopsAfterMs <= 2 * HOUR && t.goneAfterMs < Infinity && t.goneAfterMs > 0);
   });
 
+  is("a running machine given more time stops by itself that much later", async (w) => {
+    const { id } = await w.make();
+    await w.provider.extend(id, { limitMs: 3 * HOUR });
+    const t = w.timers(id);
+    assert.ok(t.stopsAfterMs > HOUR && t.stopsAfterMs <= 3 * HOUR);
+    assert.equal((await w.provider.get(id)).state, "running");
+  });
+
   is("an image built is there as ours until dropped; dropping one that isn't ours does nothing and is logged", async (w) => {
     const ours = async () => (await w.provider.images()).filter((i) => i.ours);
     const [built] = await ours();
@@ -141,7 +149,8 @@ export function providerContract(title, harness) {
   });
 
   is("says why the account said no: refused, full, or null for anything else", async (w) => {
-    for (const [kind, why] of [["refused", "refused"], ["full", "full"], ["other", null]]) {
+    // (`fullIs`: a provider whose room comes back by itself says "busy" when it has none)
+    for (const [kind, why] of [["refused", "refused"], ["full", w.fullIs ?? "full"], ["other", null]]) {
       assert.ok(w.answers[kind].length, `the harness arranges "${kind}"`);
       for (const arrange of w.answers[kind]) {
         arrange();

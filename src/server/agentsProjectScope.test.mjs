@@ -10,6 +10,8 @@ import { execFileSync } from "node:child_process";
 import { createAgentsEngine } from "./agents.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createTrackerEngine } from "./tracker/engine.mjs";
+import { createNotify } from "./notifyRoute.mjs";
+import { decisionEntries } from "./work/pingReads.mjs";
 import { createIdentityResolver, createProjectRegistry, emptyRegistry } from "./knowledge/identity.mjs";
 import { createSessionMap } from "./knowledge/sessionMap.mjs";
 import { openState } from "./knowledge/state.mjs";
@@ -598,3 +600,41 @@ test("tracker_file into another project is refused from a chat, a task and a rou
       close();
     }
   }, { userTurns: ["msg_typed"] }));
+
+test("notify: Manta's own and an agent's own conversation can notify for a project's question; another project's chat can't", () =>
+  withFixture(async (f) => {
+    const own = join(f.root, "dev", "home");
+    await mkdir(own, { recursive: true });
+    await mkdir(join(f.root, "manta", "home"), { recursive: true });
+    const AGENT = chatIn(f, "ses_dev_own", own);
+    const OTHER = chatIn(f, "ses_mantaui", f.folders.mantaui);
+    const cards = decisionEntries({
+      questions: [{ id: "sq_1", state: "open", project: f.RONDA_ID, sessionID: "ses_job", rootJobId: "job_1", askedAt: 1, questions: [{ question: "Deploy?" }] }],
+      reviews: [{ jobId: "job_2", endedBlocked: true, project: f.RONDA_ID, name: "Fix", finishedAt: 2 }],
+    });
+    const sent = [];
+    const noted = new Set();
+    const notify = createNotify({
+      conversationKind: async () => "human",
+      projectOfSession: async (sid) => (await f.registry.identify(f.world.sessions[sid].directory))?.slug ?? null,
+      reachOf: async (sid) => (await f.engine.projectScope(sid)).kind,
+      openCards: async () => cards,
+      isViewing: () => false,
+      send: async () => {},
+      sendCard: async ({ entry }) => sent.push(entry.id),
+      news: { withdraw() {}, refused() {} },
+      ledger: { wasNotified: (c) => noted.has(c), noteCard: (c) => noted.add(c), forgetCard: (c) => noted.delete(c), sendsInDay: () => sent.length },
+      log: () => {},
+    });
+    for (const sessionID of [LEAD, AGENT]) {
+      for (const card of ["question:sq_1", "review:job_2"]) {
+        noted.clear();
+        assert.equal((await notify({ message: "Waiting on you", card, sessionID })).sent, true, `${sessionID} ${card}`);
+      }
+    }
+    noted.clear();
+    for (const card of ["question:sq_1", "review:job_2"]) {
+      assert.deepEqual(await notify({ message: "Waiting", card, sessionID: OTHER }), { sent: false, message: "Not sent: that card isn't an open question of this project." });
+    }
+    assert.equal(sent.length, 4);
+  }));

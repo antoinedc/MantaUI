@@ -89,7 +89,7 @@ describe("fake manta-server", () => {
         headers: { authorization: "Bearer tok", "content-type": "application/json" },
         body: JSON.stringify({ message: "m", sessionID: "ses_1" }),
       });
-      assert.deepEqual(await post.json(), { ok: true });
+      assert.deepEqual(await post.json(), { ok: true, sent: true, message: "Sent. 1 notification went out in the last 24 hours, this one included." });
       const notify = fake.requests.find((r) => r.pathname === "/api/notify");
       assert.deepEqual(notify.body, { message: "m", sessionID: "ses_1" });
       assert.equal(notify.authorization, "Bearer tok");

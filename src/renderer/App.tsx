@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type SetStateAction } from "react";
-import { launcherSpawnPayload } from "./launcherSpawn";
 import { MotionConfig } from "framer-motion";
-import { Bell, Terminal as TerminalIcon, type LucideIcon } from "lucide-react";
+import { Bell, type LucideIcon } from "lucide-react";
 import { Sidebar, type SidebarHandle } from "./Sidebar";
-import { Terminal } from "./Terminal";
+import { NoConversationNotice } from "./NoConversationNotice";
 import { ChatPanel } from "./ChatPanel";
+import { AskList } from "./asks/AskList";
+import { useAsks } from "./asks/useAsks";
+import { linePlaceholder } from "./asks/model";
+import { findAskLine } from "./work/pingLink";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { useTitleBarOverlaySync } from "./titleBarOverlay";
 import { IS_MAC } from "./platform";
+import { conversationKeys, type ConversationMemory } from "./threadParts";
+import { successorAliases } from "./handoffStore";
+import { findConversationOwner } from "./threadOwner";
 import { ExplorerSplit } from "./explorer/ExplorerPanel";
 import {
   openFileFromTranscript,
@@ -41,14 +47,11 @@ import { resolveTransportMode } from "../shared/transport.mjs";
 import { getMantaPreload } from "./preloadAccess";
 import { describe as describeConnection } from "../shared/net/state.js";
 import {
-  type SessionMode,
   type ModelSelection,
-  readSavedMode,
-  writeSavedMode,
 } from "./chatShared";
 import { setSessionChoice } from "./modelPrefs";
 import type { SyncPayload } from "../shared/api";
-import { chooseUpdateSkewVariant, isTransientUpdateNetworkError, isUnknownChannelError, pruneVisitedSessions, registerMountedTerminal, dispatchAppControl, dispatchMedia, applyMediaEvent, dispatchWidget, applyWidgetEvent, formatResetAt, formatWindowReset, boxUpgradeLanded, createSidebarFrameHandler, type AppControlHandlers, type MountedTerminal } from "./chatUtils";
+import { chooseUpdateSkewVariant, isTransientUpdateNetworkError, isUnknownChannelError, pruneVisitedSessions, dispatchAppControl, dispatchMedia, applyMediaEvent, dispatchWidget, applyWidgetEvent, formatResetAt, formatWindowReset, boxUpgradeLanded, createSidebarFrameHandler, type AppControlHandlers } from "./chatUtils";
 import { useCompatibilityCard } from "./hooks/useCompatibilityCard";
 import { useUpgradeGate } from "./hooks/useUpgradeGate";
 import { refreshBoxCapabilities, resetBoxCapabilities, useBoxCapability } from "./hooks/useBoxCapabilities";
@@ -70,10 +73,13 @@ import { Overview } from "./work/Overview";
 import { ArtifactPanels } from "./work/ArtifactPanels";
 import { PagePanel } from "./work/PagePanel";
 import { InlineHtmlPanel } from "./work/InlineHtmlPanel";
+import { endCall } from "./voiceCall/call";
+import { refreshVoiceStatus } from "./voiceCall/availability";
+import { VoiceSlot } from "./voiceCall/VoiceBar";
+import { useVoiceWindow } from "./voiceCall/useVoiceWindow";
 import { DecisionContextPanel } from "./work/DecisionContextPanel";
 import { AgentSessionView } from "./work/AgentSessionView";
 import { SessionsTab } from "./work/SessionsTab";
-import { TerminalBar } from "./work/TerminalBar";
 import { ArtifactsScreen } from "./work/ArtifactsScreen";
 import { ProjectTopBar } from "./work/ProjectTopBar";
 import { WorkTaskPanel } from "./work/TaskPanel";
@@ -99,7 +105,6 @@ import { channelConfig } from "../shared/channel.mjs";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { MantaLoader } from "./MantaLoader";
 import type {
-  AvailableLauncher,
   MediaEventPayload,
   UpdateTarget,
   WidgetEventPayload,
@@ -304,7 +309,7 @@ function Shell() {
     };
   }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  // The shell's own page (null: a conversation or a terminal is on screen). Home is where it starts.
+  // The shell's own page (null: a conversation is on screen). Home is where it starts.
   const [wmView, setWmViewNow] = useState<WmView>({ page: "home" });
   // every move of the shell's page asks the page that has unsaved edits first (the routine's settings page); with none it is `setState`
   const setWmView = useCallback((v: SetStateAction<WmView>) => runLeave(() => setWmViewNow(v)), []);
@@ -352,6 +357,7 @@ function Shell() {
       onHome={() => openWmPage({ page: "home" })}
       onOpenProject={(slug) => {
         useStore.setState({ activeDraftId: null });
+        asks.back();
         wmProject.open(slug);
       }}
       onTeam={() => openWmPage({ page: "team" })}
@@ -450,29 +456,51 @@ function Shell() {
 
   // Same pattern for chat-mode windows: mount a ChatPanel for each opencode
   // session we've ever opened, keep it mounted so scroll position + in-flight
-  // streaming state are preserved when switching back.
+  // streaming state are preserved when switching back. A panel is keyed by its
+  // CONVERSATION: a handoff moves a window to a new session inside the same one,
+  // and the panel (draft, uploads, a recording) must not be rebuilt.
   const visitedChats = useRef<Set<string>>(new Set());
-  // Active window — every tmux window has this; only manta-created windows
-  // additionally carry opencodeSessionId, so the terminal layer uses
-  // (tmuxSession, windowIndex) directly to avoid the black-pane bug for
-  // adopted windows (BET-347).
+  const conversationMemory = useRef<ConversationMemory>(new Map());
+  const keyBySession = useMemo(() => conversationKeys(projects, successorAliases, conversationMemory.current), [projects]);
+  // The session each panel shows now; a panel whose window just went keeps its last one.
+  const sessionByKey = useRef(new Map<string, string>());
+  for (const [sid, key] of keyBySession) sessionByKey.current.set(key, sid);
+  // Active window. Only a conversation's window carries opencodeSessionId; one without (a terminal) shows the notice.
   const activeWin = activeProjectName
     ? projects
         .find((p) => p.tmuxSession === activeProjectName)
         ?.windows.find((w) => w.index === activeWindowByProject[activeProjectName])
     : null;
   const activeChatSessionId = activeWin?.opencodeSessionId ?? null;
+  const activeChatKey = activeChatSessionId ? (keyBySession.get(activeChatSessionId) ?? activeChatSessionId) : null;
 
   // A project's page (P2): Overview is a pane like Home; Conversation and File explorer are today's chat panel and Explorer, under the project's own top bar.
   const wmProject = useWmProject({ wmView, setWmView, activeChatSessionId });
+  // Side chats: the list beside the project's Conversation tab, and a line opened in place of the conversation.
+  const asks = useAsks({
+    project: wmProject.view?.tab === "conversation" ? wmProject.view.slug : null,
+    uploadProject: activeProjectName,
+    showWhere: wmProject.showWhere,
+  });
+  const openAsk = (project: string, id: string) => {
+    useStore.setState({ activeDraftId: null });
+    setSettingsOpen(false);
+    asks.openIn(project, id);
+    wmProject.open(project, "conversation");
+  };
+  // the session of the line on screen: its notifications are not news there
+  const lineSessionRef = useRef<string | null>(null);
+  lineSessionRef.current = asks.openLine?.open.sessionId ?? null;
+  const openAskRef = useRef(openAsk);
+  openAskRef.current = openAsk;
   useEffect(() => {
     currentBackRef.current = () => pageBack(wmView, wmProject.name, wmView?.page === "schedule" ? routinesSummary?.routines.find((r) => r.id === wmView.id)?.name : undefined);
   }, [wmView, wmProject.name, routinesSummary]);
   const wmProjectOverview = wmProject.view?.tab === "overview";
   const wmProjectArtifacts = wmProject.view?.tab === "artifacts";
-  // Sessions (P5): the tab and an agent's view are pages of the new shell; a terminal opened from it is today's terminal window, so it is not an aside
+  // Sessions (P5): the tab and an agent's view are pages of the new shell
   const wmSession = wmProject.view?.tab === "sessions" ? (wmProject.view.session ?? null) : null;
-  const wmProjectSessions = wmProject.view?.tab === "sessions" && wmSession?.kind !== "terminal";
+  const wmProjectSessions = wmProject.view?.tab === "sessions";
   // a run's session opened from its report page: the page it came from is where back goes
   const wmRunSession = wmSession?.kind === "agent" ? wmSession.run : undefined;
   const paneAside = wmHome || wmTeamView != null || wmArtifactsPage || wmSchedulesView != null || wmProjectOverview || wmProjectArtifacts || wmProjectSessions;
@@ -485,21 +513,33 @@ function Shell() {
   const wmPings = useWmPings({
     pageSlug: wmProject.view?.slug ?? null,
     conversationOnScreen: !paneAside && !settingsOpen,
-    links: { goHome: () => { wmLeavePages(); setWmView({ page: "home" }); }, openProject: (slug) => { wmLeavePages(); wmProject.open(slug, "overview"); } }, // a notification names the project as its place: the Overview, not the tab it was left on
+    links: { openAsk: (project, id) => openAskRef.current(project, id), goHome: () => { wmLeavePages(); setWmView({ page: "home" }); }, openProject: (slug) => { wmLeavePages(); wmProject.open(slug, "overview"); } }, // a notification names the project as its place: the Overview, not the tab it was left on
   });
   const wmPingsRef = useRef(wmPings);
   wmPingsRef.current = wmPings;
   const railPage: RailPage = settingsOpen ? "settings" : wmSchedulesView ? "schedules" : wmTeamView ? "team" : wmArtifactsPage ? "artifacts" : wmHome ? "home" : wmProject.view ? "project" : null;
 
+  // Resolved early so it can be reused at the activeWinName display site
+  // (line ~695) and anywhere else that needs the active project's metadata.
+  const activeProject = activeProjectName
+    ? projects.find((p) => p.tmuxSession === activeProjectName) ?? null
+    : null;
+
+  // A workspace with no conversation to select (only terminals are left, say after closing its last chat): Home (spec 2026-12-23, AC-2.2).
+  const nothingSelected = activeProject != null && activeWindowByProject[activeProject.tmuxSession] === undefined;
+  useEffect(() => {
+    if (nothingSelected) setWmView((v) => (v === null || (v.page === "project" && (v.tab === "conversation" || v.tab === "files")) ? { page: "home" } : v));
+  }, [nothingSelected, wmView, setWmView]);
+
   // BET-730: record the active chat in an effect, not during render (render-
   // time ref mutation is a StrictMode hazard). A re-render that just touches
   // unrelated fields must never mutate the visited set.
   useEffect(() => {
-    if (!activeChatSessionId) return;
-    if (visitedChats.current.has(activeChatSessionId)) return;
-    visitedChats.current.add(activeChatSessionId);
+    if (!activeChatKey) return;
+    if (visitedChats.current.has(activeChatKey)) return;
+    visitedChats.current.add(activeChatKey);
     setVisitEpoch((e) => e + 1);
-  }, [activeChatSessionId]);
+  }, [activeChatKey]);
 
   // M6/BET-730: a visited chat whose session no longer exists in any project
   // window is a zombie — unmount its panel (frees its transcript, SSE filters
@@ -507,20 +547,16 @@ function Shell() {
   // stay mounted forever.
   const [visitEpoch, setVisitEpoch] = useState(0);
   useEffect(() => {
-    const live = new Set<string>();
-    for (const p of projects) for (const w of p.windows) {
-      if (w.opencodeSessionId) live.add(w.opencodeSessionId);
-    }
     const toRemove = pruneVisitedSessions(
       visitedChats.current,
-      live,
-      activeChatSessionId,
+      new Set(keyBySession.values()),
+      activeChatKey,
     );
     if (toRemove.length > 0) {
       for (const sid of toRemove) visitedChats.current.delete(sid);
       setVisitEpoch((e) => e + 1);
     }
-  }, [projects, activeChatSessionId]);
+  }, [keyBySession, activeChatKey]);
 
   // Render the visited-chat loop from a snapshot keyed on visitEpoch so the
   // panel list re-runs (and the zombie panel unmounts) right after a prune.
@@ -530,83 +566,6 @@ function Shell() {
     [visitEpoch],
   );
 
-  // Resolved early so it can be reused at the activeWinName display site
-  // (line ~695) and anywhere else that needs the active project's metadata.
-  const activeProject = activeProjectName
-    ? projects.find((p) => p.tmuxSession === activeProjectName) ?? null
-    : null;
-
-  // Session-mode toggle (BET-138). `mode` tracks the active window's
-  // current mode; other windows' last-used modes stay in localStorage. The
-  // visitedModes Map is keyed by terminalMountKey so its Terminal is
-  // mounted lazily on first use and kept warm (BET-347) — the value carries
-  // the fields, the loop never parses the key back apart. The single
-  // terminal mount loop below also handles adopted (pre-existing) tmux
-  // windows via the `tmuxTarget` field — supersedes BET-348's parallel
-  // visitedNonManta loop, removed.
-  const visitedModes = useRef<Map<string, MountedTerminal>>(new Map());
-  const [mode, setModeState] = useState<SessionMode>("chat");
-  const [availableLaunchers, setAvailableLaunchers] = useState<AvailableLauncher[]>([]);
-
-  // Which AI CLI TUIs (if any) this box has set up. Cheap; refetched whenever
-  // the active session changes (and once on mount, since it starts null).
-  // Guarded like the other httpApi-only calls in this file (onStatusEvent,
-  // onAgentFileReady, ...): on a fresh/unpaired desktop boot, window.api is
-  // still the raw preload OS-bridge subset (no launchersList) until the
-  // http-mode transport swap in main.tsx completes — this effect runs on
-  // every App render regardless of onboarding state, so it must not assume
-  // the swap already happened.
-  useEffect(() => {
-    if (!window.api.launchersList) {
-      setAvailableLaunchers([]);
-      return;
-    }
-    window.api
-      .launchersList()
-      .then(setAvailableLaunchers)
-      .catch(() => setAvailableLaunchers([]));
-  }, [activeChatSessionId]);
-
-  // Reset to the persisted mode whenever the active window changes. Adopted
-  // windows (no opencodeSessionId) are forced to "terminal" — the dropdown
-  // is hidden for them and there's no opencode session id to key
-  // localStorage on. Primitive deps so a freshly-derived activeWin per
-  // render doesn't re-fire this.
-  useEffect(() => {
-    const m: SessionMode = activeChatSessionId
-      ? readSavedMode(activeChatSessionId, availableLaunchers)
-      : activeWin && activeProjectName
-        ? "terminal"
-        : "chat";
-    setModeState(m);
-    if (activeWin && activeProjectName && m !== "chat") {
-      registerMountedTerminal(
-        visitedModes.current,
-        activeProjectName,
-        activeWin.index,
-        m,
-        activeWin.paneCurrentPath || "",
-        activeChatSessionId,
-      );
-    }
-  }, [activeChatSessionId, availableLaunchers, activeProjectName, activeWin?.index, activeWin?.paneCurrentPath]);
-
-  const setMode = (m: SessionMode) => {
-    if (activeChatSessionId && activeWin && activeProjectName) {
-      writeSavedMode(activeChatSessionId, m);
-      if (m !== "chat") {
-        registerMountedTerminal(
-          visitedModes.current,
-          activeProjectName,
-          activeWin.index,
-          m,
-          activeWin.paneCurrentPath || "",
-          activeChatSessionId,
-        );
-      }
-    }
-    setModeState(m);
-  };
 
   // Latest projects + active session for the desktop-notification handler,
   // so its subscription doesn't churn on every render.
@@ -1155,7 +1114,7 @@ function Shell() {
   useEffect(() => {
     if (!window.api.onAutoUpdateError) return;
     const off = window.api.onAutoUpdateError((info) => {
-      useStore.getState().setUpdateError(info);
+      useStore.getState().setUpdateError({ ...info, source: "desktop" });
     });
     return off;
   }, []);
@@ -1457,7 +1416,7 @@ function Shell() {
       const wmRoute = wmPingsRef.current.route(payload);
       if (wmRoute === "suppress" || wmRoute === "toast") return;
       const sid = payload.sessionId;
-      if (document.hasFocus() && sid && activeChatRef.current === sid) return;
+      if (document.hasFocus() && sid && (lineSessionRef.current ?? activeChatRef.current) === sid) return;
       if (typeof Notification === "undefined") return;
       if (Notification.permission !== "granted") return;
       const show = () => {
@@ -1472,21 +1431,31 @@ function Shell() {
             } catch {
               /* no-op */
             }
-            if (wmPingsRef.current.follow(payload)) return; // WM-P9: a ping leads to its Home card, artifact or task
-            // A routine notification carries only the run id: the pane resolves its routine and
-            // opens the routine page with that run selected (spec §5.4).
-            if (payload.routineRunId) {
-              openRoutineRunRef.current(payload.routineRunId);
-              return;
-            }
-            if (!sid) return;
-            for (const p of projectsRef.current) {
-              const w = p.windows.find((win) => win.opencodeSessionId === sid);
-              if (w) {
-                setActive(p.tmuxSession, w.index);
-                break;
+            const usual = () => {
+              if (wmPingsRef.current.follow(payload)) return; // WM-P9: a ping leads to its Home card, artifact or task
+              // A routine notification carries only the run id: the pane resolves its routine and
+              // opens the routine page with that run selected (spec §5.4).
+              if (payload.routineRunId) {
+                openRoutineRunRef.current(payload.routineRunId);
+                return;
               }
-            }
+              if (!sid) return;
+              findConversationOwner(sid).then(
+                (owner) => {
+                  if (owner) setActive(owner.tmuxSession, owner.windowIndex);
+                },
+                (e: unknown) => useStore.getState().pushAppToast({ tone: "error", message: `Couldn’t open that conversation: ${String((e as Error)?.message ?? e)}` }),
+              );
+            };
+            // a working conversation's notification, or its question's, opens its line
+            if (!useStore.getState().sideChats) return usual();
+            findAskLine({ project: payload.project ?? null, sessionId: sid, key: payload.target?.kind === "decision" ? payload.target.key : null }).then(
+              (found) => (found ? openAskRef.current(found.project, found.id) : usual()),
+              (e: unknown) => {
+                console.warn("[asks] couldn't look for the line of a notification:", e);
+                usual();
+              },
+            );
           };
         } catch {
           /* Notification construction can throw if permission was revoked */
@@ -1508,6 +1477,13 @@ function Shell() {
     void Notification.requestPermission();
   }, []);
 
+  // Voice call (voiceCall/): whether Talk is drawn is asked again with each new transport or reconnect.
+  const boxConnected = connectionState.state === "connected";
+  useEffect(() => {
+    void refreshVoiceStatus(); // never rejects
+  }, [apiGeneration, boxConnected]);
+  useEffect(() => () => endCall(), []);
+
   // Without this, dropping a file anywhere outside the terminal area causes
   // Chromium to navigate the renderer to the file:// URL.
   useEffect(() => {
@@ -1524,8 +1500,7 @@ function Shell() {
   }, []);
 
   // The Explorer's window keys only apply while a chat pane is the visible view.
-  const explorerKeysLive =
-    activeChatSessionId != null && mode === "chat" && !paneAside && !settingsOpen;
+  const explorerKeysLive = activeChatSessionId != null && !paneAside && !settingsOpen && !asks.openId;
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -1610,8 +1585,7 @@ function Shell() {
         e.preventDefault();
         return;
       }
-      // Cmd+F = conversation search. Chat-scoped: terminal mode keeps
-      // xterm's own ⌘F (Terminal.tsx find), Settings keeps its ⌘F filter (it
+      // Cmd+F = conversation search. Chat-scoped: Settings keeps its ⌘F filter (it
       // binds while open, so we bail when settingsOpen). Same key toggles closed.
       if (
         (e.key === "f" || e.key === "F") &&
@@ -1619,8 +1593,7 @@ function Shell() {
         !e.altKey &&
         !e.defaultPrevented &&
         !settingsOpen &&
-        activeChatSessionId != null &&
-        mode === "chat"
+        activeChatSessionId != null
       ) {
         setSearchOpen((v) => !v);
         e.preventDefault();
@@ -1639,7 +1612,7 @@ function Shell() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [projects, activeProjectName, activeWindowByProject, jumpToWindow, settingsOpen, activeChatSessionId, mode, explorerKeysLive, pushAppToastStore]);
+  }, [projects, activeProjectName, activeWindowByProject, jumpToWindow, settingsOpen, activeChatSessionId, explorerKeysLive, pushAppToastStore]);
 
   // Generic "open Settings on section X" bridge, the same window-CustomEvent
   // convention as the schedules/secrets bridges. The composer-level menus
@@ -1698,6 +1671,23 @@ function Shell() {
     [previewPath],
   );
 
+  // What a voice call sees of the window, and how it opens things: the same calls the clicks make.
+  useVoiceWindow({
+    wmView,
+    setWmView,
+    openWmPage,
+    openProject: wmProject.open,
+    activeWindow: activeProjectName && activeWindowByProject[activeProjectName] !== undefined ? { tmuxSession: activeProjectName, windowIndex: activeWindowByProject[activeProjectName] } : null,
+    settingsOpen,
+    clearOverlays: () => {
+      setSettingsOpen(false);
+      setSearchOpen(false);
+      setWmDrawerOpen(false);
+      setPreviewPath(null);
+      setResumeModalOpen(false);
+    },
+  });
+
   const activeWinName = activeProject?.windows.find(
     (w) => w.index === activeWindowByProject[activeProjectName!],
   )?.name ?? null;
@@ -1727,6 +1717,7 @@ function Shell() {
   const updateBanner = describeUpdateBanner(updateTargets, {
     mandatory,
     failure: updateError?.message ?? null,
+    failureSource: updateError?.source,
   });
   const bannerState: BannerState = {
     reconnecting,
@@ -1865,7 +1856,7 @@ function Shell() {
       const s = useStore.getState();
       if (s.updatingTargetId === "server") s.setUpdatingTarget(null);
       s.setServerUpdateProgress(null);
-      s.setUpdateError({ message: error, raw: error });
+      s.setUpdateError({ message: error, raw: error, source: "box" });
       setBoxUpgrading(false);
     });
   }, [apiGeneration]);
@@ -1942,7 +1933,7 @@ function Shell() {
       if (res && res.ok === false) {
         useStore.getState().setUpdatingTarget(null);
         setBoxUpgrading(false);
-        setUpdateError({ message: res.error || "Server update failed", raw: res.error ?? "" });
+        setUpdateError({ message: res.error || "Server update failed", raw: res.error ?? "", source: "box" });
       }
     } catch (e) {
       // A bare connection error is the box restarting itself mid-update (the
@@ -1954,6 +1945,7 @@ function Shell() {
       setUpdateError({
         message: e instanceof Error ? e.message : String(e),
         raw: String(e),
+        source: "box",
       });
     }
   };
@@ -2108,12 +2100,17 @@ function Shell() {
   }, [updatePrompt]);
 
   // The unified `updates` banner's action. The danger tone means "update
-  // failed" → the only sensible action is a manual download. A SINGLE available
+  // failed": a box failure is retried through the same confirm as every box
+  // update, a desktop one is downloaded by hand. A SINGLE available
   // CLI target is precisely that CLI's per-row upgrade (BET-1159) — route it
   // through the per-target router instead of the whole-box run. Everything else
   // (mandatory, or 2+ available / mixed) runs the ONE orchestrator.
   const onUpdateBannerAction = () => {
     if (updateBanner?.tone === "danger") {
+      if (updateError?.source === "box") {
+        setConfirmServerUpdate(true);
+        return;
+      }
       void window.api.openExternal("https://mantaui.com/downloads/Manta-latest.dmg");
       return;
     }
@@ -2135,10 +2132,10 @@ function Shell() {
   };
 
   // BET-459: when a chat session is the visible pane, the SessionHeader owns
-  // the single top-of-pane row (breadcrumb + mode toggle) — the app titlebar
-  // is hidden so the two don't stack. Non-chat panes (terminal / AI-TUI /
-  // new-session) keep the titlebar's drag region + breadcrumb + toggle.
-  const isChatPaneActive = activeChatSessionId != null && mode === "chat";
+  // the single top-of-pane row — the app titlebar is hidden so the two don't
+  // stack. Non-chat panes (no conversation / new-session) keep the titlebar's
+  // drag region + breadcrumb.
+  const isChatPaneActive = activeChatSessionId != null;
 
   // Which top banners render (the four renders below read these same flags).
   // The window's top-left corner then belongs to the banner, not the pane
@@ -2329,32 +2326,14 @@ function Shell() {
             )}
           </div>
 
-          {/* Session-mode toggle (BET-459): a terminal glyph that swaps
-              Terminal ↔ Chat — the icon-button presentation of the old
-              <select>, keeping its accessible name. WebkitAppRegion opts out
-              of the titlebar's Electron drag region so the button is
-              clickable. Only shown for an active chat session (the non-chat
-              pane header). */}
-          {activeChatSessionId && (
-            <button
-              type="button"
-              onClick={() => setMode(mode === "terminal" ? "chat" : "terminal")}
-              className="text-text-faint hover:text-text hover:bg-fill-hover rounded-xs p-1 inline-flex items-center ml-auto"
-              style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
-              title={`Switch to ${mode === "terminal" ? "Chat" : "Terminal"}`}
-              aria-label={mode === "terminal" ? "Chat" : "Terminal"}
-            >
-              <TerminalIcon size={16} aria-hidden="true" />
-            </button>
-          )}
           {/* Trailing spacer — Windows paints min/max/close over the top-right
-              of the window; this keeps the mode button from sliding under
+              of the window; this keeps the row from sliding under
               them. Zero-width everywhere else. */}
           <div className="titlebar-inset-right" />
         </div>
       )}
         {/* Narrow new shell (plan row 27): the ≡ above any page that has no top bar of its own (Home has its own). It is the shell's, not the chat header's. */}
-        {/* Only a chat whose header does not carry the ≡ (still loading, or failed to load) has one; a terminal's own bar carries it. */}
+        {/* Only a chat whose header does not carry the ≡ (still loading, or failed to load) has one. */}
         {narrow && !wmHome && wmTeamView == null && !wmArtifactsPage && wmSchedulesView == null && !wmProject.view && isChatPaneActive && !chatCarriesMenu && <WmNarrowBar open={wmDrawerOpen} onOpen={() => setWmDrawerOpen(true)} />}
         {/* A project's page (P2): its own top bar (breadcrumb and tabs) over whichever tab is showing. */}
         {wmProject.view && wmSession == null && (
@@ -2362,26 +2341,17 @@ function Shell() {
             name={wmProject.name}
             tab={wmProject.view.tab}
             busy={wmProject.busy}
-            onTab={(t) => void wmProject.selectTab(t)}
+            onTab={(t) => {
+              if (t === "conversation") asks.back();
+              void wmProject.selectTab(t);
+            }}
             onOpenMenu={narrow ? () => setWmDrawerOpen(true) : undefined}
             menuOpen={wmDrawerOpen}
             leadRef={setBarLead}
             controlsRef={setBarControls}
           />
         )}
-        {/* A terminal opened from the Sessions tab (P5): today's terminal, full height, under a bar of its own. */}
-        {wmProject.view && wmSession?.kind === "terminal" && (
-          <TerminalBar
-            project={wmProject.name}
-            tmuxSession={wmSession.tmuxSession}
-            windowIndex={wmSession.windowIndex}
-            onChat={() => void wmProject.selectTab("conversation")}
-            onClose={() => wmProject.sessions?.back()}
-            onOpenMenu={narrow ? () => setWmDrawerOpen(true) : undefined}
-            menuOpen={wmDrawerOpen}
-          />
-        )}
-        <div className="flex-1 relative">
+        <div className={asks.on ? "flex-1 relative asks-on" : "flex-1 relative"}>
           {projects.length === 0 && !loaded ? (
             // Config hasn't arrived yet. `loaded` is false on the FIRST paint
             // (it flips in applyConfig, after main.tsx's async configGet), so
@@ -2412,50 +2382,28 @@ function Shell() {
             )
           ) : (
             <>
-              {/* Terminal / AI-TUI layer (BET-138, BET-347): one per
-                  (tmuxSession, windowIndex, modeId) triple, kept mounted so
-                  the shell/CLI stays warm. Adopted + manta-created windows
-                  share this loop — `tmuxTarget` is the only diff (BET-347). */}
-              {[...visitedModes.current.entries()].map(([key, m]) => {
-                const isActiveThisMode =
-                  !paneAside &&
-                  activeProjectName === m.tmuxSession &&
-                  activeWin?.index === m.windowIndex &&
-                  mode === (m.modeId === "terminal" ? "terminal" : `tui:${m.modeId}`);
-                const launcherDef = m.modeId === "terminal"
-                  ? undefined
-                  : availableLaunchers.find((l) => l.id === m.modeId);
-                // The box resolves the saved launch options at spawn (WS11 D3); an older box is sent its own
-                // flag defaults so no option is silently dropped.
-                const launcher = launcherDef ? launcherSpawnPayload(launcherDef) : undefined;
-                return (
-                  <PanelShell key={`term:${key}`} active={isActiveThisMode}>
-                    <Terminal
-                      sessionKey={key}
-                      cwd={m.cwd}
-                      launcher={launcher}
-                      tmuxTarget={m.tmuxTarget}
-                      active={isActiveThisMode}
-                    />
-                  </PanelShell>
-                );
-              })}
+              {/* A window with no conversation, reached anyway: a sentence, never a terminal. */}
+              {activeWin && activeProjectName && !activeChatSessionId && !paneAside && (
+                <PanelShell key={`none:${activeProjectName}:${activeWin.index}`} active>
+                  <NoConversationNotice tmuxSession={activeProjectName} windowIndex={activeWin.index} />
+                </PanelShell>
+              )}
               {/* Chat panels (opencode chat-mode windows): one per visited */}
-              {/* session id, visible only when it's the active session AND */}
-              {/* the active session's current mode is "chat". */}
-              {visitedChatIds.map((sid) => {
+              {/* session id, visible only when it's the active session. */}
+              {visitedChatIds.map((key) => {
+                const sid = sessionByKey.current.get(key) ?? key;
                 // owner is null if the window was killed remotely but manta
                 // still has the panel mounted — fork/delete buttons
                 // gracefully no-op then.
                 const owner = resolveSessionOwner(projects, sid);
-                const isActiveChat = !paneAside && sid === activeChatSessionId && mode === "chat";
+                const isActiveChat = !paneAside && !asks.openId && sid === activeChatSessionId;
                 const ownerWinName = owner
                   ? (projects
                       .find((p) => p.tmuxSession === owner.tmuxSession)
                       ?.windows.find((w) => w.index === owner.windowIndex)?.name ?? null)
                   : null;
                 return (
-                  <PanelShell key={`chat:${sid}`} active={isActiveChat}>
+                  <PanelShell key={`chat:${key}`} active={isActiveChat}>
                     <WmBarProvider value={isActiveChat ? barHost : null}>
                     <WmMenuProvider value={isActiveChat && !barHost ? menuHost : null}>
                     <ExplorerSplit sessionId={sid} cwd={owner?.cwd ?? ""} active={isActiveChat && owner != null}>
@@ -2467,15 +2415,13 @@ function Shell() {
                       isActive={isActiveChat}
                       projectName={owner?.tmuxSession ?? null}
                       winName={ownerWinName}
-                      mode={mode}
-                      onModeChange={setMode}
-                      availableLaunchers={availableLaunchers}
                       autoSubmit={
                         autoSubmitPrompt?.sid === sid ? autoSubmitPrompt : undefined
                       }
                       registerModelControl={registerModelControl}
                       unregisterModelControl={unregisterModelControl}
                       seedPrompt={seedPrompt?.sid === sid ? seedPrompt : undefined}
+                      mainAsks={sid === activeChatSessionId ? asks.main : undefined}
                     />
                     </ExplorerSplit>
                     </WmMenuProvider>
@@ -2483,6 +2429,24 @@ function Shell() {
                   </PanelShell>
                 );
               })}
+              {asks.visited.map(({ line, project, uploadProject }) => {
+                const active = asks.openId === line.id && wmProject.view?.slug === project;
+                return (
+                  <PanelShell key={`ask:${line.id}`} active={active}>
+                    <div className="h-full" data-asks-region>
+                      <ChatPanel
+                        sessionId={line.open.sessionId}
+                        tmuxSession={null}
+                        windowIndex={null}
+                        cwd={line.open.cwd}
+                        isActive={active}
+                        askLine={{ title: line.title, state: asks.openId === line.id && asks.openLine ? asks.openLine.state : line.state, placeholder: linePlaceholder(line), uploadProject, onBack: asks.back, line, project, show: asks.show }}
+                      />
+                    </div>
+                  </PanelShell>
+                );
+              })}
+              {asks.on && <AskList asks={asks.asks} openId={asks.openId} onOpen={asks.open} onSeen={asks.seen} />}
               {/* New-session DRAFT layer: shown over the always-mounted
                   session panels when a draft is the active view (user hit +
                   / Cmd+N/T). The session panels below stay mounted, so
@@ -2507,7 +2471,6 @@ function Shell() {
                     tasks={fleetTasks}
                     fromRun={wmRunSession ? { sessionId: wmRunSession.sessionId, title: wmRunSession.title, backLabel: wmRunSession.back.label, onBack: () => setWmView(wmRunSession.back.view) } : undefined}
                     onBack={wmProject.sessions.back}
-                    onOpenTerminal={wmProject.sessions.openTerminal}
                     onOpenMenu={narrow ? () => setWmDrawerOpen(true) : undefined}
                     menuOpen={wmDrawerOpen}
                   />
@@ -2533,6 +2496,7 @@ function Shell() {
             </>
           )}
         </div>
+        <VoiceSlot layer="main" />
       </main>
       {narrow && (
         <WmDrawer open={wmDrawerOpen} onClose={() => setWmDrawerOpen(false)}>

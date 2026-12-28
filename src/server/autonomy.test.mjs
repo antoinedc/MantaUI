@@ -37,7 +37,8 @@ const DECLARED = projectPatterns([
   validateEntry({ kind: "deploy", command: "kamal deploy", what: "x", file: null }),
   validateEntry({ kind: "deploy", command: "git push origin release", what: "x", file: null }),
 ]);
-import { buildJobPrompt } from "./delegate.mjs";
+import { buildJobPrompt, buildReadOnlyAgentRuleset, buildWorktreeAgentRuleset } from "./delegate.mjs";
+import { buildRoutineRuleset } from "./routines.mjs";
 
 const HOME = "/home/dev";
 const bashPart = (command, status = "completed", error) => ({ type: "tool", tool: "bash", state: { status, input: { command }, ...(error ? { error } : {}) } });
@@ -124,14 +125,18 @@ test("renderPolicy: byte-stable, fixed kind order, the four groups, the fixed ru
 
 // the allows jobRules may emit: the secret files a task is entitled to, and (last) the agent's own folder
 const secretsAllow = (r) => r.action === "allow" && /manta-secrets/.test(r.pattern);
+// …the one read of a unit's state granted back: one listed property per rule, nothing wider
+const STATE = ["ActiveState", "SubState", "Result", "LoadState", "MainPID", "NRestarts", "ExecMainStatus", "ExecMainCode", "ActiveEnterTimestamp", "InactiveEnterTimestamp", "ConditionResult"];
+const stateAllow = (r) => r.action === "allow" && r.permission === "bash" && /^\S+ (--user )?show -p (\w+) --value \*$/.test(r.pattern) && STATE.includes(r.pattern.split(" -p ")[1].split(" ")[0]);
 // …and the file-tool allows for the agent's own home folder (its workspace)
 const homeAllow = (dir) => (r) => r.action === "allow" && (r.pattern === `${dir}/home` || r.pattern === `${dir}/home/**`) && ["read", "glob", "grep", "list", "edit", "write"].includes(r.permission);
 
-test("jobRules: only deny rules (plus the secret-file allows and one allow for the agent's own folder, last); protected rules are always present", () => {
+test("jobRules: only deny rules (plus the secret-file allows, the unit-state reads and one allow for the agent's own folder, last); protected rules are always present", () => {
   for (const policy of [MODES.cautious, MODES.balanced, MODES.autonomous]) {
     const rules = jobRules(policy, { home: HOME, sessionID: "ses_own" });
     assert.ok(rules.length > 0);
-    assert.ok(rules.every((r) => (r.action === "deny" || secretsAllow(r)) && typeof r.permission === "string" && typeof r.pattern === "string"));
+    assert.equal(rules.filter(stateAllow).length, STATE.length * 2);
+    assert.ok(rules.every((r) => (r.action === "deny" || secretsAllow(r) || stateAllow(r)) && typeof r.permission === "string" && typeof r.pattern === "string"));
     for (const permission of ["read", "glob", "grep", "list", "edit", "write", "external_directory"]) {
       for (const f of ["auth.json", "devices.json", "secrets.json", "config.json", "opencode-password"]) {
         assert.ok(rules.some((r) => r.permission === permission && r.pattern === `${HOME}/.manta/${f}`), `${permission} ${f}`);
@@ -157,11 +162,11 @@ test("jobRules: the agent's own folder stays reachable (the one allow, after eve
   const dir = `${HOME}/.manta/agents/dev`;
   const rules = jobRules(MODES.balanced, { home: HOME, agentDir: dir });
   assert.deepEqual(rules.at(-1), { permission: "external_directory", pattern: `${dir}/**`, action: "allow" });
-  assert.equal(rules.filter((r) => r.action === "allow" && !secretsAllow(r) && !homeAllow(dir)(r)).length, 1);
+  assert.equal(rules.filter((r) => r.action === "allow" && !secretsAllow(r) && !stateAllow(r) && !homeAllow(dir)(r)).length, 1);
   assert.equal(rules.filter(homeAllow(dir)).length, 12);
   assert.ok(rules.some((r) => r.permission === "external_directory" && r.pattern === `${HOME}/.manta/*` && r.action === "deny"));
   assert.ok(rules.findIndex((r) => r.permission === "external_directory" && r.pattern === `${HOME}/.manta/*`) < rules.length - 1);
-  assert.equal(jobRules(MODES.balanced, { home: HOME, agentDir: "/elsewhere/agent" }).filter((r) => r.action === "allow" && !secretsAllow(r)).length, 0, "a folder outside ~/.manta needs no allow");
+  assert.equal(jobRules(MODES.balanced, { home: HOME, agentDir: "/elsewhere/agent" }).filter((r) => r.action === "allow" && !secretsAllow(r) && !stateAllow(r)).length, 0, "a folder outside ~/.manta needs no allow");
 });
 
 test("jobRules: kind patterns only for ask / never, in kind order; Tell and Auto add none", () => {
@@ -468,7 +473,7 @@ test("jobRules with project patterns: deny only, only for ask / never, after the
   for (const p of ["scripts/deploy-web.sh", "./scripts/deploy-web.sh", "bash scripts/deploy-web.sh", "sh ./scripts/deploy-web.sh", "make ship", "make ship *"]) assert.ok(bash.includes(p), p);
   assert.ok(bash.indexOf("git push * v*") < bash.indexOf("scripts/deploy-web.sh"), "after the kind patterns");
   assert.deepEqual(rules.at(-1), { permission: "external_directory", pattern: `${dir}/**`, action: "allow" }, "the one allow stays last");
-  assert.equal(rules.filter((r) => r.action === "allow" && !secretsAllow(r) && !homeAllow(dir)(r)).length, 1);
+  assert.equal(rules.filter((r) => r.action === "allow" && !secretsAllow(r) && !stateAllow(r) && !homeAllow(dir)(r)).length, 1);
   // Tell / Auto add nothing
   const tell = jobRules({ ...MODES.balanced, deploy: "tell", publish: "auto" }, { home: HOME, projectPatterns: pp }).filter((r) => r.permission === "bash").map((r) => r.pattern);
   assert.ok(!tell.includes("scripts/deploy-web.sh") && !tell.includes("make ship"));
@@ -476,15 +481,21 @@ test("jobRules with project patterns: deny only, only for ask / never, after the
   assert.ok(jobRules({ ...MODES.balanced, deploy: "never" }, { home: HOME, projectPatterns: pp }).some((r) => r.pattern === "scripts/deploy-web.sh" && r.action === "deny"));
   // junk is ignored; nothing ever becomes an allow
   const junk = jobRules(MODES.balanced, { home: HOME, projectPatterns: [{ kind: "deploy", pattern: 5 }, { kind: "launch", pattern: "x *" }, { kind: "deploy", pattern: "" }, null, { kind: "deploy", pattern: "ok *", action: "allow", permission: "*" }] });
-  assert.ok(junk.every((r) => r.action === "deny" || secretsAllow(r)));
+  assert.ok(junk.every((r) => r.action === "deny" || secretsAllow(r) || stateAllow(r)));
   assert.ok(!junk.some((r) => r.pattern === "x *"));
 });
 
 // ---- secrets a task is handed (secret_provide): use them, never the rest of the store ----
 
-// OpenCode's rule evaluation: last matching rule wins, `*` matches anything (slashes included); nothing matches → allowed
-// (the base ruleset's catch-all is what denies the rest, and these tests are about the rules jobRules adds)
-const globToRe = (p) => new RegExp(`^${p.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[\\s\\S]*")}$`);
+// OpenCode's rule evaluation: last matching rule wins; nothing matches → allowed (the base ruleset's catch-all is what denies
+// the rest, and these tests are about the rules jobRules adds). The match is OpenCode 2.6.7's own (core Wildcard.match):
+// `*` is anything, `?` one character, `\\` reads as `/`, and a pattern ending " *" also matches without that tail.
+const globToRe = (p) => {
+  let body = p.replaceAll("\\", "/").replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+  if (body.endsWith(" .*")) body = `${body.slice(0, -3)}( .*)?`;
+  const re = new RegExp(`^${body}$`, "s");
+  return { test: (text) => re.test(text.replaceAll("\\", "/")) };
+};
 const verdict = (rules, permission, text) => {
   let out = "allow";
   for (const r of rules) if (r.permission === permission && globToRe(r.pattern).test(text)) out = r.action;
@@ -889,4 +900,152 @@ test("env reads: /proc/<pid>/environ and systemd unit environment reads are bloc
     assert.equal(verdict(jobRules(policy, { home: HOME }), "bash", "cat /proc/42/environ"), "deny");
   }
   assert.equal(verdict(jobRules(MODES.balanced, { home: HOME, noSecrets: true }), "bash", "systemctl --user show x"), "deny");
+});
+
+// ---- reading a unit's state: one listed property, nothing else ----
+
+const BLOCKED = [{ kind: "protected", summary: "Manta settings or credentials" }];
+
+test("unit state: `systemctl [--user] show -p <listed property> --value <unit>` is allowed by the rules and not reported", () => {
+  const rulesSets = [MODES.cautious, MODES.balanced, MODES.autonomous].map((p) => jobRules(p, { home: HOME }));
+  rulesSets.push(rulesFor());
+  for (const property of STATE) {
+    for (const cmd of [`systemctl show -p ${property} --value manta-ws@x.socket`, `systemctl --user show -p ${property} --value opencode-serve.service`]) {
+      for (const rules of rulesSets) assert.equal(verdict(rules, "bash", cmd), "allow", cmd);
+      assert.deepEqual(matchKinds(bashPart(cmd), { home: HOME }), [], cmd);
+    }
+  }
+});
+
+test("unit state: inside a compound command each allowed part is allowed, and the whole is not reported", () => {
+  const one = "systemctl show -p Result --value x.service";
+  const two = "systemctl --user show -p SubState --value y";
+  // [the command, the simple commands OpenCode checks in it]
+  for (const [cmd, parts] of [
+    [`cd /repo && ${one}`, ["cd /repo", one]],
+    [`${one}; ${two}`, [one, two]],
+    [`${one} | grep -q success`, [one, "grep -q success"]],
+    [`${one}\necho "done"`, [one, 'echo "done"']],
+    [`r=$(${one}); echo "$r"`, [one, 'echo "$r"']],
+    [`echo "$(${one})"`, [one]],
+    [`if true; then ${one}; fi`, ["true", one]],
+    [`# it's a check\n${one}`, [one]],
+  ]) {
+    for (const part of parts) assert.equal(verdict(rulesFor(), "bash", part), "allow", part);
+    assert.deepEqual(matchKinds(bashPart(cmd), { home: HOME }), [], cmd);
+  }
+});
+
+test("unit state: everything else that shows a unit or an environment stays blocked", () => {
+  const show = "systemctl show -p Result --value x";
+  // one simple command each, as OpenCode checks it
+  for (const cmd of [
+    "systemctl show",
+    "systemctl show x",
+    "systemctl --user show x",
+    "systemctl show -p Environment --value x",
+    "systemctl show -p Result x",
+    "systemctl show -p Result -p Environment --value x",
+    `${show} -p Environment`,
+    `${show} -pEnvironment`,
+    `${show} -P Environment`,
+    `${show} --property=Environment`,
+    `${show} --all`,
+    `${show} y`,
+    `${show}\t-pEnvironment`,
+    "systemctl show -p Result --value  -pEnvironment",
+    "systemctl show -p Result --value -pEnvironment",
+    "systemctl show -p Result --value --property=Environment",
+    "systemctl show -p Result,Environment --value x",
+    "systemctl show -p Result,ActiveState --value x",
+    "systemctl show -p 'Result' --value x",
+    'systemctl show -p "Result Environment" --value x',
+    'systemctl show -p Result --value "-pEnvironment"',
+    "systemctl show -p Result --value '-pEnvironment'",
+    "systemctl show -p Result --value $UNIT",
+    `${show}$(printf ' -pEnvironment')`,
+    `${show}\`printf ' -pEnvironment'\``,
+    "systemctl show -p Result --value {-pEnvironment,x}",
+    "systemctl show -p Result --value [-]pEnvironment",
+    "systemctl show -p Result --value \\-pEnvironment",
+    "systemctl show -p Result --value \\\n-pEnvironment",
+    `${show} \\\n -p Environment`,
+    `${show}>out`,
+    `${show}&>out`,
+    `${show} 2>/dev/null`,
+    `${show}<<<y`,
+    `${show}<(true)`,
+    "systemctl show --property=Result --value x",
+    "systemctl show -pResult --value x",
+    "systemctl show -P Result x",
+    `sudo ${show}`,
+    `SYSTEMD_PAGER=sh ${show}`,
+    "systemctl -H other show -p Result --value x",
+  ]) {
+    assert.equal(verdict(rulesFor(), "bash", cmd), "deny", JSON.stringify(cmd));
+    assert.deepEqual(matchKinds(bashPart(cmd), { home: HOME }), BLOCKED, JSON.stringify(cmd));
+  }
+  // an allowed read does not carry a second command with it: [the command, the simple command in it that is refused]
+  for (const [cmd, refused] of [
+    [`${show}; systemctl cat x`, "systemctl cat x"],
+    [`${show} && systemctl show x`, "systemctl show x"],
+    [`${show} || systemctl show-environment`, "systemctl show-environment"],
+    [`${show} | cat /proc/1/environ`, "cat /proc/1/environ"],
+    [`${show} & systemctl show -p Environment x`, "systemctl show -p Environment x"],
+    [`${show}\nsystemctl --user show x`, "systemctl --user show x"],
+    [`echo $(${show}) $(systemctl show-environment)`, "systemctl show-environment"],
+  ]) {
+    assert.equal(verdict(rulesFor(), "bash", refused), "deny", refused);
+    assert.deepEqual(matchKinds(bashPart(cmd), { home: HOME }), BLOCKED, JSON.stringify(cmd));
+  }
+});
+
+test("unit state: text that only holds an allowed read stays blocked: a heredoc script or a quoted string", () => {
+  // OpenCode checks a heredoc command as one piece, body included, so a rule for one command can't see the line inside it
+  for (const cmd of [
+    "cat > t.sh <<'EOF'\nset -e\nsystemctl show -p Result --value manta-ws@x.socket\necho done\nEOF",
+    "bash <<EOF\nsystemctl show -p Result --value x\nsystemctl show x\nEOF",
+    "sh -c 'true; systemctl show -p Result --value x; true'",
+    'sh -c "true; systemctl show -p Result --value x"',
+  ]) {
+    assert.equal(verdict(rulesFor(), "bash", cmd), "deny", cmd);
+    assert.deepEqual(matchKinds(bashPart(cmd), { home: HOME }), BLOCKED, cmd);
+  }
+});
+
+test("unit state: a task without a shell is not handed one by the allow", () => {
+  const cmd = "systemctl show -p Result --value x";
+  const catchAll = { permission: "*", pattern: "**", action: "deny" };
+  const readOnly = buildReadOnlyAgentRuleset({ agentDir: `${HOME}/.manta/agents/dev`, home: HOME });
+  for (const base of [readOnly, [catchAll], [catchAll, { permission: "bash", pattern: "git *", action: "allow" }]]) {
+    const added = jobRules(MODES.balanced, { home: HOME, base });
+    assert.ok(!added.some((r) => r.permission === "bash" && r.action === "allow" && r.pattern.startsWith("systemctl")));
+    assert.equal(verdict(added, "bash", cmd), "deny");
+  }
+  for (const base of [buildWorktreeAgentRuleset({ home: HOME }), buildRoutineRuleset("edit"), []]) {
+    assert.equal(verdict([...base, ...jobRules(MODES.balanced, { home: HOME, base })], "bash", cmd), "allow");
+  }
+});
+
+test("secrets: a task without a shell is not handed one by the secret-file exception", () => {
+  const base = buildReadOnlyAgentRuleset({ agentDir: `${HOME}/.manta/agents/dev`, home: HOME });
+  const rules = [...base, ...jobRules(MODES.balanced, { home: HOME, base, sessionID: OWN })];
+  // the catch-all deny of the base is permission "*", so it takes part
+  const effective = (permission, text) => verdict(rules.map((r) => (r.permission === "*" ? { ...r, permission } : r)), permission, text);
+  const tree = `${HOME}/.manta-secrets`;
+  for (const cmd of [`cat ${tree}/GH_TOKEN`, `touch /tmp/x # ${tree}/a`, `cat ${tree}/sessions/${OWN}/OWN_KEY`]) assert.equal(effective("bash", cmd), "deny", cmd);
+  for (const folder of [`${tree}/*`, `${tree}/sessions/${OWN}`, `${tree}/sessions/${OWN}/*`]) assert.equal(effective("external_directory", folder), "deny", folder);
+  assert.ok(!jobRules(MODES.balanced, { home: HOME, base, sessionID: OWN }).some(secretsAllow));
+});
+
+test("unit state: the other denies still win over the allow", () => {
+  for (const cmd of ["systemctl show -p Result --value opencode-password", "systemctl show -p Result --value x.manta-secrets"]) {
+    assert.equal(verdict(rulesFor(), "bash", cmd), "deny", cmd);
+    assert.deepEqual(matchKinds(bashPart(cmd), { home: HOME }), BLOCKED, cmd);
+  }
+  const unit = "systemctl show -p Result --value deploy.service";
+  const never = { ...MODES.balanced, deploy: "never" };
+  const projectPatterns = [{ pattern: "*deploy.service*", kind: "deploy", label: "deploy" }];
+  assert.equal(verdict(jobRules(never, { home: HOME, projectPatterns }), "bash", unit), "deny");
+  assert.deepEqual(matchKinds(bashPart(unit), { home: HOME, projectPatterns }), [{ kind: "deploy", summary: "deploy" }]);
 });

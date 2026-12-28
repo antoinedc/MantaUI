@@ -32,24 +32,7 @@ final class SessionDraftHandoffTests: XCTestCase {
         XCTAssertEqual(target.draft, draft)
         XCTAssertEqual(target.sessionId, "ses_new")
         XCTAssertEqual(target.windowIndex, 2)
-        XCTAssertEqual(target.mode, .chat)
         XCTAssertEqual(target.name, "session")
-    }
-
-    func testTerminalCreateCarriesItsModeAndNoDraftText() {
-        var plan = SessionCreateForm()
-        plan.target = .existing
-        plan.draft = draft
-        plan.openAs = .terminal
-        let made = SessionCreatePlan.make(plan)
-        let created = SessionCreated(project: "api", windowIndex: 0, sessionId: "ses_new", projects: [],
-                                     mode: made.mode, draft: made.draft)
-
-        let target = created.openTarget(windowName: "session")
-
-        XCTAssertEqual(target.mode, .terminal)
-        XCTAssertEqual(target.draft?.text, "")
-        XCTAssertEqual(target.draft?.attachments, [])
     }
 
     func testNewChatComposerHasDraftTextExactlyOnce() {

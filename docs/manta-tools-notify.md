@@ -11,6 +11,11 @@ Read `docs/manta-tools-scheduler.md` first for the reusable "manta tools" patter
 (global opencode tool → thin registrar → manta-server endpoint + durable logic).
 This doc only covers what's notify-specific.
 
+## Who decides
+
+The chat does: the box sends on its own only what no chat can judge (the list is in
+`docs/repo-notes/web-push.md`). This doc is about routing what is sent.
+
 ## Why a single router
 
 "No duplicates" requires that **one place** knows the state of *all* devices at
@@ -72,11 +77,9 @@ This is exactly Slack/Discord "active / away / offline" per device.
 
 Two tiers, mirroring how Slack/Discord treat @mentions/DMs vs. channel noise:
 
-- **blocking** — `permission.asked`, `question.asked`, `session.error`, and a
-  `notify` call with `urgent:true`. Always reaches **every** device
-  immediately; never delayed, never escalation-gated. (This preserves today's
-  behavior: blocking events already fan out to all devices.)
-- **informational** — `session.idle`→"done" and a normal `notify`. Follows the
+- **blocking** — a `notify` call with `urgent:true`. Always reaches **every** device
+  immediately; never delayed, never escalation-gated. 
+- **informational** — the box's decision ping and a normal `notify`. Follows the
   **desktop-first → deferred-mobile** ladder below.
 
 ## Routing matrix (informational tier, by `desktopState`)
@@ -124,8 +127,8 @@ LIVE `awayAt` on every tick:
 - a heartbeat reports a LOWER `idleSeconds` than the last one (the user came
   back — `setDesktopPresence` cancels all parked deliveries; they'll see the
   desktop notification);
-- the session resumes or the ask is answered for `S` (`cancelDeferredMobileForSession`
-  from the busy/reply branches in `firePush`);
+- the ask is answered for `S` (its parked ping) or its card is (by tag); a chat
+  starting a turn cancels nothing;
 - a newer notification with the same `tag` supersedes it.
 
 If the desktop is **gone** (TTL lapsed) the router routes mobile immediately —
@@ -162,20 +165,14 @@ your scenario "AFK too long, I'm probably not at my desktop at all".
 
 ## The `notify` tool — behavior
 
-Model calls `notify` when the user says "ping me when X", "notify me when the
-build finishes", "let me know when you're done", etc. The model typically pairs
-it with the `schedule` tool (schedule a check, and in that scheduled turn call
-`notify` once the condition is met).
+The chat decides when a push is worth sending. The rules it follows are the tool's description
+(`docs/opencode-plugins-v2/manta/tools/notify.ts`); the design is `docs/superpowers/specs/2026-12-26-notify-by-judgment.md`.
 
-- **Args**: `message` (string, required — the body), `title` (optional, defaults
-  to the session label `workspace / session-name`), `urgent` (optional bool —
-  blocking tier: fire on all devices now, no escalation delay).
-- **Session-tied (locked)**: the tool reads `context.sessionID`; the
-  notification carries it so tapping deep-links to that chat and dedupes by
-  session — same as every other push.
-- POSTs `{message, title, urgent, sessionID}` to `POST /api/notify`; manta-server
-  builds a payload `{kind:"notify", title, body, sessionId, tag:"notify-<sid>"}`
-  and runs it through the **same router** as opencode events.
+- **Args**: `message` (required), `title`, `urgent` (every device at once, even while the user looks at the project), `card` (the id of an
+  open question: the push then answers it from the lock screen).
+- **Checked by the box** (`src/server/notifyRoute.mjs`), and the reply says what happened: tasks, routine runs and subagents can't push (their
+  message goes to the project's chat); an answered or already-notified card sends nothing; neither does a project the user is looking at.
+- A push that is sent goes through the same router as every other.
 
 ### Install (same pattern as schedule/serve-page/peers)
 

@@ -513,33 +513,19 @@ describe("last-active session persistence (restored on refresh/relaunch)", () =>
 describe("resolveAgentMentions", () => {
   const m = (name: string) => ({ id: `m-${name}`, name });
 
-  it("resolves a mention to the slice it occupies in the SUBMITTED text", () => {
-    expect(resolveAgentMentions("ask @build to ship", [m("build")])).toEqual([
-      { name: "build", source: { value: "@build", start: 4, end: 10 } },
-    ]);
-  });
-
-  it("drops a mention whose token the user deleted before sending", () => {
-    // Offsets are never trusted from insertion time — the token is gone, so
-    // sending a stale offset would mis-slice the message server-side.
-    expect(resolveAgentMentions("ask someone to ship", [m("build")])).toEqual([]);
-  });
-
-  it("requires word boundaries — @build must not match inside @builder", () => {
-    expect(resolveAgentMentions("ask @builder to ship", [m("build")])).toEqual([]);
-  });
-
-  it("takes the first boundary-valid occurrence, skipping an embedded one", () => {
-    expect(resolveAgentMentions("@builder then @build", [m("build")])).toEqual([
-      { name: "build", source: { value: "@build", start: 14, end: 20 } },
-    ]);
-  });
-
-  it("resolves several mentions independently", () => {
-    expect(resolveAgentMentions("@build and @plan", [m("build"), m("plan")])).toEqual([
+  it("resolves the agent the message starts with to the slice it occupies", () => {
+    expect(resolveAgentMentions("@build to ship", [m("plan"), m("build")])).toEqual([
       { name: "build", source: { value: "@build", start: 0, end: 6 } },
-      { name: "plan", source: { value: "@plan", start: 11, end: 16 } },
     ]);
+  });
+
+  it("any other mention is plain text", () => {
+    expect(resolveAgentMentions("ask @build to ship", [m("build")])).toEqual([]);
+    expect(resolveAgentMentions("@build and @plan", [m("plan"), m("build")]).map((r) => r.name)).toEqual(["build"]);
+  });
+
+  it("requires a whole word: @build must not match inside @builder", () => {
+    expect(resolveAgentMentions("@builder then @build", [m("build")])).toEqual([]);
   });
 
   it("returns an empty array when nothing is tracked", () => {

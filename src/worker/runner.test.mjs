@@ -66,6 +66,8 @@ function fakeEngine(now) {
     async alive() {
       return true;
     },
+    running: () => false, // is its process there, asked when it does not answer
+    async kill() {},
     async start() {},
     logFile: "/var/log/engine.log",
     parents: new Map(), // subagent session → its parent
@@ -126,7 +128,7 @@ function fakeEngine(now) {
   return e;
 }
 
-let root, repos, git, stack, engine, logs, fetched, restarts;
+let root, repos, git, stack, engine, logs, fetched, restarts, said;
 const SID = (id) => `ses_${id.padEnd(26, "0")}`;
 const command = (id, text = "npm test") => ({ id, command: text, startedAt: stack.now() });
 
@@ -138,13 +140,17 @@ beforeEach(async () => {
   logs = [];
   fetched = [];
   restarts = 0;
-  const startEngine = async () => void restarts++;
+  said = [];
+  const startEngine = async () => {
+    restarts++;
+    engine.started?.();
+  };
   const sendLog = async (a) => logs.push({ ...a, finished: stack.results.has(a.jobId) });
   const fetchAttachment = async (a) => {
     fetched.push(a);
     return join(root, `attached ${a.sha256}`);
   };
-  stack = createStack({ engine, git, repos, root, subscribe: engine.subscribe, runnerOptions: { tickMs: 100, settleMs: 20, quietMs: 20, progressMs: 0, sendLog, fetchAttachment, startEngine } });
+  stack = createStack({ engine, git, repos, root, subscribe: engine.subscribe, runnerOptions: { tickMs: 100, settleMs: 20, quietMs: 20, progressMs: 0, sendLog, fetchAttachment, startEngine, log: (m) => said.push(m) } });
   await stack.startDaemon();
 });
 afterEach(async () => {
@@ -273,6 +279,17 @@ describe("limits on the machine", () => {
     expect((await stack.result("long", 10_000)).endCode).toBe("stalled");
   });
 
+  it("given more time while it runs, is not ended at its first limit", async () => {
+    await running("longer", { limits: { ceilingMs: HOUR, stallMs: 8 * HOUR } });
+    expect(stack.coordinator.limits("longer:1", { ceilingMs: 2 * HOUR })).toBe(true);
+    await settleTime();
+    stack.advance(HOUR + MIN);
+    await settleTime();
+    expect(stack.jobState("longer")).toBe("running");
+    stack.advance(HOUR);
+    expect((await stack.result("longer", 10_000)).endCode).toBe("time-limit");
+  });
+
   it("ends a working task at its time limit, with its commands, named", async () => {
     const s = await running("slow", { limits: { ceilingMs: HOUR, stallMs: 4 * HOUR } });
     s.commands = [command("sh_1", "sleep 9999")];
@@ -328,6 +345,67 @@ describe("a dead engine", () => {
     }
     const r = await stack.result("cut", 10_000);
     expect(r).toMatchObject({ endCode: "engine-lost", complete: true });
+  });
+});
+
+describe("an engine that is there but does not answer", () => {
+  let answers, checks;
+  beforeEach(async () => {
+    await running("slow");
+    answers = false;
+    checks = 0;
+    engine.alive = async () => (checks++, answers);
+    engine.running = () => true;
+  });
+  /** `n` more looks at the engine have been made. */
+  const looks = async (n = 5) => {
+    const from = checks;
+    await stack.until(() => checks >= from + n, 10_000, "the checks");
+  };
+  const about = () => said.filter((m) => m.includes("answer"));
+
+  it("keeps its task through many checks, says so once, and says once that it answers again", async () => {
+    await looks();
+    expect(stack.jobState("slow")).toBe("running");
+    expect(restarts).toBe(0);
+    expect(about()).toHaveLength(1);
+    answers = true;
+    await looks();
+    expect(about()).toHaveLength(2);
+    engine.reply(SID("slow"), "all done");
+    expect(await stack.result("slow", 10_000)).toMatchObject({ outcome: "done", resultText: "all done" });
+    expect(restarts).toBe(0);
+  });
+
+  it("counts the 10 minutes anew after one answer", async () => {
+    await looks();
+    stack.advance(9 * MIN);
+    await looks();
+    answers = true;
+    await looks();
+    answers = false;
+    await looks();
+    stack.advance(2 * MIN);
+    await looks();
+    expect(stack.jobState("slow")).toBe("running");
+    expect(restarts).toBe(0);
+  });
+
+  it("is lost after 10 minutes: the old one is ended first, then one is started", async () => {
+    const order = [];
+    engine.kill = async () => {
+      await new Promise((r) => setTimeout(r, 100)); // ending it takes a moment
+      order.push("ended");
+      answers = true; // what comes next is the new one
+    };
+    engine.started = () => order.push("started");
+    await looks();
+    stack.advance(9 * MIN);
+    await looks();
+    expect(order).toEqual([]);
+    stack.advance(2 * MIN);
+    expect((await stack.result("slow", 10_000)).endCode).toBe("engine-lost");
+    expect(order).toEqual(["ended", "started"]);
   });
 });
 
@@ -481,6 +559,23 @@ describe("the setup command's environment", () => {
   });
 });
 
+describe("an install that fails at a task's start", () => {
+  // as a server's setup says it (`scripts/worker/server/workspace.mjs`): the command goes on, and leaves the file the worker named
+  const failing = 'echo ran >> ../failed-runs; false || : > "$MANTA_SETUP_FAILED"';
+
+  it("is told to the agent in its first message, and the task still runs", async () => {
+    await running("nopkg", { setup: failing });
+    expect(engine.prompts[0].text).toMatch(/packages did not install when this task started/);
+    expect(engine.prompts[0].text).toMatch(/name the checks you could not run/);
+    expect(engine.prompts[0].text.match(/Note from Manta/g)).toHaveLength(1);
+  });
+
+  it("is not said when the install worked", async () => {
+    await running("pkg", { setup: "true" });
+    expect(engine.prompts[0].text.includes("Note from Manta")).toBe(false);
+  });
+});
+
 describe("subagents", () => {
   const CHILD = "ses_child000000000000000000000";
   async function withChild(id) {
@@ -593,6 +688,16 @@ describe("finishing", () => {
     stack.submit("nofolder", "x");
     const r = await stack.result("nofolder", 10_000);
     expect(r).toMatchObject({ endCode: "prepare-failed", git: { uncommitted: { count: 0, paths: [] } } });
+  });
+
+  it("does not say nothing was left when a follow-up cannot open a folder that holds commits", async () => {
+    git.checkout = async () => {
+      throw Object.assign(new Error("branch task/diverged and the run's base have gone different ways; it is left as it is"), { code: "rewritten" });
+    };
+    stack.submit("diverged", "x");
+    const r = await stack.result("diverged", 10_000);
+    expect(r.endCode).toBe("prepare-failed");
+    expect(r.git.uncommitted ?? null).toBe(null); // unknown: the machine is kept for 7 days
   });
 
   it("skips a frame the core refuses and goes on", async () => {

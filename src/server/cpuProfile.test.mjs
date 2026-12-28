@@ -39,8 +39,36 @@ test("formatProfileLine: one line with the freeze, the top functions and the fil
   const ok = formatProfileLine({ blockedMs: 5200, summary, file: "/data/cpu-x.cpuprofile", bytes: 1572864 });
   assert.equal(ok.includes("\n"), false);
   assert.match(formatProfileLine({ blockedMs: 5200, startCostMs: 490, summary, file: null, why: "x" }), /^\[cpu-profile\] main thread frozen 5\.2s \(starting the profiler cost 490ms, not counted\); sampled/);
-  assert.match(ok, /^\[cpu-profile\] main thread frozen 5\.2s; sampled 0\.0s \(4 samples\); top self time: sweepEverything server\/delegate\.mjs:42 66\.7% \| \(idle\) 33\.3%; file=\/data\/cpu-x\.cpuprofile \(1\.5MB\)$/);
+  assert.match(ok, /^\[cpu-profile\] main thread frozen 5\.2s; sampled 0\.0s \(4 samples\); stopped in: sweepEverything server\/delegate\.mjs:42; top self time: sweepEverything server\/delegate\.mjs:42 66\.7% \| \(idle\) 33\.3%; file=\/data\/cpu-x\.cpuprofile \(1\.5MB\)$/);
   assert.match(formatProfileLine({ blockedMs: 5200, summary, file: null, bytes: 9e6, why: "too big" }), /file=not written \(too big\)$/);
+});
+
+// The first sample is where the thread was when V8 could first interrupt it: here node's own `all`, called by four functions of ours; the
+// rest of the profile is the work that ran afterwards.
+const frame = (functionName, url, lineNumber = 0) => ({ functionName, url, lineNumber });
+const STOPPED = {
+  nodes: [
+    { id: 1, callFrame: frame("(root)", "", -1), children: [2, 8] },
+    { id: 2, callFrame: frame("tick", "file:///opt/manta/src/server/tracker/engine.mjs", 9), children: [3] },
+    { id: 3, callFrame: frame("pass", "file:///opt/manta/src/server/tracker/engine.mjs", 19), children: [4] },
+    { id: 4, callFrame: frame("settleHandlerEnds", "file:///opt/manta/src/server/tracker/engine.mjs", 29), children: [5] },
+    { id: 5, callFrame: frame("helper", "file:///opt/manta/node_modules/lib/src/server/index.js"), children: [6] },
+    { id: 6, callFrame: frame("rows", "file:///opt/manta/src/server/requests/store.mjs", 39), children: [7] },
+    { id: 7, callFrame: frame("all", "node:sqlite") },
+    { id: 8, callFrame: frame("later", "file:///opt/manta/src/server/routines.mjs", 4) },
+  ],
+  samples: [7, 8, 8],
+  timeDeltas: [0, 1000, 1000],
+};
+
+test("formatProfileLine: names where the thread was when first interrupted, the server's own functions innermost first, at most three", () => {
+  const line = formatProfileLine({ blockedMs: 3000, summary: summarizeProfile(STOPPED, 10), file: null, why: "x" });
+  assert.ok(line.includes("; stopped in: rows server/requests/store.mjs:40 < settleHandlerEnds server/tracker/engine.mjs:30 < pass server/tracker/engine.mjs:20; top self time: later server/routines.mjs:5 "), line);
+});
+
+test("formatProfileLine: a first sample with none of the server's functions says so", () => {
+  const line = formatProfileLine({ blockedMs: 3000, summary: summarizeProfile({ ...STOPPED, samples: [1, 8, 8] }, 10), file: null, why: "x" });
+  assert.ok(line.includes("; stopped in: no server function; top self time: later "), line);
 });
 
 test("resolveProfileDir: MANTA_PROFILE_DIR wins, then cpu-profiles inside the configured big-disk folder (absolute only), else the state home", () => {

@@ -1,0 +1,156 @@
+// Owner round-2 probes for docs/reviews/2026-12-25-owner-review-one-sure-fresh-start.md. Not run by any suite. To run: append to
+// src/server/work/recovery/engine.test.mjs of 19325803. Red there: M1, S1, S2, N1, D2 (slots, limit), C1. C1 is stopped later, by the launch layer.
+// ==== owner round-2 probes
+const ownRunSent = (extra) => ({ at: T0 - 16 * MIN, endReason: "time-limit", ...extra });
+test("M1 a run on a machine that had finished its send, cut off later: the resume is told, or it asks", () => world({ realGate: { history: [{ content: [{ type: "tool", name: "shell", state: { status: "completed", input: { command: "python send.py" }, output: SENT } }] }], answer: { effect: "all", kind: "send", done: 10, total: 10, evidence: [SENT], files: [] } } }, async (r) => {
+  r.run("job_1", r.item(), ownRunSent({ job: { place: { on: "machine", key: "job_1:1" } } }));
+  await settleDown(r, 5);
+  const resumed = r.calls("resume");
+  if (resumed.length) assert.match(resumed[0][2].prompt ?? "NO NOTE AT ALL", /sent 10 of 10 digests/);
+  else assert.equal((await questions(r)).length, 1);
+}));
+const waitingRetry = async (r, item) => {
+  r.fx.handle.run("INSERT INTO label(id,project_slug,name,handlers,next) VALUES ('l','orchard','build','[]','[]')");
+  r.fx.handle.run("INSERT INTO dispatch(id,item_id,label_id,round,handler,state,job_id,session_id,message_id,completion_message_id,next_at) VALUES ('d1',?,'l',1,'dev','waiting','job_next','s','m','c',?)", item, T0 + 15 * MIN);
+};
+const trackerAsks = async (r) => { let v; for (let i = 0; i < 4 && (v = await r.engine.mayRepeat({ jobId: "job_1", how: "retry" })) === "checking"; i++) await new Promise((x) => setImmediate(x)); if (v !== "yes") r.fx.handle.run("UPDATE dispatch SET state='ended' WHERE id='d1'"); return v; };
+test("S1 item held for a moment while the retry waits, then let go; the run had sent: the person is asked", () => world({ mayRepeat: "ask" }, async (r) => {
+  r.world.answers.set("job_1", DEPLOYED);
+  r.at(T0 - HOUR); await r.pass(); r.at(T0); const item = r.item(); r.run("job_1", item, { at: T0 - 1000, endReason: "time-limit" }); await waitingRetry(r, item);
+  await r.pass();
+  r.fx.handle.run("UPDATE item SET held='{\"reason\":\"scope\"}' WHERE id=?", item); await r.pass(MIN);
+  console.log("S1 row", r.row().state, r.row().settled_as);
+  r.fx.handle.run("UPDATE item SET held=NULL WHERE id=?", item); await r.pass(MIN);
+  assert.equal(await trackerAsks(r), "ask");
+  await settleDown(r, 10, 30 * MIN);
+  assert.equal((await questions(r)).length, 1, "nobody told");
+}));
+test("S2 failed over a day before the switch, retry still waiting (plan limit), had sent: the person is asked", () => world({ mayRepeat: "ask" }, async (r) => {
+  r.world.answers.set("job_1", DEPLOYED);
+  r.at(T0 - 31 * HOUR); await r.ledger.sweep(); const item = r.item(); r.run("job_1", item, { at: T0 - 30 * HOUR, endReason: "time-limit" }); await waitingRetry(r, item);
+  r.at(T0 - 29 * HOUR); await r.ledger.sweep(); r.at(T0); await r.pass();
+  console.log("S2 row", r.row()?.state, r.row()?.settled_as);
+  assert.equal(await trackerAsks(r), "ask");
+  await settleDown(r, 10, 30 * MIN);
+  assert.equal((await questions(r)).length, 1, "nobody told");
+}));
+test("N1 no row, an earlier run sent: the tracker's retry does not start", () => world({ gateFor: { job_0: "ask", job_1: "yes" } }, async (r) => {
+  const item = r.item(); r.world.answers.set("job_0", DEPLOYED);
+  r.run("job_0", item, { at: T0 - 50 * HOUR }); r.run("job_1", item, { at: T0 - 49 * HOUR, endReason: "never-started" }); await waitingRetry(r, item);
+  assert.notEqual(await trackerAsks(r), "yes");
+}));
+for (const [kind, note] of [["slots", "slot"], ["limit", "limit"], [null, "running step"]]) test(`D1 marked while another step of the item is pending (${note}): the person is asked`, () => world({ mayRepeat: "ask" }, async (r) => {
+  r.world.answers.set("job_1", DEPLOYED);
+  r.at(T0 - HOUR); await r.pass(); r.at(T0); const item = r.item(); r.run("job_1", item, { at: T0 - 1000, endReason: "time-limit" }); await waitingRetry(r, item);
+  r.fx.handle.run("INSERT INTO label(id,project_slug,name,handlers,next) VALUES ('l2','orchard','review','[]','[]')");
+  r.fx.handle.run("INSERT INTO dispatch(id,item_id,label_id,round,handler,state,job_id,session_id,message_id,completion_message_id,next_at) VALUES ('d2',?,'l2',1,'rev',?,'job_other','s2','m2','c2',0)", item, kind ? "waiting" : "launched");
+  if (kind) r.fx.handle.run("INSERT INTO tracker_wait(dispatch_id,kind,reason,since,last_at) VALUES ('d2',?,'full',?,?)", kind, T0, T0);
+  await r.pass();
+  assert.equal(await trackerAsks(r), "ask");
+  let at = null; for (let h = 0; h < 24 && at === null; h++) { await r.pass(30 * MIN); if ((await questions(r)).length) at = (h + 1) / 2; }
+  console.log("D1", note, "asked after h:", at, r.row().state, r.row().settled_as, r.row().step);
+  assert.notEqual(at, null, "nobody told in 12 h");
+}));
+
+for (const kind of ["slots", "limit", null]) test(`D2 the EARLIER run had sent, another step pending (${kind}): the person is asked`, () => world({ gateFor: { job_0: "ask", job_1: "yes" } }, async (r) => {
+  r.world.answers.set("job_0", DEPLOYED);
+  r.at(T0 - 3 * HOUR); await r.pass(); r.at(T0);
+  const item = r.item(); r.run("job_0", item, { at: T0 - 2 * HOUR, endReason: "time-limit" }); r.run("job_1", item, { at: T0 - 1000, endReason: "never-started" }); await waitingRetry(r, item);
+  r.fx.handle.run("INSERT INTO label(id,project_slug,name,handlers,next) VALUES ('l2','orchard','review','[]','[]')");
+  r.fx.handle.run("INSERT INTO dispatch(id,item_id,label_id,round,handler,state,job_id,session_id,message_id,completion_message_id,next_at) VALUES ('d2',?,'l2',1,'rev',?,'job_other','s2','m2','c2',0)", item, kind ? "waiting" : "launched");
+  if (kind) r.fx.handle.run("INSERT INTO tracker_wait(dispatch_id,kind,reason,since,last_at) VALUES ('d2',?,'full',?,?)", kind, T0, T0);
+  await r.pass();
+  assert.equal(await trackerAsks(r), "ask");
+  let at = null; for (let h = 0; h < 48 && at === null; h++) { await r.pass(30 * MIN); if ((await questions(r)).length) at = (h + 1) / 2; }
+  console.log("D2", kind, "asked after h:", at, r.row().state, r.row().settled_as, r.row().step);
+  startsNone(r);
+  assert.notEqual(at, null, "nobody told in 24 h");
+}));
+// a follow-up of a finished run that never starts
+test("C1 a follow-up round of a run that finished (and sent) never starts: nothing starts afresh unannounced", () => world({}, async (r) => {
+  r.at(T0 - 3 * HOUR); await r.pass(); r.at(T0);
+  const item = r.item(); r.run("job_1", item, { status: "done", at: T0 - 2 * HOUR }); r.run("job_2", item, { ...neverStarted, at: T0 - 1000, job: { ...neverStarted.job, childSessionID: "ses_job_1", continues: "job_1" } });
+  r.fx.handle.run("UPDATE item_run SET continues='job_1', session_id='ses_job_1' WHERE job_id='job_2'");
+  await settleDown(r, 30);
+  startsNone(r);
+}));
+
+// ---- scratch patch that turns all but C1 green (a proof that the fix is small, not the build) ----
+// diff --git a/src/server/work/recovery/engine.mjs b/src/server/work/recovery/engine.mjs
+// index af6aff6da4..d67174d8dd 100644
+// --- a/src/server/work/recovery/engine.mjs
+// +++ b/src/server/work/recovery/engine.mjs
+// @@ -10,6 +10,7 @@
+//  // starts, and an action is skipped when a run made after the answer already exists.
+//  import { randomUUID } from "node:crypto";
+//  import { rootJobOf } from "../../delegate.mjs";
+// +import { offBox } from "../../../shared/jobPlace.mjs";
+//  import { resumePrompt } from "../handedActions.mjs";
+//  import { RETRY_DELAYS_MS } from "../../tracker/engine.mjs";
+//  import { RECOVERY_WINDOW_MS, ADOPT_WINDOW_MS, SQL as LEDGER } from "./ledger.mjs";
+// @@ -35,6 +36,8 @@ export const SQL = Object.freeze({
+//    since: "SELECT 1 AS x FROM item_run WHERE item_id=? AND created_at>=? LIMIT 1",
+//    item: "SELECT id, number, title, held, state_category FROM item WHERE id=?",
+//    dispatch: "SELECT d.*, w.kind AS wait_kind FROM dispatch d LEFT JOIN tracker_wait w ON w.dispatch_id=d.id WHERE d.item_id=? AND d.handler<>'manta' AND d.state IN ('waiting','claimed','launched') LIMIT 1",
+// +  sameStep: `SELECT 1 AS x FROM dispatch d JOIN label l ON l.id=d.label_id JOIN item_event e ON e.item_id=d.item_id AND e.kind='work-ended' AND json_extract(e.data,'$.label')=l.name AND json_extract(e.data,'$.round')=d.round
+// +    WHERE d.item_id=? AND json_extract(e.data,'$.jobId')=? AND d.handler<>'manta' AND d.state IN ('waiting','claimed','launched') LIMIT 1`,
+//    launchedBy: "SELECT 1 AS x FROM dispatch WHERE job_id=? AND handler<>'manta'",
+//    workOfRun: "SELECT item_id FROM item_run WHERE job_id=?",
+//    openOfItem: `SELECT * FROM recovery WHERE ${ACTIVE} AND item_id=?`,
+// @@ -43,7 +46,7 @@ export const SQL = Object.freeze({
+//    // the runs of a task that could have sent something a fresh start wouldn't know of: a later success ends the memory
+//    taskRuns: `SELECT r.* FROM item_run r WHERE r.item_id=? AND r.status IN ('failed','stopped','lost') AND r.routine_id IS NULL
+//      AND NOT EXISTS (SELECT 1 FROM item_run d WHERE d.item_id=r.item_id AND d.status='done' AND d.created_at>=COALESCE(r.ended_at, r.created_at)) ORDER BY r.created_at, r.rowid`,
+// -  reopen: "UPDATE recovery SET state='recovering', settled_as=NULL, claimed_by=NULL, step=NULL, step_at=NULL WHERE id=? AND settled_as='queued'",
+// +  reopen: "UPDATE recovery SET state='recovering', settled_as=NULL, claimed_by=NULL, step=NULL, step_at=NULL WHERE id=? AND settled_as IN ('queued','superseded','history')",
+//    claim: "UPDATE recovery SET claimed_by=? WHERE id=? AND state IN ('recovering','retrying') AND (claimed_by IS NULL OR claimed_by=?)",
+//    set: "UPDATE recovery SET state=?, step=?, step_at=? WHERE id=?",
+//    step: "UPDATE recovery SET step=?, step_at=? WHERE id=?",
+// @@ -160,7 +163,8 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
+//     */
+//    async function mayRepeat(a) {
+//      const itemId = get(SQL.workOfRun, a.jobId)?.item_id;
+// -    const row = itemId ? get(SQL.rowsOfItem, itemId) : get(SQL.openOfJob, a.jobId, a.jobId);
+// +    let row = itemId ? get(SQL.rowsOfItem, itemId) : get(SQL.openOfJob, a.jobId, a.jobId);
+// +    if (!row && itemId) { await ledger.jobEnded({ id: a.jobId }); row = get(SQL.rowsOfItem, itemId); }
+//      if (!row) return gate.mayRepeat(a);
+//      const told = (verdict) => { if (verdict !== "yes" && verdict !== "checking") run(SQL.reopen, row.id); return verdict; }; // never stopped with nobody told
+//      const sent = row.routine_id ? [] : foundOf(row).flatMap((r) => r.findings).filter((f) => f.effect !== "none");
+// @@ -279,7 +283,7 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
+//        couldNotCheck(row);
+//        return true;
+//      }
+// -    const may = await allowed(row, job, there ? "resume" : "retry");
+// +    const may = await allowed(row, job, there && !offBox(job) ? "resume" : "retry");
+//      if (may === "done") settle(row, "already-done");
+//      return may === "yes" || may === "ask";
+//    }
+// @@ -439,7 +443,9 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
+//      if (row.routine_id) { await actions.runRoutine(row.routine_id); return "started"; }
+//      const job = jobOf(row, jobs);
+//      const tracked = row.item_id && get(SQL.launchedBy, row.latest_job_id);
+// -    if (await canResume(row, job)) { await actions.resume(job, { prompt: note ? `${prompt ?? resumePrompt(job)}\n\n${note}` : prompt, model }); return "started"; }
+// +    if (await canResume(row, job)) {
+// +      if (offBox(job) && !told) { const may = await freshStart(row); if (may !== "yes") return may; }
+// +      await actions.resume(job, { prompt: note ? `${prompt ?? resumePrompt(job)}\n\n${note}` : prompt, model }); return "started"; }
+//      if (model || prompt) throw new Error("its session is gone");
+//      const may = told ? "yes" : await freshStart(row);
+//      if (may !== "yes") return may;
+// @@ -559,7 +565,7 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
+//        couldNotCheck(row);
+//        return void (await ask(get(SQL.row, row.id), jobs));
+//      }
+// -    const how = there ? "resume" : "retry";
+// +    const how = there && !offBox(job) ? "resume" : "retry";
+//      setStep(row, "check");
+//      const may = await allowed({ ...row, step: "check" }, job, how);
+//      if (may === "checking") return false;
+// @@ -632,7 +638,7 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
+//      passed.add(row.id);
+//  
+//      // already marked (the tracker's retry found it): asked before any claim. Not while the tracker still has a launch of it to make
+// -    if (inDoubt(row) && !(row.item_id && get(SQL.dispatch, row.item_id))) return ask(row, jobs);
+// +    if (inDoubt(row) && !(row.item_id && get(SQL.sameStep, row.item_id, row.latest_job_id))) return ask(row, jobs);
+//  
+//      // the run the box lost track of says nothing: it can't be tried from, and it must not stay recovering
+//      if (newest?.status === "lost") return ask(row, jobs, { cause: "unknown" });

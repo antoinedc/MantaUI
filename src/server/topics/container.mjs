@@ -3,6 +3,8 @@
 // "outside any project": they stay ordinary rows, are never planned into topics and never get a project chat. One rule, used by the planner (a
 // folder's project, a job's or request's project) and by the first-send rule, so the two can never disagree.
 
+import { isAgentHomeDir } from "../../shared/sessionRail.mjs";
+
 const trimSlash = (p) => (p.length > 1 ? p.replace(/\/+$/, "") : p);
 
 /** The folders a registered project is known by: its recorded paths, and the folder of a `path:` canonical id. */
@@ -69,4 +71,24 @@ export function createContainerCheck({ list, now = Date.now, ttlMs = 60_000 }) {
 export async function projectForFirstSend(project, check) {
   if (!project?.slug || (await check.isContainer(project.slug))) return null;
   return { slug: project.slug };
+}
+
+/**
+ * The project whose project chat this chat can be: an ordinary chat of Manta's in a registered project. Never a task, a routine run, an agent's own
+ * conversation, Manta's own, the tracker's, or a workspace root's chat. `undefined` = the session list doesn't show the chat yet.
+ * @param {string} sid
+ * @param {{ roots: () => { sessionId?: string|null, role?: string }[], isRoutineRun: (sid: string) => Promise<boolean>, projectOfTrackerSession: (sid: string) => string|null,
+ *   agentHomes: () => Promise<{ roots: string[] }|null>, directoryOf: (sid: string) => Promise<string|null>, projectOfFolder: (directory: string) => Promise<object|null>,
+ *   check: { isContainer: (slug: string) => Promise<boolean> } }} d
+ */
+export async function projectChatCandidate(sid, d) {
+  const node = d.roots().find((n) => n.sessionId === sid);
+  if (!node) return undefined;
+  if (node.role !== "chat" || d.projectOfTrackerSession(sid) !== null || (await d.isRoutineRun(sid))) return null;
+  const directory = await d.directoryOf(sid);
+  if (!directory) return null;
+  const homes = await d.agentHomes();
+  if (!homes) return undefined; // the agents engine isn't up yet
+  if (isAgentHomeDir(directory, { roots: homes.roots, leads: [] })) return null; // (no lead excepted: Manta's own conversation is not a project's)
+  return projectForFirstSend(await d.projectOfFolder(directory), d.check);
 }

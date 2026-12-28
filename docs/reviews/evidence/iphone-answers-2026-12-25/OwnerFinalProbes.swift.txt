@@ -1,0 +1,107 @@
+
+@MainActor
+final class OwnerFinalProbes: XCTestCase {
+    private let root = FileManager.default.temporaryDirectory.appendingPathComponent("owner-final-\(UUID())")
+
+    func testDiscardBeforeQueuedVoiceSendDoesNotSendDiscardedWords() async throws {
+        let box = FakeAnswerBox()
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        let outbox = VoiceOutbox(root: root)
+        let home = HomeModel(sender: box.sender(outbox))
+        await home.load()
+        let card = home.decisions[0]
+        let id = try makeTake(outbox, card)
+        let reply = DecisionReply.of(card, value: "Yes", isChoice: false)!
+        XCTAssertTrue(outbox.discard(id)) // existing TalkDock discard path
+        await home.answer(card, reply: reply, shown: "Yes", take: id)
+        XCTAssertTrue(box.sent.isEmpty)
+    }
+
+    func testDiscardDuringVoiceSendDoesNotEraseSubmittedRecord() async throws {
+        let box = FakeAnswerBox()
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        box.reply = FakeAnswerBox.delivering
+        let outbox = VoiceOutbox(root: root)
+        let home = HomeModel(sender: box.sender(outbox))
+        await home.load()
+        let card = home.decisions[0]
+        let id = try makeTake(outbox, card)
+        let reply = DecisionReply.of(card, value: "Yes", isChoice: false)!
+        box.duringSend = { await MainActor.run { _ = outbox.discard(id) } }
+        await home.answer(card, reply: reply, shown: "Yes", take: id)
+        XCTAssertEqual(box.sent.count, 1)
+        XCTAssertEqual(VoiceOutbox(root: root).recordings.count, 1)
+    }
+
+    private func makeTake(_ outbox: VoiceOutbox, _ card: Decision) throws -> String {
+        let id = outbox.newRecordingID()
+        let place = AnswerPlace(boxId: card.box, project: card.project, key: card.key)
+        var take = VoiceRecording(id: id, sessionId: place.id, state: .waiting)
+        take.words = "Yes"
+        try outbox.save(take)
+        return id
+    }
+
+    func testRealBoxNormalizationOfPastedTextIsRecognizedOnBothPaths() {
+        let pasted = "\u{FEFF}Yes"
+        let answer = DecisionReply(target: .question(id: "a"), answers: [[pasted]], isChoice: false)
+        // taskQuestions.mjs's ECMAScript /\s+/g + trim stores "Yes".
+        let wire = FakeAnswerBox.answered("Yes")
+        XCTAssertEqual(AnswerOutcome.of(reply: wire, to: answer), .delivered)
+        XCTAssertEqual(AnswerOutcome.of(TaskQuestionRead(question: wire), sent: answer), .delivered)
+    }
+
+    func testAlreadyClosedDismissalKeepsTheAnswerUntilItsReasonWasOnScreen() async {
+        let box = FakeAnswerBox()
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        box.sendError = MantaError.server("Couldn't send your answer.")
+        let home = HomeModel(sender: box.sender(VoiceOutbox(root: root)))
+        await home.load()
+        let card = home.decisions[0]
+        await home.answer(card, reply: DecisionReply.of(card, value: "Yes", isChoice: true)!, shown: "Yes")
+        XCTAssertEqual(VoiceOutbox(root: root).recordings.count, 1)
+
+        // The user took Dismiss from a stale card after another device answered.
+        // The box returns the existing answered question, not a dismissal.
+        box.dismissReply = FakeAnswerBox.answered("No")
+        await home.dismiss(card)
+        XCTAssertEqual(home.states[card.key], .settled(NeedsCards.settled("It was already answered")))
+        XCTAssertEqual(VoiceOutbox(root: root).recordings.count, 1, "no row has appeared")
+        home.rowShown(card.key)
+        home.rowHidden(card)
+        XCTAssertTrue(VoiceOutbox(root: root).recordings.isEmpty)
+    }
+
+    func testLateDismissalCannotSettleTheNewBoxsCard() async {
+        let box = FakeAnswerBox()
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        let sender = AnswerSender(
+            outbox: VoiceOutbox(root: root), pairedBox: { box.paired },
+            connect: { id in
+                guard id == box.paired else { return nil }
+                var api = box.api
+                api.dismiss = { _ in
+                    await NotificationCenterBoxSwitch.shared.switchAndLoad(box)
+                    return ["state": .string("dismissed")]
+                }
+                return api.bound(to: BoxBinding(boxId: id, isPaired: { box.paired == id }))
+            })
+        let home = HomeModel(sender: sender)
+        await home.load()
+        NotificationCenterBoxSwitch.shared.home = home
+        await home.dismiss(home.decisions[0])
+        XCTAssertEqual(home.decisions.first?.box, "box2")
+        XCTAssertTrue(home.canOpen("question:a"))
+    }
+}
+
+@MainActor
+private final class NotificationCenterBoxSwitch {
+    static let shared = NotificationCenterBoxSwitch()
+    weak var home: HomeModel?
+
+    func switchAndLoad(_ box: FakeAnswerBox) async {
+        box.paired = "box2"
+        await home?.load()
+    }
+}

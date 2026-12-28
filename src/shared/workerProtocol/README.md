@@ -21,7 +21,7 @@ An exception out of the coordinator core's `onFrame` (a store that cannot write;
 - **D5 Agent tools go through the coordinator** (`tool.call`), once per `callId`. A `callId` names one request: a new one for each, never the engine's id of the tool call. An answer may be empty (`body: null`). A lost answer is asked again. If the coordinator died in the middle: `outcome_unknown` for anything but a GET. Nothing hangs: 60 s. **A request without a session id** (an add-on's own question) goes under the task's root conversation if it is a `GET`, which the server's allowlist then judges like any other; anything else without one is refused on the machine (409), because nobody could say on whose behalf it acts.
 - **D6 A worker speaks only about what it was given.** A reply reference (`re`) is allowed only on the answer to a request of the coordinator; anything else carrying one is a bad frame. Every run epoch and conversation remembers its holders. A frame about someone else's revokes the credential. About something the store doesn't know: skipped.
 - **D7 A deleted machine ends its task at once** (`worker(id, "gone")`), without waiting for the time limit plus 30 minutes.
-- **D8 No forge login on a worker.** Commits travel as git bundles over HTTPS (`HTTP.base`, `HTTP.work`); the coordinator moves only this run's branch, forward only.
+- **D8 No forge login on a worker.** Commits travel as git bundles over HTTPS (`HTTP.base`, `HTTP.work`); the coordinator moves only this run's branch, which follows the machine's, also when its history was rewritten.
 - **D9 Ids come from the coordinator** (session, first message). Machines cloned from one snapshot share their random state: measured on 23 Dec, three clones, one engine password and one machine id.
 - **D10 Endings are typed** (`END_CODES`). What the user asked for wins: a stopped task whose machine then dies is "stopped", not "failed".
 - **D11 Records travel as they are**, cut into head and blocks (`records.mjs`), and rebuild byte for byte. `hello.opencode.records` names their format; the reader picks the decoder.
@@ -62,7 +62,7 @@ Paths: `HTTP` in `constants.mjs`; every one needs the credential of the machine 
 |---|---|
 | `base`, `latest` | `?have=<sha>,…`; 200 with a bundle, **204 when nothing is missing** |
 | `latest`, 200 and 204 | header **`x-manta-refs`** (`REFS_HEADER`, `formatRefs`/`parseRefs`): where the default branch and the run's branch are now. The machine moves its copy's branches by the header, never by the bundle: main may have moved to a commit it already has |
-| `work` | header **`x-manta-head`** (`HEAD_HEADER`): the head commit. The bundle holds **exactly one ref** (`HEAD` or the run's branch) at that commit. 200 `{ headSha, commits }`; **409 when it is not a forward move** (nothing changed, don't retry); 413 over 200 MiB |
+| `work` | header **`x-manta-head`** (`HEAD_HEADER`): the head commit. The bundle holds **exactly one ref** (`HEAD` or the run's branch) at that commit. 200 `{ headSha, commits }`; **409 when the head shares no history with the base, or the branch holds somebody else's commits** (nothing changed, don't retry); 413 over 200 MiB |
 | `tool.call` (on the socket) | `path` is the path **with its query string** |
 
 ## Many frames at once

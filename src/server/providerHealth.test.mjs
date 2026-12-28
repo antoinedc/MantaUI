@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createProviderHealth, PROVIDER_HEALTH_STATE, MIN_FAILURES_TO_DEPRIORITIZE } from "./providerHealth.mjs";
+import { createProviderHealth, createProviderNotice, PROVIDER_NOTICE_EVERY_MS, PROVIDER_HEALTH_STATE, MIN_FAILURES_TO_DEPRIORITIZE } from "./providerHealth.mjs";
 import { createEndpointAttemptRecorder, createEndpointAttemptsStore } from "./endpointAttempts.mjs";
 
 // The facade integration: createProviderHealth wires the REAL endpoint-health
@@ -122,4 +122,48 @@ test("facade publishes ONE needs-attention event per transition into a non-ok st
 
 test("the compatibility exports survive (MIN_FAILURES_TO_DEPRIORITIZE)", () => {
   assert.equal(MIN_FAILURES_TO_DEPRIORITIZE, 2);
+});
+
+// Notify by judgment §3.6 (4), acceptance 12.
+function notices(db = new Map()) {
+  const w = { t: 1_800_000_000_000, sent: [], reach: true, db };
+  const handle = {
+    get: (_sql, key) => (db.has(key) ? { value: db.get(key) } : undefined),
+    run: (_sql, key, value) => void db.set(key, value),
+  };
+  /** A fresh process over the same store. */
+  w.boot = () => createProviderNotice({ handle, now: () => w.t, log: () => {}, send: async (m) => (w.reach ? void w.sent.push(m.message) : { unreached: true }) });
+  return w;
+}
+const dry = { providerID: "openai", state: "out-of-credit" };
+
+test("a provider out of credit across three restarts notifies once, and again after 12 hours", async () => {
+  const w = notices();
+  for (let i = 0; i < 3; i++) await w.boot()(dry);
+  assert.equal(w.sent.length, 1);
+  w.t += PROVIDER_NOTICE_EVERY_MS;
+  await w.boot()(dry);
+  assert.equal(w.sent.length, 2);
+});
+
+test("signed out and a used-up plan notify, each on its own; a short rate limit and 'failing' don't", async () => {
+  const w = notices();
+  const notice = w.boot();
+  await notice({ providerID: "openai", state: "rate-limited" });
+  await notice({ providerID: "openai", state: "failing" });
+  assert.equal(w.sent.length, 0);
+  await notice({ providerID: "openai", state: "unauthorized" });
+  await notice({ providerID: "openai", state: "rate-limited", hold: { window: "weekly", resetInMs: 1000 } });
+  await notice(dry);
+  await notice({ providerID: "anthropic", state: "out-of-credit" });
+  assert.equal(w.sent.length, 4);
+});
+
+test("a provider notice that reached nobody isn't counted", async () => {
+  const w = notices();
+  w.reach = false;
+  await w.boot()(dry);
+  w.reach = true;
+  await w.boot()(dry);
+  assert.equal(w.sent.length, 1);
 });

@@ -14,6 +14,7 @@ import { RunResult } from "./runDetail";
 import { closeJobPanel, useJobPanelRef } from "./jobPanelStore";
 import { jobCanOpen, jobFacts, jobPill, jobSteps, jobSubtitle, liveState } from "./jobPanelView";
 import { catalogueOf } from "./projectView";
+import { useRunRecovery } from "./recoveryState";
 import { useOpenSession } from "./openSession";
 
 export function JobPanel() {
@@ -28,7 +29,8 @@ export function JobPanel() {
   // on the live job, not the chip's snapshot: a run that has started since shows the button
   const canOpen = jobId != null && state != null && jobCanOpen(state);
   const { open, busy, error } = useOpenSession(canOpen ? jobId : null);
-  const pill = ref && state ? jobPill(state) : null;
+  const recovery = useRunRecovery(jobId);
+  const pill = ref && state ? jobPill(state, recovery) : null;
   const facts = ref ? jobFacts(ref, job, now, skew, catalogue) : [];
   const steps = jobSteps(job);
   // a failure the job record knows when the chip did not (a run that ended since)

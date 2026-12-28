@@ -8,7 +8,7 @@ import { act } from "react";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
 import { resetExpandedPanels } from "./expandPanel";
 import { installDialogShim } from "./dialogShim";
-import { CAP, CARD_MAX_WIDTH, CARD_MIN_WIDTH, FRAME_MS, InlineHtml, STORM_COMMITS, bodyHeight, type InlineVariant } from "./InlineHtml";
+import { CAP, CARD_MAX_WIDTH, CARD_MIN_WIDTH, FRAME_MS, InlineHtml, STORM_COMMITS, STORM_GAP_MS, STORM_MS, bodyHeight, type InlineVariant } from "./InlineHtml";
 import { InlineHtmlPanel } from "./InlineHtmlPanel";
 import { closeInlineHtml, resetInlineHtml, useOpenInline } from "./inlineHtmlStore";
 
@@ -58,6 +58,35 @@ describe("InlineHtml", () => {
     await act(async () => void (b as HTMLElement).click());
     await h!.flush();
   };
+
+  describe("a card that comes back (#241)", () => {
+    // jsdom lays nothing out: the frame's box is what the card was drawn at before it heard from the page
+    const boxHeight = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")!;
+    beforeEach(() => Object.defineProperty(Element.prototype, "clientHeight", { configurable: true, get(this: Element) { return this.classList.contains("wm-inl-in") ? 240 : 0; } }));
+    afterEach(() => Object.defineProperty(Element.prototype, "clientHeight", boxHeight));
+
+    it("names its frame with the size it first started at, and a first showing is not named", async () => {
+      await mountCard();
+      expect(frame().hasAttribute("name")).toBe(false);
+      await say({ height: 550 });
+      expect(frame().hasAttribute("name")).toBe(false);
+      h!.unmount();
+      await mountCard();
+      expect(frame().getAttribute("name")).toBe("manta-start:240");
+    });
+
+    it("leaves the full view's frame unnamed", async () => {
+      await mountCard();
+      await say({ height: 550 });
+      h!.unmount();
+      h = mount(<>{card()}<InlineHtmlPanel /></>);
+      await h.flush();
+      await press(button(/open over the page/i));
+      const [inCard, full] = [...document.querySelectorAll("iframe")];
+      expect(inCard.getAttribute("name")).toBe("manta-start:240");
+      expect(full.hasAttribute("name")).toBe(false);
+    });
+  });
 
   it("draws the title and meta in a header over a locked frame, and no 'sandboxed' or 'no network' words anywhere", async () => {
     await mountCard({ meta: "numbers as of 09:02" });
@@ -114,6 +143,7 @@ describe("InlineHtml", () => {
     const seen = new MutationObserver(() => (applied += 1));
     seen.observe(body(), { attributes: true, attributeFilter: ["style"] });
     // 300 messages, 2 ms apart (a page that never stops changing): far more than the card can usefully draw
+    const started = performance.now();
     for (let i = 0; i < 300; i++) {
       await act(async () => void window.dispatchEvent(new MessageEvent("message", { data: { height: 60 + ((i * 37) % 230) }, source: frame().contentWindow as MessageEventSource })));
       await act(async () => void (await new Promise((r) => setTimeout(r, 2))));
@@ -121,7 +151,9 @@ describe("InlineHtml", () => {
     await act(async () => void (await new Promise((r) => setTimeout(r, 400))));
     await h!.flush();
     seen.disconnect();
-    expect(applied).toBeLessThan(STORM_COMMITS + 8);
+    // what the card allows in one STORM_MS, for as long as the messages really took: a slow machine stretches them
+    const windows = Math.ceil((performance.now() - started) / STORM_MS);
+    expect(applied).toBeLessThanOrEqual(windows * (STORM_COMMITS + STORM_MS / STORM_GAP_MS));
     expect(body().style.height).toBe(`${60 + ((299 * 37) % 230)}px`);
   }, 20000);
 

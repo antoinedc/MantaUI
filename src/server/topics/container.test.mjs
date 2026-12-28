@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { containerSlugs, createContainerCheck, projectPaths } from "./container.mjs";
+import { containerSlugs, createContainerCheck, projectPaths, projectChatCandidate } from "./container.mjs";
 
 const folder = (slug, path) => ({ slug, canonicalId: `path:${path}`, paths: [path] });
 const repo = (slug, path) => ({ slug, canonicalId: `github.com/x/${slug}`, paths: [path] });
@@ -40,4 +40,21 @@ test("the registry is read at most once a minute, even by concurrent callers; a 
   t += 2_000;
   await check.isContainer("code");
   assert.equal(reads, 3);
+});
+
+test("only an ordinary chat in a registered project can be the project chat: not a task, a routine run, an agent's or Manta's own chat, the tracker's, or a workspace root's", async () => {
+  const roots = ["ok", "job", "run", "home", "lead", "tracker", "outside"].map((sessionId) => ({ sessionId, role: sessionId === "job" ? "job" : "chat" }));
+  const folders = { home: "/a/dev/home", lead: "/a/manta/home" };
+  const d = {
+    roots: () => roots,
+    isRoutineRun: async (sid) => sid === "run",
+    projectOfTrackerSession: (sid) => (sid === "tracker" ? "app" : null), // as the tracker engine answers
+    agentHomes: async () => ({ roots: ["/a"], leads: ["manta"] }),
+    directoryOf: async (sid) => folders[sid] ?? `/code/${sid}`,
+    projectOfFolder: async (dir) => (dir === "/code/outside" ? null : { slug: "app" }),
+    check: { isContainer: async () => false },
+  };
+  assert.deepEqual(await projectChatCandidate("ok", d), { slug: "app" });
+  for (const sid of ["job", "run", "home", "lead", "tracker", "outside"]) assert.equal(await projectChatCandidate(sid, d), null, sid);
+  assert.equal(await projectChatCandidate("new", d), undefined);
 });

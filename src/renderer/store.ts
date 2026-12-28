@@ -20,9 +20,9 @@ import { isAssistantTurnInProgress, runWithConcurrency, type MediaEntry, type Wi
 import { applyTheme, type ThemePref } from "./theme";
 import { refreshModelCatalog } from "./modelCatalog";
 import { singleFlight } from "./singleFlight";
-import { windowsInRailOrder } from "./sessionTree";
+import { canOpenWindow, defaultWindowIndex, windowsInRailOrder } from "./sessionTree";
 import type { ToastItem } from "./Toast";
-import { mergeJobList, patchJobFromEvent, type DelegateUpdatedPayload, type JobSkews } from "./jobProgress";
+import { mergeJobList, patchJobFromEvent, type DelegateUpdatedPayload, type JobSkews, runRecoveries, type RunRecoveries } from "./jobProgress";
 import {
   type Attachment,
   type ModelSelection,
@@ -280,17 +280,18 @@ export type NewSessionDraft = {
   // Held in-memory (File refs) and uploaded lazily when the draft commits —
   // same lifetime as the draft (lost on reload like everything else here).
   attachments: DraftAttachment[];
+  // The "+" screen: which of your projects the composer's folder belongs to, as the box said it; null or absent: a new project.
+  // `picked`: the folder was picked (browsed, or a repository), not taken from the project itself.
+  startProject?: { slug: string; name: string; picked?: boolean } | null;
 };
 
 // A file staged in a new-session draft before the session exists. `file` holds
 // the bytes in-memory; upload to ~/.manta-uploads happens at submit, once the
-// destination session/window name is known. `asPathRef` mirrors Attachment's
-// flag: false = multimodal FilePart, true = @<path> reference read by the AI.
+// destination session/window name is known.
 export type DraftAttachment = {
   id: string;          // local id (keyed rendering/removal)
   filename: string;
   mime: string;
-  asPathRef: boolean;  // false = multimodal FilePart; true = @path ref
   file: File;          // held in-memory; uploaded lazily at submit
 };
 
@@ -503,6 +504,8 @@ type State = {
   // Per job id: `view.asOf - localNow`, taken when that job's progress `view`
   // was accepted (spec 2026-11-14 §5.3 client clock). Client-only.
   jobSkew: JobSkews;
+  // What the box says of each failed run it recovers, by job id, from the same job list (work/recoveryState.ts).
+  jobRecovery: RunRecoveries;
   // Every opencode session currently running a turn, keyed by session id —
   // INCLUDING sessions with no sidebar window of their own (an inline or
   // backgrounded `task` subagent). `status[...]` can only hold sessions that
@@ -602,7 +605,8 @@ type State = {
   // the published binary, every launch failed verification in silence and the
   // app simply never updated — across two releases, diagnosed only when a
   // shipped fix was reported as missing.
-  updateError: { message: string; raw: string } | null;
+  // `source` says which update failed: the banner's button acts on that one.
+  updateError: { message: string; raw: string; source: "box" | "desktop" } | null;
   // BET-640: a box that doesn't implement a channel the renderer polls (the
   // background-jobs endpoint on a box that predates delegation) surfaces as a
   // persistent empty sidebar, indistinguishable from "no jobs running". When
@@ -712,6 +716,8 @@ type State = {
   // reconcile, matching the other config setters.
   optInModel: (key: string) => Promise<void>;
   applyProjects: (projects: Project[]) => void;
+  /** Some project has side chats on (the box config's `asks.lineProjects`). */
+  sideChats: boolean;
   applyConfig: (c: AppConfig) => void;
   // BET-678: apply one sync payload — routes each changed field to the right
   // applier, advances the cursor, and schedules the persisted snapshot write.
@@ -851,7 +857,7 @@ type State = {
   setUpdatingTarget: (id: string | null) => void;
   setDesktopDownloadPercent: (p: number | null) => void;
   setTargetUpdateError: (id: string, error: string | null) => void;
-  setUpdateError: (p: { message: string; raw: string } | null) => void;
+  setUpdateError: (p: State["updateError"]) => void;
   setBoxIncompatible: (b: boolean) => void;
   setServerUpdatePrompt: (
     p: { version: string; notesUrl?: string | null } | null,
@@ -920,6 +926,7 @@ export const useStore = create<State>((set, get) => ({
   status: {},
   jobs: {},
   jobSkew: {},
+  jobRecovery: {},
   liveRunning: {},
   windowStatusBySession: {},
   usage: [],
@@ -933,6 +940,7 @@ export const useStore = create<State>((set, get) => ({
   pendingScreenshots: [],
   agentFileToast: null,
   appToasts: [],
+  sideChats: false,
   systemNotice: null,
   updatePrompt: null,
   updateTargets: [],
@@ -969,23 +977,21 @@ export const useStore = create<State>((set, get) => ({
     const s = get();
     if (!s.activeProjectName) return null;
     const proj = s.projects.find((p) => p.tmuxSession === s.activeProjectName);
-    if (!proj || proj.windows.length === 0) return null;
-    const idx =
-      s.activeWindowByProject[s.activeProjectName] ??
-      proj.windows.find((w) => w.active)?.index ??
-      proj.windows[0].index;
+    if (!proj) return null;
+    const idx = s.activeWindowByProject[s.activeProjectName] ?? defaultWindowIndex(proj.windows);
+    if (idx === undefined) return null;
     return { projectName: s.activeProjectName, windowIndex: idx };
   },
 
   setActive: (projectName, windowIndex) => {
     const prev = get();
     const proj = prev.projects.find((p) => p.tmuxSession === projectName);
-    const w =
-      windowIndex ??
-      prev.activeWindowByProject[projectName] ??
-      proj?.windows.find((x) => x.active)?.index ??
-      proj?.windows[0]?.index ??
-      0;
+    // undefined: no conversation to open in this workspace, so no window is selected.
+    const w = windowIndex ?? prev.activeWindowByProject[projectName] ?? defaultWindowIndex(proj?.windows ?? []);
+    if (w === undefined) {
+      set((prev) => ({ activeProjectName: projectName, activeDraftId: null, navSeq: prev.navSeq + 1 }));
+      return;
+    }
     // Remember where the user is so a refresh / relaunch can restore it
     // (applyProjects reads this when there's no valid selection yet).
     writeSavedActiveSession({ project: projectName, window: w });
@@ -1176,6 +1182,7 @@ export const useStore = create<State>((set, get) => ({
       boxToken: c.boxToken ?? "",
       onboardingSkipped: c.onboardingSkipped ?? false,
       chatAutoAllow: c.chatAutoAllow ?? false,
+      sideChats: !!c.asks?.lineProjects?.length,
       autoRenameSessions: c.autoRenameSessions ?? false,
       alwaysShowUsage: c.alwaysShowUsage ?? false,
       optimizerEnabled: c.optimizerEnabled === true,
@@ -1350,7 +1357,7 @@ export const useStore = create<State>((set, get) => ({
   setJobs: (jobs) =>
     set((prev) => {
       const merged = mergeJobList({ jobs: prev.jobs, skews: prev.jobSkew }, jobs, prev.videoRenderNow ?? Date.now());
-      return { jobs: merged.jobs, jobSkew: merged.skews };
+      return { jobs: merged.jobs, jobSkew: merged.skews, jobRecovery: runRecoveries(jobs, prev.jobRecovery) };
     }),
 
   applyJobUpdate: (payload) => {
@@ -1790,9 +1797,10 @@ export const useStore = create<State>((set, get) => ({
         const saved = readSavedActiveSession();
         if (saved) {
           const savedProj = projects.find((p) => p.tmuxSession === saved.project);
-          if (savedProj && savedProj.windows.some((w) => w.index === saved.window)) {
+          if (savedProj) {
+            // A saved window that is gone or has no conversation is not restored; the loop below picks a chat of the same workspace.
             activeProjectName = saved.project;
-            restoredWindow = saved.window;
+            if (savedProj.windows.some((w) => w.index === saved.window && canOpenWindow(w))) restoredWindow = saved.window;
           }
         }
         if (!activeProjectName) activeProjectName = projects[0]?.tmuxSession ?? null;
@@ -1806,9 +1814,14 @@ export const useStore = create<State>((set, get) => ({
           continue;
         }
         const cur = activeWindowByProject[p.tmuxSession];
-        if (cur === undefined || !p.windows.find((w) => w.index === cur)) {
-          const tmuxActive = p.windows.find((w) => w.active)?.index;
-          activeWindowByProject[p.tmuxSession] = tmuxActive ?? p.windows[0]?.index ?? 0;
+        const now = p.windows.find((w) => w.index === cur);
+        const before = prev.projects.find((x) => x.tmuxSession === p.tmuxSession)?.windows.find((w) => w.index === cur);
+        // Gone, or its number was taken by a terminal (tmux renumbered after a close): pick a chat again. A window
+        // selected on purpose that never had a conversation stays.
+        if (!now || (before && canOpenWindow(before) && !canOpenWindow(now))) {
+          const next = defaultWindowIndex(p.windows);
+          if (next === undefined) delete activeWindowByProject[p.tmuxSession];
+          else activeWindowByProject[p.tmuxSession] = next;
         }
       }
       // Drop entries for projects that no longer exist
@@ -1828,7 +1841,7 @@ export const useStore = create<State>((set, get) => ({
 // box's session tree when it sent one; window-less (virtual) rows have no tuple.
 export function flatSessions(projects: Project[]): Array<{ project: Project; window: TmuxWindow }> {
   const out: Array<{ project: Project; window: TmuxWindow }> = [];
-  for (const p of projects) for (const w of windowsInRailOrder(p)) out.push({ project: p, window: w });
+  for (const p of projects) for (const w of windowsInRailOrder(p).filter(canOpenWindow)) out.push({ project: p, window: w });
   return out;
 }
 

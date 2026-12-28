@@ -1,0 +1,73 @@
+{
+  "now": 1800000000000,
+  "catalogue": [{ "providerID": "anthropic", "id": "sonnet", "name": "Sonnet 5.5" }],
+  "next": [
+    { "kind": "queued", "queuedFor": "slot", "itemId": "itm_1", "number": 218, "title": "Sort the list", "agent": "dev", "model": "anthropic/sonnet" },
+    { "kind": "scheduled", "title": "Morning numbers", "at": 1800100000000 },
+    { "kind": "wait", "waitKind": "plan", "provider": "Codex", "count": 3, "at": 1800010000000 },
+    { "kind": "wait", "waitKind": "slots", "count": 2 },
+    { "kind": "wait", "waitKind": "budget", "count": 1 },
+    { "kind": "open", "itemId": "itm_9", "number": 9, "title": "No step" },
+    { "kind": "queued", "queuedFor": "start", "itemId": "itm_2", "number": 229, "title": "Write the summary", "agent": "writer", "model": null }
+  ],
+  "slotCount": 3,
+  "slotTitle": "3 tasks waiting for a free slot (the box is busy)",
+  "nextRows": [
+    { "logo": "queued", "item": "itm_2", "number": 229, "title": "Write the summary", "sub": "Waiting to start · writer", "at": null },
+    { "logo": "wait", "item": null, "number": null, "title": "3 tasks resume when the Codex plan resets", "sub": null, "at": 1800010000000 },
+    { "logo": "wait", "item": null, "number": null, "title": "1 task waits for the background budget", "sub": null, "at": null },
+    { "logo": "queued", "item": null, "number": null, "title": "Morning numbers", "sub": "Scheduled", "at": 1800100000000 }
+  ],
+  "activity": [
+    { "at": 1799990000000, "kind": "shipped", "itemId": "itm_3", "number": 212, "title": "Export long tables" },
+    { "at": 1799980000000, "kind": "run-ended", "itemId": "itm_4", "number": 207, "title": "Import orders", "status": "failed", "text": "time-limit", "durationMs": 7200000 },
+    { "at": 1799970000000, "kind": "check", "title": "Link check" },
+    { "at": 1799995000000, "kind": "answered", "title": "Which day?", "text": "Every weekday" },
+    { "at": 1799960000000, "kind": "request", "itemId": "itm_5", "number": 5, "requestId": "req_1", "title": "Also log it" },
+    { "at": 1799950000000, "kind": "closed", "itemId": "itm_6", "number": 6, "title": "Old one", "status": "stopped" }
+  ],
+  "earlierRows": [
+    { "logo": "you", "title": "Which day?", "sub": "Every weekday", "at": 1799995000000 },
+    { "logo": "ok", "title": "Export long tables", "sub": "Shipped", "at": 1799990000000 },
+    { "logo": "bad", "title": "Import orders", "sub": "Ran out of time after 2 h", "at": 1799980000000 },
+    { "logo": "ok", "title": "Link check", "sub": "Ran", "at": 1799970000000 },
+    { "logo": "you", "title": "Also log it", "sub": "Became task #5", "at": 1799960000000 },
+    { "logo": "queued", "title": "Old one", "sub": "Closed without finishing", "at": 1799950000000 }
+  ],
+  "tasks": [
+    {
+      "name": "running",
+      "task": {
+        "item": { "id": "itm_7", "number": 216, "title": "Rebuild the page" },
+        "header": { "pill": "running", "startedFrom": { "requestId": "req_2", "sessionId": "ses_1", "messageId": "msg_1" } },
+        "now": { "agent": "dev", "agentName": "Dev", "model": "anthropic/sonnet", "auto": true, "startedAt": 1799998320000, "line": "Editing the table" },
+        "history": [
+          { "at": 1799998320000, "kind": "run-started", "agentName": "Dev", "model": "anthropic/sonnet", "text": "Rebuild the page" },
+          { "at": 1799998000000, "kind": "request", "text": "newest first please" }
+        ],
+        "runs": []
+      },
+      "pill": "Running",
+      "started": "Started from “newest first please” · {1799998000000}",
+      "facts": [["Now", "Editing the table"], ["Who", "Dev"], ["Model", "Sonnet 5.5 (auto)"], ["Running for", "28 min"]],
+      "history": [["you", "You asked: newest first please", null], ["run", "Rebuild the page", "Dev · Sonnet 5.5"]]
+    },
+    {
+      "name": "done after a failure",
+      "task": {
+        "item": { "id": "itm_8", "number": 207, "title": "Import orders" },
+        "header": { "pill": "done" },
+        "result": { "status": "failed", "at": 1799990000000, "text": "time-limit", "endReason": "time-limit", "durationMs": 7200000 },
+        "history": [
+          { "at": 1799990000000, "kind": "run-ended", "agentName": "Dev", "model": "anthropic/sonnet", "status": "failed", "text": "time-limit", "durationMs": 7200000 },
+          { "at": 1799980000000, "kind": "created" }
+        ],
+        "runs": []
+      },
+      "pill": "Done",
+      "started": null,
+      "facts": [["Result", "Ran out of time after 2 h at {1799990000000}"], ["Who", "Dev"], ["Model", "Sonnet 5.5", "ran on"]],
+      "history": [["queued", "Added", null], ["bad", "Ran out of time after 2 h", "Dev · Sonnet 5.5"]]
+    }
+  ]
+}

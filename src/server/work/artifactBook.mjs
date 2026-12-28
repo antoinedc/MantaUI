@@ -161,7 +161,6 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
   /**
    * Record one artifact. Idempotent on `sourceKey`: a retried call changes nothing and returns `created:false`. A newer record with the same
    * `versionKey` supersedes the older ones in the same transaction. `seen:true` (the one-time backfill) records it already seen.
-   * `ping` (optional, not stored) tells the pings how this one announces itself: `false` = never, `{ title, requestKey }` = its words and grouping (a routine's report).
    * `id` (optional, `art_` + uuid) is for a writer that stored the body file first, under that id.
    * `previous` in the answer: an older version of this one exists. A first version has nothing to compare with, so its `payload.changes` is not stored.
    */
@@ -188,8 +187,8 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     const row = wireAll([out.row])[0];
     if (out.created) {
       changed(input.project);
-      // what the pings need (S3): the row and the facts it was recorded with (the request, the session, whether it is for the person and not already seen)
-      announce(row, { requestId: input.requestId ?? null, sessionId: input.sessionId ?? null, forUser: !!input.forUser, seen: !!input.seen, ping: input.ping });
+      // what the news needs: the row and the facts it was recorded with (the request, the session, whether it is for the person and not already seen)
+      announce(row, { requestId: input.requestId ?? null, sessionId: input.sessionId ?? null, forUser: !!input.forUser, seen: !!input.seen });
     }
     return { created: out.created, row, previous: out.previous };
   }

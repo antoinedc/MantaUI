@@ -56,12 +56,14 @@ import { createAgentsEngine, AGENTS_TMUX_SESSION } from "./agents.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA as RONDA_PROJECT } from "./fixtures/agentProjectFixture.mjs";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
+import { uploadRoot } from "../shared/paths.mjs";
 import { createJobLiveness } from "./jobLiveness.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { jobRules, policyKey, normalizePolicy, effectivePolicy, taskPromptSection, taskFooter, CODE_OFF, POLICY_CHANGED, LEGACY_TASK, MANTA_FOLDER, SETTINGS_UNREADABLE } from "./autonomy.mjs";
 import { buildResultSynthetic } from "./delegate.mjs";
 import { MAX_ENTRIES_ERROR, projectPatterns, validateEntry } from "./projectActions.mjs";
 import { createJobViews } from "./jobViews.mjs";
+import { buildRoutineRuleset } from "./routines.mjs";
 import { decisionLines, decisionFromForm, DECISION_HEADER } from "./taskDecision.mjs";
 import { P, runWorld } from "./work/runItemWorld.mjs";
 
@@ -454,7 +456,7 @@ test("agent job: agentName and request reach the client through listJobs", async
 
 test("buildReadOnlyAgentRuleset: no agent folder grant without agentDir; the folder grant is a glob under it", () => {
   const bare = buildReadOnlyAgentRuleset({ home: "/h" });
-  assert.ok(!bare.some((r) => r.permission === "external_directory" && r.pattern.includes(".manta")));
+  assert.ok(!bare.some((r) => r.permission === "external_directory" && r.pattern.includes("/.manta/")));
   assert.ok(bare.some((r) => r.permission === "external_directory" && r.pattern === "/h/.local/share/opencode/tool-output/*"));
   const withDir = buildReadOnlyAgentRuleset({ home: "/h", agentDir: "/h/.manta/agents/a/" });
   assert.deepEqual(withDir.at(-1), { permission: "external_directory", pattern: "/h/.manta/agents/a/**", action: "allow" });
@@ -3508,6 +3510,15 @@ test("research tools: the read-only and worktree rulesets allow research and the
   }
 });
 
+test("a read-only specialist's task gets no shell from the rules added to its base, at launch and on resume (the base reaches jobRules)", async () => {
+  const shellAllows = (rules) => rules.filter((r) => ["bash", "shell"].includes(r.permission) && r.action === "allow");
+  const w = specialistWorld();
+  const id = await pausedJob(w, autonomyInput(w, { isolation: "none" }));
+  assert.deepEqual(shellAllows(w.job(id).permission), [], "at launch");
+  assert.equal((await resumeJob(id, w.deps)).ok, true);
+  assert.deepEqual(shellAllows(w.job(id).permission), [], "on resume");
+});
+
 test("research tools: a launched specialist job — read-only, worktree, or with an approval-edited grant list — carries them; the base is persisted with them", async () => {
   const ro = specialistWorld();
   const roId = await start(ro, autonomyInput(ro, { isolation: "none" }));
@@ -3904,7 +3915,7 @@ test("deliverToTask: a round that is ending is never steered into — continue-p
   const { w, id } = await askerWorld();
   w.jobs.find((j) => j.id === id).ending = true;
   const before = w.calls.send.length;
-  assert.deepEqual(await deliverToTask(id, "T", { messageID: "msg_a" }, w.deps), { delivery: "continue-pending" });
+  assert.deepEqual(await deliverToTask(id, "T", { messageID: "msg_a", kept: true }, w.deps), { delivery: "continue-pending" });
   assert.equal(w.calls.send.length, before, "nothing sent");
   assert.equal(w.job(id).continueAfter, true);
   assert.equal(w.job(id).askedUser, true);
@@ -3919,7 +3930,7 @@ test("deliverToTask: a running task whose child is not busy is re-read once afte
   assert.deepEqual(slept, [2000]);
   w.active.delete(child);
   w.deps.sleep = async (ms) => { slept.push(ms); };
-  assert.deepEqual(await deliverToTask(id, "T2", { messageID: "msg_b" }, w.deps), { delivery: "continue-pending" });
+  assert.deepEqual(await deliverToTask(id, "T2", { messageID: "msg_b", kept: true }, w.deps), { delivery: "continue-pending" });
   assert.deepEqual(slept, [2000, 2000]);
   assert.equal(w.job(id).continueAfter, true);
   // …and when the round finished during that wait, it is a plain continuation
@@ -3963,6 +3974,28 @@ test("deliverToTask: refusals come back as sentences — a result still being de
   const pid = await pausedJob(paused, autonomyInput(paused, { isolation: "none" }));
   assert.deepEqual(await deliverToTask(pid, "T", { messageID: "msg_a" }, paused.deps), { error: TASK_PAUSED });
   assert.deepEqual(await deliverToTask("nope", "T", { messageID: "msg_a" }, w.deps), { error: TASK_GONE });
+});
+
+test("deliverToTask: a round that can't take the text now refuses it unless the caller keeps it — ending, idle, or being handed off; nothing is marked to send later", async () => {
+  const cases = {
+    ending: ({ w, id }) => void (w.jobs.find((j) => j.id === id).ending = true),
+    idle: ({ w, child }) => {
+      w.active.delete(child);
+      w.deps.sleep = async () => {};
+    },
+    "handed off": ({ w, child }) => void (w.deps.deferSettlement = (sid) => sid === child),
+  };
+  for (const [name, arrange] of Object.entries(cases)) {
+    const world = await askerWorld();
+    arrange(world);
+    const { w, id } = world;
+    const before = w.calls.send.length;
+    const res = await deliverToTask(id, "T", { messageID: "msg_a" }, w.deps);
+    assert.match(res.error ?? "", /finishing a round.*try again/, name);
+    assert.equal(res.delivery, undefined, name);
+    assert.equal(w.job(id).continueAfter, undefined, name);
+    assert.equal(w.calls.send.length, before, name);
+  }
 });
 
 test("deliverToTask: a failed steer is a sentence, not a throw", async () => {
@@ -4596,7 +4629,7 @@ test("deliverToTask: a child with a handoff pending is never steered into — th
   const { w, id, child } = await askerWorld();
   w.deps.deferSettlement = (sid) => sid === child;
   const before = w.calls.send.length;
-  assert.deepEqual(await deliverToTask(id, "T", { messageID: "msg_a" }, w.deps), { delivery: "continue-pending" });
+  assert.deepEqual(await deliverToTask(id, "T", { messageID: "msg_a", kept: true }, w.deps), { delivery: "continue-pending" });
   assert.equal(w.calls.send.length, before, "nothing steered into the child being replaced");
   assert.equal(w.job(id).continueAfter, true);
   assert.deepEqual(await deliverToTask(id, "x", { steerOnly: true }, w.deps), { delivery: "none" });
@@ -6690,11 +6723,12 @@ const waitingWorld = async ({ commands = [{ id: "sh_1", command: "sleep 360; ech
     if (w.down.list) throw new Error("opencode shell list 500");
     return w.shells.map((s) => ({ ...s }));
   };
-  w.deps.removeShell = async ({ id }) => {
+  w.deps.removeShell = async ({ id, sessionId }) => {
     const i = w.shells.findIndex((s) => s.id === id);
     if (i === -1) return;
     const [gone] = w.shells.splice(i, 1);
     w.removed.push(id);
+    assert.equal(sessionId, gone.sessionID, "a stop says whose command it is");
     w.active.add(gone.sessionID);
   };
   w.deps.abortSession = async (sid) => {
@@ -7023,65 +7057,106 @@ test("wait: an OpenCode restart just before the hour: the task is told and goes 
   assert.equal(t.job().result, "Ran it again: green.");
 });
 
-// what OpenCode 2.6.7 leaves behind when it is stopped: read from the inbox of a real task (23 Dec)
-const killedNotice = (command) => ({
+// what OpenCode 2.6.7 leaves behind when it is stopped, read from the inboxes of real tasks: `killed` (23 Dec), or the signal and no `killed` (24 Dec)
+const KILLED_FORMS = { killed: { killed: true }, SIGTERM: { signal: "SIGTERM" } };
+const killedNotice = (command, how = KILLED_FORMS.killed) => ({
   id: "msg_killed", type: "synthetic", delivery: "steer",
-  payload: { text: "Command was killed: the process daemon stopped", description: command, metadata: { source: "shell", shellID: "sh_1", state: "completed", killed: true } },
+  payload: { text: "Command was killed: the process daemon stopped", description: command, metadata: { source: "shell", shellID: "sh_1", state: "completed", ...how } },
 });
 
-for (const [name, minute] of [["well before the hour", 10], ["just before the hour", 59]]) {
-  test(`wait: a restart ${name} leaves an unread 'killed' notice: the task is told and goes on`, async () => {
+for (const [form, how] of Object.entries(KILLED_FORMS)) {
+  for (const [name, minute] of [["well before the hour", 10], ["just before the hour", 59]]) {
+    test(`wait: a restart ${name} leaves an unread ${form} notice: the task is told and goes on`, async () => {
+      const t = await waitingWorld();
+      await t.pass();
+      t.w.shells.length = 0;
+      t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate", how)]);
+      t.at(minute * MINUTE);
+      await t.pass();
+      assert.equal(t.w.calls.send.length, opening, "not at the first look");
+      t.at((minute + 2) * MINUTE);
+      await t.pass();
+      assert.equal(t.job().status, "running");
+      assert.match(t.w.calls.send.at(-1).text, /- sleep 360; echo gate/);
+      t.w.inboxes.set(t.child, []);
+      t.w.say(t.child, "Ran it again: green.");
+      t.w.finish(t.child, "succeeded", T0 + (minute + 3) * MINUTE);
+      t.at((minute + 3) * MINUTE + 1);
+      await t.pass();
+      assert.equal(t.job().status, "done");
+      assert.equal(t.job().result, "Ran it again: green.");
+    });
+  }
+
+  test(`wait: a restart before any look saw the command (${form}): the notice says what the task was waiting for`, async () => {
     const t = await waitingWorld();
-    await t.pass();
     t.w.shells.length = 0;
-    t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate")]);
-    t.at(minute * MINUTE);
-    await t.pass();
-    assert.equal(t.w.calls.send.length, opening, "not at the first look");
-    t.at((minute + 2) * MINUTE);
+    t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate", how)]);
     await t.pass();
     assert.equal(t.job().status, "running");
-    assert.match(t.w.calls.send.at(-1).text, /- sleep 360; echo gate/);
-    t.w.inboxes.set(t.child, []);
-    t.w.say(t.child, "Ran it again: green.");
-    t.w.finish(t.child, "succeeded", T0 + (minute + 3) * MINUTE);
-    t.at((minute + 3) * MINUTE + 1);
+    t.at(MINUTE);
     await t.pass();
-    assert.equal(t.job().status, "done");
-    assert.equal(t.job().result, "Ran it again: green.");
+    assert.match(t.w.calls.send.at(-1).text, /- sleep 360; echo gate/);
   });
+
+  test(`wait: a ${form} notice in a subagent's inbox tells the task nothing after its answer: it is told once`, async () => {
+    const t = await waitingWorld();
+    addSubagent(t);
+    await t.pass();
+    t.w.shells.length = 0;
+    t.w.inboxes.set("ses_kid", [killedNotice("sleep 360; echo gate", how)]);
+    t.at(10 * MINUTE);
+    await t.pass();
+    t.at(12 * MINUTE);
+    await t.pass();
+    assert.equal(t.w.calls.send.length, opening + 1);
+    t.w.say(t.child, "Ran it again: green.");
+    t.w.finish(t.child, "succeeded", T0 + 13 * MINUTE);
+    for (const m of [14, 16, 18]) {
+      t.at(m * MINUTE);
+      await t.pass();
+    }
+    assert.equal(t.w.calls.send.length, opening + 1, "once");
+    assert.equal(t.job().status, "done");
+  });
+
+  // a session with a subagent is asked for its inbox before the task's end is looked at: the notice must not read as "a subagent still working"
+  for (const [name, noticed] of [["its own inbox", "task"], ["the inbox of a subagent that had a subagent", "kid"]]) {
+    test(`wait: a task that used a subagent, a ${form} notice in ${name}: the task is told its commands are gone`, async () => {
+      const t = await waitingWorld();
+      addSubagent(t);
+      if (noticed === "kid") {
+        t.w.sessions.set("ses_grandkid", { id: "ses_grandkid", parentID: "ses_kid" });
+        t.w.timelines.set("ses_kid", [{ type: "assistant", content: [{ type: "tool", state: { status: "completed", metadata: { sessionID: "ses_grandkid" } } }] }]);
+      }
+      await t.pass();
+      t.w.shells.length = 0;
+      t.w.inboxes.set(noticed === "kid" ? "ses_kid" : t.child, [killedNotice("sleep 360; echo gate", how)]);
+      t.at(10 * MINUTE);
+      await t.pass();
+      t.at(12 * MINUTE);
+      await t.pass();
+      assert.equal(t.job().status, "running");
+      assert.equal(t.w.calls.send.length, opening + 1);
+      assert.match(t.w.calls.send.at(-1).text, /- sleep 360; echo gate/);
+    });
+  }
 }
 
-test("wait: a restart before any look saw the command: the notice says what the task was waiting for", async () => {
+// outside a restart OpenCode does wake the session for such a notice: the turn starts before the box would say anything
+test("wait: a command ended by SIGTERM whose turn starts is not reported as gone", async () => {
   const t = await waitingWorld();
-  t.w.shells.length = 0;
-  t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate")]);
-  await t.pass();
-  assert.equal(t.job().status, "running");
-  t.at(MINUTE);
-  await t.pass();
-  assert.match(t.w.calls.send.at(-1).text, /- sleep 360; echo gate/);
-});
-
-test("wait: a killed notice in a subagent's inbox tells the task nothing after its answer: it is told once", async () => {
-  const t = await waitingWorld();
-  addSubagent(t);
   await t.pass();
   t.w.shells.length = 0;
-  t.w.inboxes.set("ses_kid", [killedNotice("sleep 360; echo gate")]);
+  t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate", KILLED_FORMS.SIGTERM)]);
   t.at(10 * MINUTE);
   await t.pass();
+  t.w.inboxes.set(t.child, []);
+  t.w.active.add(t.child);
   t.at(12 * MINUTE);
   await t.pass();
-  assert.equal(t.w.calls.send.length, opening + 1);
-  t.w.say(t.child, "Ran it again: green.");
-  t.w.finish(t.child, "succeeded", T0 + 13 * MINUTE);
-  for (const m of [14, 16, 18]) {
-    t.at(m * MINUTE);
-    await t.pass();
-  }
-  assert.equal(t.w.calls.send.length, opening + 1, "once");
-  assert.equal(t.job().status, "done");
+  assert.equal(t.w.calls.send.length, opening);
+  assert.equal(t.job().status, "running");
 });
 
 test("wait: a killed notice the task never reads ends it after the hour, it is not held for ever", async () => {
@@ -7166,9 +7241,12 @@ const goneAndSlow = async () => {
 test("a finished task whose folder is gone closes without asking OpenCode about the folder, and later passes ask nothing", async () => {
   const t = await goneAndSlow();
   const { w, id } = t;
+  const scratchGone = [];
+  w.deps.removeTaskScratch = async (folder) => scratchGone.push(folder);
   at(w, 6);
   await reconcileV2Jobs(w.deps);
   assert.deepEqual([t.asked, w.job(id).cleanedUp, w.calls.kill.length, w.calls.rmWorktree.length], [[], true, 1, 0]);
+  assert.deepEqual(scratchGone, [WT]);
   let reads = 0;
   for (const name of ["readSession", "listChildSessions", "listInbox", "listActiveIds"]) {
     const read = w.deps[name];
@@ -7443,4 +7521,253 @@ test("a task under such a chat with no main folder left is refused with the reas
   assert.match(res.error, /\/gone-worktree no longer exists, and there is no main folder/);
   assert.equal(w.calls.create.length, 0);
   assert.equal(parentMoves(w).length, 0);
+});
+
+// ---- Never holds in a task with no named agent ------------------------------
+
+// OpenCode's resolution of a session's rules: last match wins, `*` matches anything; no rule: allowed.
+const allowed = (rules, permission, value) => {
+  const re = (g) => new RegExp(`^${g.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*+/g, "[\\s\\S]*")}$`);
+  let action = "allow";
+  for (const r of rules ?? []) if (re(r.permission).test(permission) && re(r.pattern).test(value)) action = r.action;
+  return action === "allow";
+};
+const SEND_NEVER = { ...BAL, send_external: "never" };
+const NEVER_LINE = /Not allowed in this run \(the user's settings\): send messages or data[^\n]*report it instead\./;
+const neverWorld = (policy, listed = []) => {
+  const w = world();
+  w.state.policy = policy;
+  w.deps.autonomyPolicy = async () => w.state.policy;
+  w.deps.projectActions = { listed: async () => listed };
+  return w;
+};
+const trustRules = [{ permission: "*", pattern: "**", action: "allow" }];
+const COMMENT = "gh issue comment 3 --body hi";
+
+test("Never, no named agent: the session refuses the kind's commands and tools, other commands run, and the opening text says so", async () => {
+  const launches = [{}, { permission: trustRules }, { permission: buildRoutineRuleset("read"), routine: { routineId: "r1", runId: "run1" } }, { agent: "build", isolation: "worktree" }];
+  for (const extra of launches) {
+    const w = neverWorld(SEND_NEVER);
+    await start(w, extra);
+    const rules = w.calls.create[0].permission;
+    assert.equal(allowed(rules, "bash", COMMENT), false, JSON.stringify(extra));
+    assert.equal(allowed(rules, "webhook_create", "x"), false);
+    assert.match(w.calls.send[0].text, NEVER_LINE);
+  }
+  const w = neverWorld(SEND_NEVER);
+  await start(w, { permission: trustRules });
+  const rules = w.calls.create[0].permission;
+  assert.equal(allowed(rules, "bash", "gh issue list"), true);
+  assert.equal(allowed(rules, "bash", `cat ${HOME}/.manta-secrets/projects/ronda/KEY`), true, "a project's own key, by reference");
+});
+
+test("Never, no named agent: a command on the project's page for that kind is refused", async () => {
+  const w = neverWorld(SEND_NEVER, [{ kind: "send_external", command: "scripts/post-digest.sh" }, { kind: "deploy", command: "make ship" }]);
+  await start(w, { permission: trustRules });
+  const rules = w.calls.create[0].permission;
+  assert.equal(allowed(rules, "bash", "./scripts/post-digest.sh --now"), false);
+  assert.equal(allowed(rules, "bash", "make ship"), true, "deploy is only Ask: unchanged");
+});
+
+test("nothing on Never (Ask, Tell me, Auto): the session's rules and opening text are exactly what they are with no settings read at all", async () => {
+  for (const level of ["ask", "tell", "auto"]) {
+    for (const extra of [{}, { permission: trustRules }]) {
+      const before = world();
+      await start(before, extra);
+      const w = neverWorld({ ...BAL, send_external: level }, [{ kind: "send_external", command: "scripts/post-digest.sh" }]);
+      const id = await start(w, extra);
+      assert.deepEqual(w.calls.create[0].permission, before.calls.create[0].permission, level);
+      assert.equal(w.calls.send[0].text, before.calls.send[0].text, level);
+      assert.equal(w.job(id).neverRules, undefined);
+    }
+  }
+});
+
+const namedRoutine = { agent: "agent-dev", permission: trustRules, routine: { routineId: "r1", runId: "run1" } };
+
+test("Never holds in a routine run that names an agent, also after a pause and resume", async () => {
+  const w = neverWorld(SEND_NEVER);
+  const id = await pausedJob(w, namedRoutine);
+  assert.equal((await resumeJob(id, w.deps)).ok, true);
+  assert.equal(w.calls.create.length, 2);
+  for (const [i, created] of w.calls.create.entries()) {
+    assert.equal(allowed(created.permission, "bash", COMMENT), false, `session ${i}`);
+    assert.equal(allowed(created.permission, "webhook_create", "x"), false, `session ${i}`);
+    assert.match(w.calls.send[i].text, NEVER_LINE);
+  }
+});
+
+test("Never leaves a handed-off task to its own limits", async () => {
+  const w = specialistWorld(SEND_NEVER);
+  const id = await start(w, autonomyInput(w));
+  assert.equal(w.job(id).neverRules, undefined);
+  assert.doesNotMatch(w.calls.send[0].text, NEVER_LINE);
+});
+
+test("nothing on Never: a routine run that names an agent is exactly as with no settings read at all", async () => {
+  const before = world();
+  await start(before, namedRoutine);
+  const w = neverWorld({ ...BAL, send_external: "ask" });
+  await start(w, namedRoutine);
+  assert.deepEqual(w.calls.create[0].permission, before.calls.create[0].permission);
+  assert.equal(w.calls.send[0].text, before.calls.send[0].text);
+});
+
+test("Never can't be checked: nothing starts, and it says why", async () => {
+  const w = neverWorld(SEND_NEVER);
+  w.deps.autonomyPolicy = async () => {
+    throw new Error("unreadable");
+  };
+  assert.deepEqual(await startJob(input(), w.deps), { ok: false, error: SETTINGS_UNREADABLE });
+  const page = neverWorld(SEND_NEVER);
+  page.deps.projectActions = {
+    listed: async () => {
+      throw new Error("EACCES");
+    },
+  };
+  const res = await startJob(input(), page.deps);
+  assert.equal(res.ok, false);
+  assert.match(res.error, /Actions in this project/);
+  assert.deepEqual([w.calls.create.length, page.calls.create.length, w.jobs.length, page.jobs.length], [0, 0, 0, 0]);
+});
+
+test("Never set after a plain task started: another round on its session is refused; under the same settings it runs", async () => {
+  const finished = async (policy) => {
+    const w = neverWorld(policy);
+    const id = await start(w, { permission: trustRules });
+    await finishPlain(w, id);
+    return { w, id };
+  };
+  const tightened = await finished(BAL);
+  tightened.w.state.policy = SEND_NEVER;
+  assert.deepEqual(await continueJob(tightened.id, { prompt: "again", sessionID: PARENT }, tightened.w.deps), { ok: false, status: 409, error: POLICY_CHANGED });
+  const same = await finished(SEND_NEVER);
+  const res = await continueJob(same.id, { prompt: "again", sessionID: PARENT }, same.w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+});
+
+test("a paused plain task resumes on a fresh session under the CURRENT Never", async () => {
+  for (const [first, then] of [[BAL, SEND_NEVER], [SEND_NEVER, BAL]]) {
+    const w = neverWorld(first);
+    const id = await pausedJob(w, { permission: trustRules });
+    w.state.policy = then;
+    w.calls.create.length = w.calls.send.length = 0;
+    const res = await resumeJob(id, w.deps);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    const held = then === SEND_NEVER;
+    assert.equal(allowed(w.calls.create[0].permission, "bash", COMMENT), !held);
+    assert.equal(NEVER_LINE.test(w.calls.send[0].text), held);
+  }
+});
+
+test("kept attached files: the read-only and Architect rulesets may open the kept folder, and nothing else under uploads", () => {
+  const kept = joinPath(uploadRoot(), "proj", "kept", "1700-42");
+  // OpenCode's matching: `*` is any run of characters, the last rule that matches wins.
+  const verdict = (rules, permission, resource) =>
+    rules.findLast((r) => [permission, "*"].includes(r.permission) && new RegExp(`^${r.pattern.split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`, "s").test(resource))?.action;
+  for (const [who, rules] of [
+    ["read-only", buildReadOnlyAgentRuleset({ home: HOME })],
+    ["Architect", buildArchitectRuleset({ policy: BAL, agentDir: ARCH_DIR, home: HOME, sessionID: "ses_child1" })],
+  ]) {
+    assert.equal(verdict(rules, "external_directory", joinPath(kept, "*")), "allow", who);
+    assert.equal(verdict(rules, "read", joinPath(kept, "clip.mp4")), "allow", who);
+    assert.equal(verdict(rules, "external_directory", joinPath(uploadRoot(), "proj", "1700", "*")), "deny", who);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// a routine's run whose project chat has no window, in a folder no workspace holds
+// ---------------------------------------------------------------------------
+const ROUTINE = { routineId: "routine-1", runId: "run-1" };
+/** Nothing shows the parent chat and no workspace holds the folder; `openSessionChat` gives the chat a window in the agents' workspace. */
+function windowlessChat(w) {
+  const opened = [];
+  w.windows.length = 0;
+  w.deps.listProjects = async () => [{ tmuxSession: "agents", defaultCwd: "/elsewhere", windows: w.windows.map((x) => ({ ...x })) }];
+  w.deps.openSessionChat = async ({ sessionId }) => {
+    opened.push(sessionId);
+    if (!w.windows.some((x) => x.opencodeSessionId === sessionId)) w.windows.push({ index: 1, opencodeSessionId: sessionId, paneCurrentPath: "/elsewhere" });
+    return { tmuxSession: "agents", windowIndex: 1 };
+  };
+  return opened;
+}
+
+test("routine run: its chat has no window and no workspace holds the folder: the chat gets its window back and the run starts, reporting to that chat", async () => {
+  const w = world();
+  const opened = windowlessChat(w);
+  const res = await startJob(input({ routine: ROUTINE }), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(opened, [PARENT]);
+  assert.equal(w.job(res.job.id).parentSessionID, PARENT);
+  assert.equal(w.job(res.job.id).tmuxSession, "agents");
+});
+
+test("routine run: a chat that is still shown, or a folder a workspace holds, opens nothing", async () => {
+  const w = world();
+  const opened = windowlessChat(w);
+  w.deps.listProjects = async () => [{ tmuxSession: "proj", defaultCwd: REPO, windows: [] }];
+  const res = await startJob(input({ routine: ROUTINE }), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(opened, []);
+  assert.equal(w.job(res.job.id).tmuxSession, "proj");
+});
+
+test("routine run: a chat that can't be opened refuses the launch with why, and nothing is created", async () => {
+  const w = world();
+  windowlessChat(w);
+  w.deps.openSessionChat = async () => {
+    throw new Error("That conversation no longer exists.");
+  };
+  const res = await startJob(input({ routine: ROUTINE }), w.deps);
+  assert.deepEqual(res, { ok: false, error: "Couldn't open the routine's chat: That conversation no longer exists." });
+  assert.deepEqual([w.jobs.length, w.calls.create.length, w.calls.addWorktree.length], [0, 0, 0]);
+});
+
+test("a task that is not a routine run is still refused when no workspace can host it", async () => {
+  const w = world();
+  const opened = windowlessChat(w);
+  const res = await startJob(input(), w.deps);
+  assert.equal(res.ok, false);
+  assert.match(res.error, /could not resolve the tmux session owning/);
+  assert.deepEqual(opened, []);
+});
+
+test("routine run that waited in the queue: its chat's window was closed meanwhile, and it still starts", async () => {
+  const { loadJobs, saveJobs } = await import("./delegate.mjs");
+  await saveJobs([]);
+  const w = world();
+  delete w.deps.load;
+  delete w.deps.save;
+  const opened = windowlessChat(w);
+  w.windows.push({ index: 0, opencodeSessionId: PARENT, paneCurrentPath: REPO });
+  const engine = createDelegateEngine(w.deps);
+  const record = async (id) => (await loadJobs()).find((j) => j.id === id);
+  const launch = async (i, extra = {}) => {
+    const res = await engine.startJob(input({ prompt: `task number ${i}`, name: `task ${i}`, queueIfFull: true, ...extra }));
+    assert.equal(res.ok, true, JSON.stringify(res));
+    return res;
+  };
+  const ids = [];
+  for (let i = 0; i < MAX_RUNNING_JOBS; i++) ids.push((await launch(i)).job.id);
+  const queued = await launch(MAX_RUNNING_JOBS, { routine: ROUTINE });
+  assert.equal(queued.queued, true);
+  w.windows.splice(w.windows.findIndex((x) => x.opencodeSessionId === PARENT), 1);
+  assert.equal((await engine.stopJob(ids[0])).ok, true); // frees a slot: the queue starts the run
+  await engine.startQueued();
+  const run = await record(queued.job.id);
+  assert.equal(run.status, "running", run.error ?? "");
+  assert.equal(run.parentSessionID, PARENT);
+  assert.deepEqual(opened, [PARENT]);
+});
+
+test("an ask's working conversation, with no window and no workspace on its folder, launches in the main conversation's workspace", async () => {
+  const w = world();
+  windowlessChat(w);
+  const listed = await w.deps.listProjects();
+  w.deps.listProjects = async () => [...listed, { tmuxSession: "shop", defaultCwd: "/elsewhere", windows: [{ index: 0, opencodeSessionId: "ses_main" }] }];
+  w.deps.mainSessionOf = (sid) => (sid === PARENT ? "ses_main" : sid);
+  const res = await startJob(input(), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(w.job(res.job.id).tmuxSession, "shop");
+  assert.equal(w.job(res.job.id).parentSessionID, PARENT);
 });

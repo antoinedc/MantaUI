@@ -66,6 +66,26 @@ export async function readServeUptimeMs({ supervisor, readPid = readOpencodeMain
   }
 }
 
+const psStarted = (pid) =>
+  new Promise((resolve, reject) =>
+    execFile("ps", ["-o", "lstart=", "-p", String(pid)], { timeout: 5000, env: { ...process.env, LC_ALL: "C", TZ: "UTC" } }, (err, stdout) => (err ? reject(err) : resolve(stdout))));
+
+/**
+ * Which opencode-serve process is running: `{ id, startedAt }`, the same answer every time for the same process (unlike an uptime), or null
+ * when it can't be read.
+ * @param {object} deps  injectable for tests
+ */
+export async function readServeProcess({ supervisor, readPid = readOpencodeMainPid, lstart = psStarted } = {}) {
+  try {
+    const pid = await readPid({ supervisor });
+    if (!pid) return null;
+    const startedAt = Date.parse(`${String(await lstart(pid)).trim()} UTC`);
+    return Number.isFinite(startedAt) ? { id: `${pid}:${startedAt}`, startedAt } : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * @param {object} deps
  * @param {() => Promise<number|null>} deps.serveUptimeMs  wire to readServeUptimeMs({supervisor})

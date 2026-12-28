@@ -138,3 +138,15 @@ test("a tracked delegate job joins the topic of the message its own turn answers
   await w.engine.floorSweep();
   assert.equal(w.engine.topicOfJob("j1"), "t_first");
 });
+
+test("delegate and delegate_send pass the ask and sub-line to the run", async (t) => {
+  const { root, store, core, started, delegate } = await delegateHarness();
+  const sent = [];
+  delegate.continueJob = async (id, input) => (sent.push({ id, input }), { ok: true, job: { id: "job2" } });
+  const registration = registerRequestDelivery({ core, path: join(root, "state.sqlite"), oc: {}, delegate, agents });
+  t.after(async () => { registration.close(); core.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
+  await registration.launch.delegate({ prompt: "Fix it", sessionID: "ses_chat", directory: "/p", ask: "ask_1", now: "Looking" });
+  assert.deepEqual(started[0].askRef, { ask: "ask_1", now: "Looking" });
+  await registration.launch.delegate_send({ id: "job1", prompt: "Again", sessionID: "ses_chat", now: "Fixing" });
+  assert.deepEqual(sent[0].input.askRef, { ask: undefined, now: "Fixing" });
+});

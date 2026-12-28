@@ -1,0 +1,5 @@
+import fs from "fs";import path from "path";
+const root="/home/manta-worker/project",P={};
+const walk=(d)=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(d,e.name)):e.name.endsWith(".html")?[path.join(d,e.name)]:[]);
+for(const f of [...walk(root+"/docs"),root+"/src/server/pair.html"]) P[path.relative(root,f).replaceAll("/","_")]={html:fs.readFileSync(f,"utf8"),steps:["wait"]};
+export const PAGES=P;

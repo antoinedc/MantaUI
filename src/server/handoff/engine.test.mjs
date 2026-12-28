@@ -200,7 +200,7 @@ test("fence check-and-set is atomic with the admission reservation: an admission
   const start = p.engine.start(r.id, START_SEND);
   await p.reached; // the fence is installed in memory, persistence not yet done
   assert.equal(p.engine.resolveAdmissionTarget("ses_p").fenced, true);
-  const res = await p.engine.admitPrompt({ sessionId: "ses_p", text: "during" });
+  const res = await p.engine.admitOwnedPrompt({ sessionId: "ses_p", text: "during" });
   assert.equal(res.held, true);
   assert.equal(w.posts.length, 0, "held in manta, not posted");
   p.release();
@@ -215,7 +215,7 @@ test("held while fenced: a background prompt keeps its origin and sourceRef in t
   const p = pausedAt(w, "create");
   const start = p.engine.start(r.id, START_SEND);
   await p.reached;
-  await p.engine.admitPrompt({ sessionId: "ses_p", text: "scheduled tick", messageID: "msg_bg", origin: "schedule", sourceRef: "job_7" });
+  await p.engine.admitOwnedPrompt({ sessionId: "ses_p", text: "scheduled tick", messageID: "msg_bg", origin: "schedule", sourceRef: "job_7" });
   const journalled = JSON.parse(w.disk.json).held.ses_p[0].args;
   assert.equal(journalled.origin, "schedule");
   assert.equal(journalled.sourceRef, "job_7");
@@ -232,9 +232,9 @@ test("held while fenced → released IN ORDER to the successor after the accepte
   const p = pausedAt(w, "create");
   const start = p.engine.start(r.id, START_SEND);
   await p.reached;
-  const a = await p.engine.admitPrompt({ sessionId: "ses_p", text: "first", messageID: "msg_h1" });
-  const b = await p.engine.admitSynthetic("ses_p", { id: "msg_h2", text: "a job finished" });
-  const c = await p.engine.admitPrompt({ sessionId: "ses_p", text: "third", messageID: "msg_h3" });
+  const a = await p.engine.admitOwnedPrompt({ sessionId: "ses_p", text: "first", messageID: "msg_h1" });
+  const b = await p.engine.admitOwnedSynthetic("ses_p", { id: "msg_h2", text: "a job finished" });
+  const c = await p.engine.admitOwnedPrompt({ sessionId: "ses_p", text: "third", messageID: "msg_h3" });
   for (const x of [a, b, c]) {
     assert.equal(x.held, true);
     assert.equal(x.deliveredTo, p.engine.get(r.id).successorId, "the caller is told where it will land");
@@ -252,7 +252,7 @@ test("held while fenced → released IN ORDER to the successor after the accepte
 
 test("prompt origin rides every admit path: posted straight, journalled while held, and delivered after the hold", async () => {
   const w = standardWorld();
-  const direct = await w.engine.admitPrompt({ sessionId: "ses_p", text: "typed", messageID: "msg_direct", origin: "user" });
+  const direct = await w.engine.admitOwnedPrompt({ sessionId: "ses_p", text: "typed", messageID: "msg_direct", origin: "user" });
   assert.equal(direct.held, undefined);
   assert.equal(w.posts.find((x) => x.id === "msg_direct").args.origin, "user", "the ordinary path forwards it to the prompt call");
 
@@ -260,8 +260,8 @@ test("prompt origin rides every admit path: posted straight, journalled while he
   const p = pausedAt(w, "create");
   const start = p.engine.start(r.id, START_SEND);
   await p.reached;
-  await p.engine.admitPrompt({ sessionId: "ses_p", text: "held user", messageID: "msg_hu", origin: "user" });
-  await p.engine.admitPrompt({ sessionId: "ses_p", text: "held bg", messageID: "msg_hb" });
+  await p.engine.admitOwnedPrompt({ sessionId: "ses_p", text: "held user", messageID: "msg_hu", origin: "user" });
+  await p.engine.admitOwnedPrompt({ sessionId: "ses_p", text: "held bg", messageID: "msg_hb" });
   const journal = JSON.parse(w.disk.json).held.ses_p;
   assert.equal(journal.find((x) => x.id === "msg_hu").args.origin, "user", "persisted with the held prompt");
   assert.equal("origin" in journal.find((x) => x.id === "msg_hb").args, false, "a caller that sets none stays unset");
@@ -279,8 +279,8 @@ test("held while fenced → released IN ORDER to the PREDECESSOR on rollback; th
   w.failures.create.push({ status: 400 });
   const start = p.engine.start(r.id, START_SEND);
   await p.reached;
-  await p.engine.admitPrompt({ sessionId: "ses_p", text: "first", messageID: "msg_h1" });
-  await p.engine.admitPrompt({ sessionId: "ses_p", text: "second", messageID: "msg_h2" });
+  await p.engine.admitOwnedPrompt({ sessionId: "ses_p", text: "first", messageID: "msg_h1" });
+  await p.engine.admitOwnedPrompt({ sessionId: "ses_p", text: "second", messageID: "msg_h2" });
   p.release();
   const out = await start;
   await settle();
@@ -299,9 +299,9 @@ test("during commit and release, a new admission to the successor joins the END 
   const start = p.engine.start(r.id, START_SEND);
   await p.reached; // send accepted, commit begun, window not yet restamped
   // A client that already learned the successor id (e.g. after a refetch) sends to it directly:
-  const early = await p.engine.admitPrompt({ sessionId: p.engine.get(r.id).successorId, text: "early", messageID: "msg_early" });
+  const early = await p.engine.admitOwnedPrompt({ sessionId: p.engine.get(r.id).successorId, text: "early", messageID: "msg_early" });
   assert.equal(early.held, true);
-  const first = await p.engine.admitPrompt({ sessionId: "ses_p", text: "first", messageID: "msg_first" });
+  const first = await p.engine.admitOwnedPrompt({ sessionId: "ses_p", text: "first", messageID: "msg_first" });
   assert.equal(first.held, true);
   p.release();
   const out = await start;
@@ -334,8 +334,8 @@ test("a held message the successor definitively refuses at release is reported, 
   const p = pausedAt(w, "create");
   const start = p.engine.start(r.id, START_SEND);
   await p.reached;
-  await p.engine.admitPrompt({ sessionId: "ses_p", text: "bad", messageID: "msg_bad" });
-  await p.engine.admitPrompt({ sessionId: "ses_p", text: "good", messageID: "msg_good" });
+  await p.engine.admitOwnedPrompt({ sessionId: "ses_p", text: "bad", messageID: "msg_bad" });
+  await p.engine.admitOwnedPrompt({ sessionId: "ses_p", text: "good", messageID: "msg_good" });
   w.failures.send.push(null, { status: 400 }); // call 1 = the handoff send (ok), call 2 = the held "bad" message
   p.release();
   const out = await start;
@@ -406,9 +406,9 @@ test("armed: the first admission claims the preamble exactly once; later concurr
   const mention = { name: "reviewer", source: { value: "@reviewer", start: 4, end: 13 } };
   const skill = { id: "s1", value: "/skill", start: 0, end: 6 };
   const [a, b, c] = await Promise.all([
-    w.engine.admitPrompt({ sessionId: "ses_p", text: "do @reviewer", messageID: "msg_a", mentions: [mention], skills: [skill] }),
-    w.engine.admitPrompt({ sessionId: "ses_p", text: "second", messageID: "msg_b" }),
-    w.engine.admitPrompt({ sessionId: succ, text: "third", messageID: "msg_c" }),
+    w.engine.admitOwnedPrompt({ sessionId: "ses_p", text: "do @reviewer", messageID: "msg_a", mentions: [mention], skills: [skill] }),
+    w.engine.admitOwnedPrompt({ sessionId: "ses_p", text: "second", messageID: "msg_b" }),
+    w.engine.admitOwnedPrompt({ sessionId: succ, text: "third", messageID: "msg_c" }),
   ]);
   await settle();
   assert.equal(a.deliveredTo, succ);
@@ -447,8 +447,8 @@ test("armed claim: a definitive refusal fails that admission to its sender, drop
   const succ = out.successorId;
   w.failures.send.push({ status: 400 });
   const results = await Promise.allSettled([
-    w.engine.admitPrompt({ sessionId: succ, text: "refused one", messageID: "msg_a" }),
-    w.engine.admitPrompt({ sessionId: succ, text: "next claimer", messageID: "msg_b" }),
+    w.engine.admitOwnedPrompt({ sessionId: succ, text: "refused one", messageID: "msg_a" }),
+    w.engine.admitOwnedPrompt({ sessionId: succ, text: "next claimer", messageID: "msg_b" }),
   ]);
   await settle();
   assert.equal(results[0].status, "rejected", "fails to its sender through the normal path");

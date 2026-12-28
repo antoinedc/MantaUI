@@ -50,16 +50,6 @@ test("S2 a filed findings report is one `report` artifact of the project, for th
   } finally { r.close(); }
 });
 
-test("S3 a report's artifact asks the pings to say 'Ready: <routine name>', grouped by the routine; `ping: false` (the routine's notify setting) asks for none", async () => {
-  const told = [];
-  const r = rig({ onRecorded: (x) => told.push(x.ping) });
-  try {
-    await r.reports.deliver({ run: r.run(), routine: r.routine, project: "envie" });
-    await r.reports.deliver({ run: r.run({ id: "run00000002" }), routine: r.routine, project: "envie", ping: false });
-    assert.deepEqual(told, [{ title: "Digest", requestKey: "routine:rtn00001" }, false]);
-  } finally { r.close(); }
-});
-
 test("S2 'nothing to report', a report the box made from the run's last message, a report whose problems the chat was already told, a run that didn't finish and a run with no project make no artifact and write no file", async () => {
   const r = rig();
   try {

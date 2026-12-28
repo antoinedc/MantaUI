@@ -1,0 +1,117 @@
+// Voice as the box runs it: availability, and a call over a real WebSocket with the service and the model faked (spec §5, §10 "Off").
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import WebSocket, { WebSocketServer } from "ws";
+import { MAX_PAYLOAD_BYTES, parseToWindow } from "../../shared/voiceWire.mjs";
+import { authorizationForRequest, queryTokenAllowedForPath } from "../auth.mjs";
+import { buildHandlers, dispatch } from "../rpc.mjs";
+import { createVoice, readVoiceKey } from "./wiring.mjs";
+
+const HELLO = { t: "hello", v: 1, screen: { view: "home", project: null, page: null } };
+const quiet = { write: async () => {} };
+
+async function box({ voiceMode = "on", key = "k", opened = [], rpcs = {}, choose } = {}) {
+  let on;
+  const voice = createVoice({
+    configGet: async () => ({ voiceMode }),
+    readKey: () => key,
+    rpc: async (channel, arg) => {
+      if (channel === "work:home") return { projects: [{ slug: "harbor", name: "Harbor", status: "idle" }] };
+      return rpcs[channel](arg);
+    },
+    summaryOf: async () => null,
+    openService: async (a) => {
+      opened.push(a);
+      on = a.on;
+      return { audio() {}, say(id) { queueMicrotask(() => on.sayDone({ id })); }, hush() {}, close: async () => {}, seconds: () => 1 };
+    },
+    choose,
+    log: quiet,
+  });
+  const server = createServer();
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
+  server.on("upgrade", (req, socket, head) => wss.handleUpgrade(req, socket, head, (ws) => void voice.accept(ws)));
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { voice, server, url: `ws://127.0.0.1:${server.address().port}/voice`, on: () => on, close: () => { wss.close(); server.close(); } };
+}
+
+async function client(url) {
+  const ws = new WebSocket(url);
+  const got = [];
+  ws.on("message", (data, isBinary) => isBinary || got.push(parseToWindow(data.toString())));
+  await once(ws, "open");
+  const until = async (match) => {
+    while (!got.some(match)) await once(ws, "message");
+    return got.find(match);
+  };
+  return { ws, got, until, send: (m) => ws.send(JSON.stringify(m)) };
+}
+
+test("off: the call ends with `off` and nothing connects outside", async () => {
+  const opened = [];
+  for (const voiceMode of [undefined, "off", "ON", true]) {
+    const b = await box({ voiceMode: voiceMode === undefined ? "nope" : voiceMode, opened });
+    const c = await client(b.url);
+    c.send(HELLO);
+    assert.deepEqual(await c.until((m) => m.t === "ended"), { t: "ended", code: "off", message: "Voice mode is off on this box." });
+    await once(c.ws, "close");
+    assert.deepEqual(await b.voice.status(), { available: false, reason: "off" });
+    b.close();
+  }
+  assert.equal(opened.length, 0);
+});
+
+test("no key: not available, and the call ends with `no_key`", async () => {
+  const opened = [];
+  const b = await box({ key: null, opened });
+  assert.deepEqual(await b.voice.status(), { available: false, reason: "no_key" });
+  const c = await client(b.url);
+  assert.equal((await c.until((m) => m.t === "ended")).code, "no_key");
+  assert.equal(opened.length, 0);
+  b.close();
+});
+
+test("a call over the socket: hello sent at once is heard, typed words run a command, and shutdown says so", async () => {
+  const choose = async ({ key }) => {
+    assert.equal(key, "k");
+    return { output: [{ type: "function_call", name: "open_project", arguments: '{"project":"Harbor"}' }] };
+  };
+  const b = await box({ choose });
+  assert.deepEqual(await b.voice.status(), { available: true });
+  const c = await client(b.url);
+  c.send(HELLO);
+  await c.until((m) => m.t === "ready");
+  c.send({ t: "text", id: "t1", text: "Open Harbor" });
+  const act = await c.until((m) => m.t === "do");
+  assert.deepEqual([act.name, act.args], ["open_project", { project: "harbor" }]);
+  c.send({ t: "did", id: act.id, ok: true });
+  await c.until((m) => m.t === "said" && m.text.endsWith("Harbor is open."));
+  await b.voice.close();
+  assert.equal((await c.until((m) => m.t === "ended")).code, "box_stopping");
+  b.close();
+});
+
+test("the key is the shared secret only, and an unreadable store is no key", () => {
+  const load = () => [{ scope: "project", key: "META_DEV_API_KEY", value: "p" }, { scope: "shared", key: "META_DEV_API_KEY", value: "s" }];
+  assert.equal(readVoiceKey({ load }), "s");
+  assert.equal(readVoiceKey({ load: () => [{ scope: "session", key: "META_DEV_API_KEY", value: "x" }] }), null);
+  const warnings = [];
+  assert.equal(readVoiceKey({ load: () => { throw new Error("bad json"); }, warn: (w) => warnings.push(w) }), null);
+  assert.equal(warnings.length, 1);
+});
+
+test("/voice takes the token in the address, like /events", () => {
+  assert.equal(queryTokenAllowedForPath("/voice"), true);
+  assert.equal(authorizationForRequest("/voice", undefined, "abc"), "Bearer abc");
+  assert.equal(authorizationForRequest("/voice", undefined, undefined), "");
+});
+
+test("voice:status is an rpc channel; a box without voice says off", async () => {
+  const stub = new Proxy(function () {}, { get: (_t, p) => (p === "then" ? undefined : stub), apply: () => stub });
+  const wired = buildHandlers({ tmux: stub, oc: stub, pty: stub, bus: stub, local: stub, voice: { status: async () => ({ available: true }) } });
+  assert.deepEqual(await dispatch(wired, "voice:status", []), { available: true });
+  const bare = buildHandlers({ tmux: stub, oc: stub, pty: stub, bus: stub, local: stub });
+  assert.deepEqual(await dispatch(bare, "voice:status", []), { available: false, reason: "off" });
+});

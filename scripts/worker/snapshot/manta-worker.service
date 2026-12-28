@@ -14,7 +14,9 @@ Environment=PATH=/home/manta-worker/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=LANG=C.UTF-8
 Environment=MANTA_OPENCODE_BIN=/opt/opencode/opencode
 Environment=MANTA_WORKER_CLONE=/home/manta-worker/project
-# the model login is added outside the machine, by a proxy whose certificate is in the system store
+# the model login is added outside the machine, by a proxy whose certificate is in the system store. The machine's own login
+# is a placeholder, so the Claude add-on never gives it up after a 401
+Environment=MANTA_CLAUDE_LOGIN_AT_EDGE=1
 Environment=NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
 Environment=SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 Environment=GIT_TERMINAL_PROMPT=0
@@ -27,6 +29,8 @@ Restart=always
 RestartPreventExitStatus=3
 RestartSec=1
 KillMode=process
+# a process of a task killed for memory is that process's loss: the worker, and with it the task, goes on
+OOMPolicy=continue
 
 [Install]
 WantedBy=multi-user.target

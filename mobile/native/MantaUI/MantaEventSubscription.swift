@@ -146,8 +146,6 @@ extension MantaLivenessPolicy {
 // MARK: - B5 polling
 
 enum MantaPollPolicy {
-    static let branchSeconds: TimeInterval = 15
-    static let forgeSeconds: TimeInterval = 30
     static let approvalsSeconds: TimeInterval = 3
     static let ageLabelSeconds: TimeInterval = 10
     static let artifactsSeconds: TimeInterval = 5

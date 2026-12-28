@@ -137,9 +137,41 @@ final class SessionTreeTests: XCTestCase {
 
     // MARK: - Rows without a tree (an older box)
 
-    func testNoTreeIsTodaysListTheWindowsMinusTheJobWindows() {
-        let p = proj("p", [win(0, sid: "a"), win(1, sid: "job", owner: "job"), win(2)])
-        XCTAssertEqual(ids(SessionTreeRows.rows(for: p)), ["w0", "w2"])
+    func testNoTreeListsTheConversationsMinusTheJobWindows() {
+        let p = proj("p", [win(0, sid: "a"), win(1, sid: "job", owner: "job"), win(2), win(3, sid: "d")])
+        XCTAssertEqual(ids(SessionTreeRows.rows(for: p)), ["w0", "w3"], "window 2 has no conversation")
+    }
+
+    func testAWindowWithNoConversationIsNeverARowWithATreeEither() {
+        let p = proj("p", [win(0, sid: "a"), win(1), win(2)], tree: [windowNode(0, sid: "a"), windowNode(1)])
+        XCTAssertEqual(ids(SessionTreeRows.rows(for: p)), ["w0"], "neither a root terminal nor one the tree never mentions")
+    }
+
+    func testAProjectHoldingOnlyTerminalsHasNoRowsButHadContent() {
+        let p = proj("p", [win(0), win(1, sid: "")], tree: [windowNode(0)])
+        XCTAssertEqual(ids(SessionTreeRows.rows(for: p)), [])
+        XCTAssertTrue(SessionTreeRows.hadContent(p), "so the list drops it")
+    }
+
+    // MARK: - What a target shows (spec 2026-12-23)
+
+    func testATargetWithAConversationShowsItsChat() {
+        XCTAssertEqual(SessionDestination.resolve(sessionId: "ses_1", window: nil), .chat(sessionID: "ses_1"))
+        XCTAssertEqual(SessionDestination.resolve(sessionId: "ses_1", window: win(0, sid: "other")), .chat(sessionID: "ses_1"))
+    }
+
+    func testAnIdThatArrivesOnTheWindowLaterShowsTheChat() {
+        XCTAssertEqual(SessionDestination.resolve(sessionId: nil, window: win(0, sid: "ses_2")), .chat(sessionID: "ses_2"))
+    }
+
+    func testAWindowWithNoConversationShowsTheNotice() {
+        XCTAssertEqual(SessionDestination.resolve(sessionId: nil, window: win(0)), .noConversation)
+        XCTAssertEqual(SessionDestination.resolve(sessionId: "", window: win(0, sid: "")), .noConversation)
+    }
+
+    func testTheAttachCommandIsQuotedForAShell() {
+        XCTAssertEqual(SessionDestination.attachCommand(project: "web", windowIndex: 2), "tmux attach -t '=web:2'")
+        XCTAssertEqual(SessionDestination.attachCommand(project: "bob's app", windowIndex: 0), "tmux attach -t '=bob'\\''s app:0'")
     }
 
     func testNoTreeAWindowNestedByTheBoxIsHiddenToo() {
@@ -213,7 +245,7 @@ final class SessionTreeTests: XCTestCase {
     }
 
     func testAnEmptyTreeListsTheWindowsInIndexOrder() {
-        let p = proj("p", [win(1), win(0)], tree: [])
+        let p = proj("p", [win(1, sid: "b"), win(0, sid: "a")], tree: [])
         XCTAssertEqual(ids(SessionTreeRows.rows(for: p)), ["w0", "w1"])
     }
 

@@ -1,0 +1,111 @@
+# 8b7b97da (fix)
+04:36:28 building the machine as shipped
+04:36:50 unit as shipped: identical | systemd 255 (255.4-1ubuntu8.19) | Mem:            3915         474        1515           1        2208        3440
+Swap:              0           0           0 | cpus 2
+04:36:51 worker 2424 opencode 2443
+04:36:54 model asked: mem turn 0
+04:37:06 model asked: mem turn 1
+04:38:53 model asked: mem turn 2
+04:38:53 after the memory kills: worker 2424 restarts 0 opencode 2443 | Killed process 2491 (node-MainThread), Killed process 2501 (node-MainThread), Killed process 2508 (node-MainThread), Killed process 2531 (node-MainThread)
+04:38:57 opencode 2443 is there but does not answer
+04:41:47 opencode goes on
+04:41:47 model asked: mem turn 3
+04:41:47 model asked: mem turn 4
+04:41:47 result {"key":"case:1","jobId":"case","attempt":1,"epoch":1,"workerId":"w1","outcome":"done","endCode":"completed","endReason":null,"resultText":"all done","git":{"branch":"task/case","baseSha":"8ef6e864810f9aa8a2a02b081cb7973a012b513e","headSha":"eb6e745578b855a8daf4ae63aa950824065c7f20","delivered":true,"commits":1,"uncommitted":{"count":0,"paths":[]}},"at":1798346507969,"synthetic":false,"complete":true,"
+04:41:47 PASS the kernel killed at least 4 processes for memory | Killed process 2491 (node-MainThread), Killed process 2501 (node-MainThread), Killed process 2508 (node-MainThread), Killed process 2531 (node-MainThread)
+04:41:48 PASS the worker kept its process | 2424 -> 2424, restarts 0
+04:41:48 PASS opencode kept its process | 2443 -> 2443
+04:41:48 PASS the task ended done | done completed
+04:41:48 model asked: wedge turn 0
+04:41:51 opencode 2443 never answers again
+04:52:29 result {"key":"case:2","jobId":"case","attempt":2,"epoch":1,"workerId":"w1","outcome":"failed","endCode":"engine-lost","endReason":"cut off","resultText":"","git":{"branch":"task/case","baseSha":"8ef6e864810f9aa8a2a02b081cb7973a012b513e","headSha":"eb6e745578b855a8daf4ae63aa950824065c7f20","delivered":true,"commits":1,"uncommitted":{"count":0,"paths":[]}},"at":1798347149175,"synthetic":false,"complete":t
+04:52:29 PASS lost only after 10 minutes | engine-lost after 638 s
+04:52:30 model asked: wedge turn 1
+04:52:37 PASS the old opencode is gone and exactly one runs | 3020 /opt/opencode/opencode serve --service --print-logs --hostname 127.0.0.1 --port 0
+04:52:37 PASS the worker is the same process | 2424
+04:52:37 PASS the lost task's command is gone | 
+04:52:37 model asked: after turn 0
+04:52:37 model asked: after turn 1
+04:52:37 PASS the next run works | done completed
+04:52:37 worker log:
+04:36:50.482725+00:00 freestyle-vm systemd[1]: Started manta-worker.service - manta worker.
+04:36:59.538173+00:00 freestyle-vm kernel: oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=freestyle-vms-agent.service,mems_allowed=0,global_oom,task_memcg=/system.slice/manta-worker.service,task=node-MainThread,pid=2491,uid=1001
+04:36:59.538174+00:00 freestyle-vm kernel: Out of memory: Killed process 2491 (node-MainThread) total-vm:4747844kB, anon-rss:3329812kB, file-rss:0kB, shmem-rss:0kB, UID:1001 pgtables:7104kB oom_score_adj:0
+04:36:59.551650+00:00 freestyle-vm systemd[1]: manta-worker.service: A process of this unit has been killed by the OOM killer.
+04:37:02.285238+00:00 freestyle-vm kernel: oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=freestyle-vms-agent.service,mems_allowed=0,global_oom,task_memcg=/system.slice/manta-worker.service,task=node-MainThread,pid=2501,uid=1001
+04:37:02.285239+00:00 freestyle-vm kernel: Out of memory: Killed process 2501 (node-MainThread) total-vm:4747844kB, anon-rss:3328896kB, file-rss:0kB, shmem-rss:0kB, UID:1001 pgtables:7108kB oom_score_adj:0
+04:37:02.298304+00:00 freestyle-vm systemd[1]: manta-worker.service: A process of this unit has been killed by the OOM killer.
+04:37:06.284593+00:00 freestyle-vm kernel: oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=freestyle-vms-agent.service,mems_allowed=0,global_oom,task_memcg=/system.slice/manta-worker.service,task=node-MainThread,pid=2508,uid=1001
+04:37:06.284612+00:00 freestyle-vm kernel: Out of memory: Killed process 2508 (node-MainThread) total-vm:4813396kB, anon-rss:3394816kB, file-rss:0kB, shmem-rss:0kB, UID:1001 pgtables:7228kB oom_score_adj:0
+04:37:06.306095+00:00 freestyle-vm systemd[1]: manta-worker.service: A process of this unit has been killed by the OOM killer.
+04:38:52.566962+00:00 freestyle-vm kernel: oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=manta-worker.service,mems_allowed=0,global_oom,task_memcg=/system.slice/manta-worker.service,task=node-MainThread,pid=2531,uid=1001
+04:38:52.566963+00:00 freestyle-vm kernel: Out of memory: Killed process 2531 (node-MainThread) total-vm:4840792kB, anon-rss:3430240kB, file-rss:0kB, shmem-rss:0kB, UID:1001 pgtables:7260kB oom_score_adj:0
+04:38:52.586571+00:00 freestyle-vm systemd[1]: manta-worker.service: A process of this unit has been killed by the OOM killer.
+04:39:02.622384+00:00 freestyle-vm node[2424]: [runner] the engine does not answer, but its process is there: its tasks are kept
+04:41:47.442076+00:00 freestyle-vm node[2424]: [runner] the engine answers again
+04:41:57.627704+00:00 freestyle-vm node[2424]: [runner] the engine does not answer, but its process is there: its tasks are kept
+04:52:27.812510+00:00 freestyle-vm node[2424]: [runner] the engine gave no answer for 10 minutes and was ended: its running tasks are cut off, and it is started again
+04:52:37 CASE OK 9/9
+
+# 8f16a4c52a (before)
+04:36:37 building the machine as shipped
+04:36:58 unit as shipped: identical | systemd 255 (255.4-1ubuntu8.19) | Mem:            3915         467        1522           1        2208        3447
+Swap:              0           0           0 | cpus 2
+04:37:00 worker 2422 opencode 2441
+04:37:02 model asked: mem turn 0
+04:37:14 model asked: mem turn 1
+04:38:52 model asked: mem turn 2
+04:38:52 after the memory kills: worker 2558 restarts 2 opencode 2441 | Killed process 2490 (node-MainThread), Killed process 2499 (node-MainThread), Killed process 2510 (node-MainThread), Killed process 2547 (node-MainThread)
+04:38:56 opencode 2441 is there but does not answer
+04:40:19 model asked: mem turn 3
+04:40:19 model asked: mem turn 4
+04:41:46 opencode goes on
+04:41:46 result {"key":"case:1","jobId":"case","attempt":1,"epoch":1,"workerId":"w1","outcome":"failed","endCode":"engine-lost","endReason":"cut off","resultText":"","git":{"branch":"task/case","baseSha":"6c9893e72e6c6323db8ebfe9097bab41f2e18e48","headSha":"6c9893e72e6c6323db8ebfe9097bab41f2e18e48","delivered":true,"commits":0,"uncommitted":{"count":0,"paths":[]}},"at":1798346416783,"synthetic":false,"complete":true,
+04:41:46 PASS the kernel killed at least 4 processes for memory | Killed process 2490 (node-MainThread), Killed process 2499 (node-MainThread), Killed process 2510 (node-MainThread), Killed process 2547 (node-MainThread)
+04:41:46 FAIL the worker kept its process | 2422 -> 2629, restarts 3
+04:41:46 FAIL opencode kept its process | 2441 -> 2681
+04:41:46 FAIL the task ended done | failed engine-lost
+04:41:46 worker log:
+04:36:59.050397+00:00 freestyle-vm systemd[1]: Started manta-worker.service - manta worker.
+04:37:08.261594+00:00 freestyle-vm kernel: oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=freestyle-vms-agent.service,mems_allowed=0,global_oom,task_memcg=/system.slice/manta-worker.service,task=node-MainThread,pid=2490,uid=1001
+04:37:08.261614+00:00 freestyle-vm kernel: Out of memory: Killed process 2490 (node-MainThread) total-vm:4747844kB, anon-rss:3327428kB, file-rss:0kB, shmem-rss:0kB, UID:1001 pgtables:7100kB oom_score_adj:0
+04:37:08.283685+00:00 freestyle-vm systemd[1]: manta-worker.service: A process of this unit has been killed by the OOM killer.
+04:37:10.319370+00:00 freestyle-vm systemd[1]: manta-worker.service: Failed with result 'oom-kill'.
+04:37:11.266774+00:00 freestyle-vm kernel: oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=freestyle-vms-agent.service,mems_allowed=0,global_oom,task_memcg=/system.slice/manta-worker.service,task=node-MainThread,pid=2499,uid=1001
+04:37:11.266776+00:00 freestyle-vm kernel: Out of memory: Killed process 2499 (node-MainThread) total-vm:4780620kB, anon-rss:3360216kB, file-rss:0kB, shmem-rss:0kB, UID:1001 pgtables:7160kB oom_score_adj:0
+04:37:11.287693+00:00 freestyle-vm systemd[1]: manta-worker.service: A process of this unit has been killed by the OOM killer.
+04:37:11.551520+00:00 freestyle-vm systemd[1]: manta-worker.service: Scheduled restart job, restart counter is at 1.
+04:37:11.583399+00:00 freestyle-vm systemd[1]: Started manta-worker.service - manta worker.
+04:37:14.569673+00:00 freestyle-vm kernel: oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=manta-worker.service,mems_allowed=0,global_oom,task_memcg=/system.slice/manta-worker.service,task=node-MainThread,pid=2510,uid=1001
+04:37:14.569674+00:00 freestyle-vm kernel: Out of memory: Killed process 2510 (node-MainThread) total-vm:4846308kB, anon-rss:3434608kB, file-rss:0kB, shmem-rss:0kB, UID:1001 pgtables:7308kB oom_score_adj:0
+04:37:14.579894+00:00 freestyle-vm systemd[1]: manta-worker.service: A process of this unit has been killed by the OOM killer.
+04:37:14.952300+00:00 freestyle-vm node[2509]: 2026-12-27T04:37:14.947Z error the journal can't be written: journal: call load() first
+04:37:16.632194+00:00 freestyle-vm systemd[1]: manta-worker.service: Failed with result 'oom-kill'.
+04:37:17.796262+00:00 freestyle-vm systemd[1]: manta-worker.service: Scheduled restart job, restart counter is at 2.
+04:37:17.811399+00:00 freestyle-vm systemd[1]: Started manta-worker.service - manta worker.
+04:38:51.488592+00:00 freestyle-vm kernel: oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=init.scope,mems_allowed=0,global_oom,task_memcg=/system.slice/manta-worker.service,task=node-MainThread,pid=2547,uid=1001
+04:38:51.488603+00:00 freestyle-vm kernel: Out of memory: Killed process 2547 (node-MainThread) total-vm:4844784kB, anon-rss:3433932kB, file-rss:0kB, shmem-rss:0kB, UID:1001 pgtables:7280kB oom_score_adj:0
+04:38:51.532409+00:00 freestyle-vm systemd[1]: manta-worker.service: A process of this unit has been killed by the OOM killer.
+04:38:51.994728+00:00 freestyle-vm node[2558]: 2026-12-27T04:38:51.981Z error the journal can't be written: journal: call load() first
+04:38:53.694263+00:00 freestyle-vm systemd[1]: manta-worker.service: Failed with result 'oom-kill'.
+04:38:54.799105+00:00 freestyle-vm systemd[1]: manta-worker.service: Scheduled restart job, restart counter is at 3.
+04:38:54.814368+00:00 freestyle-vm systemd[1]: Started manta-worker.service - manta worker.
+04:39:35.435576+00:00 freestyle-vm node[2629]: [runner] task case:1:1: the engine can't be read: The operation was aborted due to timeout
+04:40:10.446268+00:00 freestyle-vm node[2629]: [runner] task case:1:1: the engine can't be read: The operation was aborted due to timeout
+04:40:15.447316+00:00 freestyle-vm node[2629]: [runner] the engine is gone: its running tasks are cut off, and it is started again
+04:41:46 CASE FAILED 1/4
+
+# workerUnit.test.mjs on 8b7b97da, as root
+systemd 255 (255.4-1ubuntu8.19)
+✔ the engine outlives `systemctl restart manta-worker` and the new daemon attaches to it (613.958459ms)
+✔ control: without KillMode=process the restart takes the engine with it (513.368099ms)
+✔ a child killed for memory leaves the same worker running (5930.101704ms)
+✔ control: without OOMPolicy=continue the kill takes the worker down and it starts again (6829.020158ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 13992.020468

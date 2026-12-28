@@ -298,6 +298,23 @@ test("the settle poller releases an idle job while another job's read keeps timi
   }
 });
 
+test("the settle pass sees the local worker switched on or off after the poller started", async () => {
+  const s = await fileStore();
+  let local;
+  const w = world(1, { store: s, deps: { storePath: s.path } });
+  Object.defineProperty(w.deps, "local", { enumerable: true, get: () => local });
+  await saveJobs(w.jobs, s.path);
+  const sweeper = startSweeper(w.deps, { intervalMs: 600_000, settleIntervalMs: 20 });
+  try {
+    let swept = 0;
+    local = { sweep: async () => void swept++ };
+    await until(() => swept > 0);
+  } finally {
+    sweeper.stop();
+    await s.done();
+  }
+});
+
 test("a settle pass longer than a minute is logged with its duration and job count", async () => {
   const s = await fileStore();
   let clock = T0;

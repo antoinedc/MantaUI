@@ -161,6 +161,13 @@ final class VoiceRecorder {
         }
     }
 
+    /// Recording with no finger on the mic (VoiceOver, Reply): straight to the hands-free bar.
+    func startHandsFree() {
+        guard phase == .idle else { return }
+        start()
+        lockTake()
+    }
+
     /// The finger lifted on a held take. Returns the take to send; nil for a
     /// too-short press (an accidental tap — silent, decision #7) or a cancelled
     /// take. A paused take is left alone: the bar owns it.

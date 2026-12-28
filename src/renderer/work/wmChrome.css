@@ -66,6 +66,14 @@
 @property --wm-fe { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @keyframes wm-side-fs { to { --wm-fs: var(--wm-fade); } }
 @keyframes wm-side-fe { from { --wm-fe: var(--wm-fade); } }
+/* the "+" screen's list, under its pinned buttons: the sidebar's bottom fade while there is more */
+:root .wm-start-list {
+  --wm-fade: 28px;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--wm-fe)), transparent);
+  animation: wm-side-fe linear both;
+  animation-timeline: scroll(self block);
+  animation-range: calc(100% - var(--wm-fade)) 100%;
+}
 @media (prefers-contrast: more) {
   :root .wm-side { scrollbar-color: var(--tx2) transparent; }
 }

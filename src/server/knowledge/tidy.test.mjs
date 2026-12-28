@@ -404,7 +404,7 @@ test("repository sync: a hand edit of the block is adopted (user commit, reasons
   await r.engine.stop();
 });
 
-test("the tidy-up sends no notification of its own (the weekly notice is weeklyNotice.mjs's)", async () => {
+test("the tidy-up sends no notification of its own (Settings → Knowledge lists the changes)", async () => {
   const r = await rigWith({ runner: (_a, _c, rig) => rig.decide([{ type: "page.edit", target: { area: "project", path: `projects/${rig.slug}/gotchas.md` }, content: "- a gotcha\n", reason: "r", evidence: [{ ref: "msg:ses_one/msg_1" }] }]) });
   r.slug = await r.slugOf("ses_one");
   await r.note(r.slug, "ses_one", "gotcha", "a gotcha");

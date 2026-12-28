@@ -147,16 +147,19 @@ export function summarizeUpdates(targets) {
  * `names` are the available labels in the FIXED display order joined by ", ";
  * past three, take the first three and append ` +${n-3} more`.
  *
+ * A failed BOX update (`failureSource: "box"`) is retried; a failed desktop one
+ * is downloaded by hand (the desktop download cannot fix a box).
+ *
  * @param {Array<object>} targets UpdateTarget[] in fixed display order
- * @param {{ mandatory: boolean, failure: string | null }} opts
+ * @param {{ mandatory: boolean, failure: string | null, failureSource?: "box"|"desktop" }} opts
  * @returns {{ text: string, actionLabel: string, tone: "accent"|"danger",
  *            dismissible: boolean } | null}
  */
-export function describeUpdateBanner(targets, { mandatory = false, failure = null } = {}) {
+export function describeUpdateBanner(targets, { mandatory = false, failure = null, failureSource } = {}) {
   if (failure != null && failure !== "") {
     return {
       text: `Update failed: ${failure}`,
-      actionLabel: "Download manually",
+      actionLabel: failureSource === "box" ? "Retry" : "Download manually",
       tone: "danger",
       dismissible: true,
     };

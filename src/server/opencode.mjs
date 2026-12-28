@@ -11,6 +11,7 @@
 // Export names are kept exactly as the rpc-wiring task expects them (see
 // task comments on each function).
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn as cpSpawn } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { readFileSync, existsSync } from "node:fs";
@@ -35,6 +36,7 @@ import { endpointKey } from "../shared/endpointKey.mjs";
 import { splitPromptAttachments } from "./promptAttachments.mjs";
 import { attachedFilesNoteFile, neutraliseNoteMarker, withAttachedFiles } from "../shared/attachedFiles.mjs";
 import { createCommandCorrelator, createOriginStore, mintPromptId, stampCommandOrigins } from "./commandOrigins.mjs";
+import { CARD_DISMISSED_REF, USER_COMMAND_REF } from "./chatCommandRules.mjs";
 import { stampPromptOrigins } from "./promptOriginWire.mjs";
 import { endpointAttempts, newAttemptId, quotaFieldFromError } from "./endpointAttempts.mjs";
 import { parseRetryAfterMs } from "./usageAdapters/httpError.mjs";
@@ -54,6 +56,7 @@ import {
   restoreFromBackup,
 } from "./claudeAuth.mjs";
 import { annotateView, annotateSingle } from "./transcriptView.mjs";
+import { withoutHiddenCalls, withoutHiddenTurnFooters } from "./hiddenAsk.mjs";
 import { readRecentOrAll } from "./recentMessages.mjs";
 import { hardenGitArgs } from "./gitHardening.mjs";
 // BET-418 §A removed the BET-380 background-job permission/question routing;
@@ -245,7 +248,7 @@ async function ocFetch(url, init) {
 }
 
 // Sessions that run on a machine (src/coordinator/link/sessionHost.mjs). None set: every session is this box's opencode's.
-/** @type {null | { owns: (id: any) => boolean, ownsCommand: (id: any) => boolean, noteCommand: (id: string) => void, fetch: (url: string, init?: any) => Promise<Response>, running: () => string[], pending: (opts: { strict?: boolean, signal?: AbortSignal }) => Promise<Record<string, any[]>> }} */
+/** @type {null | { owns: (id: any) => boolean, fetch: (url: string, init?: any) => Promise<Response>, running: () => string[], pending: (opts: { strict?: boolean, signal?: AbortSignal }) => Promise<Record<string, any[]>> }} */
 let remote = null;
 
 /** Send the requests of the host's sessions to it, and add what runs or waits there to the box-wide lists. Pass null to stop.
@@ -269,11 +272,12 @@ function sessionOfRequest(url) {
   return /^\/api\/session\/([^/]+)/.exec(pathname)?.[1] ?? (/^\/api\/session$/.test(pathname) ? searchParams.get("parentID") : null);
 }
 
-/** The command a request reads: `/api/shell/{id}/…`. */
-const commandOfRequest = (url) => /^\/api\/shell\/([^/]+)/.exec(new URL(url).pathname)?.[1];
+/** Set while the output of a remote session's command is read: that URL names no session. Never routed by the command's id, which a
+ *  machine writes itself and could copy from another command. */
+const onMachineOfSession = new AsyncLocalStorage();
 
 async function sendToOpencode(url, init) {
-  if (remote && (remote.owns(sessionOfRequest(url)) || remote.ownsCommand(commandOfRequest(url)))) return remote.fetch(url, init);
+  if (remote && (onMachineOfSession.getStore() || remote.owns(sessionOfRequest(url)))) return remote.fetch(url, init);
   return history ? history.request(url, init, sendToEngine) : sendToEngine(url, init);
 }
 
@@ -793,13 +797,14 @@ export const RUN_LOOKBACK = 40;
 
 /** The canonical window a run-ledger rebuild reads: the 100-message tail PLUS the lookback, so a turn's first run keeps its true id. */
 export const REBUILD_WINDOW = 100 + RUN_LOOKBACK;
-export const listMessagesForRebuild = (sessionId) => listMessages(sessionId, { limit: REBUILD_WINDOW });
+export const listMessagesForRebuild = (sessionId) => listMessages(sessionId, { limit: REBUILD_WINDOW, client: true }); // it feeds the live run summaries
 
 /** Fetch a session's message transcript, in the `{info, parts}[]` shape every client reads.
  *
  *  @param {string} sessionId
- *  @param {{limit?: number, slim?: boolean, view?: boolean, running?: boolean, ledger?: object|null, signal?: AbortSignal}} [opts]
+ *  @param {{limit?: number, client?: boolean, slim?: boolean, view?: boolean, running?: boolean, ledger?: object|null, signal?: AbortSignal, handoffMessage?: object|null}} [opts]
  *    signal — cancels the transcript requests (the timeline pages and the session lookup) once it aborts.
+ *    client — this read goes to a client: the calls no chat shows are left out (hiddenAsk.mjs).
  *    limit — return only the most recent N messages (the TAIL, chronological).
  *      Omit for the whole history (the desktop's "Load earlier" / refetches).
  *    view  — add `message.view` (turn footer, truncation — WS11 D8; more per step): what the transcript MEANS,
@@ -816,8 +821,9 @@ export async function listMessages(sessionId, opts = {}) {
   const meta = {};
   const signal = opts.signal;
   const timeline = await readTimeline(sessionId, { limit: limit != null && wantView ? limit + RUN_LOOKBACK : limit, meta, signal });
-  const all = mapTimeline(timeline, { sessionID: sessionId, directory: await directoryForTitles(sessionId, signal) });
+  const read = mapTimeline(timeline, { sessionID: sessionId, directory: await directoryForTitles(sessionId, signal) });
   signal?.throwIfAborted();
+  const { messages: all, ids: hiddenIn } = opts.client === true ? withoutHiddenCalls(read) : { messages: read, ids: new Set() };
   let mapped = limit != null && all.length > limit ? all.slice(all.length - limit) : all;
   const context = wantView && mapped.length < all.length ? all : null;
   await hydrateRunningShells(mapped, sessionId);
@@ -830,9 +836,11 @@ export async function listMessages(sessionId, opts = {}) {
         ledger: opts.ledger ?? null,
         runContext: context ? context.map(stripDuplicateToolOutput) : null,
         runContextOpen: meta.exhausted !== true,
+        handoffMessage: opts.handoffMessage ?? null,
       })
     : stripped;
-  return opts.slim ? slimTranscript(viewed) : viewed;
+  const shown = withoutHiddenTurnFooters(viewed, hiddenIn);
+  return opts.slim ? slimTranscript(shown) : shown;
 }
 
 const isMessageRecord = (m) => isConversation(m) || (m?.type === "synthetic" && m?.metadata?.source === "subagent");
@@ -901,7 +909,7 @@ export async function listMessagesSince(sessionId, { after = null, max = 2000, i
  *  Returns null on miss/error so the caller can fall back to a full refetch.
  *  @param {string} sessionId
  *  @param {string} messageId
- *  @param {{view?: boolean, ledger?: object|null}} [opts]
+ *  @param {{view?: boolean, client?: boolean, ledger?: object|null, handoffMessage?: object|null}} [opts]
  */
 export async function getMessage(sessionId, messageId, opts = {}) {
   try {
@@ -909,8 +917,9 @@ export async function getMessage(sessionId, messageId, opts = {}) {
     if (record === null) return null;
     const [mapped] = stampOrigins(stampCommandOrigins(await hydrateRunningShells(mapTimeline(record ? [record] : [], { sessionID: sessionId, directory: await directoryForTitles(sessionId) }), sessionId), commandCorrelator.originOf));
     if (!mapped) return null;
-    const stripped = stripDuplicateToolOutput(mapped);
-    return opts?.view === true ? annotateSingle(stripped, { ledger: opts.ledger ?? null }) : stripped;
+    const whole = stripDuplicateToolOutput(mapped);
+    const stripped = opts?.client === true ? withoutHiddenCalls([whole]).messages[0] : whole;
+    return opts?.view === true ? annotateSingle(stripped, { ledger: opts.ledger ?? null, handoffMessage: opts.handoffMessage ?? null }) : stripped;
   } catch {
     return null;
   }
@@ -993,6 +1002,9 @@ export function setRequestObserver(observer) { requestObserver = observer; }
 // message is posted. With a `topicId` its failure is the send's failure (nothing is posted); without one it is bookkeeping and only logged.
 let topicSendHook = null;
 export function setTopicSendHook(hook) { topicSendHook = hook ?? null; }
+// The reader of side chats (asks/reader): told of each accepted message of the user's. None until index.mjs installs it.
+let askReader = null;
+export function setAskReader(reader) { askReader = reader ?? null; }
 async function observeRequest(method, fact) {
   try { await requestObserver?.[method]?.(fact); }
   catch (e) {
@@ -1032,10 +1044,10 @@ const stampOrigins = (messages) => stampPromptOrigins(messages, typeof promptOri
  * @param {{ text: string, id?: string, files?: any[], agents?: any[], skills?: any[], delivery?: "steer"|"queue" }} body
  * `sourceRef` is the id of the sender of a background prompt (a schedule job, hook, cap job, session, routine, tracker item), recorded beside the origin.
  * `typed` is the text as its sender wrote it, when `body.text` also names saved files.
- * @param {{ typed?: string, signal?: AbortSignal, origin?: string, sourceRef?: string, topicId?: string, idCheck?: Promise<{ state: "found" | "missing" | "unknown" }> }} [opts]
+ * @param {{ typed?: string, signal?: AbortSignal, origin?: string, sourceRef?: string, topicId?: string, cardAnswer?: boolean, idCheck?: Promise<{ state: "found" | "missing" | "unknown" }> }} [opts]
  * @returns {Promise<import("./opencodeClient.mjs").HttpFailure|null>} null once accepted; the refusal (a non-2xx) otherwise
  */
-async function postPrompt(sessionId, body, { typed = body.text, signal, origin = "unknown", sourceRef, idCheck, topicId } = {}) {
+async function postPrompt(sessionId, body, { typed = body.text, signal, origin = "unknown", sourceRef, idCheck, topicId, cardAnswer } = {}) {
   // Was the session running when the user sent this? Read before the request: a steer / queue delivery only exists while it runs; an
   // idle send takes the store's own view (null = not known, nothing is claimed). Only a user prompt carries it.
   let busy;
@@ -1054,7 +1066,7 @@ async function postPrompt(sessionId, body, { typed = body.text, signal, origin =
   const id = callerChoseId ? body.id : mintPromptId();
   if (topicSendHook && origin === "user") {
     try {
-      await topicSendHook({ sessionId, messageId: id, topicId: topicId ?? null, origin });
+      await topicSendHook({ sessionId, messageId: id, topicId: topicId ?? null, origin, ...(cardAnswer ? { cardAnswer } : {}) });
     } catch (e) {
       if (topicId) throw e;
       console.warn("[opencode] topic bookkeeping failed:", e?.message ?? e);
@@ -1102,6 +1114,8 @@ async function postPrompt(sessionId, body, { typed = body.text, signal, origin =
     }
   }
   await observeRequest("afterPrompt", { ...requestFact, outcome: !refused ? "accepted" : refused.status >= 400 && refused.status < 500 ? "refused" : "unknown" });
+  // Not awaited: the reading is queued and a send is never delayed or refused by it.
+  if (!refused && mayRecord && (origin === "user" || sourceRef === USER_COMMAND_REF) && sourceRef !== CARD_DISMISSED_REF) askReader?.noteAccepted({ sessionId, messageId: id, text: typed });
   return refused;
 }
 
@@ -1174,7 +1188,7 @@ async function readModelInputs(sessionId, model, signal) {
  * @param {{ model?: { providerID?: string, modelID?: string }, signal?: AbortSignal }} [opts]
  */
 async function fileInputs(sessionId, attachments, { model, signal } = {}) {
-  const { inline, saved } = await splitPromptAttachments(attachments, { modelInputs: () => readModelInputs(sessionId, model, signal) });
+  const { inline, saved } = await splitPromptAttachments(attachments, { sessionId, modelInputs: () => readModelInputs(sessionId, model, signal) });
   return { saved, files: inline.map((a) => ({ uri: `file://${a.remotePath}`, ...(a.filename ? { name: a.filename } : {}) })) };
 }
 
@@ -1202,9 +1216,9 @@ async function fileInputs(sessionId, attachments, { model, signal } = {}) {
  *
  * `topicId` (a person's send into one of a project chat's topics) is recorded by the topic hook BEFORE the post (setTopicSendHook).
  *
- * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, sourceRef?: string, topicId?: string, spoken?: { noteId: string, recordedAt: number }, signal?: AbortSignal }} opts
+ * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, sourceRef?: string, topicId?: string, spoken?: { noteId: string, recordedAt: number }, cardAnswer?: boolean, metadata?: object, signal?: AbortSignal }} opts
  */
-export async function sendPrompt({ sessionId, text, model, agent, attachments, mentions, skills, messageID, delivery, origin, sourceRef, topicId, spoken, signal }) {
+export async function sendPrompt({ sessionId, text, model, agent, attachments, mentions, skills, messageID, delivery, origin, sourceRef, topicId, spoken, cardAnswer, metadata, signal }) {
   // The user-origin id check (see postPrompt) runs alongside the session-controls sync, not after it.
   const idCheck = promptOrigins && messageID && origin === "user" ? readMessageStrict(sessionId, messageID, { signal }) : undefined;
   if (!delivery) await syncSessionControls(sessionId, { model, agent, signal });
@@ -1222,9 +1236,9 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
   }
   if (messageID) body.id = messageID;
   if (delivery) body.delivery = delivery;
-  if (spoken) body.metadata = { spoken: { noteId: spoken.noteId, recordedAt: spoken.recordedAt } };
+  if (metadata || spoken) body.metadata = { ...metadata, ...(spoken ? { spoken: { noteId: spoken.noteId, recordedAt: spoken.recordedAt } } : {}) };
 
-  const refused = await postPrompt(sessionId, body, { typed: text, signal, origin, sourceRef, idCheck, topicId: typeof topicId === "string" && topicId ? topicId : undefined });
+  const refused = await postPrompt(sessionId, body, { typed: text, signal, origin, sourceRef, cardAnswer, idCheck, topicId: typeof topicId === "string" && topicId ? topicId : undefined });
   if (refused) {
     const err = /** @type {Error & { status?: number, retryAfterMs?: number }} */ (new Error(`opencode sendPrompt ${refused.status}: ${refused.text}`));
     // Mirror the usage-meter HTTP error shape (usageAdapters/httpError.mjs):
@@ -1244,6 +1258,12 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
   }
 }
 
+const MAX_BOX_ABORTS = 500;
+const boxAborts = new Map(); // sessionId → when this box last interrupted it on its own
+
+/** When the box itself (never the user's Stop) last interrupted this session, since manta-server started. opencode reports both as asked for. */
+export const boxAbortedAt = (sessionId) => boxAborts.get(sessionId);
+
 /**
  * Abort the running generation for a session (idempotent — interrupting an
  * idle session answers `{interrupted:false}`). P3a2 blocker 2: an optional
@@ -1258,6 +1278,9 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
  * @param {{ signal?: AbortSignal }} [opts]
  */
 export async function abortSession(sessionId, { signal = AbortSignal.timeout(8000) } = {}) {
+  boxAborts.delete(sessionId); // re-inserted last, so the cap drops the oldest
+  boxAborts.set(sessionId, Date.now());
+  if (boxAborts.size > MAX_BOX_ABORTS) boxAborts.delete(boxAborts.keys().next().value);
   await ocCall("abortSession", (c, o) => c.session.interrupt({ sessionID: sessionId, resume: false }, o), { signal, ignoreBody: true });
 }
 
@@ -1335,9 +1358,8 @@ export async function listActiveSessionIds({ timeoutMs, strict } = {}) {
  * @returns {Promise<{ output: string, cursor: number, truncated: boolean }|null>} null once the shell is gone
  */
 export async function readShellOutput({ shellID, cursor = 0, directory, sessionId }) {
-  if (remote?.owns(sessionId)) remote.noteCommand(shellID);
-  const elsewhere = remote?.ownsCommand(shellID) === true;
-  const body = await ocCall(
+  const elsewhere = remote?.owns(sessionId) === true;
+  const read = () => ocCall(
     "readShellOutput",
     (c, o) => c.shell.output({ id: shellID, cursor: Math.max(0, cursor | 0), ...(directory ? { location: { directory } } : {}) }, o),
     {
@@ -1348,6 +1370,7 @@ export async function readShellOutput({ shellID, cursor = 0, directory, sessionI
       },
     },
   );
+  const body = await (elsewhere ? onMachineOfSession.run(true, read) : read());
   if (body === null) return null;
   const data = body?.data;
   if (elsewhere && typeof data?.output !== "string") throw new Error("opencode readShellOutput: the task machine sent no output");
@@ -1376,7 +1399,9 @@ export async function listRunningShells({ directory, timeoutMs = 4000 }) {
   if (!Array.isArray(body?.data)) throw new Error("opencode listRunningShells: unexpected answer");
   const elsewhere = remote ? (await remote.pending({ strict: true, signal: AbortSignal.timeout(timeoutMs) })).commands : [];
   // Only those of a session known to be in this folder: one whose folder is unknown would show under every folder asked.
-  const here = elsewhere.filter((s) => sessionDirectoryCache.get(s?.metadata?.sessionID) === directory);
+  // An id this box's own list has is not a machine's to name.
+  const own = new Set(body.data.map((s) => s?.id));
+  const here = elsewhere.filter((s) => !own.has(s?.id) && sessionDirectoryCache.get(s?.metadata?.sessionID) === directory);
   return [...body.data, ...here].map((s) => ({
     id: typeof s?.id === "string" ? s.id : null,
     status: typeof s?.status === "string" ? s.status : null,
@@ -1386,10 +1411,11 @@ export async function listRunningShells({ directory, timeoutMs = 4000 }) {
   }));
 }
 
-/** `DELETE /api/shell/{id}`: end a running command, its whole process group included. A 204 also when it is already gone. */
-export async function removeShell({ id, directory, timeoutMs = 8000 }) {
+/** `DELETE /api/shell/{id}`: end a running command, its whole process group included. A 204 also when it is already gone.
+ *  `sessionId`: the session that runs it. */
+export async function removeShell({ id, directory, sessionId, timeoutMs = 8000 }) {
   // This box's opencode doesn't have it and would answer "gone", which reads as stopped.
-  if (remote?.ownsCommand(id)) throw new Error("This command runs on a task machine, so it can't be stopped on its own. Stopping the task stops it.");
+  if (remote?.owns(sessionId)) throw new Error("This command runs on a task machine, so it can't be stopped on its own. Stopping the task stops it.");
   await ocCall("removeShell", (c, o) => c.shell.remove({ id, location: { directory } }, o), {
     signal: AbortSignal.timeout(timeoutMs),
     ignoreBody: true,
@@ -2045,6 +2071,10 @@ export async function runThrowawayAgent({ instruction, model }) {
 // The session ruleset of a tool-less one-shot (V2 spelling; the last matching rule wins, so this beats the agent's own allows).
 const DENY_ALL_TOOLS = Object.freeze([Object.freeze({ action: "*", resource: "*", effect: "deny" })]);
 
+// How long a one-shot waits for opencode to create its session. 10 s was too short on a loaded box: 12 of the 14 background
+// transport errors in 1.5 days were this wait running out (#62).
+export const SESSION_CREATE_TIMEOUT_MS = 30_000;
+
 /**
  * The THROWAWAY-SESSION synchronous mechanism: create a hidden session in
  * `directory`, prompt it (optionally on a given agent with a routed model)
@@ -2109,8 +2139,9 @@ export async function runSynchronousSession({
   const attemptId = newAttemptId();
   const startedAt = Date.now();
   const pinned = !!(model && model.providerID && model.modelID);
-  const deadlineAt = startedAt + 10_000 + (maxAttempts + 1) * pollIntervalMs + 15_000;
+  const deadlineAt = startedAt + SESSION_CREATE_TIMEOUT_MS + (maxAttempts + 1) * pollIntervalMs + 15_000;
   let dispatched = false;
+  let createMs = null; // how long the create call took, failed or not (#62: the 10 s wait was hit 12 times in 1.5 days)
   let stage = "create";
   let providerAttempt = null; // §4.3 step 1: captured BEFORE deletion, persisted in the finally
   let promptRefusal = null;   // §4.1a: preserved status + Retry-After
@@ -2161,12 +2192,18 @@ export async function runSynchronousSession({
     // previously escaped the function with no finish(), no cleanup and no record.
     finishCreation = trackCreation();
     let createRefused = false;
-    const created = await ocCall("createSession", (c, o) => c.session.create({ location: { directory: absDir }, title, metadata: withInternalMarker(), ...(permissions ? { permissions } : denyTools ? { permissions: DENY_ALL_TOOLS } : {}) }, o), {
-      signal: AbortSignal.timeout(10_000),
-      onHttpError: () => {
-        createRefused = true;
-      },
-    });
+    const createStartedAt = Date.now();
+    let created;
+    try {
+      created = await ocCall("createSession", (c, o) => c.session.create({ location: { directory: absDir }, title, metadata: withInternalMarker(), ...(permissions ? { permissions } : denyTools ? { permissions: DENY_ALL_TOOLS } : {}) }, o), {
+        signal: AbortSignal.timeout(SESSION_CREATE_TIMEOUT_MS),
+        onHttpError: () => {
+          createRefused = true;
+        },
+      });
+    } finally {
+      createMs = Date.now() - createStartedAt;
+    }
     if (createRefused) return finish({ text: "", sid: null, ok: false, code: "create-http" });
     sid = created?.id;
     try { await finishCreation(sid); } catch {
@@ -2254,7 +2291,8 @@ export async function runSynchronousSession({
     }
     return finish({ text: "", sid, ok: false, code: readFailed ? "read-http" : "timeout" });
   } catch {
-    return finish({ text: "", sid, ok: false, code: "transport-error" });
+    // Died while creating the session: nothing was sent to a model, so the caller may safely make the call again (#62).
+    return finish({ text: "", sid, ok: false, code: "transport-error", ...(stage === "create" && !sid ? { createFailed: true } : {}) });
   } finally {
     // §4.3 finalization order — capture was pure (above); now:
     // 1. persist the provider attempt (guarded; never skips cleanup),
@@ -2291,6 +2329,7 @@ export async function runSynchronousSession({
         attemptId, attribution,
         terminal: { at: Date.now(), code: outcomeCode, stage },
         cleanupCode: result?.cleanupCode,
+        createMs,
       });
     } catch { /* guarded */ }
   }
@@ -2572,10 +2611,10 @@ export function _modelFromV2(m) {
   };
 }
 
-/** One client read that never throws: a non-2xx or a transport failure is `null`. */
-async function readSoft(read) {
+/** One client read that never throws: a non-2xx, a transport failure or an abort of `signal` is `null`. */
+async function readSoft(read, signal) {
   try {
-    return (await ocCall("readSoft", read, { onHttpError: () => null })) ?? null;
+    return (await ocCall("readSoft", read, { onHttpError: () => null, signal })) ?? null;
   } catch {
     return null;
   }
@@ -2645,6 +2684,9 @@ let providersNow = () => Date.now();
 let providersRestartAt = -Infinity;
 /** Whether the current grace window has already logged a refused read. */
 let providersRestartWarned = false;
+/** The longest one catalogue read waits for opencode: every caller shares it, so a silent request would hold them all (#422). */
+const PROVIDERS_READ_TIMEOUT_MS = 20_000;
+let providersReadTimeoutMs = PROVIDERS_READ_TIMEOUT_MS;
 
 /**
  * Mark the cached catalogue stale WITHOUT discarding it: the next `getProviders()` re-reads
@@ -2667,9 +2709,10 @@ export function invalidateProvidersCache({ restarted = false, removed = false } 
   if (removed) providersRestartAt = -Infinity;
 }
 
-/** Test-only: drop the snapshot and any in-flight read; optionally inject the clock. */
-/** @param {{ now?: () => number }} [opts] */
-export function _resetProvidersCacheForTests({ now } = {}) {
+/** Test-only: drop the snapshot and any in-flight read; optionally inject the clock and the read limit. */
+/** @param {{ now?: () => number, readTimeoutMs?: number }} [opts] */
+export function _resetProvidersCacheForTests({ now, readTimeoutMs = PROVIDERS_READ_TIMEOUT_MS } = {}) {
+  providersReadTimeoutMs = readTimeoutMs;
   providersSnapshot = null;
   providersInFlight = null;
   providersGen += 1;
@@ -2716,16 +2759,17 @@ async function refreshProviders(gen) {
   return { connected: [], unavailable: /** @type {const} */ (true) };
 }
 
-/** One full read, or `null` when any of provider/model/integration did not answer with data.
+/** One full read, or `null` when any of provider/model/integration did not answer with data within the read limit.
  *  @param {ProvidersResult} [previous]
  *  @returns {Promise<ProvidersResult|null>} */
 async function fetchProviders(previous) {
   try {
+    const signal = AbortSignal.timeout(providersReadTimeoutMs);
     const [prov, integ, models, def] = await Promise.all([
-      readSoft((c, o) => c.provider.list(undefined, o)),
-      readSoft((c, o) => c.integration.list(undefined, o)),
-      readSoft((c, o) => c.model.list(undefined, o)),
-      readSoft((c, o) => c.model.default(undefined, o)),
+      readSoft((c, o) => c.provider.list(undefined, o), signal),
+      readSoft((c, o) => c.integration.list(undefined, o), signal),
+      readSoft((c, o) => c.model.list(undefined, o), signal),
+      readSoft((c, o) => c.model.default(undefined, o), signal),
     ]);
     if (!Array.isArray(prov?.data) || !Array.isArray(integ?.data) || !Array.isArray(models?.data)) return null;
     const hasConnection = new Map();
@@ -2755,18 +2799,35 @@ async function fetchProviders(previous) {
 }
 
 /**
- * Get the default model from the first connected provider that has one.
- * Returns `null` when opencode is unreachable or no connected provider has a
- * default model recorded.
+ * The model a new chat starts on: the one configured in opencode when the box can run it, else opencode's default (the
+ * first connected provider that has one). Null when opencode is unreachable or there is neither.
+ *
+ * The configured one is read from the config, never from `/api/model/default`: right after opencode starts, that answers
+ * with the newest catalogue model until the config is applied.
  * @returns {Promise<{ providerID: string, modelID: string }|null>}
  */
 export async function getDefaultModel() {
-  const { connected, default: defaults } = await getProviders();
+  const [{ connected, all, default: defaults }, set] = await Promise.all([getProviders(), readConfiguredModel()]);
+  if (set && connected.includes(set.providerID) && all?.find((p) => p.id === set.providerID)?.models[set.modelID]) return set;
   for (const id of connected) {
     const modelID = defaults?.[id];
     if (modelID) return { providerID: id, modelID };
   }
   return null;
+}
+
+/** The model set in the config of opencode's own folder; null when none is set or the config can't be read (logged).
+ *  @returns {Promise<{ providerID: string, modelID: string }|null>} */
+async function readConfiguredModel() {
+  try {
+    let set;
+    // documents come in precedence order: a later one wins
+    for (const doc of await readList("config", (c, o) => c.config.get(undefined, o))) set = doc?.info?.model ?? set;
+    return set ? { providerID: set.providerID, modelID: set.model } : null;
+  } catch (e) {
+    console.warn("[providers] couldn't read the configured model, using opencode's default:", e?.message ?? e);
+    return null;
+  }
 }
 
 /**
@@ -4104,13 +4165,16 @@ export async function listReferences() {
  * V2's command route takes no message id, so — unlike a prompt — a command
  * carries no delivery receipt.
  *
+ * `userTyped`: the user typed this command in the app, so it counts as their message for Ask (chatCommandRules.mjs). Only the app's own
+ * run-command handler (rpc.mjs) sets it.
+ *
  * `noSync` skips the model/agent sync (N2): a command whose definition always
  * runs in the background makes its own child session, and the parent's
  * agent/model must stay exactly as they are, even mid-turn.
  *
- * @param {{ sessionId: string, command: string, arguments: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, delivery?: "steer"|"queue", noSync?: boolean, signal?: AbortSignal }} opts
+ * @param {{ sessionId: string, command: string, arguments: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, delivery?: "steer"|"queue", noSync?: boolean, userTyped?: boolean, signal?: AbortSignal }} opts
  */
-export async function runCommand({ sessionId, command, arguments: argumentsStr, attachments, model, agent, delivery, noSync, signal }) {
+export async function runCommand({ sessionId, command, arguments: argumentsStr, attachments, model, agent, delivery, noSync, userTyped, signal }) {
   // A skill isn't a V2 command (the command route 404s it, or runs a same-named
   // wrapper as a subagent): send `/<skill> <args>` as a prompt with the skill
   // attached, the way opencode's own composer does — opencode inlines the
@@ -4128,6 +4192,7 @@ export async function runCommand({ sessionId, command, arguments: argumentsStr, 
       skills: [{ id: command, start: 0, end: head.length, value: head }],
       delivery,
       signal,
+      ...(userTyped ? { sourceRef: USER_COMMAND_REF } : {}),
     });
   }
   // A set `delivery` joins the running turn: never switch its model/agent (see sendPrompt).
@@ -4142,7 +4207,7 @@ export async function runCommand({ sessionId, command, arguments: argumentsStr, 
   // The command's user message is created by V2 itself, so it carries an id
   // manta-server did not choose: open a correlation window for it (§3).
   takeFreshChat(sessionId); // a command is something sent into the chat: the owner's next message does not begin it
-  const win = commandCorrelator.openWindow(sessionId, { name: command, arguments: args });
+  const win = commandCorrelator.openWindow(sessionId, { name: command, arguments: args, userTyped });
   /** @type {import("./opencodeClient.mjs").HttpFailure|null} */
   let refused = null;
   try {
@@ -4284,7 +4349,8 @@ export function createStallMonitor({ now = Date.now, minMs = 90_000, factor = 3 
  * session of every directory (V2 has no per-directory streams), reconnecting
  * after 1.5 s on any drop. There is no replay: every (re)connect calls
  * `opts.onConnect({ reconnect })` so the caller can re-read what it missed
- * (`reconnect` is false for the very first connect).
+ * (`reconnect` is false for the very first connect). The cached model catalogue
+ * is marked stale here, on every connect and on `model.updated`.
  *
  * @param {(event: object) => void} onEvent
  * `opts.onDisconnect()` fires when an established stream drops (events may have
@@ -4314,6 +4380,9 @@ export function subscribeEvents(onEvent, opts = {}) {
         if (!res.ok || !res.body) throw new Error(`opencode SSE ${res.status}: ${res.statusText}`);
         const reconnect = connects++ > 0;
         console.log(`[opencode-bus] stream CONNECTED${reconnect ? " (reconnect)" : ""}`);
+        // Anything said while the stream was down is lost, "model.updated" included. A reconnect may also be a restarted
+        // opencode, which lists providers before their sign-ins have loaded.
+        invalidateProvidersCache({ restarted: reconnect });
         try {
           opts.onConnect?.({ reconnect });
         } catch (e) {
@@ -4338,7 +4407,10 @@ export function subscribeEvents(onEvent, opts = {}) {
             stall.onText(piece);
             for (const data of framer.push(piece)) {
               try {
-                onEvent(JSON.parse(data));
+                const event = JSON.parse(data);
+                // Also how opencode says it has applied its config after starting: what was read before that is provisional.
+                if (event?.type === "model.updated") invalidateProvidersCache();
+                onEvent(event);
               } catch {
                 // skip malformed event
               }

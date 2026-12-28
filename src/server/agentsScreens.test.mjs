@@ -3,13 +3,15 @@
 // A real temp folder stands in for ~/.manta/agents; opencode, tmux, the delegate, routines and the library are fakes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, cp, symlink, lstat } from "node:fs/promises";
+import fsPromises, { mkdtemp, mkdir, writeFile, readFile, readdir, rm, cp, symlink, lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAgentsEngine, pruneChangeRecords, fleetRecap, refreshDay, AgentError, CHANGE_KEEP_MS, CHANGE_MAX, AGENT_CHANGE_OFF, AGENTS_TMUX_SESSION } from "./agents.mjs";
 import { baseEngineDeps } from "./fixtures/agentEngineDeps.mjs";
 import { researchBlock } from "./work/researchLink.mjs";
+import { createResearchLibrary } from "./researchLibrary.mjs";
+import { latency } from "./latencyStats.mjs";
 
 const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
 const DAY = 24 * 60 * 60 * 1000;
@@ -1470,6 +1472,24 @@ test("questions: answer and dismiss pass the task questions' result through; a r
   }
 });
 
+test("questions: the read passes the id to the task questions; an unwired box is a refusal, never 'no such question'", async () => {
+  const read = async (id) => ({ question: { id }, closed: null });
+  const f = await fixture({ extra: { taskQuestions: { hasOpen: () => false, openCountFor: () => 0, listOpen: async () => [], read } } });
+  try {
+    await f.engine.init();
+    assert.deepEqual(await f.engine.questionRead({ id: "tq_1" }), { question: { id: "tq_1" }, closed: null });
+  } finally {
+    await f.cleanup();
+  }
+  const g = await fixture({ extra: { taskQuestions: null } });
+  try {
+    await g.engine.init();
+    await assert.rejects(g.engine.questionRead({ id: "tq_1" }), (e) => e instanceof AgentError);
+  } finally {
+    await g.cleanup();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // the profile (§2.2) and a task's research (§6.5)
 // ---------------------------------------------------------------------------
@@ -2075,5 +2095,238 @@ test("lookupProject is the READ-ONLY 'which project is this folder?' the summary
     assert.equal(await bare.engine.lookupProject("/repo/site"), null, "a registry with no read-only lookup answers null, never registers");
   } finally {
     await bare.cleanup();
+  }
+});
+
+// ---- a silent outside source never holds the page (#422) ----
+
+const never = () => new Promise(() => {});
+const SITE_SLUG = "site-aaaaaaaaaa";
+const registered = [{ slug: SITE_SLUG, displayName: "Site", paths: ["/repo/site"] }, { slug: "api-bbbbbbbbbb", displayName: "API", paths: ["/repo/api"] }];
+
+/** `p`'s answer, or a failure after 3 s: the page's promise (#422). */
+async function soon(p) {
+  let timer;
+  try {
+    return await Promise.race([p, new Promise((_, reject) => { timer = setTimeout(reject, 3000, new Error("still waiting after 3 s")); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** A fixture whose "which project is this folder?" answers by `identify`; `hints` counts the Fleet hints. */
+async function waitsFixture(identify, extra = {}) {
+  const hints = { n: 0 };
+  const f = await fixture({ extra: { registry: { list: async () => registered, identify }, onFleetChanged: () => hints.n++, ...extra } });
+  await f.engine.init();
+  hints.n = 0;
+  return { ...f, hints };
+}
+
+const runningIn = (id, parentDirectory) => job({ id, status: "running", finishedAt: null, startedAt: T0 - 1000, parentDirectory });
+
+test("fleetTasks: git never answering for one new window's folder holds nothing; the other rows keep their project", async () => {
+  const f = await waitsFixture((d) => (d === "/wt/new-task" ? never() : Promise.resolve({ slug: SITE_SLUG })), {
+    fleetSessions: () => ({ projects: [{ tmuxSession: "manta", defaultCwd: "/repo/site", windows: [{ index: 1, paneCurrentPath: "/wt/new-task" }], tree: [] }], statusOf: () => ({ running: true }) }),
+  });
+  try {
+    f.w.jobs = [runningIn("a", "/repo/site"), runningIn("b", "/repo/site")];
+    const t = await soon(f.engine.fleetTasks());
+    assert.deepEqual(t.running.map((r) => [r.jobId, r.project]).sort(), [["a", SITE_SLUG], ["b", SITE_SLUG]]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("fleetTasks: git never answering at all (a restart) leaves rows started in a registered project's main folder their project", async () => {
+  const f = await waitsFixture(never);
+  try {
+    f.w.jobs = [runningIn("a", "/repo/site"), runningIn("b", "/repo/api"), runningIn("c", "/wt/unknown")];
+    const t = await soon(f.engine.fleetTasks());
+    assert.deepEqual(t.running.map((r) => [r.jobId, r.project]).sort(), [["a", SITE_SLUG], ["b", "api-bbbbbbbbbb"], ["c", null]]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("fleetTasks: twenty routines in twenty silent folders share one wait; the summary writer's read waits in full", async () => {
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const routines = Array.from({ length: 20 }, (_, i) => ({ id: `rt${i}`, directory: `/wt/r${i}` }));
+  const f = await waitsFixture(() => gate.then(() => ({ slug: SITE_SLUG })), { scheduledWork: async () => ({ routines, followups: [] }) });
+  try {
+    const started = Date.now();
+    const t = await soon(f.engine.fleetTasks());
+    assert.ok(Date.now() - started < 3000);
+    assert.deepEqual(t.projects, []);
+    let full = null;
+    const writer = f.engine.fleetTasks({ waitInFull: true }).then((r) => (full = r));
+    await new Promise((r) => setTimeout(r, 2500));
+    assert.equal(full, null, "the writer's read is still waiting");
+    release();
+    await writer;
+    assert.deepEqual(full.projects.map((p) => [p.slug, p.scheduled]), [[SITE_SLUG, true]]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("needsYou: a finished task waiting on a decision is there while git never answers; only the writer's read waits", async () => {
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const f = await waitsFixture(() => gate);
+  try {
+    f.w.jobs = [job({ id: "blocked", endedBlocked: true, decision: DECISION, parentDirectory: "/repo/site" })];
+    const needs = await soon(f.engine.needsYou());
+    assert.deepEqual(needs.reviews.map((r) => [r.jobId, r.project]), [["blocked", SITE_SLUG]]);
+    assert.equal(needs.projectsMissing, true, "told to the writer, which reads again in full");
+    assert.equal("projectsMissing" in JSON.parse(JSON.stringify(needs)), false, "not on the wire");
+    let full = null;
+    const writer = f.engine.needsYou({ waitInFull: true }).then((r) => (full = r));
+    await new Promise((r) => setTimeout(r, 2500));
+    assert.equal(full, null, "the writer's read is still waiting");
+    release({ slug: SITE_SLUG });
+    await writer;
+    assert.equal(full.projectsMissing, undefined);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("needsYou: a chat waiting for a permission in a silent folder holds nothing", async () => {
+  const f = await waitsFixture(never, {
+    pendingAsks: { questions: () => [], permissions: () => [{ id: "per1", sessionID: "ses_p", permission: "bash" }] },
+    readSessionRecords: async () => ({ ses_p: { directory: "/repo/site", title: "Chat" } }),
+  });
+  try {
+    const needs = await soon(f.engine.needsYou());
+    assert.deepEqual(needs.chatPermissions.map((p) => [p.id, p.project]), [["per1", SITE_SLUG]]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const [name, late, hints, project] of [
+  ["a late git answer raises one Fleet hint and the project appears on the next read", { slug: SITE_SLUG }, 1, SITE_SLUG],
+  ["a late empty git answer raises no Fleet hint", null, 0, null],
+]) {
+  test(`fleetTasks: ${name}`, async () => {
+    let release;
+    const gate = new Promise((r) => (release = r));
+    let known = null;
+    const f = await waitsFixture(() => (known ? Promise.resolve(known) : gate));
+    try {
+      f.w.jobs = [runningIn("a", "/wt/one"), runningIn("b", "/wt/two")];
+      const t = await soon(f.engine.fleetTasks());
+      assert.deepEqual(t.running.map((r) => r.project), [null, null]);
+      assert.equal(f.hints.n, 0);
+      known = late;
+      release(late);
+      await new Promise((r) => setTimeout(r, 50));
+      assert.equal(f.hints.n, hints);
+      assert.deepEqual((await f.engine.fleetTasks()).running.map((r) => r.project), [project, project]);
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+const pausedBudget = { status: async () => ({ level: "normal", plans: [{ paused: { reason: "x", resumesAt: 1 } }], payg: { providers: [] } }), check: async () => ({ ok: false, reason: "window-busy" }) };
+
+test("fleetTasks: a model catalogue that never answers leaves the budget notice out, and the page answers", async () => {
+  const f = await fixture({ extra: { backgroundGate: pausedBudget, listApprovedModels: never } });
+  try {
+    await f.engine.init();
+    const t = await soon(f.engine.fleetTasks());
+    assert.equal("budget" in t, false);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("fleetTasks: the parts of a page read are timed, and folders past the deadline are counted without their paths", async () => {
+  const f = await waitsFixture(never, { scheduledWork: async () => ({ routines: [], followups: [] }), sessionLines: { read: async () => ({}) } });
+  try {
+    f.w.jobs = [runningIn("a", "/repo/site")];
+    latency.flush(() => {});
+    await soon(f.engine.fleetTasks());
+    const lines = [];
+    latency.flush((l) => lines.push(l));
+    const parts = lines.find((l) => l.startsWith("[latency] task-list "));
+    for (const part of ["records", "folders", "scheduled", "lines", "budget"]) assert.match(parts, new RegExp(`\\| ${part} n=1 `));
+    assert.match(lines.find((l) => l.startsWith("[latency] gauge ")), /foldersPastDeadline=1\b/);
+    assert.equal(lines.some((l) => l.includes("/repo/site")), false);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("page reads: a silent folder listed first doesn't cost a quicker one behind it its project (routines, permissions)", async () => {
+  const slow = () => new Promise((r) => setTimeout(r, 100, { slug: SITE_SLUG }));
+  const identify = (d) => (d === "/wt/silent" ? never() : slow());
+  const f = await waitsFixture(identify, {
+    scheduledWork: async () => ({ routines: [{ id: "rt1", directory: "/wt/silent" }, { id: "rt2", directory: "/wt/quick" }], followups: [] }),
+    pendingAsks: { questions: () => [], permissions: () => [{ id: "p1", sessionID: "ses_1" }, { id: "p2", sessionID: "ses_2" }] },
+    readSessionRecords: async () => ({ ses_1: { directory: "/wt/silent" }, ses_2: { directory: "/wt/quick" } }),
+  });
+  try {
+    assert.deepEqual((await soon(f.engine.fleetTasks())).projects.map((p) => p.slug), [SITE_SLUG]);
+    assert.deepEqual((await soon(f.engine.needsYou())).chatPermissions.map((p) => [p.id, p.project]), [["p1", null], ["p2", SITE_SLUG]]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+/** `fs/promises` that records every file read. */
+const countingFs = (reads) => ({ ...fsPromises, readFile: (file, ...rest) => (reads.push(String(file)), fsPromises.readFile(file, ...rest)) });
+
+test("profile: the research library is read once however many changes, entries and seats there are, and each agent file once", async () => {
+  const libDir = await mkdtemp(join(tmpdir(), "agents-lib-"));
+  const reads = [];
+  const fs = countingFs(reads);
+  const saved = (id, topic, scope = "global", checkedAt = T0) => ({ id, topic, scope, summary: "s", findings: [], shelfLifeDays: 30, shelfLifeWhy: "w", checkedAt, checkedBy: "dev" });
+  await writeFile(join(libDir, "library.json"), JSON.stringify({ version: 1, entries: [saved("rl_a", "Alpha"), saved("rl_new", "Beta"), saved("rl_api", "Gamma", { project: API }), saved("rl_other", "Delta", { project: "elsewhere-cccccccccc" })] }));
+  const library = createResearchLibrary({ root: libDir, fs, now: () => T0 });
+  const f = await fixture({ extra: { fs, library } });
+  try {
+    await f.engine.init();
+    await addAgents(f, [["scout", "Scout"]]);
+    for (const project of [SITE, API]) await f.engine.seatAdd({ slug: "dev", project });
+    const change = (i, slug, basis) => ({ id: `ac_${slug}${i}`, sessionID: "s", slug, state: "applied", kind: "update", createdAt: T0 - i, decidedAt: T0 - i, basis });
+    const basis = [{ id: "rl_a", topic: "Alpha" }, { id: "rl_replaced", topic: "beta" }, { id: "rl_api", topic: "Gamma" }, { id: "rl_other", topic: "Delta" }, { id: "rl_gone", topic: "Epsilon" }];
+    await f.putChanges([...Array.from({ length: 30 }, (_, i) => change(i, "dev", basis)), change(0, "scout", [basis[0]])]);
+    reads.length = 0;
+    const profile = await f.engine.profile("dev");
+    assert.equal(reads.filter((p) => p.endsWith("library.json")).length, 1);
+    for (const slug of ["dev", "scout", "manta", "architect"]) assert.equal(reads.filter((p) => p === join(f.root, slug, "agent.md")).length, 1, slug);
+    const row = (id, topic, extra = {}) => ({ id, topic, sourceCount: 0, ageDays: 0, status: "fresh", thin: true, ...extra });
+    const gone = (id, topic) => ({ id, topic, sourceCount: null, ageDays: null, status: "missing", thin: false });
+    assert.deepEqual(profile.research, [
+      row("rl_a", "Alpha", { usedBy: ["Scout"] }),
+      row("rl_new", "Beta"), // saved again since: found by its topic
+      row("rl_api", "Gamma"), // a project entry, seen through the second seat
+      gone("rl_other", "Delta"), // another project's entry is not visible
+      gone("rl_gone", "Epsilon"),
+    ]);
+  } finally {
+    await f.cleanup();
+    await rm(libDir, { recursive: true, force: true });
+  }
+});
+
+test("the tracker's seat check reads only the agent it asks about", async () => {
+  const reads = [];
+  const f = await fixture({ extra: { fs: countingFs(reads) } });
+  try {
+    await f.engine.init();
+    await addAgents(f, [["scout", "Scout"], ["herald", "Herald"]]);
+    await f.engine.seatAdd({ slug: "dev", project: SITE });
+    reads.length = 0;
+    assert.equal(await f.engine.trackerHost.hasSeat(SITE, "dev"), true);
+    assert.deepEqual(reads.filter((p) => p.endsWith("agent.md")), [join(f.root, "dev", "agent.md")]);
+    assert.equal(await f.engine.trackerHost.hasSeat(SITE, "../dev"), false);
+    assert.equal(await f.engine.trackerHost.hasSeat(SITE, "nobody"), false);
+  } finally {
+    await f.cleanup();
   }
 });

@@ -23,10 +23,7 @@ import {
   detectTypeaheadTrigger,
   dedupeAgainstBuiltins,
   formatModelContextSize,
-  shortModelId,
-  describeHandoffWriter,
   formatUsdEstimate,
-  describeRewriteButton,
   shouldClearMissingModel,
   describeCatchUpPill,
   composerResources,
@@ -4407,26 +4404,7 @@ describe("contextModelLabel (WS11 D2 decision 4)", () => {
   });
 });
 
-describe("cold-cache handoff labels (spec B6)", () => {
-  it("shortModelId drops provider prefix and date stamp", () => {
-    expect(shortModelId("claude-sonnet-4-5-20250929")).toBe("claude-sonnet-4-5");
-    expect(shortModelId("deepseek/deepseek-v4-flash")).toBe("deepseek-v4-flash");
-    expect(shortModelId("gpt-6-sol")).toBe("gpt-6-sol");
-    expect(shortModelId("")).toBe("");
-    expect(shortModelId(undefined)).toBe("");
-  });
-
-  it("describeHandoffWriter speaks only for a condensed writer", () => {
-    expect(describeHandoffWriter(undefined)).toBeNull();
-    expect(describeHandoffWriter({ path: "session", modelID: "opus" })).toBeNull();
-    expect(describeHandoffWriter({ path: "condensed", modelID: "deepseek-v4-flash" })).toBe(
-      "Written by deepseek-v4-flash from a trimmed transcript — the full history wasn't re-read.",
-    );
-    expect(describeHandoffWriter({ path: "condensed" })).toBe(
-      "Written by the Summary model from a trimmed transcript — the full history wasn't re-read.",
-    );
-  });
-
+describe("formatUsdEstimate", () => {
   it("formatUsdEstimate renders cents, a floor for tiny amounts, null for unknown", () => {
     expect(formatUsdEstimate(1.2)).toBe("$1.20");
     expect(formatUsdEstimate(0)).toBe("$0.00");
@@ -4435,17 +4413,6 @@ describe("cold-cache handoff labels (spec B6)", () => {
     expect(formatUsdEstimate(undefined)).toBeNull();
     expect(formatUsdEstimate(Number.NaN)).toBeNull();
     expect(formatUsdEstimate(-1)).toBeNull();
-  });
-
-  it("describeRewriteButton prices in dollars, labels subscriptions list price, and falls back to tokens", () => {
-    const base = { modelID: "claude-opus-5-5", estTokens: 300_000, estCostUsd: 2.5, subscription: false };
-    expect(describeRewriteButton(base)).toBe("Rewrite with claude-opus-5-5 (≈ $2.50)");
-    expect(describeRewriteButton({ ...base, subscription: true })).toBe("Rewrite with claude-opus-5-5 (≈ $2.50 list price)");
-    expect(describeRewriteButton({ ...base, estCostUsd: null })).toBe("Rewrite with claude-opus-5-5 (≈ 300k tokens)");
-    expect(describeRewriteButton({ ...base, estCostUsd: null, subscription: true })).toBe(
-      "Rewrite with claude-opus-5-5 (≈ 300k tokens)",
-    );
-    expect(describeRewriteButton({ ...base, estCostUsd: null, estTokens: 0 })).toBe("Rewrite with claude-opus-5-5");
   });
 });
 

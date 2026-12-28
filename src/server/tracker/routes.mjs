@@ -28,7 +28,8 @@ export function createTrackerRoute({ engine, bind, notes = null, readJsonBody, r
       const bound = await bind(op, body ?? {});
       if (bound?.refused) { respondJson(res, 403, { ok: false, code: "NOT_ALLOWED", error: bound.refused }); return true; }
       const args = Object.fromEntries(Object.entries(body ?? {}).filter(([k]) => !META.includes(k)));
-      respondJson(res, 200, await engine[op](bound.caller, args));
+      // (the third argument: which conversation is calling, so a filed item inherits its run's ask)
+      respondJson(res, 200, await engine[op](bound.caller, args, { sessionID: body?.sessionID }));
     } catch (e) {
       // class-2 (BET-1460): tracker tools are model-only; a refusal says what to do instead, anything else is logged and answered plainly.
       if (e instanceof SyntaxError) { respondJson(res, 400, { ok: false, code: "INVALID", error: "invalid JSON body" }); return true; }

@@ -337,3 +337,41 @@ test("wiring: index.mjs feeds the index from the stream: every event observed, a
   assert.ok(onConnect.indexOf("pendingAsks.connected();") < onConnect.indexOf("pendingAsks.reconcile();"), "marked up before the reconcile starts");
   assert.match(index, /startPoller\(\(\) => pendingAsks\.reconcile\(\), \{ intervalMs: 60_000, label: "pending-asks-reconcile"/, "and it is reconciled once a minute");
 });
+
+test("an answer naming its own session and another conversation's ask removes nothing", async () => {
+  const { asks } = setup();
+  asks.connected();
+  await asks.reconcile();
+  asks.observe(formCreated("f1", "ses_a"));
+  asks.observe({ type: "permission.asked", data: { id: "per_1", sessionID: "ses_a", action: "shell", resources: ["ls"] } });
+  asks.observe({ type: "form.replied", data: { sessionID: "ses_m", id: "f1" } });
+  asks.observe({ type: "form.cancelled", data: { sessionID: "ses_m", id: "f1" } });
+  asks.observe({ type: "permission.replied", data: { sessionID: "ses_m", requestID: "per_1", reply: "once" } });
+  assert.deepEqual(ids(asks.questions()), ["f1"]);
+  assert.deepEqual(ids(asks.permissions()), ["per_1"]);
+});
+
+test("an id another session holds is ignored, in the live event and in the re-read", async () => {
+  const lists = { ses_a: [{ id: "perm_1", sessionID: "ses_a" }], ses_b: [{ id: "perm_1", sessionID: "ses_b" }] };
+  const asks = createPendingAsks({ listQuestions: async () => [], listPermissions: async (sid) => lists[sid] ?? [], sessionIds: async () => ["ses_b", "ses_a"] });
+  asks.observe({ type: "permission.asked", data: { id: "perm_1", sessionID: "ses_a", action: "bash", resources: [] } });
+  asks.observe({ type: "permission.asked", data: { id: "perm_1", sessionID: "ses_b", action: "bash", resources: [] } });
+  assert.equal(asks.holderOf("permission", "perm_1"), "ses_a");
+  await asks.reconcile();
+  assert.equal(asks.holderOf("permission", "perm_1"), "ses_a");
+});
+
+test("a second session's question with the same id is ignored as it arrives", () => {
+  const asks = createPendingAsks({ listQuestions: async () => [], listPermissions: async () => [] });
+  asks.observe(formCreated("f1", "ses_a"));
+  asks.observe(formCreated("f1", "ses_b"));
+  assert.equal(asks.holderOf("question", "f1"), "ses_a");
+});
+
+test("in a re-read the id stays with the session that held it, whichever is read last", async () => {
+  const lists = { ses_a: [{ id: "perm_1", sessionID: "ses_a" }], ses_b: [{ id: "perm_1", sessionID: "ses_b" }] };
+  const asks = createPendingAsks({ listQuestions: async () => [], listPermissions: async (sid) => lists[sid] ?? [], sessionIds: async () => ["ses_a", "ses_b"] });
+  asks.observe({ type: "permission.asked", data: { id: "perm_1", sessionID: "ses_a", action: "bash", resources: [] } });
+  await asks.reconcile();
+  assert.equal(asks.holderOf("permission", "perm_1"), "ses_a");
+});

@@ -72,6 +72,7 @@ export function MenuItem({
   trailing,
   onSelect,
   tabIndex = -1,
+  disabledReason,
 }: {
   /** Which surface + foreground the row carries. normal is the default. */
   variant?: MenuItemVariant;
@@ -88,14 +89,18 @@ export function MenuItem({
    *  raising the focused row to 0 (and dropping the rest to -1) while the
    *  menu is open. */
   tabIndex?: number;
+  /** Set = the row can't be chosen now, and this says why. It stays focusable (`aria-disabled`), so arrow keys still reach it. */
+  disabledReason?: string;
 }) {
   return (
     <button
       type="button"
       role="menuitem"
       tabIndex={tabIndex}
-      onClick={onSelect}
-      className={`${ITEM_BASE} ${VARIANT[variant]}`}
+      onClick={disabledReason ? undefined : onSelect}
+      aria-disabled={disabledReason ? true : undefined}
+      title={disabledReason}
+      className={`${ITEM_BASE} ${VARIANT[variant]}${disabledReason ? " opacity-50 !cursor-default" : ""}`}
     >
       {icon && cloneElement(icon, { size: 14, "aria-hidden": true })}
       <span className="flex-1">{children}</span>

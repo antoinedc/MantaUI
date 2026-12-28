@@ -1,15 +1,15 @@
-// S3 (work modes round 9 §3, UI build plan A9.1): only three things ping, with the grouping windows, the wording and the suppression of round 9. The engine is driven by a
+// The box's own decision ping (work modes round 9 §3; notify by judgment §3.6): the grouping window, the wording and the suppression. The engine is driven by a
 // fake clock and fake timers, so every window is exact.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ARTIFACT_WINDOW_MS, DECISION_WINDOW_MS, FAILURE_WAIT_MS, RECHECK_MS, artifactPingOf, createPings } from "./pings.mjs";
+import { DECISION_WINDOW_MS, RECHECK_MS, createPings } from "./pings.mjs";
 
 function world(over = {}) {
-  const w = { now: 1_000_000, sent: [], timers: [], viewingOf: new Set(), titles: {}, ready: new Map() };
+  const w = { now: 1_000_000, sent: [], timers: [], viewingOf: new Set(), onSent: [] };
   w.pings = createPings({
     send: (p) => { w.sent.push(p); },
     viewing: (project) => w.viewingOf.has(project),
-    requestTitle: (k) => w.titles[k] ?? null,
+    onSent: (items) => w.onSent.push(items.map((i) => i.id)),
     now: () => w.now,
     setTimer: (fn, ms) => { const t = { fn, at: w.now + ms, cancelled: false, unref() {} }; w.timers.push(t); return t; },
     clearTimer: (t) => { t.cancelled = true; },
@@ -95,7 +95,7 @@ test("A9.1 a follow-up answered inside the window never pings; one of two answer
   w.pings.withdraw("q2");
   await w.advance(DECISION_WINDOW_MS);
   assert.equal(w.sent.length, 1);
-  assert.deepEqual(w.pings.held(), { decisions: 0, artifacts: 0, failures: 0 });
+  assert.equal(w.pings.held(), 0);
   w.pings.decision(ask("q3", "A?")); // (the window is over: a first again, at once)
   w.pings.decision(ask("q4", "B?"));
   w.pings.decision(ask("q5", "C?"));
@@ -121,7 +121,7 @@ test("A9.1 while the founder is looking at that project a decision is HELD, not 
   assert.deepEqual(w.sent.map((p) => p.project), ["ronda"], "another project still pings at once");
   await w.advance(RECHECK_MS * 5);
   assert.equal(w.sent.length, 1, "still looking: still held");
-  assert.deepEqual(w.pings.held(), { decisions: 1, artifacts: 0, failures: 0 });
+  assert.equal(w.pings.held(), 1);
   w.viewingOf.clear();
   await w.advance(RECHECK_MS);
   assert.equal(w.sent.length, 2);
@@ -174,172 +174,9 @@ test("A9.1 the ping names the Home card it opens", async () => {
   assert.deepEqual(w.sent[0].target, { kind: "decision", key: "question:tq_1" });
 });
 
-// ---- artifacts
 
-const art = (id, requestKey, over = {}) => ({ id, project: "envie", projectName: "Envie", requestKey, title: `File ${id}`, kind: "file", isReady: () => true, ...over });
-
-test("A9.1 an artifact for the person pings once after 5 minutes: 'Ready: TestFlight notes' · 'Envie · text to paste'", async () => {
-  const w = world();
-  w.pings.artifact(art("a1", "req1", { title: "TestFlight notes", kind: "text" }));
-  await w.advance(ARTIFACT_WINDOW_MS - 1);
-  assert.equal(w.sent.length, 0);
-  await w.advance(1);
-  assert.equal(w.sent.length, 1);
-  assert.equal(w.sent[0].kind, "artifact");
-  assert.equal(w.sent[0].title, "Ready: TestFlight notes");
-  assert.equal(w.sent[0].body, "Envie · text to paste");
-  assert.deepEqual(w.sent[0].target, { kind: "artifact", id: "a1" });
-});
-
-test("A9.1 six artifacts of one request within 5 minutes give ONE ping, 'Ready: 6 files for Instagram templates'", async () => {
-  const w = world();
-  w.titles.req1 = "Instagram templates";
-  for (let i = 1; i <= 6; i++) { w.pings.artifact(art(`a${i}`, "req1")); await w.advance(40_000); }
-  await w.advance(ARTIFACT_WINDOW_MS);
-  assert.equal(w.sent.length, 1);
-  assert.equal(w.sent[0].title, "Ready: 6 files for Instagram templates");
-  assert.equal(w.sent[0].body, "Envie");
-});
-
-test("A9.1 artifacts of two requests are two pings, and one request's next artifact waits a whole window after its ping (at most one per request per 5 minutes)", async () => {
-  const w = world();
-  w.pings.artifact(art("a1", "req1"));
-  w.pings.artifact(art("b1", "req2"));
-  await w.advance(ARTIFACT_WINDOW_MS);
-  assert.equal(w.sent.length, 2);
-  w.pings.artifact(art("a2", "req1"));
-  await w.advance(ARTIFACT_WINDOW_MS - 1);
-  assert.equal(w.sent.length, 2, "not before a full window after it arrived");
-  await w.advance(1);
-  assert.equal(w.sent.length, 3);
-});
-
-test("A9.1 an artifact opened (or dismissed) before its ping is due does not ping; the rest of its request still does", async () => {
-  const w = world();
-  let aOpen = true;
-  w.pings.artifact(art("a1", "req1", { title: "Opened", isReady: () => aOpen }));
-  w.pings.artifact(art("a2", "req1", { title: "Still new" }));
-  aOpen = false;
-  await w.advance(ARTIFACT_WINDOW_MS);
-  assert.equal(w.sent.length, 1);
-  assert.equal(w.sent[0].title, "Ready: Still new");
-  w.pings.artifact(art("a3", "req2", { isReady: () => false }));
-  await w.advance(ARTIFACT_WINDOW_MS);
-  assert.equal(w.sent.length, 1);
-});
-
-test("A9.1 an artifact due while the founder is looking at its project is HELD and goes out when they stop; opened meanwhile, it never does", async () => {
-  const w = world();
-  let open = true;
-  w.pings.artifact(art("a1", "req1"));
-  w.pings.artifact(art("b1", "req2", { isReady: () => open }));
-  w.viewingOf.add("envie");
-  await w.advance(ARTIFACT_WINDOW_MS + RECHECK_MS * 4);
-  assert.deepEqual(w.sent, []);
-  assert.equal(w.pings.held().artifacts, 2);
-  open = false; // the founder opened b1 (they were looking)
-  w.viewingOf.clear();
-  await w.advance(RECHECK_MS);
-  assert.equal(w.sent.length, 1);
-  assert.equal(w.sent[0].title, "Ready: File a1");
-  assert.deepEqual(w.pings.held(), { decisions: 0, artifacts: 0, failures: 0 });
-});
-
-test("A9.1 only an artifact for the person, not yet seen, asks for a ping", () => {
-  const row = { id: "art_1", project: "envie", title: "Notes", kind: "text", source: "deliver", itemId: "itm_1" };
-  assert.deepEqual(artifactPingOf({ row, requestId: "req_1", forUser: true, seen: false }), { id: "art_1", project: "envie", requestKey: "req_1", title: "Notes", kind: "text" });
-  assert.equal(artifactPingOf({ row, requestId: "req_1", forUser: false, seen: false }), null, "made for the agent's own use");
-  assert.equal(artifactPingOf({ row, requestId: "req_1", forUser: true, seen: true }), null, "already seen (the backfill)");
-  assert.equal(artifactPingOf({ row, forUser: true, seen: false }).requestKey, "itm_1", "no request: its task");
-  assert.equal(artifactPingOf({ row: { ...row, itemId: undefined }, sessionId: "ses_1", forUser: true, seen: false }).requestKey, "ses_1");
-});
-
-// ---- a routine's report (S3: the report pings once through the Ready rule, under the routine's name)
-
-const reportRow = { id: "art_r1", project: "ronda", title: "Signups up 18%", kind: "report", source: "routine" };
-const asRoutine = { title: "Daily pulse", requestKey: "routine:rtn1" };
-
-test("S3 a routine's findings report pings as 'Ready: <routine name>' · '<Project> · report to read', after the 5-minute window", async () => {
-  const w = world();
-  const ask = artifactPingOf({ row: reportRow, forUser: true, seen: false, ping: asRoutine });
-  assert.deepEqual(ask, { id: "art_r1", project: "ronda", requestKey: "routine:rtn1", title: "Daily pulse", kind: "report" });
-  w.pings.artifact({ ...ask, projectName: "Ronda" });
-  await w.advance(ARTIFACT_WINDOW_MS - 1);
-  assert.equal(w.sent.length, 0);
-  await w.advance(1);
-  assert.equal(w.sent.length, 1);
-  assert.equal(w.sent[0].title, "Ready: Daily pulse");
-  assert.equal(w.sent[0].body, "Ronda · report to read");
-  assert.deepEqual(w.sent[0].target, { kind: "artifact", id: "art_r1" });
-});
-
-test("S3 a routine whose notify setting makes no ping (`ping: false`) asks for none", () => {
-  assert.equal(artifactPingOf({ row: reportRow, forUser: true, seen: false, ping: false }), null);
-});
-
-test("S3 a report already opened when its ping falls due is dropped; two runs of one routine inside the window are ONE ping (the newer report)", async () => {
-  const w = world();
-  let opened = false;
-  w.pings.artifact({ ...artifactPingOf({ row: reportRow, forUser: true, seen: false, ping: asRoutine }), projectName: "Ronda", isReady: () => !opened });
-  opened = true;
-  await w.advance(ARTIFACT_WINDOW_MS);
-  assert.deepEqual(w.sent, [], "opened: nothing to announce");
-  const older = { ...reportRow, id: "art_r2" }, newer = { ...reportRow, id: "art_r3", title: "Newer" };
-  w.pings.artifact({ ...artifactPingOf({ row: older, forUser: true, seen: false, ping: asRoutine }), projectName: "Ronda", isReady: () => false }); // superseded by the newer one
-  await w.advance(60_000);
-  w.pings.artifact({ ...artifactPingOf({ row: newer, forUser: true, seen: false, ping: asRoutine }), projectName: "Ronda" });
-  await w.advance(ARTIFACT_WINDOW_MS);
-  assert.equal(w.sent.length, 1);
-  assert.equal(w.sent[0].title, "Ready: Daily pulse");
-  assert.deepEqual(w.sent[0].target, { kind: "artifact", id: "art_r3" });
-});
-
-// ---- failures
-
-const fail = (runId, title, over = {}) => ({ runId, title, itemId: `itm_${runId}`, number: 12, isOpen: () => true, ...over });
-
-test("A9.1 a failure pings now, once per run, worded 'Ronda: a check failed' · '<task> didn't finish. Nobody has picked it up.'", async () => {
-  const w = world();
-  assert.equal(await w.pings.failures({ project: "ronda", projectName: "Ronda", runs: [fail("job_1", "Follow-up PR fix live check")] }), true);
-  assert.equal(w.sent[0].kind, "failure");
-  assert.equal(w.sent[0].title, "Ronda: a check failed");
-  assert.equal(w.sent[0].body, "Follow-up PR fix live check didn't finish. Nobody has picked it up.");
-  assert.deepEqual(w.sent[0].target, { kind: "failure", itemId: "itm_job_1", number: 12, runId: "job_1" });
-  assert.equal(await w.pings.failures({ project: "ronda", projectName: "Ronda", runs: [fail("job_1", "x")] }), false, "the same run is never announced twice");
-  assert.equal(w.sent.length, 1);
-});
-
-test("A9.1 several failures of one project in one scan are ONE ping, 'Envie · 3 checks failed'; another project's is its own", async () => {
-  const w = world();
-  await w.pings.failures({ project: "envie", projectName: "Envie", runs: [fail("j1", "Reels check"), fail("j2", "Map check"), fail("j3", "Login check")] });
-  await w.pings.failures({ project: "ronda", projectName: "Ronda", runs: [fail("j4", "Pulse")] });
-  assert.equal(w.sent.length, 2);
-  assert.equal(w.sent[0].title, "Envie · 3 checks failed");
-  assert.equal(w.sent[0].body, "Reels check\nMap check\nLogin check\nNobody has picked them up.");
-  assert.equal(w.sent[1].title, "Ronda: a check failed");
-});
-
-test("A9.1 a failure due while the founder is looking at its project is HELD and goes out when they stop, folded with the others; one picked up meanwhile is dropped", async () => {
-  const w = world();
-  let pickedUp = false;
-  w.viewingOf.add("ronda");
-  assert.equal(await w.pings.failures({ project: "ronda", projectName: "Ronda", runs: [fail("j1", "A"), fail("j2", "B", { isOpen: () => !pickedUp })] }), false);
-  await w.pings.failures({ project: "ronda", projectName: "Ronda", runs: [fail("j3", "C")] }); // a later scan's, same project: one batch
-  await w.advance(RECHECK_MS * 6);
-  assert.deepEqual(w.sent, []);
-  assert.equal(w.pings.held().failures, 3);
-  pickedUp = true;
-  w.viewingOf.clear();
-  await w.advance(RECHECK_MS);
-  assert.equal(w.sent.length, 1);
-  assert.equal(w.sent[0].title, "Ronda · 2 checks failed");
-  assert.equal(w.pings.held().failures, 0);
-});
-
-test("the windows are the ones round 9 names", () => {
+test("the window is the one round 9 names", () => {
   assert.equal(DECISION_WINDOW_MS, 2 * 60_000);
-  assert.equal(ARTIFACT_WINDOW_MS, 5 * 60_000);
-  assert.equal(FAILURE_WAIT_MS, 10 * 60_000);
 });
 
 test("a send that fails is warned about, never thrown, and the engine goes on", async () => {
@@ -348,7 +185,7 @@ test("a send that fails is warned about, never thrown, and the engine goes on", 
   w.pings.decision(ask("q1"));
   assert.match(warned[0], /couldn't send the decision ping.*gateway down/);
   w.pings.decision(ask("q2")); // (the engine goes on: a follow-up is held for the window as usual)
-  assert.equal(w.pings.held().decisions, 1);
+  assert.equal(w.pings.held(), 1);
 });
 
 test("iPhone app C4: a group of decisions is time-sensitive when one of them is, and carries no answers", async () => {
@@ -359,4 +196,67 @@ test("iPhone app C4: a group of decisions is time-sensitive when one of them is,
   await w.advance(DECISION_WINDOW_MS);
   assert.equal(w.sent[1].timeSensitive, true);
   assert.equal("answerRef" in w.sent[1], false);
+});
+
+test("a withdrawal naming another chat than the decision's leaves it to be announced", async () => {
+  const w = world();
+  w.pings.decision({ ...ask("q1"), sessionId: "ses_a" });
+  w.pings.decision({ ...ask("q2", "Second?"), sessionId: "ses_a" });
+  w.pings.withdraw("q2", "ses_other");
+  await w.advance(DECISION_WINDOW_MS);
+  assert.equal(w.sent.length, 2);
+  assert.equal(w.sent[1].body, "Second?");
+});
+
+test("a decision whose send reached nobody can be handed in again; one that went out is told once and never again", async () => {
+  let reach = false;
+  const w = world({ send: (p) => { w.sent.push(p); return reach ? {} : { unreached: true }; } });
+  w.pings.decision(ask("q1"));
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(w.onSent, [], "nobody got it");
+  reach = true;
+  await w.advance(DECISION_WINDOW_MS);
+  assert.equal(w.pings.decision(ask("q1")), true);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(w.onSent, [["q1"]]);
+  assert.equal(w.pings.decision(ask("q1")), false);
+  w.pings.reopen(["q1"]);
+  assert.equal(w.pings.decision(ask("q1")), false, "it went out: open again or not, it is not sent twice");
+  assert.equal(w.sent.length, 2);
+});
+
+test("a withdrawn decision is refused only until it is open again", async () => {
+  const w = world();
+  w.viewingOf.add("envie");
+  w.pings.decision(ask("q1"));
+  w.pings.withdraw("q1");
+  assert.equal(w.pings.decision(ask("q1")), false);
+  w.pings.reopen(["q1"]);
+  assert.equal(w.pings.decision(ask("q1")), true);
+  w.viewingOf.clear();
+  await w.advance(RECHECK_MS);
+  assert.equal(w.sent.length, 1);
+});
+
+test("a held decision that a chat takes over, or that was notified meanwhile, is not sent", async () => {
+  const w = world();
+  w.viewingOf.add("envie");
+  let wanted = true;
+  w.pings.decision(ask("q1"));
+  w.pings.decision({ ...ask("q2"), isWanted: () => wanted });
+  w.pings.release("q1");
+  wanted = false;
+  w.viewingOf.clear();
+  await w.advance(RECHECK_MS);
+  assert.deepEqual(w.sent, []);
+});
+
+test("a ping of the box's own questions names each card", async () => {
+  const w = world();
+  w.viewingOf.add("envie");
+  for (const id of ["q1", "q2"]) w.pings.decision({ ...ask(id), extras: { source: "no-chat" } });
+  w.viewingOf.clear();
+  await w.advance(RECHECK_MS);
+  assert.deepEqual(w.sent[0].cards, ["q1", "q2"]);
+  assert.equal(w.sent[0].source, "no-chat");
 });

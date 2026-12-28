@@ -1,6 +1,7 @@
 // One image per project: this box's release, pinned Node and OpenCode, the project cloned and installed, the worker service.
 // No credential, and nothing running in it. Rebuilt when the lock file, the release or the recipe changes; the old one is deleted
-// after the new one has started a machine.
+// after the new one has started a machine. A copy on a user's own server whose install failed is also made again, 6 hours later;
+// one that found no room there is tried again at a launch 10 minutes later.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -10,49 +11,74 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { OPENCODE_V2_VERSION } from "../../../scripts/opencode-v2/version.mjs";
 import { gitRun } from "../../server/gitExec.mjs";
+import { defaultBranchOf } from "../../server/jobBase.mjs";
 import { ulid as newUlid } from "../../shared/workerProtocol/ids.mjs";
 import { recipeOf } from "../runs/settings.mjs";
 import { assertAffordable } from "./machines.mjs";
 import { book } from "./spend.mjs";
+import { addCost, ledgerOf } from "./usage.mjs";
 
 const ASSETS = new URL("../../../scripts/worker/snapshot/", import.meta.url);
 const BUILD_SECONDS = 3600;
 /** A build that found the account full is not tried again sooner: every try uses up its allowance. */
 const FULL_WAIT_MS = 3_600_000;
+const FAILED_INSTALL_WAIT_MS = 6 * 3_600_000;
+const NO_ROOM_WAIT_MS = 600_000;
 /** Enough to run an agent. A project whose tests or builds run on the machine asks for more in its recipe. */
-const DEFAULT_SIZE = { cpu: 2, memoryGiB: 4 };
+export const DEFAULT_SIZE = { cpu: 2, memoryGiB: 4 };
 const LOCK_FILES = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "Cargo.lock", "go.sum", "uv.lock", "poetry.lock", "requirements.txt", "Gemfile.lock"];
 const RELEASE_PATHS = ["src", "bin", "scripts", "docs/opencode-tools", "docs/opencode-plugins-v2", "package.json", "package-lock.json", "RELEASE.json"];
 
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 
+/** Which release `root` is: the commit it was packed from. */
+export async function releaseId(root, git = gitRun) {
+  const file = join(root, "RELEASE.json");
+  const sha = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).git_sha : null;
+  return sha || (await git(["-C", root, "rev-parse", "HEAD"], { timeoutMs: 300000 })).stdout.trim();
+}
+
+/** What a machine or a server needs of the release at `root`, as a gzipped tar in `file` (its dependencies are installed there). */
+export async function packRelease(root, file) {
+  await promisify(execFile)("tar", ["-czf", file, "-C", root, ...RELEASE_PATHS.filter((p) => existsSync(join(root, p)))], { timeout: 300000 });
+}
+
 export function createImages({ provider, state, releaseRoot, settings, git = gitRun, now = Date.now, ulid = newUlid, log = () => {}, refused = () => {} }) {
   const building = new Map(); // projectId → promise
   const fullAt = new Map(); // projectId → when its build found the account full
+  const again = new Map(); // projectId → { copy, done }: its failed install being tried again, while `copy` still serves launches
   const out = async (dir, ...args) => (await git(["-C", dir, ...args], { timeoutMs: 300000 })).stdout.trim();
 
-  async function releaseId(root) {
-    const file = join(root, "RELEASE.json");
-    const sha = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).git_sha : null;
-    return sha || out(root, "rev-parse", "HEAD");
+  /**
+   * For a detached HEAD: the remote's default branch as jobs find it (origin/HEAD, else asked of the remote); when neither says,
+   * origin's main, else master. → its remote-tracking ref, or "" when this repository has none.
+   */
+  async function remoteDefault(repoDir) {
+    const { branch } = await defaultBranchOf(git, repoDir, "origin");
+    const names = (branch ? [branch] : ["main", "master"]).map((b) => `refs/remotes/origin/${b}`);
+    const there = (await out(repoDir, "for-each-ref", "--format=%(refname)", ...names)).split("\n");
+    return names.find((n) => there.includes(n)) ?? "";
   }
 
   async function plan(projectId, { repoDir, ref }) {
     const recipe = recipeOf(settings(), projectId);
     if (!recipe?.setup) throw new Error(`project ${projectId} has no machine recipe (a setup command) in the settings`);
     const size = { cpu: recipe.cpu ?? DEFAULT_SIZE.cpu, memoryGiB: recipe.memoryGiB ?? DEFAULT_SIZE.memoryGiB };
-    const fullRef = await out(repoDir, "rev-parse", "--symbolic-full-name", ref);
+    const named = await out(repoDir, "rev-parse", "--symbolic-full-name", ref);
+    const fullRef = named === "HEAD" ? await remoteDefault(repoDir) : named;
     if (!fullRef.startsWith("refs/")) throw new Error(`${ref} is not a branch of ${repoDir}`);
     const root = releaseRoot();
     const assets = ["provision.sh", "manta-worker.service"].map((n) => readFileSync(new URL(n, ASSETS)));
-    const key = hash(JSON.stringify({ release: await releaseId(root), node: process.versions.node, opencode: OPENCODE_V2_VERSION, setup: recipe.setup, system: recipe.system || undefined, ...size, assets: assets.map(hash), locks: await out(repoDir, "ls-tree", fullRef, "--", ...LOCK_FILES) }));
+    const key = hash(JSON.stringify({ release: await releaseId(root, git), node: process.versions.node, opencode: OPENCODE_V2_VERSION, setup: recipe.setup, system: recipe.system || undefined, ...size, assets: assets.map(hash), locks: await out(repoDir, "ls-tree", fullRef, "--", ...LOCK_FILES) }));
     return { recipe, size, fullRef, root, assets, key, repoDir };
   }
 
   async function files({ recipe, root, assets }) {
+    // a user's own server has Manta's release already: the project's install is all it is sent
+    if (provider.setupOnly) return { "setup.sh": Buffer.from(recipe.setup) };
     const dir = await mkdtemp(join(tmpdir(), "manta-snapshot-"));
     try {
-      await promisify(execFile)("tar", ["-czf", join(dir, "release.tgz"), "-C", root, ...RELEASE_PATHS.filter((p) => existsSync(join(root, p)))], { timeout: 300000 });
+      await packRelease(root, join(dir, "release.tgz"));
       return { "provision.sh": assets[0], "manta-worker.service": assets[1], "setup.sh": Buffer.from(recipe.setup), ...(recipe.system ? { "system.sh": Buffer.from(recipe.system) } : {}), "release.tgz": await readFile(join(dir, "release.tgz")) };
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -75,7 +101,7 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
       const imageId = await provider.buildImage({ name: rec.slug, image: rec.snapshotSlug, size, limitMs: BUILD_SECONDS * 1000, project: { id: projectId, repoDir: p.repoDir, ref: p.fullRef }, files: upload, made });
       const entry = (state.data.snapshots[projectId] ??= { current: null, old: [] });
       if (entry.current) entry.old.push(entry.current);
-      entry.current = { id: imageId, slug: rec.snapshotSlug, key: p.key, ...size };
+      entry.current = { id: imageId, slug: rec.snapshotSlug, key: p.key, ...size, at: now() };
       state.save();
       return entry.current;
     } finally {
@@ -88,17 +114,46 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
     const rec = state.data.builds[projectId];
     await provider.remove(rec.vmId ?? rec.slug);
     book(state.data.days, rec.billing, now());
+    addCost(ledgerOf(state.data, provider.usageId), rec.billing, now()); // cost, and no agent hours
     delete state.data.builds[projectId];
     state.save();
   }
 
+  /** In the background: no launch waits for it. */
+  function tryAgain(projectId, p, copy) {
+    // stamped before the try: one that ends in an error, or is cut by a restart, waits as long as one whose install fails again
+    copy.at = now();
+    state.save();
+    const done = build(projectId, p)
+      .catch((e) => {
+        if (provider.refusal(e) === "full") fullAt.set(projectId, now());
+        if (provider.refusal(e) === "busy") {
+          copy.at = now() - FAILED_INSTALL_WAIT_MS + NO_ROOM_WAIT_MS;
+          state.save();
+        }
+        refused(e);
+        log("error", `project ${projectId}: its failed install is not tried again: ${e.message}`);
+      })
+      .finally(() => again.delete(projectId));
+    again.set(projectId, { copy, done });
+  }
+
   async function ensure(projectId, source) {
     const p = await plan(projectId, source);
+    const trying = again.get(projectId);
+    if (trying) {
+      if (trying.copy.key === p.key) return trying.copy;
+      await trying.done; // one builder for a project at a time
+    }
     // (looked up after the awaits above: two calls at once must end in one build)
     if (!building.has(projectId)) {
       const work = async () => {
         const current = state.data.snapshots[projectId]?.current;
-        if (current?.key === p.key && (await provider.images()).some((s) => s.id === current.id)) return current;
+        const listed = current?.key === p.key && (await provider.images()).find((s) => s.id === current.id);
+        if (listed) {
+          if (listed.failed && now() - current.at >= FAILED_INSTALL_WAIT_MS) tryAgain(projectId, p, current);
+          return current;
+        }
         // (a plain error: a remembered refusal must not pause the account again)
         if (now() - fullAt.get(projectId) < FULL_WAIT_MS) throw new Error("the account was full at its last snapshot build: not tried again within the hour");
         return build(projectId, p).catch((e) => {
@@ -117,7 +172,7 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
 
   return {
     ensure,
-    idle: () => building.size === 0,
+    idle: () => building.size === 0 && again.size === 0,
     /** The key changed: what its account refused says nothing about the new one. */
     forget: () => fullAt.clear(),
     ready: (projectId) => state.data.snapshots[projectId]?.current ?? null,
@@ -133,10 +188,10 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
     },
     /** What a dead process left: its builder machine, and a snapshot it never recorded. */
     async sweep() {
-      for (const projectId of Object.keys(state.data.builds)) if (!building.has(projectId)) await dropBuild(projectId);
+      for (const projectId of Object.keys(state.data.builds)) if (!building.has(projectId) && !again.has(projectId)) await dropBuild(projectId);
       const known = new Set(Object.values(state.data.snapshots).flatMap((e) => [e.current, ...e.old]).map((s) => s?.id));
       const listed = await provider.images();
-      if (building.size) return; // one may be seconds away from being recorded
+      if (building.size || again.size) return; // one may be seconds away from being recorded
       for (const image of listed) if (image.ours && !known.has(image.id)) await provider.dropImage({ id: image.id, slug: image.name });
     },
   };

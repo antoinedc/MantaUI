@@ -39,7 +39,7 @@ const EXEMPT = {
   "delegate.mjs": { count: 4, why: "the opening prompt / command of a child session created seconds earlier — nothing can replace or fence it yet; and the answer to a task's question steered into the task's RUNNING child (`deliverToTask`): a child with a handoff pending is never steered into (it waits for the round to end, deferSettlement), and the record points at the live child. Likewise the one message to a RUNNING child whose background commands are gone (`sendNoWake`): skipped while a handoff is pending" },
   "rpc.mjs": { count: 6, why: "forge ship-preview's own throwaway session; the user send (and the note before a spoken one) + command paths each run behind handoff.admitPrompt / handoff.admitSynthetic / handoff.guardCommand (asserted below), the raw fallback is only for an engine-less test build" },
   "index.mjs": { count: 3, why: "a delegate child's opening prompt and command, and the knowledge skill trial's session client (a headless session the trial creates itself, marked manta.knowledgeTrial and never auto-handed-off)" },
-  "routines.mjs": { count: 3, why: "a routine run's own headless session (opening prompt, the one missing-report re-prompt, a crash-recovery resend): created by the engine, marked manta.routineId, and never auto-handed-off (maybeAuto skips it)" },
+  "routines.mjs": { count: 4, why: "a routine run's own headless session (opening prompt, the one missing-report re-prompt, a crash-recovery resend, the one resume after a restart cut it): created by the engine, marked manta.routineId, and never auto-handed-off (maybeAuto skips it)" },
   "knowledge/trial.mjs": { count: 1, why: "the skill trial's opening prompt to a headless session it created seconds earlier, marked manta.knowledgeTrial; maybeAuto skips it and nothing can replace or fence it" },
   "agentTrials.mjs": { count: 1, why: "an Architect trial case's opening prompt to a headless session it created seconds earlier, marked manta.agentTrial; maybeAuto skips it and nothing can replace or fence it" },
   "peers.mjs": { count: 1, why: "default dep; production injects promptDelivery.deliver (asserted below)" },
@@ -74,9 +74,11 @@ const read = (rel) => readFileSync(join(SERVER_DIR, rel), "utf8");
 test("the senders that DO reach a session are wired through the resolver in index.mjs", () => {
   const index = read("index.mjs");
   // promptDelivery: the resolver + the admission-aware send
-  assert.match(index, /createPromptDelivery\(\{[^}]*sendPrompt: \(args\) => handoffEngine\.admitPrompt\(args\),\s*resolveTarget: \(sid\) => handoffEngine\.resolveAdmissionTarget\(sid\)/s);
+  assert.match(index, /createPromptDelivery\(\{[^}]*sendPrompt: \(args\) => handoffEngine\.admitOwnedPrompt\(args\),[^\n]*\n\s*isSwitching: \(sid\) => handoffEngine\.isSwitching\(sid\),\s*resolveTarget: \(sid\) => handoffEngine\.resolveAdmissionTarget\(sid\)/s);
   // the raw webhook dep never bypasses it either
   assert.match(index, /createWebhookEngine\(\{\s*sendPrompt: \(args\) => handoffEngine\.admitPrompt\(args\)/);
+  // an answer or dismissal the user was told was taken is kept through a switch, and success waits for it
+  assert.match(index, /isSwitching: \(sid\) => handoffEngine\.isSwitching\(sid\),\s*send: async \(args\) => \{[^}]*handoffEngine\.admitOwnedPrompt\(args\)/);
   // delegate results (N7 synthetics) are admissions too
   assert.match(index, /postSynthetic: \(sid, body\) => handoffEngine\.admitSynthetic\(sid, body\)/);
   // schedule, peers, cap notifier, spawn-and-deliver all go through promptDelivery.deliver

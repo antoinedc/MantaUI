@@ -1,0 +1,15 @@
+[push] route kind=notify sid=null → desktop=false mobileNow=true deferMobile=false
+[push] route kind=notify sid=null → desktop=false mobileNow=true deferMobile=false
+[push] route kind=notify sid=null → desktop=false mobileNow=true deferMobile=false
+[push] route kind=notify sid=null → desktop=false mobileNow=true deferMobile=false
+[push] route kind=notify sid=null → desktop=false mobileNow=true deferMobile=false
+[recovery] retry of job_2c7ca804268cb061107f973efa5b9305: ask (effect some)
+[recovery] retry of job_e1249ec9eec23e5cffebccc5f2a4928f: ask (effect some)
+[recovery] retry of job_9b2f8f08ccf94254868b51e251948fbc: ask (effect some)
+[recovery] retry of job_2ae1434b720b0795bf7f2080cb84c872: ask (effect some)
+[push] route kind=decision sid=null → desktop=false mobileNow=true deferMobile=false
+[push] route kind=decision sid=null → desktop=false mobileNow=true deferMobile=false
+[push] route kind=decision sid=null → desktop=false mobileNow=true deferMobile=false
+[push] route kind=decision sid=null → desktop=false mobileNow=true deferMobile=false
+[recovery] resume of 8dc83683: yes (effect none)
+[push-text] {"title":"Weekly mail bravo · failed","body":"timed out after 30 minutes"} [push] route kind=notify sid=null → desktop=false mobileNow=true deferMobile=false

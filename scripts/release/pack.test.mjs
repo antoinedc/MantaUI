@@ -65,7 +65,7 @@ test("the throw message lists every supported arch", () => {
 // keeping the message accurate, this test fails.
 
 import { execFileSync } from "node:child_process";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 
@@ -99,7 +99,7 @@ test("pack.mjs --arch bogus fails the parseArgs validation with the right messag
 });
 
 // The staging allowlist (INCLUDE) and the owned-on-box list (OWNED_ON_BOX =
-// [...INCLUDE, "runtime", "node_modules"]) are two distinct concepts in
+// ["node_modules", "runtime", "vendor", ...INCLUDE]) are two distinct concepts in
 // pack.mjs. INCLUDE is which repo paths get COPIED into the tarball;
 // OWNED_ON_BOX is which paths self-update replaces on an installed box.
 //
@@ -135,6 +135,28 @@ test("OWNED_ON_BOX = INCLUDE + runtime + node_modules + vendor: staged-not-copie
   );
   // guard against the two lists silently collapsing back into one
   assert.notDeepEqual(owned, include);
+});
+
+test("src is swapped after everything it loads and before package.json, so an update cut off in between leaves a server that starts", () => {
+  const ROOT = resolve(dirname(PACK_SCRIPT), "../..");
+  const owned = evalArrayLiteral("OWNED_ON_BOX", { INCLUDE: evalArrayLiteral("INCLUDE") });
+  const at = owned.indexOf("src");
+  const before = owned.slice(0, at);
+  assert.deepEqual(before.slice(0, 3), ["node_modules", "runtime", "vendor"]);
+  assert.ok(owned.indexOf("package.json") > at);
+  // Everything the server loads at startup from outside src.
+  const seen = new Set();
+  const outside = new Set();
+  const visit = (file) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const rel = relative(ROOT, file);
+    if (!rel.startsWith("src/")) outside.add(rel);
+    for (const m of readFileSync(file, "utf8").matchAll(/^\s*(?:import|export)\s(?:[^;]*?\sfrom\s*)?["'](\.[^"']+)["']/gm)) visit(resolve(dirname(file), m[1]));
+  };
+  visit(join(ROOT, "src/server/index.mjs"));
+  assert.ok(outside.size > 0);
+  for (const rel of outside) assert.ok(before.some((p) => rel.startsWith(`${p}/`)), `${rel} must be swapped before src`);
 });
 
 test("the release ships the V2 plugins and no longer the V1 plugin directory", () => {

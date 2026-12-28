@@ -1,4 +1,5 @@
 // Type-only, erased at compile time (preloadAccess.ts does the same).
+import type { AskDoneMetadata, AskNoteMetadata, AskFromMetadata, AskMantaMetadata } from "./askTypes.js";
 import type { PreflightResult, PreflightFailure } from "../main/installer/preflight.js";
 import type { HostFingerprint } from "../main/installer/fingerprint.js";
 import type { SshTarget } from "./sshTarget.js";
@@ -116,6 +117,8 @@ export type AppConfig = {
   // pre-existing worktrees or the main checkout. Settings-only — rides
   // the generic configUpdate path.
   worktreeCleanOnClose?: boolean;
+  // Side chats: the projects that have them (src/server/asks). No setting screen; the app only reads it.
+  asks?: { lineProjects?: string[] };
   // Auto-rename chat-mode tmux windows from the conversation. When true,
   // ChatPanel periodically (every Nth user turn) asks opencode to summarize
   // the recent transcript into a 1-2 word title and renames the window via
@@ -324,6 +327,9 @@ export type TmuxWindow = {
   // a pre-existing worktree is never identified by this stamp, so the
   // renderer can safely remove ONLY what manta created.
   worktreePath?: string | null;
+  // handoff-thread-1: the conversation this window holds. Unchanged when a handoff continues it in a new session.
+  // Absent on a window without a conversation and on an older box.
+  threadId?: string;
   // WS11 D7 (S13): set by the box (sessions-window-status-1) on a window that IS a background job's child —
   // `parentWindowIndex` is the top-level window it nests under, or null when it stays top-level. Null / absent
   // on every other window and on an older box (which sends no nesting, so the rail renders flat).
@@ -392,6 +398,7 @@ export type Project = {
     sessionId: string;            // the live session of the workspace's conversation (follows its handoff chain)
     windowIndex: number | null;   // its window in THIS workspace, when one is open; null → open it with `sessions:materialize`
     kind: "project" | "workspace" | "manta";  // a registered project, a workspace with no project, Manta's own conversation
+    slug?: string;                // the project of a `kind: "project"` conversation; absent for the other kinds and on an older box
     dot: "waiting" | "running" | "idle";      // waiting: an open question/permission or a waiting topic; running: its turn or active topic work; else idle
   };
 };
@@ -501,6 +508,18 @@ export type RepoHit = {
   forge: string | null;         // "github" | "gitlab" | null
   repoKey: string | null;       // `host/owner/repo` join key | null
   lastCommitAt: number | null;  // mtime ms of .git/HEAD (approximate, for sort)
+  /** The slug of your project this repository already is; null: none. Absent on a box without `project-start-1`. */
+  project?: string | null;
+};
+
+/** `projects:start-target` (capability `project-start-1`): where a new conversation goes. */
+export type StartTarget = {
+  /** Null: the folder is none of your projects. */
+  project: { slug: string; name: string } | null;
+  /** The project's folder, or the directory asked about. */
+  folder: string;
+  /** The workspace to open the conversation in; null: create one on send. */
+  tmuxSession: string | null;
 };
 
 // BET-786: the gh CLI status probed from the box. Presence + identity only —
@@ -1448,6 +1467,7 @@ export const IPC = {
   // BET-786: probe the box for git repos + read their origins + detect the gh
   // CLI. Server-side only, cached in server memory for 60s.
   forgeProbe: "forge:probe",
+  projectsStartTarget: "projects:start-target",
 
   // BET-788: forge read path. Both server-side only — the renderer stays
   // ignorant of forge identity; forge:pull-request takes a session cwd and the
@@ -1832,6 +1852,11 @@ export const IPC = {
   scheduleDelete: "schedule:delete", // (id) → { deleted: boolean }
   scheduleCreate: "schedule:create", // (input) → { ok, job?, error? } (BET-739 usage reset actions)
 
+  // ---- the user's own servers (manta-server owned; #486, shapes in shared/servers.ts) ----
+  serversList: "servers:list", // () → ServersList | ServersError
+  serversAddCommand: "servers:addCommand", // () → ServersAddCommand | ServersError
+  serversRemove: "servers:remove", // ({ id }) → ServersRemoved | ServersError
+
   // ---- routines (manta-server owned; docs/superpowers/specs/2026-10-30-routines-design.md §5.1) ----
   routinesSummary: "routines:summary", // () → RoutinesSummary
   routinesGet: "routines:get", // (id, {beforeSeq?, findingsOnly?}) → RoutineDetail
@@ -1969,7 +1994,7 @@ export const IPC = {
   agentsDispatch: "agents:dispatch", // (AgentDispatchInput) → { jobId }; throws with a human message
   agentsOpenChat: "agents:open-chat", // ({ slug, sessionId? }) → { tmuxSession, windowIndex }; throws with a human message
   agentsOpenSessionChat: "agents:open-session-chat", // ({ sessionId }) → { tmuxSession, windowIndex }: opens that very chat in a window of its project's workspace (Needs you, a question whose chat was closed); throws with a human message, e.g. the chat is gone
-  agentsOpenProjectChat: "agents:open-project-chat", // ({ project: slug | null }) → { tmuxSession, windowIndex }: the project's most recent chat with Manta, else a new one; throws with a human message
+  agentsOpenProjectChat: "agents:open-project-chat", // ({ project: slug | null }) → { sessionId?, tmuxSession, windowIndex }: the project's designated thread, else its most recent chat with Manta, else a new one; throws with a human message
   agentsSettingsSet: "agents:settings-set", // ({ slug, field, value }) → { outcome, change }; a refusal is a sentence
   agentsClearChat: "agents:clear-chat", // ({ slug, fromSessionId? }) → { sessionId, windowIndex } — "New conversation"
   agentsChats: "agents:chats", // () → { [slug]: sessionId } (each agent's recorded conversation)
@@ -2161,6 +2186,8 @@ export const IPC = {
 // returns a flat list the client groups by).
 export type TranscriptHit = {
   sessionId: string;
+  /** `thread: true` searches only: the live session of the hit's conversation (the one to open). */
+  openSessionId?: string;
   messageId: string;
   role: "user" | "assistant";
   pre: string;
@@ -2847,6 +2874,8 @@ export type DelegateCompletionOwner = "manta" | "opencode";
 // P4: whether Manta's own result post (completionOwner "manta") reached the parent.
 export type DelegateCompletionDelivery = "pending" | "delivered" | "abandoned" | "deferred" | "not-needed" | "withheld";
 export type DelegateJob = {
+  /** A failed task being recovered (capability `failure-recovery-1`); `status` stays "failed". */
+  recovery?: import("./workTypes").Recovery;
   id: string; // 8-char hex
   // Agents: set on jobs started for an agent (@mention or lead handoff).
   agentName?: string; // the agent's display name
@@ -3014,6 +3043,7 @@ export interface AgentInfo {
   description: string;
   isolation: AgentIsolation;
   model: string | null; // "provider/model" or null (Auto/default)
+  effort?: string | null; // the default effort, a level of `model`; absent = the model's own default
   color: string | null;
   builtIn: boolean;
   error?: string; // set ⇒ the package failed to parse and the agent is not usable
@@ -3253,7 +3283,7 @@ export interface AgentChange {
   contentReview?: { verdict: "clean" | "flagged" | "error"; reasons: string[]; carried: string[]; model: string | null; at: number };
 }
 /** The profile fields `agents:settings-set` can save (the @handle is read-only). */
-export type AgentSettingsField = "name" | "description" | "useWhen" | "notFor" | "model" | "isolation";
+export type AgentSettingsField = "name" | "description" | "useWhen" | "notFor" | "model" | "effort" | "isolation";
 export interface AgentChangeEvent {
   id: string;
   sessionID: string;
@@ -3271,6 +3301,8 @@ export interface AgentDispatchInput {
   directory: string;
   slug: string;
   text: string;
+  /** Uploaded files `text` names as `@path`: the box keeps them and points the task at the kept copies. */
+  files?: string[];
 }
 
 // A pre-flight approval requested by a `delegate` call when trust mode is OFF
@@ -3440,6 +3472,12 @@ export type OpencodeMessageInfo = {
   // True on a background child's result message (a `background-result` part,
   // OpencodeBackgroundResultPart below) — not something the model said.
   background?: true;
+  // Manta's own messages about a side chat, in the main conversation (askTypes.ts): the finish sentence, and the quiet line.
+  askDone?: AskDoneMetadata["askDone"];
+  askNote?: AskNoteMetadata["askNote"];
+  // Inside a line's conversation: where in the main conversation a user message was written, and a message that is Manta's or the box's words, not the user's.
+  askFrom?: AskFromMetadata["askFrom"];
+  askManta?: AskMantaMetadata["askManta"];
   // The user message an assistant message answers (V2 timeline: the last user message before it). The topics focus derives
   // an assistant reply's topic from this. Absent on a user message and on a message the box could not place.
   parentID?: string;
@@ -3572,6 +3610,8 @@ export type MessageView = {
   media?: MediaViewEntry[];
   /** The inline HTML snippets this message made (`canonicalWidgetEntries`): kept as long as the conversation, so a reload draws them. */
   widgets?: WidgetViewEntry[];
+  /** handoff-thread-1: this message holds the handoff text that started its session. */
+  handoff?: true;
   /** The runs this message touches (the full view on the run's placement message, a RunRef elsewhere). */
   runs?: Array<RunView | RunRef>;
 };
@@ -4549,6 +4589,11 @@ export interface TaskQuestion {
   /** What answering would do, under the settings as they are now (capability `question-act-1`). Absent on an older box: a spoken answer then needs a tap. */
   act?: QuestionAct;
 }
+/** `agents:question-get` input `{ id }`: what became of one question. */
+export interface TaskQuestionRead {
+  question: TaskQuestion | null; // as in the store, any state; null: the box has no such question
+  closed: string | null; // why it takes no answer any more (dismissed, settled, lapsed, failed), else null
+}
 /** `confirm`: a spoken answer must be confirmed by a tap. `kind`: an autonomy action kind or `close-item` / `wait` / `split` / `product` / `user-only`; null when nobody knows. */
 export interface QuestionAct {
   kind: string | null;
@@ -4558,7 +4603,8 @@ export interface QuestionAct {
 }
 /** How an answer was given, on `agents:question-answer` and `agents:item-wait-answer`. Absent `via`: tapped or typed. */
 export interface AnswerVia {
-  via?: "voice";
+  /** `voice-call`: the box's own, for an answer heard in a call (`confirmed` doesn't count for it). The RPC layer refuses it from a client. */
+  via?: "voice" | "voice-call";
   confirmed?: true;
 }
 /** A spoken, unconfirmed answer to a question that needs a tap: nothing was changed. */
@@ -4934,6 +4980,19 @@ export interface NeedsYouItemWait {
   duty?: "sort" | "chase";
   /** When the item last moved (`stuck`). */
   progressAt?: number;
+  /** `reason: "failure"` (capability `failure-recovery-1`): what failed, for one question over one or several tasks. A cause the client doesn't know is drawn as "unknown". */
+  failure?: {
+    cause: string;
+    /** The first 3 of `taskCount`. */
+    tasks: { itemId: string | null; number: number | null; title: string; project: string }[];
+    taskCount: number;
+    /** More than one: a box-wide question, counted 1 in each of them and once in the box. */
+    projects: string[];
+    /** One per option: what choosing it does. */
+    effects: string[];
+  };
+  /** A failure from before recovery was switched on: it asks without a notification. */
+  quiet?: boolean;
   /** The box's own bookkeeping question that Manta had a day to settle and didn't: said as "Manta couldn't settle this on its own". */
   afterManta?: boolean;
   // ---- Answer inline (spec 2026-12-14-needs-you-answer-inline §5). All absent on a box that predates it: the card then only opens the chat. ----

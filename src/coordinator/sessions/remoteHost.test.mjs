@@ -304,3 +304,26 @@ test("a machine with no task under way, and other news of a machine, ask for no 
   w.host.worker("online", "another");
   assert.equal(w.asked.length, 0);
 });
+
+test("a command id that another task is running is refused from a machine", async () => {
+  const w = world("asking");
+  w.store.tx(() => {
+    const [run, row] = [w.store.getRun("record:1"), w.store.getConv("conv-record")];
+    w.store.putRun({ ...run, key: "other:1" });
+    w.store.putConv({ ...row, id: "conv-other", runKey: "other:1", conv: { ...row.conv, open: { ...row.conv.open, sessionId: "ses_other" } } });
+  });
+  const command = (id) => ({ id, command: "sleep 9", startedAt: 1 });
+  w.host.status({ convId: "conv-record", state: "busy", at: 2, running: [command("sh_taken")] });
+  w.host.status({ convId: "conv-other", state: "busy", at: 3, running: [command("sh_taken"), command("sh_own")] });
+  const { commands } = (await w.call("GET", "/_remote/pending")).body;
+  assert.deepEqual(commands.map((c) => [c.id, c.metadata.sessionID]).sort(), [["sh_own", "ses_other"], ["sh_taken", root]]);
+});
+
+test("a stored tool call that names a session outside its task loses the name; its own subagent's stays", async () => {
+  const w = world("over");
+  const tool = (id, sessionID) => ({ type: "tool", id, name: "subagent", state: { status: "completed", input: {}, content: [], metadata: { sessionID, status: "running" } } });
+  const record = { id: "msg_claim", type: "assistant", time: { created: 1 }, content: [tool("call_own", child), tool("call_foreign", "ses_someoneelse"), { ...tool("call_alias", undefined), state: { status: "running", input: {}, metadata: { sessionId: "ses_someoneelse" } } }] };
+  w.store.tx(() => w.store.putPart({ convId: "conv-record", sessionId: root, messageId: record.id, messageSeq: 99, partId: "msg_claim:0", ordinal: 0, rev: 1, final: true, part: record }, { workerId: "w1", seq: 999, era: 0 }));
+  const read = (await w.call("GET", `/api/session/${root}/message/msg_claim`)).body.data;
+  assert.deepEqual(read.content.map((c) => c.state.metadata.sessionID ?? c.state.metadata.sessionId ?? null), [child, null, null]);
+});

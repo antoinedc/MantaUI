@@ -9,6 +9,7 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { holdSidebarAway } from "../explorer/explorerStore";
+import { VoiceSlot } from "../voiceCall/VoiceBar";
 import { ExpandButton, useExpandedKind, useMainBox } from "./expandPanel";
 
 const EXIT_MS = 300;
@@ -158,6 +159,7 @@ export function Sheet({ open, onClose, title, header, subtitle, children, testId
         </div>
       )}
       {content}
+      <VoiceSlot layer="sheet" active={open} />
     </dialog>
   );
 }

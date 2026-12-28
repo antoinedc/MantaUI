@@ -1,0 +1,51 @@
+{
+ "machine after task m10": {
+  "ok": true,
+  "searched": [
+   "login",
+   "planted",
+   "boxToken",
+   "enginePassword",
+   "toolToken0",
+   "linkSecret0",
+   "toolToken1",
+   "linkSecret1",
+   "freestyleKey"
+  ],
+  "disk": "32 GiB",
+  "processes": 107,
+  "memory": "4.9 GiB",
+  "control": "found on disk, in memory and in an environment",
+  "found": {}
+ },
+ "fresh machine from the snapshot": {
+  "ok": true,
+  "searched": [
+   "login",
+   "planted",
+   "boxToken",
+   "enginePassword",
+   "toolToken0",
+   "linkSecret0",
+   "toolToken1",
+   "linkSecret1",
+   "freestyleKey"
+  ],
+  "disk": "32 GiB",
+  "processes": 109,
+  "memory": "0.6 GiB",
+  "control": "found on disk, in memory and in an environment",
+  "found": {}
+ },
+ "server VM (Freestyle key only)": {
+  "ok": true,
+  "searched": [
+   "freestyleKey"
+  ],
+  "disk": "64 GiB",
+  "processes": 141,
+  "memory": "9.6 GiB",
+  "control": "found on disk, in memory and in an environment",
+  "found": {}
+ }
+}

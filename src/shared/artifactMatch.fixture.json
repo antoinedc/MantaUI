@@ -1,0 +1,985 @@
+{
+ "sessionId": "s",
+ "cases": [
+  {
+   "name": "made while a reply was running",
+   "messages": [
+    {
+     "info": {
+      "id": "u1",
+      "sessionID": "s",
+      "role": "user",
+      "time": {
+       "created": 1800000000000
+      }
+     },
+     "parts": [
+      {
+       "id": "u1-0",
+       "messageID": "u1",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "a1",
+      "sessionID": "s",
+      "role": "assistant",
+      "time": {
+       "created": 1800000001000,
+       "completed": 1800000020000
+      }
+     },
+     "parts": [
+      {
+       "id": "a1-0",
+       "messageID": "a1",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "u2",
+      "sessionID": "s",
+      "role": "user",
+      "time": {
+       "created": 1800000600000
+      }
+     },
+     "parts": [
+      {
+       "id": "u2-0",
+       "messageID": "u2",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "a2",
+      "sessionID": "s",
+      "role": "assistant",
+      "time": {
+       "created": 1800000601000,
+       "completed": 1800000610000
+      }
+     },
+     "parts": [
+      {
+       "id": "a2-0",
+       "messageID": "a2",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    }
+   ],
+   "rows": [
+    {
+     "id": "x",
+     "project": "atlas",
+     "projectName": "Atlas",
+     "kind": "text",
+     "source": "deliver",
+     "title": "x",
+     "action": "copy",
+     "createdAt": 1800000010000,
+     "ready": true,
+     "sessionId": "s"
+    }
+   ],
+   "expected": {
+    "a1": [
+     "x"
+    ]
+   }
+  },
+  {
+   "name": "made by a task just before the next reply",
+   "messages": [
+    {
+     "info": {
+      "id": "u1",
+      "sessionID": "s",
+      "role": "user",
+      "time": {
+       "created": 1800000000000
+      }
+     },
+     "parts": [
+      {
+       "id": "u1-0",
+       "messageID": "u1",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "a1",
+      "sessionID": "s",
+      "role": "assistant",
+      "time": {
+       "created": 1800000001000,
+       "completed": 1800000020000
+      }
+     },
+     "parts": [
+      {
+       "id": "a1-0",
+       "messageID": "a1",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "u2",
+      "sessionID": "s",
+      "role": "user",
+      "time": {
+       "created": 1800000600000
+      }
+     },
+     "parts": [
+      {
+       "id": "u2-0",
+       "messageID": "u2",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "a2",
+      "sessionID": "s",
+      "role": "assistant",
+      "time": {
+       "created": 1800000601000,
+       "completed": 1800000610000
+      }
+     },
+     "parts": [
+      {
+       "id": "a2-0",
+       "messageID": "a2",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    }
+   ],
+   "rows": [
+    {
+     "id": "x",
+     "project": "atlas",
+     "projectName": "Atlas",
+     "kind": "text",
+     "source": "deliver",
+     "title": "x",
+     "action": "copy",
+     "createdAt": 1800000590000,
+     "ready": true,
+     "sessionId": "s"
+    }
+   ],
+   "expected": {
+    "a2": [
+     "x"
+    ]
+   }
+  },
+  {
+   "name": "clocks differ a little",
+   "messages": [
+    {
+     "info": {
+      "id": "u1",
+      "sessionID": "s",
+      "role": "user",
+      "time": {
+       "created": 1800000000000
+      }
+     },
+     "parts": [
+      {
+       "id": "u1-0",
+       "messageID": "u1",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "a1",
+      "sessionID": "s",
+      "role": "assistant",
+      "time": {
+       "created": 1800000001000,
+       "completed": 1800000020000
+      }
+     },
+     "parts": [
+      {
+       "id": "a1-0",
+       "messageID": "a1",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "u2",
+      "sessionID": "s",
+      "role": "user",
+      "time": {
+       "created": 1800000600000
+      }
+     },
+     "parts": [
+      {
+       "id": "u2-0",
+       "messageID": "u2",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "a2",
+      "sessionID": "s",
+      "role": "assistant",
+      "time": {
+       "created": 1800000601000,
+       "completed": 1800000610000
+      }
+     },
+     "parts": [
+      {
+       "id": "a2-0",
+       "messageID": "a2",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    }
+   ],
+   "rows": [
+    {
+     "id": "x",
+     "project": "atlas",
+     "projectName": "Atlas",
+     "kind": "text",
+     "source": "deliver",
+     "title": "x",
+     "action": "copy",
+     "createdAt": 1800000606000,
+     "ready": true,
+     "sessionId": "s"
+    },
+    {
+     "id": "y",
+     "project": "atlas",
+     "projectName": "Atlas",
+     "kind": "text",
+     "source": "deliver",
+     "title": "y",
+     "action": "copy",
+     "createdAt": 1800000596000,
+     "ready": true,
+     "sessionId": "s"
+    }
+   ],
+   "expected": {
+    "a2": [
+     "y",
+     "x"
+    ]
+   }
+  },
+  {
+   "name": "no reply is near",
+   "messages": [
+    {
+     "info": {
+      "id": "u1",
+      "sessionID": "s",
+      "role": "user",
+      "time": {
+       "created": 1800000000000
+      }
+     },
+     "parts": [
+      {
+       "id": "u1-0",
+       "messageID": "u1",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "a1",
+      "sessionID": "s",
+      "role": "assistant",
+      "time": {
+       "created": 1800000001000,
+       "completed": 1800000020000
+      }
+     },
+     "parts": [
+      {
+       "id": "a1-0",
+       "messageID": "a1",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "u2",
+      "sessionID": "s",
+      "role": "user",
+      "time": {
+       "created": 1800000600000
+      }
+     },
+     "parts": [
+      {
+       "id": "u2-0",
+       "messageID": "u2",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "a2",
+      "sessionID": "s",
+      "role": "assistant",
+      "time": {
+       "created": 1800000601000,
+       "completed": 1800000610000
+      }
+     },
+     "parts": [
+      {
+       "id": "a2-0",
+       "messageID": "a2",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    }
+   ],
+   "rows": [
+    {
+     "id": "x",
+     "project": "atlas",
+     "projectName": "Atlas",
+     "kind": "text",
+     "source": "deliver",
+     "title": "x",
+     "action": "copy",
+     "createdAt": 1800000661000,
+     "ready": true,
+     "sessionId": "s"
+    },
+    {
+     "id": "old",
+     "project": "atlas",
+     "projectName": "Atlas",
+     "kind": "text",
+     "source": "deliver",
+     "title": "old",
+     "action": "copy",
+     "createdAt": 1799999399999,
+     "ready": true,
+     "sessionId": "s"
+    }
+   ],
+   "expected": {}
+  },
+  {
+   "name": "a tool-only message announces nothing",
+   "messages": [
+    {
+     "info": {
+      "id": "u1",
+      "sessionID": "s",
+      "role": "user",
+      "time": {
+       "created": 1800000000000
+      }
+     },
+     "parts": [
+      {
+       "id": "u1-0",
+       "messageID": "u1",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "a1",
+      "sessionID": "s",
+      "role": "assistant",
+      "time": {
+       "created": 1800000001000,
+       "completed": 1800000002000
+      }
+     },
+     "parts": [
+      {
+       "id": "a1-0",
+       "messageID": "a1",
+       "type": "tool",
+       "tool": "read"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "a2",
+      "sessionID": "s",
+      "role": "assistant",
+      "time": {
+       "created": 1800000003000,
+       "completed": 1800000004000
+      }
+     },
+     "parts": [
+      {
+       "id": "a2-0",
+       "messageID": "a2",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    }
+   ],
+   "rows": [
+    {
+     "id": "x",
+     "project": "atlas",
+     "projectName": "Atlas",
+     "kind": "text",
+     "source": "deliver",
+     "title": "x",
+     "action": "copy",
+     "createdAt": 1800000000500,
+     "ready": true,
+     "sessionId": "s"
+    }
+   ],
+   "expected": {
+    "a2": [
+     "x"
+    ]
+   }
+  },
+  {
+   "name": "several keep their order",
+   "messages": [
+    {
+     "info": {
+      "id": "u1",
+      "sessionID": "s",
+      "role": "user",
+      "time": {
+       "created": 1800000000000
+      }
+     },
+     "parts": [
+      {
+       "id": "u1-0",
+       "messageID": "u1",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "a1",
+      "sessionID": "s",
+      "role": "assistant",
+      "time": {
+       "created": 1800000001000,
+       "completed": 1800000020000
+      }
+     },
+     "parts": [
+      {
+       "id": "a1-0",
+       "messageID": "a1",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "u2",
+      "sessionID": "s",
+      "role": "user",
+      "time": {
+       "created": 1800000600000
+      }
+     },
+     "parts": [
+      {
+       "id": "u2-0",
+       "messageID": "u2",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "a2",
+      "sessionID": "s",
+      "role": "assistant",
+      "time": {
+       "created": 1800000601000,
+       "completed": 1800000610000
+      }
+     },
+     "parts": [
+      {
+       "id": "a2-0",
+       "messageID": "a2",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    }
+   ],
+   "rows": [
+    {
+     "id": "late",
+     "project": "atlas",
+     "projectName": "Atlas",
+     "kind": "text",
+     "source": "deliver",
+     "title": "late",
+     "action": "copy",
+     "createdAt": 1800000015000,
+     "ready": true,
+     "sessionId": "s"
+    },
+    {
+     "id": "early",
+     "project": "atlas",
+     "projectName": "Atlas",
+     "kind": "text",
+     "source": "deliver",
+     "title": "early",
+     "action": "copy",
+     "createdAt": 1800000005000,
+     "ready": true,
+     "sessionId": "s"
+    }
+   ],
+   "expected": {
+    "a1": [
+     "early",
+     "late"
+    ]
+   }
+  },
+  {
+   "name": "a routine's report is not this conversation's",
+   "messages": [
+    {
+     "info": {
+      "id": "u1",
+      "sessionID": "s",
+      "role": "user",
+      "time": {
+       "created": 1800000000000
+      }
+     },
+     "parts": [
+      {
+       "id": "u1-0",
+       "messageID": "u1",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "a1",
+      "sessionID": "s",
+      "role": "assistant",
+      "time": {
+       "created": 1800000001000,
+       "completed": 1800000020000
+      }
+     },
+     "parts": [
+      {
+       "id": "a1-0",
+       "messageID": "a1",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "u2",
+      "sessionID": "s",
+      "role": "user",
+      "time": {
+       "created": 1800000600000
+      }
+     },
+     "parts": [
+      {
+       "id": "u2-0",
+       "messageID": "u2",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "a2",
+      "sessionID": "s",
+      "role": "assistant",
+      "time": {
+       "created": 1800000601000,
+       "completed": 1800000610000
+      }
+     },
+     "parts": [
+      {
+       "id": "a2-0",
+       "messageID": "a2",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    }
+   ],
+   "rows": [
+    {
+     "id": "routine",
+     "project": "atlas",
+     "projectName": "Atlas",
+     "kind": "text",
+     "source": "routine",
+     "title": "routine",
+     "action": "copy",
+     "createdAt": 1800000010000,
+     "ready": true,
+     "sessionId": "s",
+     "jobId": "job_stored"
+    },
+    {
+     "id": "real",
+     "project": "atlas",
+     "projectName": "Atlas",
+     "kind": "text",
+     "source": "deliver",
+     "title": "real",
+     "action": "copy",
+     "createdAt": 1800000010000,
+     "ready": true,
+     "sessionId": "s"
+    }
+   ],
+   "storedJobIds": [
+    "job_stored"
+   ],
+   "expected": {
+    "a1": [
+     "real"
+    ]
+   }
+  },
+  {
+   "name": "another session or run, or neither",
+   "messages": [
+    {
+     "info": {
+      "id": "u1",
+      "sessionID": "s",
+      "role": "user",
+      "time": {
+       "created": 1800000000000
+      }
+     },
+     "parts": [
+      {
+       "id": "u1-0",
+       "messageID": "u1",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "a1",
+      "sessionID": "s",
+      "role": "assistant",
+      "time": {
+       "created": 1800000001000,
+       "completed": 1800000020000
+      }
+     },
+     "parts": [
+      {
+       "id": "a1-0",
+       "messageID": "a1",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "u2",
+      "sessionID": "s",
+      "role": "user",
+      "time": {
+       "created": 1800000600000
+      }
+     },
+     "parts": [
+      {
+       "id": "u2-0",
+       "messageID": "u2",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "a2",
+      "sessionID": "s",
+      "role": "assistant",
+      "time": {
+       "created": 1800000601000,
+       "completed": 1800000610000
+      }
+     },
+     "parts": [
+      {
+       "id": "a2-0",
+       "messageID": "a2",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    }
+   ],
+   "rows": [
+    {
+     "id": "other",
+     "project": "atlas",
+     "projectName": "Atlas",
+     "kind": "text",
+     "source": "deliver",
+     "title": "other",
+     "action": "copy",
+     "createdAt": 1800000010000,
+     "ready": true,
+     "sessionId": "else",
+     "jobId": "job_theirs"
+    },
+    {
+     "id": "bare",
+     "project": "atlas",
+     "projectName": "Atlas",
+     "kind": "text",
+     "source": "deliver",
+     "title": "bare",
+     "action": "copy",
+     "createdAt": 1800000010000,
+     "ready": true
+    }
+   ],
+   "expected": {}
+  },
+  {
+   "name": "runs known from the job list, results and start tools",
+   "messages": [
+    {
+     "info": {
+      "id": "u1",
+      "sessionID": "s",
+      "role": "user",
+      "time": {
+       "created": 1800000000000
+      }
+     },
+     "parts": [
+      {
+       "id": "u1-0",
+       "messageID": "u1",
+       "type": "text",
+       "text": "words"
+      }
+     ]
+    },
+    {
+     "info": {
+      "id": "a1",
+      "sessionID": "s",
+      "role": "assistant",
+      "time": {
+       "created": 1800000001000,
+       "completed": 1800000020000
+      }
+     },
+     "parts": [
+      {
+       "id": "a1-0",
+       "messageID": "a1",
+       "type": "text",
+       "text": "words"
+      },
+      {
+       "id": "a1-1",
+       "messageID": "a1",
+       "type": "tool",
+       "tool": "agent_handoff",
+       "state": {
+        "status": "completed",
+        "output": "Handed to Dev (job job_0a1b2c3d-1111-4222-8333-444455556666)."
+       }
+      },
+      {
+       "id": "a1-2",
+       "messageID": "a1",
+       "type": "tool",
+       "tool": "manta_agent_start_task",
+       "state": {
+        "status": "completed",
+        "output": "Started (task job_0a1b2c3d-1111-4222-8333-777788889999, branch x)."
+       }
+      },
+      {
+       "id": "a1-3",
+       "messageID": "a1",
+       "type": "tool",
+       "tool": "read",
+       "state": {
+        "status": "completed",
+        "output": "job job_not_a_start"
+       }
+      },
+      {
+       "id": "a1-4",
+       "messageID": "a1",
+       "type": "background-result",
+       "jobId": "job_from_result"
+      }
+     ]
+    }
+   ],
+   "storedJobIds": [
+    "job_stored"
+   ],
+   "rows": [
+    {
+     "id": "handoff",
+     "project": "atlas",
+     "projectName": "Atlas",
+     "kind": "text",
+     "source": "deliver",
+     "title": "handoff",
+     "action": "copy",
+     "createdAt": 1800000010000,
+     "ready": true,
+     "sessionId": "task",
+     "jobId": "job_0a1b2c3d-1111-4222-8333-444455556666"
+    },
+    {
+     "id": "start",
+     "project": "atlas",
+     "projectName": "Atlas",
+     "kind": "text",
+     "source": "deliver",
+     "title": "start",
+     "action": "copy",
+     "createdAt": 1800000010001,
+     "ready": true,
+     "sessionId": "task",
+     "jobId": "job_0a1b2c3d-1111-4222-8333-777788889999"
+    },
+    {
+     "id": "result",
+     "project": "atlas",
+     "projectName": "Atlas",
+     "kind": "text",
+     "source": "deliver",
+     "title": "result",
+     "action": "copy",
+     "createdAt": 1800000010002,
+     "ready": true,
+     "sessionId": "task",
+     "jobId": "job_from_result"
+    },
+    {
+     "id": "stored",
+     "project": "atlas",
+     "projectName": "Atlas",
+     "kind": "text",
+     "source": "deliver",
+     "title": "stored",
+     "action": "copy",
+     "createdAt": 1800000010003,
+     "ready": true,
+     "sessionId": "task",
+     "jobId": "job_stored"
+    },
+    {
+     "id": "read",
+     "project": "atlas",
+     "projectName": "Atlas",
+     "kind": "text",
+     "source": "deliver",
+     "title": "read",
+     "action": "copy",
+     "createdAt": 1800000010004,
+     "ready": true,
+     "sessionId": "task",
+     "jobId": "job_not_a_start"
+    }
+   ],
+   "expected": {
+    "a1": [
+     "handoff",
+     "start",
+     "result",
+     "stored"
+    ]
+   }
+  }
+ ]
+}

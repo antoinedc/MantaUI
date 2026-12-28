@@ -18,7 +18,7 @@ import {
   setPingSources,
   isViewingProject,
   setDesktopSink,
-  cancelDeferredMobileForSession,
+  cancelDeferredMobileForTag,
   cancelAllDeferredMobile,
   _deferredMobileTags,
   _pingsHeld,
@@ -247,7 +247,7 @@ test("question.asked with multiple questions → no quick actions (open app)", (
   assert.equal(p?.actions, undefined);
 });
 
-test("S3: a finished turn and a failed turn produce no ping (\"session done\" is removed, a failure pings only through the failure rule)", () => {
+test("S3: a finished turn and a failed turn produce no ping (\"session done\" is removed, a failed run pings nothing)", () => {
   for (const evt of [
     { type: "session.idle", properties: { sessionID: "ses_done" } },
     { type: "session.error", properties: { sessionID: "ses_err", message: "boom", error: { name: "ApiError" } } },
@@ -547,10 +547,10 @@ const dAway = { lastSeen: T, idleSeconds: 0, lockedSeconds: null, awayAt: T - 1 
 const dGone = { lastSeen: T - PRESENCE_TTL_MS - 1, idleSeconds: 0, lockedSeconds: null, awayAt: Infinity }; // no heartbeat
 const noMobile = { focusSessionId: null, focusVisible: false };
 
-test("notifTier: only an urgent notify is blocking; the three pings (decision, artifact, failure) take the desktop-first ladder", () => {
+test("notifTier: only an urgent notify is blocking; the decision ping takes the desktop-first ladder", () => {
   assert.equal(notifTier({ kind: "notify", urgent: true }), "blocking");
   assert.equal(notifTier({ kind: "notify" }), "informational");
-  for (const kind of ["decision", "artifact", "failure"]) assert.equal(notifTier({ kind }), "informational", kind);
+  assert.equal(notifTier({ kind: "decision" }), "informational");
 });
 
 test("route: informational + desktop present → desktop now, mobile deferred", () => {
@@ -657,9 +657,9 @@ test("deferred: a lower idle heartbeat (user returns) cancels ALL parked deliver
   _resetPushState();
 });
 
-test("deferred: answering one session cancels only its parked delivery", async () => {
+test("deferred: cancelling one tag leaves the other parked delivery", async () => {
   await parkTwoMobileDeliveries();
-  cancelDeferredMobileForSession("ses_a");
+  cancelDeferredMobileForTag("notify-ses_a");
   assert.deepEqual(_deferredMobileTags(), ["notify-ses_b"]);
   _resetPushState();
 });
@@ -782,16 +782,6 @@ test("flushDeferredMobile: dropped without sending after 30 min", async () => {
   assert.deepEqual(_deferredMobileTags(), []);
   _resetPushState();
   _resetFanoutFakesForTest();
-});
-
-test("flushDeferredMobile: dropped by cancelDeferredMobileForSession", async () => {
-  _resetPushState();
-  setDesktopSink(() => {});
-  setDesktopPresence({ idleSeconds: 5, lockedSeconds: null });
-  await fireNotify({ message: "held", sessionID: "ses_cn" });
-  cancelDeferredMobileForSession("ses_cn");
-  assert.deepEqual(_deferredMobileTags(), []);
-  _resetPushState();
 });
 
 test("REGRESSION: a deferred push that becomes deliverable flushes to EXACTLY ONE sendPush", async () => {
@@ -1419,6 +1409,27 @@ test("S3: a follow-up ask answered inside the window never pings", async (t) => 
   }
 });
 
+test("S3: a reply naming another chat leaves a follow-up ask to ping", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const jobsPath = await primeDelegateJob("ses_named");
+  _resetPushState();
+  setDesktopPresence({ idleSeconds: 5, lockedSeconds: null });
+  const seen = [];
+  setDesktopSink((p) => seen.push(p));
+  try {
+    await firePush({ id: "named_e0", type: "permission.asked", properties: { sessionID: "ses_named", id: "per_other_first" } });
+    await firePush({ id: "named_e1", type: "question.asked", properties: { sessionID: "ses_named", id: "que_named", questions: [{ question: "Ship it?", options: [] }] } });
+    await firePush({ id: "named_e2", type: "question.replied", properties: { sessionID: "ses_other", requestID: "que_named" } });
+    t.mock.timers.tick(WINDOW);
+    await flushAsync();
+    assert.equal(seen.length, 2);
+    assert.match(seen[1].body, /Ship it/);
+  } finally {
+    rmSync(jobsPath, { force: true });
+    _resetPushState();
+  }
+});
+
 test("S3: a lone ask is named for its project, carries the question as the body, and keeps what answers it from the notification", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const jobsPath = await primeDelegateJob("ses_lone");
@@ -1504,7 +1515,7 @@ test("S3: while the beacon shows that project and there is input, the ask is HEL
     t.mock.timers.tick(WINDOW * 2);
     await flushAsync();
     assert.equal(seen.length, 0, "held while looked at");
-    assert.equal(_pingsHeld().decisions, 1);
+    assert.equal(_pingsHeld(), 1);
     // the person leaves the keyboard with Envie still on screen: idle for 8 minutes (not yet away from the desk)
     setDesktopPresence({ idleSeconds: 8 * 60, lockedSeconds: null, project: "envie" });
     t.mock.timers.tick(30_000);
@@ -1683,13 +1694,12 @@ test("C4: a question still pending as a form is time-sensitive (its run is stopp
   assert.equal(box.sent[0]?.timeSensitive, true);
 });
 
-test("C4: after a number sent alone lowered the icon, a later higher count is corrected once; an ordinary rise sends nothing", async (t) => {
+test("C4: the number is sent alone when it rises too, and never twice for the same number (notify by judgment §3.8)", async (t) => {
   t.after(reset);
   const box = gatewayRig();
-  for (const n of [1, 3]) await syncBadge(n);
-  assert.deepEqual(box.sent, []);
-  for (const n of [1, 3, 4]) await syncBadge(n);
-  assert.deepEqual(box.sent, [{ badge: 1 }, { badge: 3 }]);
+  await syncBadge(1); // the first reading of all: nothing to compare with
+  for (const n of [3, 3, 1, 4, 4]) await syncBadge(n);
+  assert.deepEqual(box.sent, [{ badge: 3 }, { badge: 1 }, { badge: 4 }]);
 });
 
 test("C4: a permission alert right after a count read of 0 carries 1", async (t) => {
@@ -1706,4 +1716,35 @@ test("C4: a permission alert right after a count read of 0 carries 1", async (t)
   await firePush({ id: "evt_p1", type: "permission.asked", properties: { sessionID: "ses_p", id: "per_1" } });
   for (let i = 0; i < 40; i++) await flushAsync();
   assert.equal(box.sent[0]?.badge, 1);
+});
+
+// Notify by judgment §3.6: the box's own send for a question no chat can judge is logged and counted when it goes out, not when it is handed over.
+test("the box's own decision ping logs its card and tells the caller only once it went out", async () => {
+  _resetPushState();
+  const pinged = [];
+  const lines = [];
+  const origLog = console.log;
+  console.log = (...a) => lines.push(a.join(" "));
+  try {
+    setDesktopSink(() => {});
+    setPingSources({ pinged: (items) => pinged.push(...items.map((i) => i.id)) });
+    setDesktopPresence({ idleSeconds: 0, lockedSeconds: null });
+    pingDecision({ id: "question:sq_1", project: "envie", projectName: "Envie", text: "Which?", extras: { source: "no-chat" } });
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(pinged, ["question:sq_1"]);
+    assert.ok(lines.some((l) => /^\[push\] route kind=decision .*source=no-chat card=question:sq_1 /.test(l)), lines.join("\n"));
+  } finally {
+    console.log = origLog;
+    _resetPushState();
+  }
+});
+
+test("a reminder is delivered although the user is looking at the project it came from", async () => {
+  _resetPushState();
+  const delivered = [];
+  setDesktopSink((p) => delivered.push(p));
+  setDesktopPresence({ idleSeconds: 0, lockedSeconds: null, project: "envie" });
+  await fireNotify({ message: "stand up", sessionID: "ses_envie", source: "reminder" });
+  assert.deepEqual(delivered.map((p) => [p.source, p.body]), [["reminder", "stand up"]]);
+  _resetPushState();
 });

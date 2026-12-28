@@ -92,6 +92,7 @@ export function createTopicModel({ summaryModel, oc, budget = null, caps }) {
  * Stage 3a (all optional: without them the live engine still reads and records, it just places, posts and looks up nothing):
  * @param {() => Promise<Set<string>>} [p.containers]  the slugs of registered folders that hold other registered projects (`container.mjs`): not projects
  * @param {(sessionId: string) => Promise<{ slug: string }|null>} [p.projectOfSession]  a led chat of a registered project (the first-send rule)
+ * @param {() => Promise<unknown>} [p.onMainChanged]  a project chat moved to another chat
  * @param {(slug: string) => string|null} [p.projectName]
  * @param {(sessionId: string) => string|null} [p.sessionTitle]
  * @param {(sessionId: string, messageId: string) => Promise<boolean>} [p.isUserMessage]
@@ -199,6 +200,7 @@ export function createTopicsEngine(p) {
     liveFacts,
     liveFactsFresh,
     projectOfSession: p.projectOfSession,
+    onMainChanged: p.onMainChanged,
     projectName: p.projectName,
     sessionTitle: p.sessionTitle,
     isUserMessage: p.isUserMessage,

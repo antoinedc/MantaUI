@@ -1,20 +1,25 @@
 // What the job engine is given as `deps.remote` (docs/proposals/v3-briefs/M1-F-split.md, seam 2), on top of the link client (seam 1).
 import { permissionKeyToV2 } from "../../shared/opencodeV2.mjs";
-import { boxOnlyPath, placeRun } from "./placement.mjs";
+import { boxOnlyPath, placeOnServer, placeRun, UNSAFE_SERVER } from "./placement.mjs";
+import { rankServers, takesFollowUp, TAKES_NEW } from "./serverState.mjs";
 import { recipeOf } from "./settings.mjs";
 
 /** The home folder of the worker's user on a machine (scripts/worker/snapshot/provision.sh). */
 const MACHINE_HOME = "/home/manta-worker";
 /** Preparing the task on a loaded box took 6-17 s and its machine 4-8 s more (Dec 2026). */
 const LAUNCH_MS = 45_000;
+/** A launch that goes to the user's own server: making its workspace there may take 2 minutes (`ownPlugin.mjs`). */
+const SERVER_LAUNCH_MS = 150_000;
 const CEILING_MS = 2 * 3600_000;
 const STALL_MS = 15 * 60_000;
 const READ_MS = 8000;
 const ASK_MS = 2000;
+/** New limits may also go to the machine's provider. */
+const LIMITS_MS = 30_000;
 const underLimits = ({ machines, spentUsd, blocked }, s) => !blocked && machines < s.maxMachines && spentUsd < s.dailyUsd;
 
 /** `asked`, or a throw after `ms`: the link's calls have no time limit of their own. */
-function within(asked, ms) {
+export function within(asked, ms) {
   let timer;
   const late = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("the coordinator did not answer in time")), ms)));
   return Promise.race([asked, late]).finally(() => clearTimeout(timer));
@@ -51,12 +56,23 @@ const redact = (message, token) => (token ? String(message).replaceAll(token, "[
  * loginFor(job, model) → { token }, onLoginChange(listener) (called when a login on the box was renewed), liveRuns() → the records of
  * the running tasks on machines, packFor(job, slug) → packSources, the box's agent definition included (a throw: not sent),
  * question({ ask }) and conv(event) (the server's handlers of those two link events), keyOfSession(sessionId) → that task's newest `place.key`, or null,
- * realpath(path) → where it really is, or null (only for tests; the disk by default).
+ * realpath(path) → where it really is, or null (only for tests; the disk by default), servers() → the user's own servers as they are
+ * now, [{ id, address, addedAt, readings, state, reason? }] (`serverState.mjs`), started(serverId, ok) (a launch sent there started,
+ * or failed to).
  */
-export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, realpath, launchMs = LAUNCH_MS, askMs = ASK_MS, wait = sleep, log = console.log }) {
+export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, realpath, servers = async () => [], started = () => {}, launchMs = LAUNCH_MS, askMs = ASK_MS, wait = sleep, log = console.log }) {
   const branchOf = (job) => job.branch ?? `${job.name}-${runOf(job.place.key).jobId}`;
-  /** `plainBrief`: what was asked, on a record whose `prompt` also holds the project notes and the chat around it. */
-  const boxOnly = (job) => boxOnlyPath(job.plainBrief ?? job.prompt, { home, project: job.parentDirectory, realpath });
+  /** `plainBrief`: what was asked, on a record whose `prompt` also holds the project notes and the chat around it.
+   *  `boxFiles`: files were attached to the task, so no reading of the brief is needed (a name with spaces would be misread). */
+  const boxOnly = (job) => (job.boxFiles ? "attached files" : boxOnlyPath(job.plainBrief ?? job.prompt, { home, project: job.parentDirectory, realpath }));
+  /** serverId → the runs on their way there, which its readings don't count yet. */
+  const placing = new Map();
+  /** A list that can't be had is no server: the task goes as it would without one. */
+  const seen = () =>
+    within(Promise.resolve().then(servers), launchMs).catch((e) => {
+      log(`[workers] the servers can't be asked about: ${e?.message ?? e}`);
+      return [];
+    });
   const commitHere = (dir, sha) => git(dir, ["cat-file", "-e", `${sha}^{commit}`]).then(() => true, () => false);
 
   /** `work` again, with growing pauses, until it succeeds or is no longer wanted. */
@@ -212,12 +228,31 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     connected,
   };
 
-  /** `work(late)` within the time limit; `late()` says the answer was already given. Never throws. */
+  /**
+   * `work(late, longer)` within the time limit; `late()` says the answer was already given, `longer()` gives a launch that goes to the
+   * user's own server its own limit, counted from the same start. Never throws.
+   */
   async function inTime(key, work) {
     let over = false;
     let timer;
-    const flight = work(() => over);
-    const timeout = new Promise((resolve) => (timer = setTimeout(() => ((over = true), resolve({ accepted: false, why: "no machine in time" })), launchMs)));
+    let give;
+    const begun = Date.now();
+    // the server the run was sent to, until that attempt's end is counted: once
+    const there = {
+      server: null,
+      end(ok) {
+        if (this.server) started(this.server, ok);
+        this.server = null;
+      },
+    };
+    const timeout = new Promise((resolve) => (give = () => ((over = true), there.end(false), resolve({ accepted: false, why: "no machine in time" }))));
+    timer = setTimeout(give, launchMs);
+    const longer = () => {
+      if (over) return;
+      clearTimeout(timer);
+      timer = setTimeout(give, begun + SERVER_LAUNCH_MS - Date.now());
+    };
+    const flight = work(() => over, longer, there);
     let answer;
     try {
       answer = await Promise.race([flight, timeout]);
@@ -238,11 +273,49 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     return answer;
   }
 
-  async function submit(job, slug, { model, agent, permission, baseSha, text }, late) {
+  /**
+   * The user's own servers, asked before Freestyle → `{ on: "machine", server, score, passed }` or `{ on: "box", why }`; null without
+   * a server. The ready ones are asked in FR-11's order, and the first with the project prepared and a place takes the task.
+   */
+  async function onServer(job, slug, baseExists, views) {
+    if (!views.length) return null;
+    const facts = { reachable: true, walls: true, snapshotReady: true, room: 1, baseExists, boxOnly: boxOnly(job) };
+    const could = placeOnServer(job, facts);
+    if (could.on !== "machine") return could;
+    if (!slug) return { on: "box", why: "the folder is not a project" };
+    const passed = views.filter((v) => v.state !== TAKES_NEW).map((v) => `${v.id}: ${v.reason ?? v.state}`);
+    for (const view of rankServers(views.filter((v) => v.state === TAKES_NEW).map((v) => ({ ...v, placing: placing.get(v.id)?.size ?? 0 })))) {
+      const there = { id: view.id, address: view.address };
+      const scored = `${view.id} (score ${view.score.toFixed(2)})`;
+      try {
+        const [{ ready }, { room }] = await within(Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory, server: there }), link.capacity(slug, there)]), launchMs);
+        const placed = placeOnServer(job, { ...facts, snapshotReady: ready, room });
+        if (placed.on === "machine") return { on: "machine", server: there, scored, passed };
+        passed.push(`${scored}: ${placed.why}`);
+      } catch (e) {
+        passed.push(`${scored}: did not answer: ${e?.message ?? e}`);
+      }
+    }
+    return { on: "box", why: `no server: ${passed.join("; ")}` };
+  }
+
+  /** A launch that started on a server: its one line (a refused one is said by `inTime`). */
+  async function sentTo(job, placed, answer) {
+    const result = await answer;
+    if (result.accepted) log(`[workers] run ${job.place.key} goes to server ${placed.scored}${placed.passed.length ? `; passed over: ${placed.passed.join("; ")}` : ""}`);
+    return result;
+  }
+
+  async function submit(job, slug, { model, agent, permission, baseSha, text }, late, longer, attemptThere, own = null) {
     const { jobId, attempt } = runOf(job.place.key);
+    // (a launch asked again after a restart may name a server for a task of Freestyle's: it stays where it is, within today's limit)
+    if (own && (await link.holder(jobId)) !== "freestyle") longer();
     const s = settings();
     const directory = job.parentDirectory;
     const branch = branchOf(job);
+    // (a server's task runs the setup its prepared copy recorded: the coordinator puts it in. A follow-up of a Freestyle task may
+    // name a server too, and keeps the project's own)
+    const setup = recipeOf(s, slug)?.setup ?? "true";
     // the record's own: the engine finds the round in the conversation by it
     const messageId = job.launch?.messageId ?? `msg_${jobId}_${attempt}`;
     const params = {
@@ -250,7 +323,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       // (a task that came back to a machine after a round on the box starts a conversation of its own)
       convId: job.place.conv ?? `job-${jobId}`,
       projectId: slug,
-      workdir: { source: "bundle", localPath: directory, branch, baseSha, setup: recipeOf(s, slug).setup, author: await author(directory) },
+      workdir: { source: "bundle", localPath: directory, branch, baseSha, setup, author: await author(directory) },
       session: {
         id: job.childSessionID,
         agent,
@@ -269,11 +342,22 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     if (late()) return { accepted: false, why: "no machine in time" };
     track(job.place.key, job, model, login.token);
     let res;
-    try {
-      res = await link.submit({ jobId, attempt, params, login, packSources });
-    } catch (e) {
-      throw new Error(redact(e?.message ?? e, login.token));
+    // `refuse` tells the coordinator to keep a follow-up off that server
+    if (own && !own.refuse) {
+      attemptThere.server = own.id;
+      placing.set(own.id, (placing.get(own.id) ?? new Set()).add(job.place.key));
     }
+    try {
+      res = await link.submit({ jobId, attempt, params, login, packSources, ...(own ? { server: own } : {}) });
+    } catch (e) {
+      attemptThere.end(false);
+      throw new Error(redact(e?.message ?? e, login.token));
+    } finally {
+      if (own) placing.get(own.id)?.delete(job.place.key);
+    }
+    // (refused, or no room there: not a start that failed)
+    if (!res.ok) attemptThere.server = null;
+    else attemptThere.end(true);
     if (!res.ok) return { accepted: false, why: redact(`${res.code}: ${res.error}`, login.token) };
     void renew(job.place.key); // it may have changed while the machine was being made or woken
     return { accepted: true, sessionId: job.childSessionID, fresh: res.fresh === true };
@@ -284,6 +368,15 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
   return {
     /** Is any machine open to a task now (under the machine and daily limits)? Which task is `room`'s question. */
     async free() {
+      const views = await seen();
+      for (const view of views.filter((v) => v.state === TAKES_NEW)) {
+        try {
+          if ((await within(link.capacity(undefined, { id: view.id, address: view.address }), askMs)).room > 0) return true;
+        } catch (e) {
+          log(`[workers] the server can't be asked for room: ${e?.message ?? e}`);
+        }
+      }
+      if (views.length && settings()?.enabled !== true) return false;
       try {
         const open = underLimits(await within(link.capacity(), askMs), settings());
         if (!answering) log("[workers] the coordinator answers again");
@@ -303,46 +396,78 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     async room(job) {
       const s = settings();
       const slug = await projectOf(job.parentDirectory);
+      const own = await onServer(job, slug, true, await seen());
+      if (own?.on === "machine") return "yes";
+      // (a full or silent server holds up no line: the task runs on the box)
+      if (own && s?.enabled !== true) return "no";
       const asTask = { ...job, launch: { model: job.launch?.model ?? { providerID: "anthropic" } }, continues: null };
       const listed = placeRun(asTask, { settings: s, projectId: slug, snapshotReady: true, machines: 0, spentUsd: 0, baseExists: true, boxOnly: boxOnly(job) });
       if (listed.on !== "machine") return "no";
       // a launch waits for this answer
-      const asked = Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory }), link.capacity()]);
+      const asked = Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory }), link.capacity(slug)]);
       const [{ ready }, capacity] = await within(asked, launchMs);
-      if (!underLimits(capacity, s)) return "full";
+      // "full" holds the whole line: not when only this project's machine is too large for what is left of the day
+      if (!underLimits(capacity, s)) return underLimits(await within(link.capacity(), launchMs), s) ? "no" : "full";
       return ready ? "yes" : "no";
     },
 
     async launch(job, { model, agent, prompt, permission, baseCommit }) {
-      const { fresh: _, ...answer } = await inTime(job.place.key, async (late) => {
+      const { fresh: _, ...answer } = await inTime(job.place.key, async (late, longer, there) => {
         const directory = job.parentDirectory;
         const slug = await projectOf(directory);
+        const options = { model, agent, permission, baseSha: baseCommit, text: prompt };
+        const asTask = { ...job, launch: { ...job.launch, model } };
+        const own = await onServer(asTask, slug, await commitHere(directory, baseCommit), await seen());
+        if (own?.on === "machine") return sentTo(job, own, submit(job, slug, options, late, longer, there, own.server));
+        if (own && settings()?.enabled !== true) return { accepted: false, why: own.why };
         const listed = recipeOf(settings(), slug);
         const [ready, capacity, baseExists] = await Promise.all([
           listed ? link.prepare({ projectId: slug, repoDir: directory }) : { ready: false },
-          link.capacity(),
+          link.capacity(slug),
           commitHere(directory, baseCommit),
         ]);
-        const placed = placeRun({ ...job, launch: { ...job.launch, model } }, { settings: settings(), projectId: slug, snapshotReady: ready.ready, ...capacity, baseExists, boxOnly: boxOnly(job) });
-        if (placed.on !== "machine") return { accepted: false, why: placed.why };
-        return submit(job, slug, { model, agent, permission, baseSha: baseCommit, text: prompt }, late);
+        const placed = placeRun(asTask, { settings: settings(), projectId: slug, snapshotReady: ready.ready, ...capacity, baseExists, boxOnly: boxOnly(job) });
+        if (placed.on !== "machine") return { accepted: false, why: own && own.why !== placed.why ? `${own.why}; ${placed.why}` : placed.why };
+        return submit(job, slug, options, late, longer, there);
       });
       return answer;
     },
 
     async nextRound(job, { text }) {
-      return inTime(job.place.key, async (late) => {
+      return inTime(job.place.key, async (late, longer, there) => {
+        if (job.onBox) return { accepted: false, why: "the lead kept it on the box" };
         const directory = job.parentDirectory;
         const slug = await projectOf(directory);
-        if (!recipeOf(settings(), slug)) return { accepted: false, why: "the project is not listed" };
         const branch = branchOf(job);
         // the round starts from what was delivered, so a new machine has it; a commit whose upload failed is not here
         const tip = await git(directory, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]).then((o) => o.trim(), async () => (job.endHead && (await commitHere(directory, job.endHead)) ? job.endHead : job.baseSha));
-        return submit(job, slug, { model: job.launch.model, agent: job.agent, permission: job.permission, baseSha: tip, text }, late);
+        const options = { model: job.launch.model, agent: job.agent, permission: job.permission, baseSha: tip, text };
+        const views = await seen();
+        // the follow-up is judged by whoever holds the task's workspace
+        const holder = views.length ? await link.holder(runOf(job.place.key).jobId) : null;
+        if (holder && holder !== "freestyle") {
+          const view = views.find((v) => v.id === holder);
+          if (!view) return { accepted: false, why: "its server was removed" };
+          const why = takesFollowUp(view) ? null : view.reason === "not_isolated" ? UNSAFE_SERVER : `its server takes no task now (${view.reason ?? view.state})`;
+          return submit(job, slug, options, late, longer, there, { id: view.id, address: view.address, ...(why ? { refuse: why } : {}) });
+        }
+        // nobody holds it any more: placed as a new task would be
+        const own = holder ? null : await onServer(job, slug, await commitHere(directory, tip), views);
+        if (own?.on === "machine") return sentTo(job, own, submit(job, slug, options, late, longer, there, own.server));
+        if (!recipeOf(settings(), slug)) return { accepted: false, why: own?.why ?? "the project is not listed" };
+        return submit(job, slug, options, late, longer, there);
       });
     },
 
+    /** Is a launch on its way to that server? */
+    placing: (serverId) => Boolean(placing.get(serverId)?.size),
+
     stop: async (job) => void (await link.stop(job.place.key)),
+    /** Throws unless the run has the new limits, its machine's own time cap included. */
+    async limits(job, limits) {
+      const res = await within(link.limits(job.place.key, limits), LIMITS_MS);
+      if (!res.ok) throw new Error(res.error);
+    },
     pause: async (job) => void (await link.pause(job.place.key)),
     remove: async (job) => void (await link.remove(job.place.key)),
 

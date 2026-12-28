@@ -491,6 +491,17 @@ test("forTask: nothing is a deploy by its name; with no page (knowledge off, a f
   assert.equal(none.calls.run.length, 0, "no sources → no scan");
 });
 
+test("listed: only what the page holds: no project file is read and no scan starts, with no page or a stale one", async () => {
+  let opened = 0;
+  const r = await rig({ files: SHIP, run: answer([]), fs: { openPath: async () => (opened++, { ok: false, reason: "missing" }) } });
+  assert.deepEqual(await r.pa.listed({ directory: r.projectDir }), []);
+  await r.store.commit({ path: PAGE, content: "---\nkind: actions-map\nsourcesHash: stale\n---\n# Actions in this project\n\n## Deploy or release\n- `./ship.sh` — ships (ship.sh)\n", message: "seed" });
+  assert.deepEqual((await r.pa.listed({ directory: r.projectDir })).map((e) => `${e.kind}|${e.command}`), ["deploy|./ship.sh"]);
+  await settle(r);
+  assert.equal(opened, 0);
+  assert.equal(r.calls.run.length, 0);
+});
+
 test("forTask: a missing or stale page schedules ONE scan; the scan writes the page, a fresh hash schedules nothing", async () => {
   const model = [{ kind: "deploy", command: "git push origin production", what: "CI deploys", file: ".github/workflows/deploy.yml" }, { kind: "publish", command: "npm publish", what: "x", file: "package.json" }];
   const r = await rig({ files: { ...SHIP, ".github/workflows/deploy.yml": "on:\n  push:\n    branches: [production]\n", "package.json": '{"name":"x","scripts":{"deploy":"d","publish":"npm publish"}}' }, run: answer(model) });

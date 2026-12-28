@@ -41,7 +41,7 @@ function fileRefusal(reason, sourcePath) {
   deliveryRefuse("missing", 404);
 }
 
-export function createDeliverables({ root = statePath("requests", "deliverables"), now = Date.now, files = createFilePath() } = {}) {
+export function createDeliverables({ root = statePath("requests", "deliverables"), now = Date.now, files = createFilePath(), onCaptured = null, captureHookMs = 5_000, warn = console.warn } = {}) {
   let db;
   const locks = new Map();
   function database() {
@@ -81,6 +81,19 @@ export function createDeliverables({ root = statePath("requests", "deliverables"
     const next = previous.then(fn, fn);
     locks.set(key, next);
     try { return await next; } finally { if (locks.get(key) === next) locks.delete(key); }
+  }
+  /** Told once of each new receipt, after it is saved (the ask it belongs to). It never fails or holds up a delivery. */
+  async function announce(receipt) {
+    if (!onCaptured) return;
+    let timer;
+    try {
+      const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`took more than ${captureHookMs} ms`)), captureHookMs); });
+      await Promise.race([onCaptured(structuredClone(receipt)), late]);
+    } catch (e) {
+      warn(`[requests] couldn't note the new delivery ${receipt.id}:`, e?.message ?? e);
+    } finally {
+      clearTimeout(timer);
+    }
   }
   async function capture({ tool, input, filePath, producer, request = null, requestRevision = null }) {
     if (!["send_file", "serve_page"].includes(tool)) refuse("invalid_input", "Invalid delivery tool");
@@ -123,6 +136,7 @@ export function createDeliverables({ root = statePath("requests", "deliverables"
             storageRef: null, sourceRef: { path: filePath, slug: input.subdomain ?? null, publicationId: null },
             fingerprint: fingerprint(opened.stat), state: "pending" };
           database().prepare("INSERT INTO receipt VALUES (?,?,?,?)").run(r.id, callKey, inputHash, JSON.stringify(r));
+          await announce(r);
         }
         if (r.expiresAt !== null && now() >= r.expiresAt) deliveryRefuse("expired", 410);
         const destination = join(root, `${r.id}.bytes`);

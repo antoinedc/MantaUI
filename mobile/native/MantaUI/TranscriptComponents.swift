@@ -131,9 +131,26 @@ struct UserBand: View {
 struct MantaProse: View {
     let text: String
     let tokens: Tokens
+    /// The Files viewer: the library's SwiftUI renderer, whose link taps go through `openURL`. The text view
+    /// that draws a chat hands a tap straight to the system.
+    var linksThroughOpenURL = false
+
+    /// What is drawn fetches nothing by itself (`ProseSafety`).
+    private var drawn: String {
+        ProseSafety.cached(TranscriptMarkdownLinks.autolinked(text, server: KeychainCredentialStore.shared.serverURL))
+    }
+
+    @ViewBuilder
+    private var renderer: some View {
+        if linksThroughOpenURL {
+            MarkdownView(drawn)
+        } else {
+            MarkdownText(drawn)
+        }
+    }
 
     var body: some View {
-        MarkdownText(TranscriptMarkdownLinks.autolinked(text))
+        renderer
             .font(.manta(size: Metrics.type.body), for: .body)
             .font(.manta(size: Metrics.type.body + 4, weight: .semibold), for: .h1)
             .font(.manta(size: Metrics.type.body + 2, weight: .semibold), for: .h2)
@@ -900,10 +917,12 @@ enum TranscriptBlock: Equatable, Sendable {
     /// The todo checklist card — always the LAST row of the transcript, id
     /// `"todos"`, present at most once (spec §6).
     case todos(TodoCardContent)
-    /// An agent-authored handoff: the `handoff` tool part, drawn as the handoff
-    /// card from the record its marker names. Keyed by the PART id, so it is
-    /// stable across a refetch.
-    case handoff(HandoffToolRef)
+    /// The row at the end of the thread: a suggestion, a handoff waiting or running, or one that failed.
+    case handoff(HandoffThreadState)
+    /// Where the conversation continued in a new session: the thin "Handoff" row, keyed by that session.
+    case handoffRow(TranscriptHandoffRow)
+    /// An earlier part of the conversation whose session no longer exists.
+    case sessionDeleted(String)
     /// A user turn that was produced by a `/command` or skill: drawn as one
     /// collapsed `› /name args` band instead of the expanded template. Keyed by
     /// the user message id.
@@ -918,6 +937,14 @@ enum TranscriptBlock: Equatable, Sendable {
     /// with Manta's reply folded inside it — or a run of them folded into one block. Keyed `bg-<first message id>`.
     /// Only produced when the box recorded a sender (`info.origin`); on an older box the transcript never has one.
     case background(TranscriptBackgroundRow)
+    /// An artifact this reply delivered (`ArtifactMatch`), keyed by the artifact.
+    case artifact(ReadyArtifact)
+    /// A routine this reply created or updated, keyed by the tool part.
+    case routine(RoutineToolRef)
+    /// The one line of a finished reply's tool calls. Made after the mapper, from its run blocks.
+    case replySteps(ReplySteps)
+    /// A task the agent started.
+    case taskPill(TaskPill)
 
     /// The time shown in the gutter; nil for blocks that have none.
     var timestamp: Date? {
@@ -926,7 +953,8 @@ enum TranscriptBlock: Equatable, Sendable {
         case .command(let turn): return turn.at
         case .background(let row): return row.timestamp
         case .steps, .file, .notice, .queuedPrompt, .permission, .planExit, .question, .activity, .todos, .handoff,
-             .reasoning, .turnFooter: return nil
+             .handoffRow, .sessionDeleted, .reasoning, .turnFooter, .artifact, .routine, .replySteps, .taskPill:
+            return nil
         }
     }
 }

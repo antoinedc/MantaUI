@@ -178,19 +178,17 @@ test("a linked worktree entry is removed and the main repo forgets it", async ()
   }
 });
 
-test("a failing git prune is logged and does not fail the pass", async () => {
+test("a linked worktree whose repository can't be asked is kept, and the pass says why", async () => {
   const s = await sandbox();
   try {
     await mkdir(join(s.root, "wt"));
     await writeFile(join(s.root, "wt", ".git"), `gitdir: ${join(s.base, "nowhere", ".git", "worktrees", "wt")}\n`);
-    const { sweeper, log } = make(s.root, {
-      pruneWorktrees: async () => {
-        throw new Error("git exploded");
-      },
-    });
+    const { sweeper, log } = make(s.root);
     const r = await sweeper.sweep();
-    assert.equal(r.removed, 1);
-    assert.ok(log.lines.some((l) => l[0] === "warn" && /git exploded/.test(l.join(" "))));
+    assert.equal(existsSync(join(s.root, "wt", ".git")), true);
+    assert.equal(r.removed, 0);
+    assert.equal(r.checkouts, 1);
+    assert.ok(log.lines.some((l) => l[0] === "warn" && /keeping it/.test(l.join(" "))));
   } finally {
     await s.cleanup();
   }
@@ -202,7 +200,7 @@ test("a submodule-style .git file is not treated as a linked worktree", async ()
     await mkdir(join(s.root, "sub"));
     await writeFile(join(s.root, "sub", ".git"), "gitdir: ../.git/modules/sub\n");
     const calls = [];
-    const { sweeper } = make(s.root, { pruneWorktrees: async (g) => calls.push(g) });
+    const { sweeper } = make(s.root, { git: async (args) => (calls.push(args), "") });
     await sweeper.sweep();
     assert.deepEqual(calls, []);
     assert.equal(existsSync(join(s.root, "sub")), false);

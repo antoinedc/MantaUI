@@ -45,6 +45,8 @@ describe("the work-modes channels", () => {
     ["workDrop", () => httpApi.workDrop({ item: 212, project: "envie" }), "work:drop", [{ item: 212, project: "envie" }]],
     ["workLooked", () => httpApi.workLooked({ project: "envie", at: 1700000000000 }), "work:looked", [{ project: "envie", at: 1700000000000 }]],
     ["needsContext", () => httpApi.needsContext({ key: "q:item:itm_13:1" }), "needs:context", [{ key: "q:item:itm_13:1" }]],
+    ["asksList", () => httpApi.asksList({ project: "envie" }), "asks:list", [{ project: "envie" }]],
+    ["asksSeen", () => httpApi.asksSeen({ ask: "ask_1" }), "asks:seen", [{ ask: "ask_1" }]],
     ["artifactsReady (no input)", () => httpApi.artifactsReady(), "artifacts:ready", [{}]],
     ["artifactsReady", () => httpApi.artifactsReady({ project: "envie" }), "artifacts:ready", [{ project: "envie" }]],
     ["artifactsAll (no input)", () => httpApi.artifactsAll(), "artifacts:all", [{}]],
@@ -72,10 +74,11 @@ describe("the work-modes hints", () => {
     vi.stubGlobal("WebSocket", class { readyState = 0; onopen = null; onclose = null; onerror = null; onmessage = null; close = vi.fn(); });
     vi.stubGlobal("location", { protocol: "https:", hostname: "example.com", origin: "https://example.com" });
   });
-  const hints: Array<["onWorkChanged" | "onArtifactsChanged" | "onNeedsContext", string, unknown]> = [
+  const hints: Array<["onWorkChanged" | "onArtifactsChanged" | "onNeedsContext" | "onAsksChanged", string, unknown]> = [
     ["onWorkChanged", "work.changed", { projects: ["envie"], version: 7 }],
     ["onArtifactsChanged", "artifacts.changed", { project: "envie" }],
     ["onNeedsContext", "needs.context", { key: "q:item:itm_13:1" }],
+    ["onAsksChanged", "asks.changed", { project: "envie" }],
   ];
   for (const [method, kind, payload] of hints) {
     it(`${kind} reaches ${method} as the payload alone, and stops after the unsubscribe`, () => {
@@ -87,6 +90,20 @@ describe("the work-modes hints", () => {
       off();
       dispatchFrame(JSON.stringify({ kind, payload }));
       expect(cb).toHaveBeenCalledTimes(1);
+    });
+  }
+});
+
+describe("the own-servers channels", () => {
+  const cases: Array<[string, () => Promise<unknown>, string, unknown[]]> = [
+    ["serversList", () => httpApi.serversList(), "servers:list", []],
+    ["serversAddCommand", () => httpApi.serversAddCommand(), "servers:addCommand", []],
+    ["serversRemove", () => httpApi.serversRemove("srv-1"), "servers:remove", [{ id: "srv-1" }]],
+  ];
+  for (const [name, call, channel, args] of cases) {
+    it(`${name} is one call to ${channel}`, async () => {
+      await call();
+      expect(calls).toEqual([{ channel, args }]);
     });
   }
 });

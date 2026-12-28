@@ -13,8 +13,8 @@ import { createBoxHandedActions } from "./handedWiring.mjs";
 
 const CUT_OFF = "the run was cut off — opencode stopped before it finished";
 
-function world(t) {
-  const w = statusWorld(t);
+function world(t, opts) {
+  const w = statusWorld(t, opts);
   w.h = w.store.trackerHandle();
   w.handlers = buildFailedActionHandlers({ engine: w.engine, handle: w.h, now: () => w.now }, { warn: () => {} });
   w.feed = createWorkFeed({ handle: w.h, versionOf: (p) => w.versions.of(p), now: () => w.now, statusBlock: createStatusBlock(w.reads) });
@@ -52,6 +52,36 @@ test("Run again puts the failed run's launch row back to waiting, and the projec
   await w.bind(next, { named: { item: f.item.id } });
   w.versions.bump(P);
   assert.equal(await w.failedOpen(), 0);
+});
+
+test("Run again works after the repeat check asked and the question was cleared, and nothing restarts by itself meanwhile", async (t) => {
+  const asked = [], jobs = new Map();
+  const w = world(t, { engineOverrides: { mayRepeat: async (a) => (asked.push(a), "ask"), jobById: async (id) => jobs.get(id) ?? null } });
+  const { item } = await w.waitingRow();
+  await w.engine.dispatchDue();
+  const spec = w.launches[0];
+  const job = w.job({ id: spec.ids.jobId, title: "Build", status: "failed", endReason: "time-limit", tracker: spec.tracker });
+  jobs.set(job.id, job);
+  await w.bind(job, { named: { item: item.id } });
+  w.binder.runEnded({ ...job, finishedAt: w.now });
+  await w.engine.jobEnded(job); // a retry is queued, and the check is asked before it launches
+  w.now += 2 * 3_600_000;
+  await w.engine.dispatchDue();
+  assert.equal(asked.length, 1);
+  assert.match(JSON.parse(w.item(item.id).held).text, /wasn't started again/);
+
+  await w.engine.set(you(P), { item: item.id, ask: null });
+  await w.engine.sweep(); // the cleared question doesn't start the automatic retry again
+  await w.engine.dispatchDue();
+  assert.equal(w.item(item.id).held, null);
+  assert.equal(w.launches.length, 1);
+  w.versions.bump(P);
+  assert.deepEqual((await w.feed.item({ item: item.id })).failure?.actions, ["run-again", "drop"]);
+
+  assert.deepEqual(await w.handlers["work:run-again"]({ item: item.id }), { ok: true });
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 2, "the person's own Run again launches, without asking the check");
+  assert.equal(asked.length, 1);
 });
 
 test("Run again is refused, with a sentence, while a run of the task is queued or running or its launch row waits; nothing changes", async (t) => {

@@ -1,5 +1,6 @@
 // worktreeGc.mjs (tracker item #69). Real git repositories and worktrees in a throwaway folder; the job store and tmux are in memory; nothing here
 // touches the box's own projects, jobs or windows.
+import { createKeptWork } from "./keptWork.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -960,6 +961,7 @@ test("a task whose cleanup never ran goes on day 1; dirty at 14 days it is remov
     const r = await sweep(w);
     assert.equal(existsSync(day1), false);
     assert.equal(existsSync(old), false);
+    assert.equal(git(s.repo, "show", `refs/manta/kept/${w.state.jobs[1].id}:uncommitted.txt`), "not committed\n", "saved before the forced removal");
     assert.equal(r.removedDirty, 1);
     assert.equal(r.removedSafe, 1);
   } finally {
@@ -988,7 +990,7 @@ test("safe pass: a launch that never started, a removal that failed and a folder
   }
 });
 
-test("commits no branch holds: the worktree is kept at the task's end, at 24 h and at 14 days, and goes once a branch holds them", async () => {
+test("commits no branch holds: the folder is not removed blind at the end or at 24 h; at 14 days they are saved on a reference first", async () => {
   const s = await sandbox();
   try {
     const wt = await s.addWorktree("detached");
@@ -998,17 +1000,14 @@ test("commits no branch holds: the worktree is kept at the task's end, at 24 h a
     assert.deepEqual(await endCleanup(w, j), { cleanedUp: false, reason: "unreferenced-commits" });
     assert.equal(existsSync(wt), true);
     assert.deepEqual(w.state.killed, []);
-    for (const hours of [25, 15 * 24]) {
-      w.state.jobs[0].finishedAt = NOW - hours * HOUR;
-      const r = await sweep(w);
-      assert.equal(r.skipped["unreferenced-commits"], 1, `at ${hours} h`);
-      assert.equal(existsSync(wt), true);
-      assert.deepEqual(w.state.killed, []);
-      assert.equal(w.state.jobs[0].cleanupReason, "unreferenced-commits");
-    }
-    git(s.repo, "branch", "holds-it", sha);
+    const r = await sweep(w);
+    assert.equal(r.skipped["unreferenced-commits"], 1);
+    assert.equal(existsSync(wt), true);
+    assert.deepEqual(w.state.killed, []);
+    w.state.jobs[0].finishedAt = NOW - 15 * 24 * HOUR;
     assert.equal((await sweep(w)).removed, 1);
     assert.equal(existsSync(wt), false);
+    assert.equal(git(s.repo, "rev-parse", `refs/manta/kept/${j.id}^1`).trim(), sha);
   } finally {
     await s.done();
   }
@@ -1025,6 +1024,62 @@ test("a detached worktree on a commit a tag or a remote branch holds is removed 
       assert.equal((await endCleanup(world([j]), j)).cleanedUp, true, ref);
       assert.equal(existsSync(wt), false);
     }
+  } finally {
+    await s.done();
+  }
+});
+
+test("at 14 days, work that can't be saved whole keeps its folder, and so does unsaved work under a person's window", async () => {
+  const s = await sandbox();
+  try {
+    const nested = await s.addWorktree("nested");
+    await mkdir(join(nested, "inner"));
+    git(join(nested, "inner"), "init", "-q");
+    await writeFile(join(nested, "inner", "f"), "f\n");
+    const watched = await s.addWorktree("watched", { dirty: true });
+    const w = world([job(nested)]);
+    const r = await sweep(w);
+    assert.equal(r.skipped["unsaved-nested-repo"], 1);
+    assert.equal(existsSync(nested), true);
+    assert.deepEqual(w.state.killed, []);
+    const person = world([job(watched)], { owner: "user" });
+    assert.equal((await sweep(person)).skipped["person-window"], 1);
+    assert.equal(existsSync(watched), true);
+  } finally {
+    await s.done();
+  }
+});
+
+test("at 14 days, a save that fails keeps the folder and its unsaved work", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("fulldisk", { dirty: true });
+    const failing = createKeptWork({
+      git: (args, opts) => (args.includes("commit-tree") ? Promise.reject(new Error("git exited 128: fatal: No space left on device")) : gitRun(args, opts)),
+      warn: () => {},
+    });
+    const w = world([job(wt)]);
+    const r = await sweep(w, { keptWork: failing });
+    assert.equal(r.skipped["save-failed"], 1);
+    assert.equal(r.removed, 0);
+    assert.equal(existsSync(join(wt, "uncommitted.txt")), true);
+    assert.equal(git(s.repo, "for-each-ref", "refs/manta/kept"), "");
+  } finally {
+    await s.done();
+  }
+});
+
+test("the weekly prune drops work saved more than 30 days ago, not before", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("expiring", { dirty: true });
+    const w = world([job(wt, { finishedAt: NOW - 31 * DAY })]);
+    await sweep(w);
+    assert.notEqual(git(s.repo, "for-each-ref", "refs/manta/kept"), "");
+    const prune = (days) => pruneWorktreeMetadata({ folders: [s.repo], git: gitRun, now: () => NOW + days * DAY, log: () => {} });
+    assert.equal((await prune(29)).expired, 0);
+    assert.equal((await prune(31)).expired, 1);
+    assert.equal(git(s.repo, "for-each-ref", "refs/manta/kept"), "");
   } finally {
     await s.done();
   }
@@ -1289,3 +1344,22 @@ for (const [what, makeOwn] of [
     }
   });
 }
+
+test("REVIEW #642: commits no branch holds, of a task that ended 40 days ago, survive the first run after the update", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("olddetached");
+    git(wt, "checkout", "-q", "--detach");
+    await writeFile(join(wt, "work.txt"), "only copy\n");
+    git(wt, "add", "work.txt");
+    git(wt, "commit", "-q", "-m", "only copy");
+    const sha = git(wt, "rev-parse", "HEAD").trim();
+    const w = world([job(wt, { finishedAt: NOW - 40 * DAY })]);
+    await sweep(w);
+    await pruneWorktreeMetadata({ folders: [s.repo], git: gitRun, now: () => NOW, log: () => {} });
+    const held = existsSync(wt) || git(s.repo, "for-each-ref", "--contains", sha) !== "";
+    assert.equal(held, true, "neither a folder nor a reference holds the commit any more");
+  } finally {
+    await s.done();
+  }
+});

@@ -377,11 +377,15 @@ struct SendPromptInput: Sendable {
     /// also applies the model / agent choice.
     var delivery: String?
     var spoken: Spoken?
+    /// The user's Retry of a send with no verdict: the box first looks for
+    /// `messageID` in the part of the chat it was sent to, before forwarding it
+    /// past that part after a handoff.
+    var resend: Bool?
 
     init(sessionId: String, text: String, model: Model? = nil,
          attachments: [Attachment]? = nil, mentions: [Mention]? = nil,
          agent: String? = nil, messageID: String? = nil, delivery: String? = nil,
-         spoken: Spoken? = nil) {
+         spoken: Spoken? = nil, resend: Bool? = nil) {
         self.sessionId = sessionId
         self.text = text
         self.model = model
@@ -391,6 +395,7 @@ struct SendPromptInput: Sendable {
         self.messageID = messageID
         self.delivery = delivery
         self.spoken = spoken
+        self.resend = resend
     }
 }
 
@@ -657,7 +662,7 @@ struct QuestionAct: Codable, Equatable, Sendable {
 
 /// Tap after a spoken yes: whether a spoken answer waits for the question's own
 /// button. The answer then goes with `via: "voice"`, and `confirmed: true` only
-/// after that tap. No view answers by voice yet: the task question card comes with Home.
+/// after that tap. Home's decision cards answer by voice (TalkDock).
 enum SpokenAnswer {
     static func needsTap(_ answer: String, act: QuestionAct?, box: BoxCapabilities?) -> Bool {
         guard box?.has(.questionAct) == true, let act, act.confirm == false else { return true }

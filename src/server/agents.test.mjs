@@ -397,6 +397,19 @@ test("create: slug, files, compiled block; a collision numbers the slug; bad inp
   }
 });
 
+test("dispatch: a task with attached files says so to the job, one without doesn't", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    const ask = { sessionId: "ses_parent", directory: "/repo", slug: "dev", text: "@dev look" };
+    await f.engine.dispatch({ ...ask, boxFiles: true });
+    await f.engine.dispatch(ask);
+    assert.deepEqual(f.calls.startJob.map((j) => j.boxFiles), [true, undefined]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("dispatch: builds the job input — request, seat brief, conversation — and returns the job id", async () => {
   const f = await fixture();
   try {
@@ -2640,6 +2653,19 @@ test("agent_change: nothing is linked from another chat, another agent, an Archi
     const d = await made(chg({ draft: { ...DRAFT, name: "Reviewer" } }));
     assert.equal(d.researchFrom, "ach_new");
     assert.deepEqual(d.basis, ARCH_BASIS);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("handoff onBox: kept on the job when the lead says so, and verified against the call", async () => {
+  const f = await leadFixture();
+  try {
+    const b = { ...call(), onBox: true };
+    const input = { agent: b.agent, title: b.title, brief: b.brief };
+    assert.deepEqual(await ok(f, b, { input }), { ok: false, error: "Only the lead can hand off work" }, "the running call did not say onBox");
+    assert.equal((await ok(f, b, { input: { ...input, onBox: true } })).ok, true);
+    assert.equal([...f.calls.start, ...f.calls.startApproval][0].onBox, true);
   } finally {
     await f.cleanup();
   }

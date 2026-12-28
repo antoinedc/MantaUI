@@ -1,0 +1,48 @@
+== main
+m_accPxScroll        1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) oop=true list=0 told(1)=1228
+m_accPxHiddenAuto    1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) oop=true list=0 told(1)=1228
+m_accPxHeight        1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) oop=true list=0 told(1)=1228
+m_accPxInstant       1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) oop=true list=0 told(1)=1228
+m_growLog            1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) oop=true list=100 told(1)=1228
+m_growLogInstant     1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) oop=true list=100 told(1)=1228
+m_gridAcc            1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) oop=true list=0 told(1)=1228
+m_remount80          1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) oop=true list=300 told(3)=1238,1238,1238
+m_remount80s         1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) oop=true list=120 told(3)=1238,1238,1238
+m_remountMax90       1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) oop=true list=400 told(3)=1238,1238,1238
+m_remountItem        340 -> 478 -> 526 -> 574 -> 622 -> 670 oop=true list= told(6)=340,478,526,574,622,670
+m_rerender80         1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) oop=true list=300 told(1)=1238
+m_rerenderTick       1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) oop=true list=300 told(1)=1238
+m_rerenderLog        1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) oop=true list=300 told(1)=1238
+m_241animLog         1252(cut 2) -> 1348 -> 1444 -> 1540 -> 1636 -> 1732 -> 1828 oop=true list=0 told(13)=1252,1300,1348,1396,1444,1492,1540,1588,1636,1684,1732,1780,1828
+== head
+m_accPxScroll        30(cut 1200) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) oop=true list=0 told(4)=30,53,75,1228
+m_accPxHiddenAuto    30(cut 1200) -> 1228(cut 2) -> 30(cut 1200) -> 1228(cut 2) -> 31(cut 1199) oop=true list=0 told(9)=30,53,75,1228,31,30,1228,31,30
+m_accPxHeight        30(cut 1200) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) oop=true list=0 told(4)=30,53,75,1228
+m_accPxInstant       30(cut 1200) -> 230(cut 1000) -> 30(cut 1200) -> 230(cut 1000) -> 30(cut 1200) oop=true list=0 told(5)=30,230,30,230,30
+m_growLog            130(cut 1100) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) oop=true list=100 told(4)=130,147,164,1228
+m_growLogInstant     130(cut 1100) -> 280(cut 950) -> 130(cut 1100) -> 280(cut 950) -> 130(cut 1100) oop=true list=100 told(5)=130,280,130,280,130
+m_gridAcc            1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) oop=true list=0 told(4)=1228,53,75,1228
+m_remount80          1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) oop=true list=300 told(14)=234,1238,991,793,635,508,407,1238,991,793,635,508,407,1238
+m_remount80s         1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) oop=true list=120 told(23)=234,188,1238,991,793,635,508,407,326,261,209,168,1238,991,793,635,508,407,326,261,209,168,1238
+m_remountMax90       1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) oop=true list=400 told(6)=263,1238,440,1238,440,1238
+m_remountItem        340 -> 478 -> 340 -> 340 -> 478 -> 340 oop=true list= told(6)=340,478,340,340,478,340
+m_rerender80         1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) oop=true list=300 told(20)=234,1238,991,793,635,508,407,1238,991,793,635,508,407,1238,991,793,635,508,407,1238
+m_rerenderTick       1238(cut 2) -> 1238(cut 2) -> 508(cut 732) oop=true list=300 told(49)=234,1238,991,793,635,508,407,1238,991,793,635,508,407,1238,991,793,635,508,407,1238,991,793,635,508,407,1238,991,793,635,508,407,1238,991,793,635,508,407,1238,991,793
+m_rerenderLog        340(cut 900) -> 340(cut 900) -> 340(cut 900) oop=true list=300 told(1)=340
+m_241animLog         340(cut 914) -> 340(cut 914) -> 340(cut 914) -> 340(cut 914) -> 340(cut 914) -> 340(cut 914) -> 340(cut 914) oop=true list=0 told(1)=340
+== guard2
+m_accPxScroll        30(cut 1200) -> 230(cut 1000) -> 30(cut 1200) -> 230(cut 1000) -> 30(cut 1200) oop=true list=0 told(51)=30,53,75,164,179,209,215,224,227,230,208,186,161,137,115,97,82,70,60,52,45,40,37,34,32,30,53,75,146,164,191,215,221,227,230,208,186,161,137,115
+m_accPxHiddenAuto    30(cut 1200) -> 229(cut 1001) -> 31(cut 1199) -> 230(cut 1000) -> 30(cut 1200) oop=true list=0 told(25)=30,53,75,164,179,209,215,221,229,230,1228,31,30,53,75,164,179,201,209,221,229,230,1228,31,30
+m_accPxHeight        30(cut 1200) -> 230(cut 1000) -> 30(cut 1200) -> 230(cut 1000) -> 30(cut 1200) oop=true list=0 told(51)=30,53,75,124,164,179,191,201,221,224,230,208,186,161,137,115,97,82,70,60,52,45,40,37,34,32,30,53,75,164,179,209,215,224,230,208,186,161,137,115
+m_accPxInstant       30(cut 1200) -> 230(cut 1000) -> 30(cut 1200) -> 230(cut 1000) -> 30(cut 1200) oop=true list=0 told(5)=30,230,30,230,30
+m_growLog            130(cut 1100) -> 280(cut 950) -> 131(cut 1099) -> 280(cut 950) -> 130(cut 1100) oop=true list=100 told(54)=130,147,164,201,230,242,264,269,276,278,280,264,247,229,210,194,181,169,160,153,147,142,138,135,133,132,131,130,147,164,201,230,242,264,269,276,278,280,264,247
+m_growLogInstant     130(cut 1100) -> 280(cut 950) -> 130(cut 1100) -> 280(cut 950) -> 130(cut 1100) oop=true list=100 told(5)=130,280,130,280,130
+m_gridAcc            1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) -> 1228(cut 2) oop=true list=0 told(4)=1228,53,75,1228
+m_remount80          1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) oop=true list=300 told(14)=234,1238,991,793,635,508,407,1238,991,793,635,508,407,1238
+m_remount80s         1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) oop=true list=120 told(23)=234,188,1238,991,793,635,508,407,326,261,209,168,1238,991,793,635,508,407,326,261,209,168,1238
+m_remountMax90       1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) oop=true list=400 told(6)=263,1238,440,1238,440,1238
+m_remountItem        340 -> 478 -> 340 -> 340 -> 478 -> 340 oop=true list= told(6)=340,478,340,340,478,340
+m_rerender80         1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) oop=true list=300 told(2)=234,1238
+m_rerenderTick       1238(cut 2) -> 1238(cut 2) -> 1238(cut 2) oop=true list=300 told(2)=234,1238
+m_rerenderLog        340(cut 900) -> 340(cut 900) -> 340(cut 900) oop=true list=300 told(1)=340
+m_241animLog         340(cut 914) -> 340(cut 914) -> 340(cut 914) -> 340(cut 914) -> 340(cut 914) -> 340(cut 914) -> 340(cut 914) oop=true list=0 told(1)=340

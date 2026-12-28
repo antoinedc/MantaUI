@@ -308,10 +308,17 @@ final class ToolActivityLayoutTests: XCTestCase {
         XCTAssertEqual(runs(layout.blocksByMessage["a1"])[0].view.label, "Read a file")
     }
 
-    func testAHandoffCallStandsAloneAsAPart() {
-        let handoff = tool("h1", "handoff")
-        let layout = ToolActivity.layout(messages: [asst("a1", [handoff])], showThinking: false)
-        XCTAssertEqual(layout.blocksByMessage["a1"], [.part(handoff)])
+    func testAHandoffCallDrawsNothing() {
+        for status in ["running", "completed"] {
+            let layout = ToolActivity.layout(messages: [asst("a1", [tool("h1", "handoff", status: status)])], showThinking: false)
+            XCTAssertEqual(layout.blocksByMessage["a1"] ?? [], [], status)
+        }
+    }
+
+    func testAFailedHandoffCallIsAnOrdinaryToolLine() {
+        let layout = ToolActivity.layout(messages: [asst("a1", [tool("h1", "handoff", status: "error")])], showThinking: false)
+        XCTAssertEqual(layout.blocksByMessage["a1"]?.count, 1)
+        XCTAssertEqual(runs(layout.blocksByMessage["a1"]).map { $0.parts.map(\.id) }, [["h1"]])
     }
 
     func testRunUpsertingSkipsWhatItAlreadyOwns() {

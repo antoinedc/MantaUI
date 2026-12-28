@@ -490,9 +490,8 @@ const IS_DEMO = new URLSearchParams(window.location.search).has("demo");
         );
       }
       for (const f of byteFiles) {
-        const buffer = await f.arrayBuffer();
         remotePaths.push(
-          await window.api.uploadBuffer({ projectName: sessionKey, filename: f.name, buffer }),
+          await window.api.uploadBuffer({ projectName: sessionKey, filename: f.name, buffer: f }),
         );
       }
       const uploaded = remotePaths.filter((p) => p);

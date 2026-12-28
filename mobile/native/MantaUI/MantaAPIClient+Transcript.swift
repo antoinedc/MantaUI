@@ -39,7 +39,7 @@ extension MantaAPIClient {
         let request = Self.peekRequest(
             url: try peekURL(path: path),
             method: "HEAD",
-            token: KeychainCredentialStore.shared.boxToken
+            token: KeychainCredentialStore.shared.token(for: serverURL)
         )
         let (_, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { return nil }
@@ -64,7 +64,7 @@ extension MantaAPIClient {
         let request = Self.peekRequest(
             url: try peekURL(path: path),
             method: "GET",
-            token: KeychainCredentialStore.shared.boxToken
+            token: KeychainCredentialStore.shared.token(for: serverURL)
         )
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
         guard let http = response as? HTTPURLResponse else {

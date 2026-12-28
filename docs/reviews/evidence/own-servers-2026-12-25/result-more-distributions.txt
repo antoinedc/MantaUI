@@ -1,0 +1,44 @@
+## Ubuntu 24.04.5 LTS, kernel 6.1.102, systemd 255 (255.4-1ubuntu8.19), virt kvm, disk /dev/root        63G  8.9G   51G  15% /
+## rocky9stock
+  Rocky Linux 9.9 (Blue Onyx), systemd 252 (252-79.el9_9.4.rocky.0.1)
+  | Install these first, then run the command again: libatomic1 (libatomic on Fedora and Rocky)
+  left: []
+  rows: 0
+## fedora41stock
+  Fedora Linux 41 (Container Image), systemd 256 (256.17-1.fc41)
+  | Install these first, then run the command again: libatomic1 (libatomic on Fedora and Rocky)
+  left: []
+  rows: 0
+## fedora41atomic
+  Fedora Linux 41 (Container Image), systemd 256 (256.17-1.fc41)
+  | Downloading Manta...
+  | Installing...
+  | This server is added. Manta prepares it now.
+  box sees: [{"id":"srv-ffa8f7447e2e5d8c","hostname":"280d68239cc8","addedAt":1798174614839,"heardAt":1798174645554,"release":"r1","readings":{"ok":true,"memoryTotal":16769875968,"memoryAvailable":16036552704,"load":1.06,"cores":8,"diskFree":51159375872,"running":0,"max":10,"walls":true}}]
+  removed: {"ok":true}
+  left: []
+  rows: 0
+## debian13atomic
+  Debian GNU/Linux 13 (trixie), systemd 257 (257.13-1~deb13u1)
+  | Downloading Manta...
+  | Installing...
+  | This server is added. Manta prepares it now.
+  box sees: [{"id":"srv-dd6376091ef04ea1","hostname":"df5e5cdcc3e5","addedAt":1798174695448,"heardAt":1798174725786,"release":"r1","readings":{"ok":true,"memoryTotal":16769875968,"memoryAvailable":16032878592,"load":0.74,"cores":8,"diskFree":50496040960,"running":0,"max":10,"walls":true}}]
+  removed: {"ok":true}
+  left: []
+  rows: 0
+## ubuntu2404stock
+  Ubuntu 24.04.5 LTS, systemd 255 (255.4-1ubuntu8.19)
+  | Install these first, then run the command again: libatomic1 (libatomic on Fedora and Rocky)
+  left: []
+  rows: 0
+## ubuntu2404atomic
+  Ubuntu 24.04.5 LTS, systemd 255 (255.4-1ubuntu8.19)
+  | Downloading Manta...
+  | Installing...
+  | This server is added. Manta prepares it now.
+  box sees: [{"id":"srv-647ec9d18697523f","hostname":"fa1042dbdb06","addedAt":1798174835719,"heardAt":1798174860857,"release":"r1","readings":{"ok":true,"memoryTotal":16769875968,"memoryAvailable":16011350016,"load":1.22,"cores":8,"diskFree":49038995456,"running":0,"max":10,"walls":true}}]
+  removed: {"ok":true}
+  left: []
+  rows: 0
+# DONE

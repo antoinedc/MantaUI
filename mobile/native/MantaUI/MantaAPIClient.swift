@@ -6,10 +6,10 @@ final class MantaAPIClient: Sendable {
     private let session: URLSession
 
     init(serverURL: URL,
-         tokenProvider: @escaping @Sendable () -> String? = { KeychainCredentialStore.shared.boxToken },
+         tokenProvider: (@Sendable () -> String?)? = nil,
          session: URLSession = .shared) {
         self.serverURL = serverURL
-        self.tokenProvider = tokenProvider
+        self.tokenProvider = tokenProvider ?? { KeychainCredentialStore.shared.token(for: serverURL) }
         self.session = session
     }
 
@@ -50,6 +50,11 @@ final class MantaAPIClient: Sendable {
         return try await call("opencode:messages", args: args, as: [OpencodeMessage].self) ?? []
     }
 
+    /// `thread:get` — the sessions forming the conversation `sessionId` belongs to (`handoff-thread-1`).
+    func thread(sessionId: String) async throws -> ChatThreadInfo {
+        try await callRequired("thread:get", args: [sessionId], as: ChatThreadInfo.self)
+    }
+
     /// `opencode:context` — the transcript-derived context breakdown for a
     /// session, same shape as the live `stream/context` frame's payload
     /// (`computeContextBreakdown`: `freshInput`, `cacheRead`, `cacheWrite`,
@@ -85,6 +90,9 @@ final class MantaAPIClient: Sendable {
         }
         if let delivery = input.delivery {
             argsDict["delivery"] = delivery
+        }
+        if let resend = input.resend {
+            argsDict["resend"] = resend
         }
         if let spoken = input.spoken {
             argsDict["spoken"] = ["noteId": spoken.noteId, "recordedAt": spoken.recordedAt]
@@ -301,11 +309,12 @@ final class MantaAPIClient: Sendable {
         return result?.newSessionId
     }
 
-    /// `opencode:vcs-branch` — the git branch for a working directory, or nil
-    /// (not a repo, detached head, unreachable). Spawned locally by the box,
-    /// so a terminal-side checkout is reflected on the next call.
-    func vcsBranch(directory: String) async throws -> String? {
-        try await call("opencode:vcs-branch", args: [directory], as: String.self)
+    /// `agents:clear-chat` — Clear for Manta's own conversation: the box starts the new chat, records it as
+    /// Manta's and moves the window showing `fromSessionId` onto it. Returns the new session id.
+    func clearMantaChat(fromSessionId: String) async throws -> String? {
+        let dict: [String: Any] = ["slug": MantaOwnChat.slug, "fromSessionId": fromSessionId]
+        let result = try await call("agents:clear-chat", args: [dict], as: ClearMantaChatResult.self)
+        return result?.sessionId
     }
 
     /// `opencode:find-files` — ripgrep-backed file-name search under a
@@ -379,6 +388,54 @@ final class MantaAPIClient: Sendable {
     /// `X-Filename` header (unchanged endpoint, already serving the desktop).
     /// Returns the remote absolute path the box stored.
     func upload(project: String, filename: String, data: Data) async throws -> String {
+        try await uploadRequest(project: project, filename: filename, data: data).path
+    }
+
+    /// Upload a file from disk. A large one goes in pieces read one at a time: a
+    /// tunnel caps one request at 100 MB, and the whole file may not fit in memory.
+    func upload(project: String, filename: String, fileURL: URL) async throws -> String {
+        let pieceBytes = 16 * 1024 * 1024
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        let total = Int(try handle.seekToEnd())
+        try handle.seek(toOffset: 0)
+        func whole() async throws -> String {
+            try handle.seek(toOffset: 0)
+            return try await upload(project: project, filename: filename, data: try handle.readToEnd() ?? Data())
+        }
+        if total <= pieceBytes { return try await whole() }
+
+        let batch = "\(Int(Date().timeIntervalSince1970 * 1000))\(Int.random(in: 0..<1_000_000))"
+        var path = ""
+        var sent = 0
+        while sent < total {
+            guard let piece = try handle.read(upToCount: pieceBytes), !piece.isEmpty else {
+                throw MantaError.transport("the file changed while it was being uploaded")
+            }
+            var headers = ["X-Batch-Id": batch]
+            var name = filename
+            if sent > 0 {
+                headers["X-Upload-Offset"] = String(sent)
+                name = (path as NSString).lastPathComponent
+            } else {
+                // The whole size, so a server without room refuses before the rest is sent.
+                headers["X-Upload-Size"] = String(total)
+            }
+            let reply = try await uploadRequest(project: project, filename: name, data: piece, headers: headers)
+            sent += piece.count
+            if reply.size != sent {
+                // A box that doesn't say the size can't take pieces: send the file in one request.
+                if path.isEmpty && reply.size == nil { return try await whole() }
+                throw MantaError.transport("the upload is incomplete")
+            }
+            path = reply.path
+        }
+        return path
+    }
+
+    private func uploadRequest(
+        project: String, filename: String, data: Data, headers: [String: String] = [:]
+    ) async throws -> (path: String, size: Int?) {
         let query = URLQueryItem(name: "session", value: project)
         var url = serverURL.appendingPathComponent("api").appendingPathComponent("upload")
         url.append(queryItems: [query])
@@ -391,6 +448,7 @@ final class MantaAPIClient: Sendable {
         let encodedName = filename.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed) ?? filename
         request.setValue(encodedName, forHTTPHeaderField: "X-Filename")
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         request.httpBody = data
 
         let (dataOut, response) = try await session.data(for: request)
@@ -406,7 +464,7 @@ final class MantaAPIClient: Sendable {
         guard let path = object["path"] as? String, !path.isEmpty else {
             throw MantaError.transport("upload returned no path")
         }
-        return path
+        return (path, object["size"] as? Int)
     }
 
     /// `schedule:list` — scheduled-prompt jobs, filtered to the session when a
@@ -822,10 +880,13 @@ final class MantaAPIClient: Sendable {
     // and surfaces as `MantaError.server`.
 
     /// `handoff:create` — make a handoff record for a session. `action` is
-    /// `suggest` (a card) or `handoff`; `trigger` says who asked.
-    func handoffCreate(sessionId: String, trigger: String, action: String, goal: String? = nil) async throws -> HandoffRecord {
+    /// `suggest`; `trigger` says who asked; `start` hands off by itself (only
+    /// sent to a box with `handoff-run-1`).
+    func handoffCreate(sessionId: String, trigger: String, action: String, goal: String? = nil,
+                       start: Bool = false) async throws -> HandoffRecord {
         var dict: [String: Any] = ["sessionId": sessionId, "trigger": trigger, "action": action]
         if let goal, !goal.isEmpty { dict["goal"] = goal }
+        if start { dict["start"] = true }
         return try await callRequired("handoff:create", args: [dict], as: HandoffEnvelope.self).handoff
     }
 
@@ -833,11 +894,6 @@ final class MantaAPIClient: Sendable {
     /// links, and the continuation it carries (armed preamble / draft).
     func handoffList(sessionId: String) async throws -> HandoffListResult {
         try await callRequired("handoff:list", args: [["sessionId": sessionId]], as: HandoffListResult.self)
-    }
-
-    /// `handoff:get` — one record; an expired one is refused with an `expired` error.
-    func handoffGet(id: String) async throws -> HandoffRecord {
-        try await callRequired("handoff:get", args: [["id": id]], as: HandoffEnvelope.self).handoff
     }
 
     /// `handoff:start` — begin a ready handoff: `how` = replacement (`clear`) or
@@ -848,16 +904,9 @@ final class MantaAPIClient: Sendable {
         return try await callRequired("handoff:start", args: [dict], as: HandoffEnvelope.self).handoff
     }
 
-    /// `handoff:retry` — regenerate a failed handoff and return it to `ready`.
-    func handoffRetry(id: String) async throws -> HandoffRecord {
-        try await callRequired("handoff:retry", args: [["id": id]], as: HandoffEnvelope.self).handoff
-    }
-
-    /// `handoff:draft-consumed` — tell the box this client has the draft (call
-    /// only after persisting it locally). The revision is echoed as sent.
-    func handoffDraftConsumed(id: String, draftRevision: JSONValue) async throws {
-        let revision = MantaSettingsLogic.anyValue(draftRevision)
-        _ = try await callVoid("handoff:draft-consumed", args: [["id": id, "draftRevision": revision]])
+    /// `handoff:dismiss` — take a ready or failed handoff's line away. `silence: false` leaves later suggestions on.
+    func handoffDismiss(id: String, silence: Bool) async throws -> HandoffRecord {
+        try await callRequired("handoff:dismiss", args: [["id": id, "silence": silence]], as: HandoffEnvelope.self).handoff
     }
 
     /// `POST /push/register-apns` — hand the APNs device token to the box
@@ -920,6 +969,33 @@ final class MantaAPIClient: Sendable {
         return status
     }
 
+    /// `GET /artifact-pages/<id>` from the paired address, signed in, for the
+    /// page viewer. No cookie goes either way, a redirect is not followed, and a
+    /// page that arrives without its sandbox policy is not shown.
+    func pageDocument(id: String) async throws -> PageDocument {
+        guard let url = PageAddress.url(server: serverURL, id: id) else {
+            throw MantaError.transport("bad page address")
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.httpShouldHandleCookies = false
+        if let token = tokenProvider(), !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let (data, response) = try await session.data(for: request, delegate: NoRedirects())
+        guard let http = response as? HTTPURLResponse else { throw MantaError.transport("no answer") }
+        switch http.statusCode {
+        case 200: break
+        case 401: throw MantaError.authRequired
+        case 404: throw PageGone()
+        case 502, 503, 504: throw MantaError.transport("your box can’t be reached")
+        default: throw MantaError.server("your box answered \(http.statusCode)")
+        }
+        guard let csp = http.value(forHTTPHeaderField: "Content-Security-Policy"), csp.contains("sandbox") else {
+            throw MantaError.server("it arrived without its protection")
+        }
+        return PageDocument(id: id, html: data, csp: csp)
+    }
+
     /// `GET /api/version` — the capability read (WS11 D1). Unlike `serverVersion()`
     /// (an RPC that answers 503 while the box migrates) this route is upgrade-exempt,
     /// so it still answers mid-upgrade. 401 → `authRequired`; any other failure is
@@ -979,8 +1055,10 @@ final class MantaAPIClient: Sendable {
         return try JSONDecoder().decode(type, from: resultData)
     }
 
-    func call<D: Decodable>(_ channel: String, args: [Any], as type: D.Type) async throws -> D? {
-        let data = try await transport(channel: channel, args: args)
+    /// `failOnServerError`: a 5xx throws `BoxFailed`, so it is never read as the box's answer.
+    func call<D: Decodable>(_ channel: String, args: [Any], as type: D.Type,
+                            failOnServerError: Bool = false) async throws -> D? {
+        let data = try await transport(channel: channel, args: args, failOnServerError: failOnServerError)
         return try Self.decode(data, as: type)
     }
 
@@ -989,8 +1067,9 @@ final class MantaAPIClient: Sendable {
     /// caller that folds that into an empty collection cannot tell a box that
     /// answered "nothing" from one that did not answer at all — which is how a
     /// box full of sessions came up blank, and reported as a success.
-    func callRequired<D: Decodable>(_ channel: String, args: [Any], as type: D.Type) async throws -> D {
-        guard let value = try await call(channel, args: args, as: type) else {
+    func callRequired<D: Decodable>(_ channel: String, args: [Any], as type: D.Type,
+                                    failOnServerError: Bool = false) async throws -> D {
+        guard let value = try await call(channel, args: args, as: type, failOnServerError: failOnServerError) else {
             throw MantaError.transport("\(channel) returned no result")
         }
         return value
@@ -1019,7 +1098,7 @@ final class MantaAPIClient: Sendable {
         return object
     }
 
-    private func transport(channel: String, args: [Any]) async throws -> Data {
+    private func transport(channel: String, args: [Any], failOnServerError: Bool = false) async throws -> Data {
         let request = try Self.makeRequest(serverURL: serverURL, channel: channel, args: args, token: tokenProvider())
         let (data, response) = try await session.data(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode == 401 {
@@ -1033,7 +1112,17 @@ final class MantaAPIClient: Sendable {
            UpgradeStatus.isUpgradeRefusal(statusCode: http.statusCode, body: data) {
             UpgradeRefusalNotice.post()
         }
+        if failOnServerError, let http = response as? HTTPURLResponse {
+            try BoxFailed.check(status: http.statusCode, body: data)
+        }
         return data
+    }
+}
+
+private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
 
@@ -1054,4 +1143,8 @@ private struct ForkSessionResult: Decodable {
 
 private struct ClearSessionResult: Decodable {
     let newSessionId: String?
+}
+
+private struct ClearMantaChatResult: Decodable {
+    let sessionId: String?
 }

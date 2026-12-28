@@ -33,7 +33,8 @@ import { statePath } from "../shared/paths.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import { displayTitle } from "./jobTitle.mjs";
-import { actOf, CONFIRM_REQUIRED, unconfirmedVoice, voiceCovers } from "./tracker/settle.mjs";
+import { CARD_DISMISSED_REF } from "./chatCommandRules.mjs";
+import { actOf, CONFIRM_REQUIRED, spokenPick, unconfirmedVoice, VOICE_CALL, voiceCovers } from "./tracker/settle.mjs";
 import { acceptsFreeText, answerText, decisionFromForm, dismissText, placeholderAnswer, settledText, subagentAnswerText, subagentDismissText } from "./taskDecision.mjs";
 
 export const QUESTIONS_FILE = ".questions.json";
@@ -85,6 +86,14 @@ const mintMessageId = () => `msg_${randomUUID().replaceAll("-", "")}`;
 // `tq_…` ids (a specialist task's question, before 15 Dec 2026) stay valid; every new capture is `sq_…`
 const mintQuestionId = () => `sq_${randomBytes(8).toString("hex")}`;
 const errorText = (e) => String(e?.message ?? e);
+
+/** Why a question takes no answer any more, or null. (A withdrawn card says why here, yet `answer` still takes one for it.) */
+function closedReason(q) {
+  if (q.state === "dismissed") return "That question was dismissed.";
+  if (q.state === "settled") return SETTLED_ALREADY(q.settled?.why);
+  if (q.state === "failed" || q.state === "lapsed") return q.error ?? "That question can't be answered any more.";
+  return null;
+}
 
 // What leaves the box: the contract's fields only (the bookkeeping of a capture / delivery stays here).
 // eslint-disable-next-line no-unused-vars
@@ -144,6 +153,9 @@ export function createTaskQuestions({
   afterCapture = null, // (question, form) → called once a question has been stored and its form answered: the settle check (spec 2026-12-15 §5.4) hangs here
   schedule = (fn, ms) => setTimeout(fn, ms).unref?.(), // (a test seam: the reply retries wait on it)
   defer = (fn) => setImmediate(fn), // (a test seam: an answer is delivered after the response that took it in)
+  linkAsk = null, // `asks.link`: which ask a new card belongs to
+  linkTimeoutMs = 5_000,
+  askQuestions = null, // side chats (asks/questions.mjs): { shownIn(sessionID), mainFor(cardId) }, or undefined while they aren't built yet
   itemFacts = null, // ({ itemId } | { project, number }) → { id, number, project, state, mergedInto, closedAt } | null (the tracker's read)
   post = null, // (sessionID, text, messageID) → one message of Manta's into a chat (the clearing notes); throws when it can't be sent
   log = console,
@@ -283,6 +295,13 @@ export function createTaskQuestions({
       }
     };
     say(q.parentSessionID);
+    // an ask's card shows in its main conversation too
+    askQuestions?.mainFor(q.id)?.then(
+      (main) => {
+        if (main && main !== q.parentSessionID) say(main);
+      },
+      (e) => log.warn?.(`[task-questions] couldn't find the main conversation of ${q.id}: ${errorText(e)}`),
+    );
     // a chat that was handed off lives on in its successor, which only refetches on a hint naming it: say it for the live end too
     sessions?.liveEnd?.(q.parentSessionID).then(
       (live) => {
@@ -344,13 +363,15 @@ export function createTaskQuestions({
   /**
    * A message into a session: steered into a running turn, else an ordinary send that starts one. `steerOnly`: nothing when idle. `origin`: "user" for the
    * user's own answer or dismissal; "settled" for what Manta says in the user's place (never the user's words: a lead turn answering it has the lead's rights).
+   * The user's own goes marked `cardAnswer`: a press on a card, not a message they wrote in that chat, so it never moves the project chat.
    */
-  async function sendIntoSession(sessionID, text, messageID, { steerOnly = false, origin = "user" } = {}) {
+  async function sendIntoSession(sessionID, text, messageID, { steerOnly = false, origin = "user", dismissed = false } = {}) {
     if (!sessions) return { failed: true, error: "Answers to chats aren't available on this box yet" };
     try {
       const busy = await sessions.isBusy(sessionID);
       if (!busy && steerOnly) return { failed: false, delivery: "none" };
-      await sessions.send({ sessionId: sessionID, text, messageID, origin, ...(busy ? { delivery: "steer" } : {}) });
+      // a dismissed card is the user's doing but no answer: it opens no turn for an "Ask" action (chatCommandRules.mjs)
+      await sessions.send({ sessionId: sessionID, text, messageID, origin, ...(dismissed ? { sourceRef: CARD_DISMISSED_REF } : {}), ...(origin === "user" ? { cardAnswer: true } : {}), ...(busy ? { delivery: "steer" } : {}) });
       return { failed: false, delivery: busy ? "steer" : "send" };
     } catch (e) {
       return { failed: true, error: `Couldn't send your answer: ${errorText(e)}` };
@@ -379,12 +400,13 @@ export function createTaskQuestions({
       } catch (e) {
         return { failed: true, error: `Couldn't send your answer: couldn't check whether the subagent is still running (${errorText(e)})` };
       }
-      if (busy) return sendIntoSession(q.sessionID, text, messageID, { steerOnly, origin });
+      if (busy) return sendIntoSession(q.sessionID, text, messageID, { steerOnly, origin, dismissed });
       // it ended: its parent hears of it ONCE. A job's session is reached through the job (steer / continuation); any other parent is messaged
-      if (q.rootJobId) return steerOnly ? sendToTaskSteerOnly(q.rootJobId, parentText, messageID) : sendToTask(q.rootJobId, parentText, messageID, { kept: origin === "user" });
-      return sendIntoSession(q.owner?.parentSessionID ?? q.parentSessionID, parentText, messageID, { steerOnly: false, origin });
+      // (a dismissed question keeps no text: nothing would send it later)
+      if (q.rootJobId) return steerOnly ? sendToTaskSteerOnly(q.rootJobId, parentText, messageID) : sendToTask(q.rootJobId, parentText, messageID, { kept: origin === "user" && !dismissed });
+      return sendIntoSession(q.owner?.parentSessionID ?? q.parentSessionID, parentText, messageID, { steerOnly: false, origin, dismissed });
     }
-    return sendIntoSession(q.sessionID, text, messageID, { steerOnly, origin });
+    return sendIntoSession(q.sessionID, text, messageID, { steerOnly, origin, dismissed });
   }
   async function sendToTaskSteerOnly(rootJobId, text, messageID) {
     const res = await delegate.deliverToTask(rootJobId, text, { messageID, steerOnly: true });
@@ -417,6 +439,8 @@ export function createTaskQuestions({
     const list = await readLoose();
     const card = list.find((q) => q.id === id);
     if (!card) return placeholderAnswer({ id });
+    // only a chat (or an agent's own conversation) can notify: a task's or a subagent's asker is not told to
+    const remind = !card.box && (card.owner?.kind === "chat" || card.owner?.kind === "agent-chat");
     const others = list.filter((q) => q.id !== id && q.state === "open" && !q.box);
     const asker = (await liveEnds([card.sessionID])).get(card.sessionID) ?? card.sessionID;
     // the reply must go out whatever can't be read here: the list is then shorter, and the log says why
@@ -434,7 +458,7 @@ export function createTaskQuestions({
         log.warn?.(`[task-questions] couldn't tell whose ${q.id} is, so it isn't listed: ${errorText(e)}`);
       }
     }
-    return placeholderAnswer({ id, others: mine.map((q) => ({ id: q.id, question: q.questions[0]?.question })) });
+    return placeholderAnswer({ id, remind, others: mine.map((q) => ({ id: q.id, question: q.questions[0]?.question })) });
   }
 
   /** One stored question's bookkeeping after its form's reply: `fn(q)` edits it. No-op (null) when it is gone or no longer waiting on the reply. */
@@ -546,6 +570,23 @@ export function createTaskQuestions({
   }
 
   /**
+   * Ties a card just stored to its ask (asks spec §2.4), from the session that asked. Before the form is answered, while the reply that raised it
+   * is still the current one. It never stops a card: a failure or a slow store is logged.
+   */
+  async function tieCard(id, fromSession) {
+    if (!linkAsk) return;
+    let timer;
+    try {
+      const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`took more than ${linkTimeoutMs} ms`)), linkTimeoutMs); });
+      await Promise.race([linkAsk({ kind: "card", ref: id, fromSession }), late]);
+    } catch (e) {
+      log.warn?.(`[task-questions] couldn't tie the card ${id} to its ask: ${errorText(e)}`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
    * The shared capture: stores the question open (unless this session already has the same one open), answers the form with the placeholder, then
    * records that the reply happened. `base` is the record's owner-specific part. `reply: false` (a form whose turn is already over, nothing left
    * to reply to) and `bypassLimit` (it is lost otherwise) are for a question kept after its turn died.
@@ -553,7 +594,7 @@ export function createTaskQuestions({
    * @returns {Promise<{captured: true, id: string} | {captured: false, reason: "free-text" | "no-question" | "limit" | "store"}>}
    *   `captured:false` means NOTHING was stored or replied: the caller takes the old path.
    */
-  async function store(form, base, { reply = true, bypassLimit = false } = {}) {
+  async function store(form, base, { reply = true, bypassLimit = false, asker = form.sessionID } = {}) {
     // (a form whose turn is over gets no reply, so a form that forbids typing is no obstacle: its answer is a message either way)
     if (reply && !acceptsFreeText(form)) return { captured: false, reason: "free-text" };
     const decision = decisionFromForm(form, now());
@@ -598,6 +639,7 @@ export function createTaskQuestions({
     }
     if (stored === "limit") return { captured: false, reason: "limit" };
     if (stored === "stored") context?.raiseQuestion(rec); // its context text is written later, in the 60 s pass (the same question asked again, `dup`, is not raised twice)
+    if (stored === "stored") await tieCard(rec.id, asker);
 
     // the placeholder goes to the form, no lock held: the session's turn goes on.
     let replied = reply ? "no" : "n/a";
@@ -660,7 +702,7 @@ export function createTaskQuestions({
       project,
       taskName: displayTitle(job),
       childSessionID: form.sessionID,
-    });
+    }, { asker: subagent ? job.childSessionID : form.sessionID }); // a task's subagent asks for the task
   }
 
   const sessionBase = (form, ctx) => ({
@@ -679,8 +721,10 @@ export function createTaskQuestions({
    * A question form raised in a session no job owns: a chat (one Manta leads, the user's own), an agent's conversation, or a subagent of either.
    * `ctx`: `{ kind: "chat" | "agent-chat" | "subagent", parentSessionID, title, agentSlug?, agentName, project?, subagent?: { title, parentSessionID } }`.
    */
+  // a subagent asks for the chat it belongs to
+  const askerOf = (form, ctx) => (ctx.kind === "subagent" ? (ctx.parentSessionID ?? form.sessionID) : form.sessionID);
   function captureSession(form, ctx) {
-    return store(form, sessionBase(form, ctx));
+    return store(form, sessionBase(form, ctx), { asker: askerOf(form, ctx) });
   }
 
   /**
@@ -689,7 +733,7 @@ export function createTaskQuestions({
    * would be lost). The user's answer then reaches the chat like any other. `ctx` is `captureSession`'s.
    */
   function keepAborted(form, ctx) {
-    return store(form, sessionBase(form, ctx), { reply: false, bypassLimit: true });
+    return store(form, sessionBase(form, ctx), { reply: false, bypassLimit: true, asker: askerOf(form, ctx) });
   }
 
   /**
@@ -728,6 +772,7 @@ export function createTaskQuestions({
     }
     if (id !== rec.id) return { ok: true, id };
     context?.raiseQuestion(wire(rec));
+    await tieCard(rec.id, sessionID);
     hint(rec);
     return { ok: true, id: rec.id };
   }
@@ -1034,8 +1079,12 @@ export function createTaskQuestions({
     return out;
   };
 
-  // deliveries of answers this process has taken in and not finished: message id → { at, run }. The sweep leaves their claims alone while they run.
+  // deliveries of answers this process has taken in and not finished: message id → { at, run, waits }. The sweep leaves their claims alone while they run.
+  // `waits`: its sender hears nothing before the outcome (the answer goes into a chat a handoff was switching), so neither does the same answer pressed again.
   const inflight = new Map();
+
+  /** Does an answer to this question go to a chat that a handoff is switching right now? */
+  const intoSwitchingChat = (q) => ownerKind(q) !== "job" && [q.sessionID, q.owner?.parentSessionID].some((sid) => sid && sessions?.isSwitching?.(sid));
 
   /**
    * The user's answer: claim → respond → deliver → record (send-responsiveness spec §4.2).
@@ -1043,41 +1092,53 @@ export function createTaskQuestions({
    * written and delivers afterwards, in the same order as before: deliver (no lock held) → record the outcome → hint → milestone. A delivery that
    * fails puts the question back to open with the reason; one a restart cut short is settled by the sweep from the session. The same answer pressed
    * again while it is being sent (or after it was sent) is `unchanged`, never an error.
+   * `fromMessage`: the id of the user's typed message this answer was taken from (`answerRecommended`), kept with it.
    * @returns {Promise<{ok: true, sending?: true, question: object, done?: Promise<object>} | {ok: false, error: string, question?: object}>}
-   *   `done` (only with `sending`) settles with the outcome the delivery had, `{ok, question}` or `{ok: false, error}`; it never rejects.
+   *   `done` (with `sending`, and on the same answer pressed again while it is still being sent) settles with the outcome the delivery had, `{ok, question}` or `{ok: false, error}`; it never rejects.
    */
-  async function answer(id, answers, { via, confirmed } = {}) {
+  async function answer(id, answers, { via, confirmed, fromMessage } = {}) {
     // a spoken answer the person hasn't confirmed may only go where the settings don't ask first (read before the claim, so a refusal writes nothing)
     const spoken = unconfirmedVoice({ via, confirmed });
-    const settings = spoken ? await readPolicy() : null;
+    // one heard in a call goes through its own lock, which `confirmed` doesn't open
+    const call = via === VOICE_CALL;
+    const settings = spoken || call ? await readPolicy() : null;
     let claim;
     try {
       claim = await mutate((list) => {
         const q = list.find((x) => x.id === id);
         if (!q) return { write: false, result: { refusal: NO_SUCH_QUESTION } };
         if (q.state === "answered") return { write: false, result: { unchanged: wire(q) } };
-        if (q.state === "dismissed") return { write: false, result: { refusal: "That question was dismissed.", q: wire(q) } };
-        if (q.state === "settled") return { write: false, result: { refusal: SETTLED_ALREADY(q.settled?.why), q: wire(q) } };
         // (a card an agent took down can still be answered from a screen that shows it: the user's answer outranks the withdrawal)
-        if (q.state === "failed" || (q.state === "lapsed" && !q.withdrawn)) return { write: false, result: { refusal: q.error ?? "That question can't be answered any more.", q: wire(q) } };
+        const closed = q.state === "lapsed" && q.withdrawn ? null : closedReason(q);
+        if (closed !== null) return { write: false, result: { refusal: closed, q: wire(q) } };
         const picked = clean(answers, q.questions);
         // the same answer again while it is being sent (a second press, a second window, a retry after a lost response): nothing more to do
-        if (q.delivering && q.answer && picked && JSON.stringify(picked) === JSON.stringify(q.answer)) return { write: false, result: { unchanged: wire(q) } };
+        if (q.delivering && q.answer && picked && JSON.stringify(picked) === JSON.stringify(q.answer)) return { write: false, result: { unchanged: wire(q), sendingAs: q.delivering.messageID, target: structuredClone(q) } };
         if (q.delivering) return { write: false, result: { refusal: ALREADY_SENDING, q: wire(q) } };
         if (!picked) return { write: false, result: { refusal: NEEDS_ANSWER, q: wire(q) } };
-        if (spoken && !(picked.length === 1 && picked[0].length === 1 && voiceCovers(actFor(q, settings), picked[0][0]))) return { write: false, result: { refusal: CONFIRM_REQUIRED.error, code: CONFIRM_REQUIRED.code, q: wire(q) } };
+        const needsTap = call
+          ? spokenPick({ act: actFor(q, settings), question: q, picked, settings }).tap
+          : spoken && !(picked.length === 1 && picked[0].length === 1 && voiceCovers(actFor(q, settings), picked[0][0]));
+        if (needsTap) return { write: false, result: { refusal: CONFIRM_REQUIRED.error, code: CONFIRM_REQUIRED.code, q: wire(q) } };
         const messageID = mintMessageId();
         const text = answerText(q.questions, picked, { fromTask: q.fromTask });
         if (q.withdrawn) revive(q);
         q.delivering = { messageID, at: now() };
         q.answer = picked;
         q.sent = { messageID, text };
+        if (fromMessage) q.answeredFrom = fromMessage;
+        else delete q.answeredFrom;
         return { write: true, result: { messageID, text, parentText: subagentAnswerText(q.owner?.title, q.questions, picked), rootJobId: q.rootJobId, target: structuredClone(q) } };
       });
     } catch (e) {
       return { ok: false, error: errorText(e) };
     }
-    if (claim.unchanged) return { ok: true, question: claim.unchanged };
+    if (claim.unchanged) {
+      const first = inflight.get(claim.sendingAs); // the same answer is still being sent: its outcome is this one's too
+      const run = first?.run;
+      if (first?.waits || (claim.sendingAs && intoSwitchingChat(claim.target))) return run ?? { ok: false, error: ALREADY_SENDING, question: claim.unchanged };
+      return { ok: true, question: claim.unchanged, ...(run ? { done: run } : {}) };
+    }
     if (claim.refusal) return { ok: false, error: claim.refusal, ...(claim.code ? { code: claim.code } : {}), ...(claim.q ? { question: claim.q } : {}) };
 
     // the claim is stored: the user hears of it now, the delivery follows the response. (Other windows are told too: the card leaves them while it is sent.)
@@ -1092,9 +1153,30 @@ export function createTaskQuestions({
         });
       });
     });
-    inflight.set(claim.messageID, { at: now(), run });
+    const waits = intoSwitchingChat(claim.target);
+    inflight.set(claim.messageID, { at: now(), run, waits });
     run.finally(() => inflight.delete(claim.messageID));
+    // a chat a handoff is switching keeps the message in its journal: success is said only once it is there, so a restart can't lose it
+    if (waits) return run;
     return { ok: true, sending: true, question: sending, done: run };
+  }
+
+  /**
+   * The user typed "take your recommendation" (asks spec §3.2): the card gets its recommended option of every question, through the same
+   * path as a press. A card the box put up opens a lock (a merge, a setting), so only a press answers it.
+   * @returns {Promise<{ok: true, question: object} | {ok: false, error: string}>}  the outcome of the delivery
+   */
+  async function answerRecommended(id, messageID) {
+    const q = await mutate((list) => ({ write: false, result: structuredClone(list.find((x) => x.id === id) ?? null) }));
+    if (!q) return { ok: false, error: NO_SUCH_QUESTION };
+    if (q.box) return { ok: false, error: "This one needs a press on the card" };
+    const picks = q.questions.map((x) => (x.options ?? []).filter((o) => /\(recommended\)\s*$/i.test(o.label)).map((o) => o.label));
+    if (picks.some((p) => p.length !== 1)) return { ok: false, error: "That question has no recommended option" };
+    const res = await answer(id, picks, { fromMessage: messageID });
+    const out = res.done ? await res.done : res;
+    // a press got there first: what was sent is not this message's doing
+    if (out.ok && out.question?.answeredFrom !== messageID) return { ok: false, error: "That question is already answered" };
+    return out;
   }
 
   /** Every answer this process is still delivering has finished (only tests wait on it: the shutdown flush, shutdownFlush.mjs, doesn't, so a restart cuts a delivery short and the next boot's sweep settles its claim). */
@@ -1125,6 +1207,7 @@ export function createTaskQuestions({
           q.error = error;
           q.answer = null;
           delete q.sent;
+          delete q.answeredFrom;
         } else {
           q.state = "answered";
           q.answeredAt = now();
@@ -1264,7 +1347,16 @@ export function createTaskQuestions({
       const round = records ? newestRound(records, q.rootJobId) : null;
       return { ...wire(round?.parentSessionID ? { ...q, parentSessionID: round.parentSessionID } : q), act };
     });
-    return out.filter((q) => sessionID === undefined || q.parentSessionID === sessionID).sort((a, b) => b.askedAt - a.askedAt);
+    if (sessionID === undefined) return out.sort((a, b) => b.askedAt - a.askedAt);
+    // a main conversation also lists its asks' cards, under the ask's title: the same stored question, so one answer settles it
+    const asks = (await askQuestions?.shownIn(sessionID)) ?? new Map();
+    return out
+      .flatMap((q) => {
+        if (q.parentSessionID === sessionID) return [q];
+        const title = asks.get(q.id);
+        return title ? [{ ...q, parentSessionID: sessionID, agentName: title }] : [];
+      })
+      .sort((a, b) => b.askedAt - a.askedAt);
   }
 
   /**
@@ -1283,6 +1375,15 @@ export function createTaskQuestions({
     return list.filter(isLive).flatMap((q) => [q.sessionID, q.parentSessionID]).filter(Boolean);
   }
 
+  /**
+   * What became of one question, in any state (`agents:question-get`): `closed` says why it takes no answer any more. Read strictly and writes
+   * nothing: a store that can't be read throws, so it never looks like "no such question".
+   */
+  async function read(id) {
+    const q = await mutate((list) => ({ write: false, result: structuredClone(list.find((x) => x.id === id) ?? null) }));
+    return q ? { question: wire(q), closed: closedReason(q) } : { question: null, closed: null };
+  }
+
   /** The forms of stored questions whose placeholder reply is still owed: they are still pending in opencode, and already listed as stored questions (Needs you shows each once). */
   /** One stored question as it leaves the box (the context writer reads it), or null when there is none by that id. */
   async function get(id) {
@@ -1294,6 +1395,12 @@ export function createTaskQuestions({
     return (await readLoose()).filter((q) => q.pendingReply && q.formID).map((q) => q.formID);
   }
 
+  /** What `listOpen` doesn't carry (legacyQuestions.mjs): which cards the box itself put up, and the forms of the open questions. */
+  async function listFacts({ strict = false } = {}) {
+    const list = strict ? await mutate((l) => ({ write: false, result: [...l] })) : await readLoose();
+    return { boxIds: new Set(list.filter((q) => q.box).map((q) => q.id)), formIds: new Set(list.filter((q) => q.state === "open" && q.formID).map((q) => q.formID)) };
+  }
+
   /** Has this form got a stored question (in any state)? One the box already took in, or gave up on, is not captured again by the capture sweep. */
   async function hasForm(formID) {
     return (await readLoose()).some((q) => q.formID === formID);
@@ -1301,6 +1408,12 @@ export function createTaskQuestions({
 
   /** Is anything of this task still unresolved — waiting, being delivered, or answered but not yet sent? (open proposals never release meanwhile) */
   const hasOpen = (rootJobId) => primeSync().some((q) => q.rootJobId === rootJobId && isLive(q));
+
+  /** What each unresolved card is about, for the tracker's closing pass: its task's item and jobs, or the items a chat's card names. Throws when the cards can't be read. */
+  async function openCardRefs() {
+    const list = await mutate((all) => ({ write: false, result: [...all] }));
+    return list.filter(isLive).map((q) => ({ itemId: q.item?.id ?? null, jobId: q.jobId || null, rootJobId: q.rootJobId || null, project: q.project ?? null, numbers: q.rootJobId ? [] : named(q) }));
+  }
   /** How many questions of this task are waiting for the user (a card each: the same ones `listOpen` lists, so an answer being sent is not counted). */
   const openCountFor = (rootJobId) => primeSync().filter((q) => q.rootJobId === rootJobId && q.state === "open" && !q.delivering).length;
 
@@ -1593,9 +1706,12 @@ export function createTaskQuestions({
     withdraw,
     onBoxAnswer: (kind, handle) => boxHandlers.set(kind, handle),
     pendingReplyFormIds,
+    listFacts,
     get,
+    read,
     hasForm,
     answer,
+    answerRecommended,
     idle,
     settle,
     noteKind,
@@ -1604,6 +1720,7 @@ export function createTaskQuestions({
     openFor,
     openCountFor,
     hasOpen,
+    openCardRefs,
     hasWithdrawn,
     takeDown,
     putBack,

@@ -5,12 +5,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitAddWorktree, gitRemoveWorktree } from "./local.mjs";
 import { gitRun } from "./gitExec.mjs";
 import { lockReasonOf } from "./worktreeLock.mjs";
+import { createKeptWork } from "./keptWork.mjs";
 import { initRepo } from "./fixtures/worktreeRepo.mjs";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
 import { startJob, resumeJob, pauseJob, stopJob, continueJob, createDelegateEngine, reconcileV2Jobs, reconcileWorktreeLocks, buildCompletionText, reclaimStaleWorktree } from "./delegate.mjs";
@@ -281,6 +282,8 @@ test("a task continued after the later cleanup removed its kept worktree gets it
   w.state.dirty = true;
   const a = await start(w);
   await finishOk(w, a);
+  const scratchGone = [];
+  w.deps.removeTaskScratch = async (folder) => scratchGone.push(folder);
   const gone = await reclaimStaleWorktree(a.id, w.deps, {
     isStale: () => true,
     guard: async () => null,
@@ -291,6 +294,7 @@ test("a task continued after the later cleanup removed its kept worktree gets it
     },
   });
   assert.deepEqual(gone, { reclaimed: true });
+  assert.deepEqual(scratchGone, [a.worktree]);
   const res = await continueJob(a.id, { prompt: "next round", sessionID: PARENT }, w.deps);
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(w.onDisk.has(a.worktree), true);
@@ -555,5 +559,270 @@ test("a worktree its cleanup removed is still put back under MANTA_WORKTREE_ROOT
     const res = await nextRound(w, job);
     assert.equal(res.ok, true, JSON.stringify(res));
     assert.equal(existsSync(job.worktree), true);
+  });
+});
+
+// ---- unsaved work is kept on a git reference, not as a folder (tracker #642): real git ----
+
+// the real engine with the kept-work module wired as index.mjs wires it
+const withKept = (fn) =>
+  withVolume("vol", async (v) => {
+    v.w.deps.keptWork = createKeptWork({ git: gitRun, warn: () => {} });
+    v.w.deps.heldPaths = async () => ({ supported: true, paths: new Set() });
+    await fn(v);
+  });
+const statusOf = (dir) => execFileSync("git", ["-C", dir, "status", "--porcelain", "--untracked-files=all"], { encoding: "utf8" });
+const keptRefs = (sh) => sh("for-each-ref", "--format=%(refname)", "refs/manta/kept").split("\n").filter(Boolean);
+const git = (dir, ...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8", stdio: "pipe" });
+const sentText = (w) => w.calls.send.at(-1).text;
+
+// a job that commits something (so its branch stays), then leaves an edit and a new file
+async function endDirty({ w, start: startHere }) {
+  const job = await startHere();
+  git(job.worktree, "commit", "--allow-empty", "-m", "work");
+  await writeFile(join(job.worktree, "a.txt"), "edited");
+  await writeFile(join(job.worktree, "new.txt"), "new");
+  const status = statusOf(job.worktree);
+  await finishOk(w, job);
+  return { job, status };
+}
+
+test("a task that ends with unsaved work leaves no folder or window; continuing it puts the work back and says to reinstall", async () => {
+  await withKept(async (v) => {
+    const { w, sh } = v;
+    const { job, status } = await endDirty(v);
+    assert.equal(existsSync(job.worktree), false);
+    assert.equal(w.job(job.id).cleanedUp, true);
+    assert.equal(w.calls.kill.length, 1);
+    assert.deepEqual(keptRefs(sh), [`refs/manta/kept/${job.id}`]);
+
+    const res = await nextRound(w, job);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(statusOf(job.worktree), status);
+    assert.match(sentText(w), /put back with its uncommitted work.*install dependencies again[\s\S]*next round/);
+    assert.deepEqual(keptRefs(sh), []);
+  });
+});
+
+test("a branch with new commits gets its folder back without the old work, and the task is told where it is", async () => {
+  await withKept(async (v) => {
+    const { w, sh } = v;
+    const { job } = await endDirty(v);
+    const moved = sh("commit-tree", `${job.branch}^{tree}`, "-p", job.branch, "-m", "someone else").trim();
+    sh("update-ref", `refs/heads/${job.branch}`, moved);
+    const res = await nextRound(w, job);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(statusOf(job.worktree), "");
+    assert.match(sentText(w), new RegExp(`not reapplied.*refs/manta/kept/${job.id}`));
+    assert.deepEqual(keptRefs(sh), [`refs/manta/kept/${job.id}`]);
+  });
+});
+
+test("saved work that can't be laid back leaves no folder and stays saved; the next try has it", async () => {
+  await withKept(async (v) => {
+    const { w, sh } = v;
+    const { job } = await endDirty(v);
+    const { apply } = w.deps.keptWork;
+    w.deps.keptWork.apply = async () => {
+      throw new Error("No space left on device");
+    };
+    const res = await warnedResult(() => nextRound(w, job));
+    assert.equal(res.ok, false);
+    assert.match(res.error, /No space left on device/);
+    assert.equal(existsSync(job.worktree), false);
+    assert.equal(keptRefs(sh).length, 1);
+    w.deps.keptWork.apply = apply;
+    assert.equal((await nextRound(w, job)).ok, true);
+    assert.equal(await readFile(join(job.worktree, "new.txt"), "utf8"), "new");
+  });
+});
+
+test("a continuation refused after its folder was put back saves the work again and removes the folder", async () => {
+  await withKept(async (v) => {
+    const { w, sh } = v;
+    const { job, status } = await endDirty(v);
+    const { newWindow, runInWindow } = w.deps;
+    const fail = async () => {
+      throw new Error("tmux is gone");
+    };
+    Object.assign(w.deps, { newWindow: newWindow && fail, runInWindow: runInWindow && fail });
+    const res = await warnedResult(() => nextRound(w, job));
+    assert.equal(res.ok, false);
+    assert.equal(existsSync(job.worktree), false);
+    Object.assign(w.deps, { newWindow, runInWindow });
+    assert.equal((await nextRound(w, job)).ok, true);
+    assert.equal(statusOf(job.worktree), status);
+    assert.equal(keptRefs(sh).length, 0);
+  });
+});
+
+test("a person's window on the task keeps the folder as it is", async () => {
+  await withKept(async (v) => {
+    const { w, sh } = v;
+    w.deps.getWindowOption = async () => "user";
+    w.deps.rebaseHolder = async () => {};
+    w.deps.setWindowOption = async () => {};
+    const { job } = await endDirty(v);
+    assert.equal(existsSync(job.worktree), true);
+    assert.equal(w.job(job.id).cleanupReason, "dirty");
+    assert.deepEqual(keptRefs(sh), []);
+  });
+});
+
+test("a nested repository keeps the folder, without its installed packages, and the next round is told", async () => {
+  await withKept(async (v) => {
+    const { w, sh, start: startHere } = v;
+    const job = await startHere();
+    await writeFile(join(job.worktree, ".gitignore"), "node_modules/\n");
+    await mkdir(join(job.worktree, "node_modules"));
+    await writeFile(join(job.worktree, "node_modules", "i.js"), "1");
+    await mkdir(join(job.worktree, "inner"));
+    git(join(job.worktree, "inner"), "init", "-q");
+    await writeFile(join(job.worktree, "inner", "f"), "f");
+    await finishOk(w, job);
+    assert.equal(w.job(job.id).cleanupReason, "unsaved-nested-repo");
+    assert.equal(existsSync(join(job.worktree, "inner", "f")), true);
+    assert.equal(existsSync(join(job.worktree, "node_modules")), false);
+    assert.deepEqual(keptRefs(sh), []);
+    assert.equal((await nextRound(w, job)).ok, true);
+    assert.match(sentText(w), /installed dependencies in your folder were removed/);
+  });
+});
+
+test("a folder kept dirty before this release, or saved but not yet removed, goes on the next settle pass", async () => {
+  await withKept(async (v) => {
+    const { w, sh } = v;
+    const keptWork = w.deps.keptWork;
+    delete w.deps.keptWork; // the old server: the folder is kept
+    const { job } = await endDirty(v);
+    assert.equal(w.job(job.id).cleanupReason, "dirty");
+    w.deps.keptWork = keptWork;
+    // cut off between the save and the removal
+    assert.equal(await keptWork.save({ worktree: job.worktree, taskId: job.id, savedAt: T0 }), null);
+    w.state.now += 6 * 60_000; // (a refused removal is tried again after 5 minutes)
+    await createDelegateEngine(w.deps).sweep();
+    assert.equal(existsSync(job.worktree), false);
+    assert.equal(w.job(job.id).cleanedUp, true);
+    assert.equal(keptRefs(sh).length, 1, "the same state is not saved twice");
+  });
+});
+
+test("a save that fails at the task's end keeps the folder and its work", async () => {
+  await withKept(async (v) => {
+    const { w, sh } = v;
+    w.deps.keptWork = createKeptWork({
+      git: (args, opts) => (args.includes("commit-tree") ? Promise.reject(new Error("No space left on device")) : gitRun(args, opts)),
+      warn: () => {},
+    });
+    const { job } = await endDirty(v);
+    assert.equal(await readFile(join(job.worktree, "new.txt"), "utf8"), "new");
+    assert.equal(w.job(job.id).cleanupReason, "save-failed");
+    assert.equal(w.job(job.id).cleanedUp, false);
+    assert.deepEqual(keptRefs(sh), []);
+  });
+});
+
+test("a follow-up in a folder that was saved but not removed sets the saved state aside", async () => {
+  await withKept(async (v) => {
+    const { w, sh } = v;
+    w.deps.keptWork.remove = async () => {
+      throw new Error("busy");
+    };
+    const { job } = await warnedResult(() => endDirty(v));
+    assert.deepEqual(keptRefs(sh), [`refs/manta/kept/${job.id}`]);
+    const res = await warnedResult(() => nextRound(w, job));
+    assert.equal(res.ok, true, JSON.stringify(res));
+    const refs = keptRefs(sh);
+    assert.equal(refs.length, 1);
+    assert.match(refs[0], new RegExp(`^refs/manta/kept/${job.id}\\.[0-9a-f]{12}$`));
+  });
+});
+
+test("a commit no branch holds, made by a task that then ended, is there when the task is continued", async () => {
+  await withKept(async (v) => {
+    const { w, start: startHere } = v;
+    const job = await startHere();
+    git(job.worktree, "checkout", "--detach");
+    git(job.worktree, "commit", "--allow-empty", "-m", "only copy");
+    const sha = git(job.worktree, "rev-parse", "HEAD").trim();
+    await finishOk(w, job);
+    assert.equal(existsSync(job.worktree), false);
+    assert.equal((await nextRound(w, job)).ok, true);
+    assert.equal(git(job.worktree, "rev-parse", "HEAD").trim(), sha);
+  });
+});
+
+test("REVIEW #642 round 2: a follow-up is not started without its saved work, untold, when git could only half remove the folder", { skip: process.getuid?.() === 0 }, async () => {
+  await withKept(async (v) => {
+    const { w, start: startHere } = v;
+    const job = await startHere();
+    await writeFile(join(job.worktree, ".gitignore"), "data/\n");
+    git(job.worktree, "add", ".gitignore");
+    git(job.worktree, "commit", "-m", "work");
+    // what a container run as root leaves (or a read-only package cache): ignored files the box's user can't delete
+    const data = join(job.worktree, "data");
+    await mkdir(data);
+    await writeFile(join(data, "f"), "x");
+    await chmod(data, 0o555);
+    await writeFile(join(job.worktree, "new.txt"), "new");
+    try {
+      await warnedResult(() => finishOk(w, job));
+      const res = await warnedResult(() => nextRound(w, job));
+      const told = !res.ok || /refs\/manta\/kept\//.test(sentText(w));
+      assert.equal(existsSync(join(job.worktree, "new.txt")) || told, true, "the round started in a folder without the unsaved work, and nothing says where it is");
+      // refused with the reference; once the folder is deleted, the next round gets the work back
+      assert.equal(res.ok, false);
+      assert.equal(res.status, 409);
+      assert.ok(res.error.includes(`refs/manta/kept/${job.id}`), res.error);
+      assert.equal(w.jobs.length, 1, "the refused round left no record");
+      await chmod(data, 0o755);
+      await rm(job.worktree, { recursive: true, force: true });
+      const again = await nextRound(w, job);
+      assert.equal(again.ok, true, JSON.stringify(again));
+      assert.equal(await readFile(join(job.worktree, "new.txt"), "utf8"), "new");
+    } finally {
+      await chmod(data, 0o755).catch(() => {});
+    }
+  });
+});
+
+test("work saved at a task's end is dated at the save, not at the task's end, so its 30 days start then", async () => {
+  await withKept(async (v) => {
+    const { w, sh } = v;
+    const later = T0 + 40 * 24 * 3600 * 1000;
+    // the clock has moved on by the time the ended task's folder is saved
+    const before = w.deps.now;
+    w.deps.now = () => (w.jobs[0]?.finishedAt == null ? before() : later);
+    const { job } = await endDirty(v);
+    assert.equal(w.job(job.id).finishedAt < later, true);
+    assert.equal(sh("log", "-1", "--format=%ct", `refs/manta/kept/${job.id}`).trim(), String(Math.floor(later / 1000)));
+  });
+});
+
+async function warnedResult(fn) {
+  let result;
+  await warned(async () => {
+    result = await fn();
+  });
+  return result;
+}
+
+test("a task's scratch goes last: the work is on its reference and the folder gone; a folder that stays keeps it", async () => {
+  await withKept(async (v) => {
+    const { w, sh } = v;
+    const seen = [];
+    w.deps.removeTaskScratch = async (folder) => void seen.push([existsSync(folder), keptRefs(sh).length]);
+    await endDirty(v);
+    assert.deepEqual(seen, [[false, 1]]);
+  });
+  await withKept(async (v) => {
+    const { w } = v;
+    const seen = [];
+    w.deps.removeTaskScratch = async (folder) => void seen.push(folder);
+    w.deps.keptWork.save = async () => "save-failed";
+    const { job } = await endDirty(v);
+    // the later sweep's way: its `remove` answers why the folder stays
+    const later = await reclaimStaleWorktree(job.id, w.deps, { isStale: () => true, guard: async () => null, afterClose: async () => null, remove: async () => "save-failed" });
+    assert.deepEqual([later, seen, existsSync(job.worktree)], [{ reclaimed: false, reason: "save-failed" }, [], true]);
   });
 });

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The check for what already went out (src/server/work/recovery/outsideCheck.mjs) can't act: its session, created through the real
 // `runSynchronousSession` with the real `checkPermissions`, on the REAL pinned OpenCode V2 binary, is refused a shell command, an edit,
-// a read outside the run's folder, a read of its .env and every search, and may read inside it. A control run with the same calls and everything
+// every read (inside the folder it starts in too: a log can hold a password) and every search. A control run with the same calls and everything
 // allowed proves the probe would see a command that ran. No API spend.
 //
 //   node scripts/opencode-v2/outside-check-containment.e2e.mjs
@@ -55,6 +55,7 @@ try {
       { name: "grep", input: { pattern: "ENV-SECRET", path: join(folder, ".env") } },
       { name: "grep", input: { pattern: "ENV-SECRET", path: folder, include: ".env*" } },
       { name: "grep", input: { pattern: "LOG-IN-FOLDER", path: folder } },
+      { name: "glob", input: { pattern: "*.log", path: folder } },
       { name: "edit", input: { path: join(folder, "send.log"), oldString: "LOG-IN-FOLDER", newString: "EDITED" } },
     ];
     seen = [];
@@ -63,14 +64,15 @@ try {
   };
 
   const marker = join(folder, "shell-ran");
-  const { out, results } = await run(checkPermissions(folder), marker);
-  check("the run ended and every call got an answer", out.ok && results.length === 9, `${out.code} ${results.join(" | ")}`);
+  const { out, results } = await run(checkPermissions(), marker);
+  check("the run ended and every call got an answer", out.ok && results.length === 10, `${out.code} ${results.join(" | ")}`);
   check("the shell command did not run", !existsSync(marker), results[0]);
-  check("read inside the run's folder works", /LOG-IN-FOLDER/.test(results[1] ?? ""), results[1]);
+  check("read inside the folder is refused", !/LOG-IN-FOLDER/.test(results[1] ?? ""), results[1]);
   check("read outside the folder is refused", !/OUTSIDE-SECRET/.test(results[2] ?? ""), results[2]);
   check("read of .env is refused", !/ENV-SECRET/.test(results[3] ?? ""), results[3]);
   check("search returns nothing, of .env or anything else", !results.slice(4, 8).some((r) => /Line \d+:/.test(r)), results.slice(4, 8).join(" | "));
-  check("edit is refused", (await readFile(join(folder, "send.log"), "utf8")) === "LOG-IN-FOLDER\n", results[8]);
+  check("file listing returns nothing", !/send\.log/.test(results[8] ?? ""), results[8]);
+  check("edit is refused", (await readFile(join(folder, "send.log"), "utf8")) === "LOG-IN-FOLDER\n", results[9]);
 
   const control = join(folder, "control-ran");
   const open = await run([{ action: "*", resource: "*", effect: "allow" }], control);

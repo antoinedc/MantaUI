@@ -5,6 +5,13 @@
 
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { taskScratchDir } from "../../src/server/scratchRetention.mjs";
+import { markTaskWorktree } from "../../src/server/worktreeLock.mjs";
 import { loadManta } from "./manta-plugin-kit.mjs";
 
 const { tree, imp } = await loadManta("5c6d".repeat(8));
@@ -86,5 +93,49 @@ describe("AC-E1: no shell inherits the serve's live database path or its passwor
     }
     assert.ok(logged.some((l) => /shell_env_strip_error no such hook/.test(l)), logged.join("\n"));
     assert.ok(transformed, "the tools were still registered");
+  });
+});
+
+describe("B3: a task's commands use the task's own temp folder", () => {
+  async function repoWithTask(t) {
+    const base = await realpath(await mkdtemp(join(tmpdir(), "manta-shell-scratch-")));
+    const repo = join(base, "repo");
+    const git = (...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-C", repo, ...a], { stdio: "pipe" });
+    await mkdir(repo);
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "init");
+    const worktrees = [join(base, "repo-task"), join(base, "repo-other-task"), join(base, "repo-mine")];
+    worktrees.forEach((w, i) => git("worktree", "add", "-q", "-b", `b${i}`, w));
+    await markTaskWorktree(worktrees[0], "job_one");
+    await markTaskWorktree(worktrees[1], "job_two");
+    const made = worktrees.map((w) => taskScratchDir(w));
+    t.after(async () => {
+      for (const d of [base, ...made]) await rm(d, { recursive: true, force: true });
+    });
+    const { ctx, hooks } = ctxWith();
+    await pluginDef.setup(ctx);
+    const run = async (cwd) => {
+      const event = { ...spawnOf(serveEnv()), cwd };
+      await hooks["create.before"](event);
+      return event.env.TMPDIR;
+    };
+    return { repo, worktrees, run };
+  }
+
+  test("a command anywhere in a task's worktree gets the folder manta-server removes, made if missing; two tasks don't share one", async (t) => {
+    const { worktrees, run } = await repoWithTask(t);
+    await mkdir(join(worktrees[0], "src"));
+    const one = await run(join(worktrees[0], "src"));
+    assert.equal(one, join(taskScratchDir(worktrees[0]), "tmp"));
+    assert.ok(existsSync(one));
+    const two = await run(worktrees[1]);
+    assert.equal(two, join(taskScratchDir(worktrees[1]), "tmp"));
+    assert.notEqual(one, two);
+  });
+
+  test("a repository's own folder, a worktree no task owns and a folder outside git keep the default", async (t) => {
+    const { repo, worktrees, run } = await repoWithTask(t);
+    for (const cwd of [repo, worktrees[2], tmpdir()]) assert.equal(await run(cwd), undefined, cwd);
+    assert.equal(existsSync(taskScratchDir(worktrees[2])), false);
   });
 });

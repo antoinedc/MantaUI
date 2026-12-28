@@ -5,13 +5,16 @@
 // writes only the copy) and copies the three JSON files; everything after that opens the copy, in a temp folder the caller removes. The backfills and the
 // run table the live box doesn't have yet are made IN THE COPY. The live stores are only named in `copyStores`; no other function here takes their paths.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { statePath } from "../../shared/paths.mjs";
 import { statusSentence } from "../../shared/workWords.mjs";
+import { createLandedCheck } from "../agents.mjs";
 import { listOutbox } from "../outbox.mjs";
 import { createRequestStore } from "../requests/store.mjs";
 import { loadPages } from "../servePage.mjs";
+import { QUESTIONS_FILE, createTaskQuestions } from "../taskQuestions.mjs";
+import { createTrackerEngine } from "../tracker/engine.mjs";
 import { backfillArtifacts } from "./artifactBackfill.mjs";
 import { createArtifactBook, KINDS } from "./artifactBook.mjs";
 import { createWorkFeed } from "./feed.mjs";
@@ -32,6 +35,7 @@ export const liveStores = () => ({
   jobs: statePath("delegate-jobs.json"),
   projects: statePath("knowledge", "projects.json"),
   routines: statePath("routines.json"),
+  questions: statePath("agents", QUESTIONS_FILE),
 });
 
 /**
@@ -48,6 +52,8 @@ export function copyStores({ live, dir }) {
     if (!existsSync(live[key])) throw new Error(`${live[key]} doesn't exist`);
     copyFileSync(live[key], copies[key]);
   }
+  // (a box that never had a question card has no file: that is no open card, not a failed copy)
+  if (live.questions && existsSync(live.questions)) copyFileSync(live.questions, join(dir, QUESTIONS_FILE));
   return copies;
 }
 
@@ -73,7 +79,7 @@ export function agentModelsOf(agentsDir = statePath("agents")) {
  *   `needs`: the box's Needs-you counts (null = not asked; the status of a project with a question waiting would then read too calm, and the report says so).
  *   `outbox` and `pages` list the box's sent files and served pages (read only) for the artifact backfill of the copy.
  */
-export async function coverageReport({ copies, needs, now = Date.now(), days = 7, project = null, models = {}, outbox = () => listOutbox(), pages = () => loadPages() }) {
+export async function coverageReport({ copies, needs, now = Date.now(), days = 7, project = null, models = {}, outbox = () => listOutbox(), pages = () => loadPages(), landed = createLandedCheck() }) {
   const since = now - days * DAY;
   const records = asList(readJson(copies.jobs), "jobs");
   const registry = asList(readJson(copies.projects), "projects").filter((p) => p && typeof p.slug === "string");
@@ -112,6 +118,16 @@ export async function coverageReport({ copies, needs, now = Date.now(), days = 7
     const worst = {};
     for (const f of filed) if (f.n > (worst[f.project_slug]?.n ?? 0)) worst[f.project_slug] = { day: f.day, n: f.n };
     out.filedForLaunches = { perProjectPerDayBaseline: FILED_PER_DAY_BASELINE, busiestDayByProject: worst, overBaseline: Object.entries(worst).filter(([, v]) => v.n > FILED_PER_DAY_BASELINE).map(([s]) => s) };
+
+    // ---- items filed for a finished task (#464): the closing rule's dry run ----
+    const questions = createTaskQuestions({ root: dirname(copies.store), publish: () => {}, delegate: {}, oc: {}, log: { warn() {} } });
+    const tracker = createTrackerEngine({ requestStore: store, openQuestions: () => questions.openCardRefs(), landed, now: () => now, autoKick: false });
+    try {
+      const plan = await tracker.finishedPlan();
+      const stayOpen = {};
+      for (const o of plan.open) stayOpen[o.why] = (stayOpen[o.why] ?? 0) + 1;
+      out.finishedTasks = { ...plan, stayOpen };
+    } finally { tracker.stop(); }
 
     // ---- artifacts: by kind ----
     const book = createArtifactBook({ handle: h, now: () => now, warn: () => {} });
@@ -166,6 +182,12 @@ export function renderReport(r) {
   L.push(`  by how the item was found: ${JSON.stringify(r.runs.how)}`);
   for (const [slug, v] of Object.entries(r.runs.byProject)) L.push(`  ${slug.padEnd(28)} ${String(v.withItem).padStart(4)} / ${String(v.runs).padEnd(4)} ${share(v.sharePercent)}`);
   L.push(`  items filed for launches, busiest day by project (baseline ${r.filedForLaunches.perProjectPerDayBaseline}/day): ${JSON.stringify(r.filedForLaunches.busiestDayByProject)}${r.filedForLaunches.overBaseline.length ? ` · OVER: ${r.filedForLaunches.overBaseline.join(", ")}` : ""}`, "");
+  const f = r.finishedTasks;
+  L.push(`ITEMS FILED FOR A TASK: ${f.close.length} would close, ${f.open.length} stay open (${Object.entries(f.stayOpen).map(([why, n]) => `${why} ${n}`).join(", ") || "none"})`);
+  for (const c of f.close) L.push(`  close  ${c.project} #${c.number} "${c.title}" — ${c.why}`);
+  L.push(`  closed by the box with commits not on the default branch: ${f.closedUnlanded.length}`);
+  for (const c of f.closedUnlanded) L.push(`  WRONG  ${c.project} #${c.number} "${c.title}"`);
+  L.push("");
   L.push(`ARTIFACTS: ${r.artifacts.total} (${Object.entries(r.artifacts.byKind).map(([k, n]) => `${k} ${n}`).join(", ")}) · Ready ${r.artifacts.ready} · by source ${JSON.stringify(r.artifacts.bySource)}`, `  ${r.artifacts.source}`, "");
   L.push(`PROJECT STATUS (Needs you ${r.needs.included ? `${r.needs.total}` : "NOT INCLUDED"}${r.needs.warning ? ` — ${r.needs.warning}` : ""})`);
   for (const p of r.projects) L.push(`  ${p.slug.padEnd(28)} ${p.status.padEnd(9)} ${p.sentence}`);

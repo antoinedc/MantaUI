@@ -3,6 +3,7 @@
 
 import { BOX_CAPABILITIES } from "./boxCapabilities.mjs";
 import { buildRequestHandlers } from "./requests/routes.mjs";
+import { clientSentVoiceCall, CONFIRM_REQUIRED, unconfirmedSpoken } from "./tracker/settle.mjs";
 import { buildArtifactHandlers } from "./work/artifactRpc.mjs";
 import { createPageFeedback } from "./work/pageFeedback.mjs";
 import { buildFeedHandlers } from "./work/feedRpc.mjs";
@@ -87,6 +88,7 @@ import { backupClaudeCredentials, CREDENTIALS_PATH } from "./claudeAuth.mjs";
 import { addApnsToken } from "./push.mjs";
 import { getRegistry as pluginsGetRegistry } from "./plugins.mjs";
 import { searchMessages, projectsFromSyncState } from "./messageSearch.mjs";
+import { stampThreadIds } from "./handoff/thread.mjs";
 import { ledgerSummary } from "./modelLedger.mjs";
 import { getDb } from "./opencodeDb.mjs";
 import { ERROR_STATUS as HANDOFF_ERROR_STATUS } from "./handoff/engine.mjs";
@@ -113,6 +115,7 @@ import { resolveProjectCwd as sharedResolveProjectCwd } from "./projectCwd.mjs";
 import { createFiles } from "./files.mjs";
 import { validateAndMergeBackgroundWork } from "./backgroundBudget.mjs";
 import { createReplyOnce } from "./replyOnce.mjs";
+import { keepNamedFiles } from "./promptAttachments.mjs";
 
 // the renderer sends `{id}`; a bare id string is accepted too
 const changeIdOf = (input) => (input && typeof input === "object" ? input.id : input);
@@ -586,7 +589,10 @@ const RETIRED_CONFIG_KEYS = [
 // A dotted write into the retired `cto` block (e.g. "cto.enabled") is retired with it.
 const isRetiredConfigKey = (k) => RETIRED_CONFIG_KEYS.includes(k) || k.startsWith("cto.");
 
+const NO_SERVERS = { ok: false, code: "failed", message: "This box can't manage servers." };
+
 export function buildHandlers({
+  projectStart,
   tmux,
   oc,
   pty,
@@ -655,6 +661,7 @@ export function buildHandlers({
   projectOfSession = null,
   // The work-modes context text engine (src/server/work/contextText.mjs): `needs:context` reads what it wrote. Null when not wired (tests): the channel answers 503.
   contextText = null,
+  failureContext = null,
   // The work-modes project feed (src/server/work/feed.mjs): `work:project`, `work:activity`, `work:item`. Null when not wired (tests): they answer 503.
   workFeed = null,
   // What the person can do about a failed task (src/server/work/failedActions.mjs): `work:run-again`, `work:drop`. `{ engine, handle }`; null when not wired (tests): they answer 503.
@@ -666,12 +673,17 @@ export function buildHandlers({
   // The box's shared Needs-you read (one computation per window, shared with the summaries and the status counts). Without it the engine's own is called.
   readNeedsYou = null,
   spokenNotes = null, // one prompt per spoken noteId (spokenNotes.mjs)
+  voice = null, // voice mode (voice/wiring.mjs); null when not wired (tests): voice:status then says off
   // The box's keyed single-flight memo (src/server/work/needsMemo.mjs `createReadMemos`): `agents:conversations` and `agents:tasks` are read through it. Without it they are read directly.
   agentReads = null,
   // The topic planner (src/server/topics/wiring.mjs). Null when not wired (tests): `topics:migration` answers 503.
   topics = null,
+  // The list of asks (src/server/asks/read.mjs): `asks:list`, `asks:seen`. Null when not wired (tests): the list is off.
+  asksRead = null,
   // The box-wide research sources store (src/server/researchSources.mjs). Null when not wired (tests): the `research:sources-*` channels answer 503.
   researchSources = null,
+  // The user's own servers (serversApi.mjs). Null when not wired (tests): `servers:*` then answers that it failed.
+  servers = null,
   progress,
   voiceNotes,
   contextLimitFor = () => null,
@@ -789,6 +801,15 @@ export function buildHandlers({
   const nudgeSummaryModel = () => {
     void Promise.resolve(summaryModel?.reconcile?.()).catch((e) => console.warn("[summary-model] reconcile after a provider change failed:", e?.message ?? e));
   };
+  // The project lists answered straight from tmux carry `threadId` like the session list does.
+  // Takes a list, or a reply carrying one as `projects`.
+  const withThreadIds = (reply) => {
+    if (!handoff?.threadResolver) return reply;
+    if (Array.isArray(reply)) return stampThreadIds(reply, handoff.threadResolver());
+    return Array.isArray(reply?.projects) ? { ...reply, projects: stampThreadIds(reply.projects, handoff.threadResolver()) } : reply;
+  };
+  // The read options of a `view` read: which message holds the session's handoff text.
+  const handoffViewOpts = (sessionId, opts) => (opts?.view === true && handoff?.handoffMessageOf ? { handoffMessage: handoff.handoffMessageOf(sessionId) } : {});
   function handoffExpired() {
     return Object.assign(new Error("This handoff has expired."), { code: "expired", name: "HandoffError" });
   }
@@ -901,6 +922,24 @@ export function buildHandlers({
     return { jobId: res.job.id };
   }
   // K4: the pending-message list belongs to ordinary sessions only.
+  /**
+   * Run a clear or a delete of the chat `sessionId`: its handoff ends first, or the request is refused with nothing changed.
+   * With `window`, the window is read again under that exclusion, and a handoff that has moved it on refuses too.
+   */
+  async function withoutHandoff(sessionId, run, { window, changed } = {}) {
+    if (!sessionId || !handoff?.withoutHandoff) return run();
+    let current = true;
+    const stillCurrent = window && (async () => {
+      const shown = (await tmux.listProjects()).find((p) => p.tmuxSession === window.sessionName)?.windows?.find((w) => w.index === window.windowIndex)?.opencodeSessionId;
+      current = !shown || shown === sessionId || !(changed === "any" || handoff.chainOf(sessionId).includes(shown));
+      return current;
+    });
+    return handoff.withoutHandoff(sessionId, { stillCurrent }, async () => {
+      if (!current) throw new Error("This chat changed, so nothing was done. Try again");
+      return run();
+    });
+  }
+
   async function requireInbox(sessionId) {
     if (!streamInterp) throw new Error("the pending-message list is not available on this box");
     if (typeof sessionId !== "string" || !sessionId) throw new Error("sessionId is required");
@@ -1098,6 +1137,23 @@ export function buildHandlers({
     }
   };
 
+  // The list of asks (side chats). `off`: what a box without the list answers. A refusal keeps its own sentence and status; anything else is
+  // logged and answered with a safe literal.
+  const asksCall = async (failed, value, fn, off) => {
+    if (typeof value !== "string" || !value) throw Object.assign(new Error(failed), { rpcStatus: 400 });
+    if (!asksRead) {
+      if (off) return off;
+      throw Object.assign(new Error("Side chats aren't available on this box."), { rpcStatus: 503 });
+    }
+    try {
+      return await fn(asksRead, value);
+    } catch (e) {
+      if (e instanceof RequestError) throw Object.assign(new Error(e.message), { rpcStatus: e.status });
+      console.warn("[asks] the list call failed:", e?.message ?? e);
+      throw Object.assign(new Error(failed), { rpcStatus: 500 });
+    }
+  };
+
   // Autonomy settings (Agents Phase 3): the user's own answers, read strictly from disk and written through the one
   // config writer. A refusal with a status passes through; anything else is a safe sentence (no path on the screen).
   const autonomyCall = async (route, fn) => {
@@ -1108,6 +1164,12 @@ export function buildHandlers({
       console.warn(`[agents] autonomy ${route} failed:`, e?.message ?? e);
       throw Object.assign(new Error(SETTINGS_UNREADABLE), { rpcStatus: 500 });
     }
+  };
+
+  // `via: "voice-call"` is the box's own (voice mode §6): the call answers through the engines, never through here
+  const notFromClient = (input) => {
+    if (clientSentVoiceCall(input)) throw Object.assign(new Error("Only a call on the box can send that kind of answer."), { rpcStatus: 400 });
+    return input;
   };
 
   // answering a question form twice is one answer (send-responsiveness spec §4.2)
@@ -1292,7 +1354,12 @@ export function buildHandlers({
     // Server-side only; no renderer-supplied depth/caps (a renderer-supplied
     // depth would be a DoS on the user's own box).
     // preload: ipcRenderer.invoke(IPC.forgeProbe)  → no args
-    "forge:probe": () => local.forgeProbe(),
+    // `project` (which of your projects a repository already is) is added per call: the scan itself is kept 60 s.
+    "forge:probe": async () => (projectStart ? projectStart.withProjects(await local.forgeProbe()) : local.forgeProbe()),
+    "projects:start-target": (input) => {
+      if (!projectStart) throw Object.assign(new Error("This box can't check projects yet."), { rpcStatus: 503 });
+      return projectStart.startTarget(input);
+    },
 
     // BET-788: forge read path. Both box-side only — the renderer stays
     // ignorant of forge identity. forge:status reports connected/login without
@@ -1482,6 +1549,7 @@ export function buildHandlers({
     // /rpc — that split is the existing convention. Oldest first. Returned
     // records omit any audio bytes that might have been stored alongside
     // (there are none today, but the split is explicit).
+    "voice:status": () => (voice ? voice.status() : { available: false, reason: "off" }),
     "voice:list-notes": ({ sessionId } = {}) => voiceNotes.list({ sessionId }),
 
     // preload: ipcRenderer.invoke(IPC.uploadFiles, { projectName, localPaths })
@@ -1634,7 +1702,7 @@ export function buildHandlers({
       // sessions up with existing ones on name collisions).
       // BET-675: refresh materialized state so the sync delta publishes now.
       await syncState.refreshNow();
-      return { ...result, name };
+      return withThreadIds({ ...result, name });
     },
     // WS11 D5 (S1): a preview of the name a create would pick; the create re-checks.
     "sessions:propose-name": async (i) => {
@@ -1654,7 +1722,7 @@ export function buildHandlers({
     "tmux:new-window": async (i) => {
       const result = await tmux.newWindow({ ...i, cwd: await resolveProjectCwd(i.sessionName, i.cwd), oc });
       await syncState.refreshNow();
-      return result;
+      return withThreadIds(result);
     },
     "tmux:rename-session": async (i) => {
       // WS11 D5 (S2): validated on the box with a sentence a person can read; unchanged → no tmux call.
@@ -1663,7 +1731,7 @@ export function buildHandlers({
       // tmux silently rewrites "." and ":" in a session name: apply the same rule here so the name we report
       // (`returnName`) is the one that exists, and map tmux's "duplicate session" to the sentence a person can read.
       const finalName = tmuxSafeName(valid.name);
-      const reply = (projects) => (i?.returnName === true ? { projects, name: finalName } : projects);
+      const reply = (projects) => (i?.returnName === true ? withThreadIds({ projects, name: finalName }) : withThreadIds(projects));
       if (finalName === i?.oldName) return reply(await tmux.listProjects());
       let result;
       try {
@@ -1680,10 +1748,10 @@ export function buildHandlers({
       if (!valid.ok) throw new Error(valid.error);
       const projects = await tmux.listProjects();
       const current = projects.find((p) => p.tmuxSession === i?.sessionName)?.windows?.find((w) => w.index === i?.windowIndex);
-      if (current && current.name === valid.name) return projects;
+      if (current && current.name === valid.name) return withThreadIds(projects);
       const result = await tmux.renameWindow({ ...i, newName: valid.name });
       await syncState.refreshNow();
-      return result;
+      return withThreadIds(result);
     },
     // WS11 D7 (S14): every windowed session's `windowStatus` payload — a FULL replacement for the client.
     "sessions:window-status": async () => sessionStatus?.windowStatusMap() ?? {},
@@ -1703,8 +1771,11 @@ export function buildHandlers({
             ? Boolean(streamInterp?.getState(w.opencodeSessionId)?.running)
             : terminalRunning(project, w.index) === true,
       }),
-    "sessions:close": (i) =>
-      closeSession(
+    // (`wholeThread` is refused until its delete is safe against a window or a handoff that starts meanwhile, and can be finished after a
+    // failure: B3 of docs/superpowers/specs/2026-12-25-handoff-one-conversation.md)
+    "sessions:close": async (i) => {
+      if (i?.wholeThread === true) return { ok: false, error: "This box can't delete a whole conversation yet." };
+      const close = () => closeSession(
         {
           project: i?.project,
           windowIndex: i?.windowIndex ?? undefined,
@@ -1717,26 +1788,41 @@ export function buildHandlers({
           cleanOnClose: async () => (await local.configGet())?.worktreeCleanOnClose === true,
           removeWorktree: (a) => local.gitRemoveWorktree(a),
           deleteConversation: (sid) => oc.deleteSessionRaw(sid),
+          holdThread: handoff?.withWholeThread,
+          isAgentConversation: agents?.isAgentConversation,
+          childrenOf: (sid) => oc.listChildSessions(sid),
           killWindow: (a) => tmux.killWindow(a),
           killSession: (n) => tmux.killSession(n),
           projectMetaDelete: (n) => local.projectMetaDelete(n),
           refresh: () => syncState.refreshNow(),
         },
-      ),
+      );
+      // deleting the conversation ends its handoff first. (A window that no longer shows it is closeSession's own refusal.)
+      const doomed = i?.deleteConversation === true && i?.windowIndex != null ? i?.expect?.opencodeSessionId : null;
+      if (!doomed || !handoff?.withoutHandoff) return close();
+      const stillCurrent = async () =>
+        (await tmux.listProjects()).find((p) => p.tmuxSession === i.project)?.windows?.find((w) => w.index === i.windowIndex)?.opencodeSessionId === doomed;
+      try {
+        return await handoff.withoutHandoff(doomed, { stillCurrent }, close);
+      } catch (e) {
+        if (e?.name !== "HandoffError") throw e;
+        return { ok: false, error: e.message };
+      }
+    },
     "tmux:kill-session": async (n) => {
       const result = await tmux.killSession(n);
       await syncState.refreshNow();
-      return result;
+      return withThreadIds(result);
     },
     "tmux:kill-window": async (i) => {
       const result = await tmux.killWindow(i);
       await syncState.refreshNow();
-      return result;
+      return withThreadIds(result);
     },
     "tmux:select-window": async (i) => {
       const result = await tmux.selectWindow(i);
       await syncState.refreshNow();
-      return result;
+      return withThreadIds(result);
     },
 
     // ---- opencode: simple pass-throughs ----
@@ -1754,6 +1840,8 @@ export function buildHandlers({
         ...(opts ?? {}),
         running: streamInterp?.getState(sessionId)?.running === true,
         ledger: streamInterp?.ledgerFor?.(sessionId) ?? null,
+        ...handoffViewOpts(sessionId, opts),
+        client: true,
       }),
 
     // Context usage for a session that may be idle. The live `stream/context`
@@ -1799,7 +1887,7 @@ export function buildHandlers({
 
     // Single-message fetch for live-turn splice (returns null on miss).
     "opencode:message": (sessionId, messageId, opts) =>
-      oc.getMessage(sessionId, messageId, { ...(opts ?? {}), ledger: streamInterp?.ledgerFor?.(sessionId) ?? null }),
+      oc.getMessage(sessionId, messageId, { ...(opts ?? {}), ledger: streamInterp?.ledgerFor?.(sessionId) ?? null, ...handoffViewOpts(sessionId, opts), client: true }),
 
     // preload: ipcRenderer.invoke(IPC.opencodePrompt, { sessionId, text, model, attachments, mentions })
     // → args[0] = that object; opencode.mjs sendPrompt expects the same shape
@@ -1816,13 +1904,14 @@ export function buildHandlers({
       // The flag itself never travels on.
       const { appGenerated, ...clientInput } = input ?? {};
       const userInput = input && { ...clientInput, origin: appGenerated === true ? "unknown" : "user" };
+      if (userInput) delete userInput.cardAnswer; // the box's own mark for a press on a question card, never a client's to set
       const send = async (userInput) => {
         // A send into a topic names one of THIS chat's topics, or nothing is posted (consolidated work, phase 3a).
         if (userInput?.topicId) topics?.live?.validateSend(userInput);
         if (userInput && requests) Object.assign(userInput, requests.reserveSend(userInput));
         // Auto-handoff §6.1: the admission resolver runs before anything else — a
-        // replaced conversation's message goes to its successor, a fenced one is
-        // held. The result carries `deliveredTo`.
+        // replaced conversation's message goes to its successor; during a switch it
+        // is refused so the sender keeps it. The result carries `deliveredTo`.
         const result = handoff && userInput ? await handoff.admitPrompt(userInput) : await oc.sendPrompt(userInput);
         // Shared knowledge §3.1: a session is pinned to its project at its first user prompt, from the directory it
         // has NOW (a background job was created under its parent and moved into its worktree), for the session the
@@ -1905,6 +1994,7 @@ export function buildHandlers({
     // → args[0] = { requestId, reply, sessionId }; opencode.mjs replyPermission expects same shape
     "opencode:permission-reply": async (input) => {
       await delegateView?.assertWritable(input?.sessionId);
+      if (unconfirmedSpoken(notFromClient(input))) return { ok: false, ...CONFIRM_REQUIRED };
       return oc.replyPermission(input);
     },
 
@@ -1920,6 +2010,7 @@ export function buildHandlers({
     // → opencode.mjs replyQuestion expects { requestId, answers, sessionId }
     "opencode:question-reply": async (input) => {
       await delegateView?.assertWritable(input?.sessionId);
+      if (unconfirmedSpoken(notFromClient(input))) return { ok: false, ...CONFIRM_REQUIRED };
       return replyQuestionOnce(input);
     },
 
@@ -2548,7 +2639,7 @@ export function buildHandlers({
     // runtime; { degraded:true } when the search itself fails.
     // preload: ipcRenderer.invoke(IPC.opencodeSearchMessages, { query, scope, primarySessionId })
     "opencode:search-messages": (input) =>
-      searchMessages(input ?? {}, { listProjects: projectsFromSyncState(syncState) }),
+      searchMessages(input ?? {}, { listProjects: projectsFromSyncState(syncState), threadResolver: handoff?.threadResolver }),
 
     // BET-1219: read-only spend/latency ledger over opencode's SQLite
     // (modelLedger.mjs). Args { sinceMs } — filters assistant rows to
@@ -2589,11 +2680,16 @@ export function buildHandlers({
       if (handoff && input) input = { ...input, sessionId: handoff.guardCommand(input.sessionId).target };
       // N2: resolves { jobId } (a Manta-wrapped run) or void (always-background).
       if (input?.background === true) return runBackgroundCommand(input);
+      // What this handler runs, the user typed (Ask, chatCommandRules.mjs): set after the spread, so the client's own value never counts.
+      const typed = input && { ...input, userTyped: true };
       if (input && (await isAlwaysBackground(input.sessionId, String(input.command ?? "").trim()))) {
-        return oc.runCommand({ ...withoutBackground(input), noSync: true });
+        return oc.runCommand({ ...withoutBackground(typed), noSync: true });
       }
-      return oc.runCommand(input && "background" in input ? withoutBackground(input) : input);
+      return oc.runCommand(typed && "background" in typed ? withoutBackground(typed) : typed);
     },
+
+    // ---- one conversation across handoffs: which sessions it is made of, and what its handoff is doing ----
+    "thread:get": (sessionId) => requireHandoff().thread(sessionId),
 
     // ---- auto-handoff (spec §11 / §15): the REST routes' twins, one implementation ----
     // Errors are HandoffError (code + safe message); the transport shows `message`.
@@ -2607,7 +2703,7 @@ export function buildHandlers({
     "handoff:start": async (input) => ({ handoff: await requireHandoff().start(input?.id, input ?? {}) }),
     "handoff:retry": async (input) => ({ handoff: await requireHandoff().retry(input?.id) }),
     "handoff:rewrite": async (input) => ({ handoff: await requireHandoff().rewrite(input?.id) }),
-    "handoff:dismiss": async (input) => ({ handoff: await requireHandoff().dismiss(input?.id) }),
+    "handoff:dismiss": async (input) => ({ handoff: await requireHandoff().dismiss(input?.id, { silence: input?.silence }) }),
     "handoff:set-mode": async (input) => ({ mode: await requireHandoff().setMode(input?.sessionId, input?.mode) }),
     "handoff:draft-consumed": async (input) => {
       await requireHandoff().draftConsumed(input?.id, input?.draftRevision);
@@ -2658,9 +2754,13 @@ export function buildHandlers({
         if (old.state !== "found" && old.state !== "missing") throw new Error("Couldn't read this chat, so it wasn't cleared. Try again");
         inherit = (id) => knowledge.inheritChatOrigin(cleared.opencodeSessionId, id, old.session?.directory);
       }
-      const sess = await oc.createSession({ directory, title });
-      await inherit?.(sess.id);
-      await tmux.restampSessionId(sessionName, windowIndex, sess.id);
+      // a handoff of the cleared chat ends first, so it can't move this window afterwards
+      const sess = await withoutHandoff(cleared?.opencodeSessionId, async () => {
+        const created = await oc.createSession({ directory, title });
+        await inherit?.(created.id);
+        await tmux.restampSessionId(sessionName, windowIndex, created.id);
+        return created;
+      }, { window: { sessionName, windowIndex }, changed: "any" });
       if (cleared?.opencodeSessionId) topics?.live?.onConversationReplaced?.(cleared.opencodeSessionId, sess.id);
       // a window opened only to look at a session is closed by the box once that session is done; the person just acted in this one
       if (cleared?.owner === "view") await tmux.stampOwner(sessionName, windowIndex, "user");
@@ -2678,8 +2778,10 @@ export function buildHandlers({
     //   3. return listProjects()
     // mobile equivalent: oc.deleteSessionRaw(sessionId) then tmux.killWindow.
     "opencode:delete-session": async ({ sessionId, sessionName, windowIndex }) => {
-      await oc.deleteSessionRaw(sessionId);
-      await tmux.killWindow({ sessionName, windowIndex }).catch(() => {});
+      await withoutHandoff(sessionId, async () => {
+        await oc.deleteSessionRaw(sessionId);
+        await tmux.killWindow({ sessionName, windowIndex }).catch(() => {});
+      }, { window: { sessionName, windowIndex } });
       // BET-1454: snapshot, not a second shell-out (see fork-session above).
       await syncState.refreshNow();
       return syncState.snapshot().projects;
@@ -2700,9 +2802,11 @@ export function buildHandlers({
     },
     "opencode:delete-session-raw": async (sessionId) => {
       try {
-        await oc.deleteSessionRaw(sessionId);
+        await withoutHandoff(sessionId, () => oc.deleteSessionRaw(sessionId));
         return { ok: true };
-      } catch {
+      } catch (e) {
+        // a refusal is not "already gone": the session is still there
+        if (e?.name === "HandoffError") return { ok: false, error: e.message };
         // Best-effort — a session that failed to create, or one already
         // reaped, must not fail the verify flow's cleanup.
         return { ok: true };
@@ -2915,7 +3019,7 @@ export function buildHandlers({
     // ---- the artifact record (work modes): what agents made for the person — Ready, the lists, seen, dismiss ----
     ...buildArtifactHandlers(artifactBook, { routineNames: routines ? (ids) => routines.routineNames(ids) : null, projectNames: artifactProjectNames, pages: artifactBook && pageShare ? { share: pageShare, ...createPageFeedback({ book: artifactBook, delegate }) } : null }),
     // ---- the context text of a Needs-you entry (work modes): what the 60 s pass wrote, never a model call ----
-    ...buildContextHandlers(contextText),
+    ...buildContextHandlers(contextText, { failures: failureContext }),
     // ---- the project feed (work modes): Earlier / Now / Next, the activity page, the task panel ----
     ...buildFeedHandlers(workFeed),
     // ---- a failed task's actions (work modes): Run again, Drop ----
@@ -2937,7 +3041,14 @@ export function buildHandlers({
       }
     },
 
+    // ---- the list of asks (side chats; src/server/asks/read.mjs, wire types src/shared/askTypes.ts) ----
+    "asks:list": (input) => asksCall("Couldn't load the list. Try again", input?.project, (r, project) => r.list(project), { enabled: false }),
+    "asks:seen": (input) => asksCall("Couldn't mark that line as seen", input?.ask, (r, ask) => r.seen(ask)),
+
     // ---- research sources (research layer; src/server/researchSources.mjs): the box-wide list agents search ----
+    "servers:list": () => (servers ? servers.list() : NO_SERVERS),
+    "servers:addCommand": () => (servers ? servers.addCommand() : NO_SERVERS),
+    "servers:remove": (input) => (servers ? servers.remove(input) : NO_SERVERS),
     "research:sources-list": () => researchCall("list", (r) => r.list()),
     "research:sources-save": (input) => researchCall("save", (r) => r.save(input)),
     "research:sources-test": (input) => researchCall("test", (r) => r.test(input)),
@@ -2949,7 +3060,12 @@ export function buildHandlers({
       agentsCall("dispatch", async (a) => {
         // the chat's own folder when the client did not send it
         const directory = input?.directory || (await sessionDirectoryOrUndefined(input?.sessionId)) || "";
-        return a.dispatch({ ...input, directory });
+        const { files, ...task } = input ?? {};
+        if (files?.length) {
+          task.text = await keepNamedFiles(task.text, files, task.sessionId);
+          task.boxFiles = true;
+        }
+        return a.dispatch({ ...task, directory });
       }),
     "agents:open-chat": (input) => agentsCall("open-chat", (a) => a.openChat(input)),
     // Needs you: a question Manta holds opens the project's most recent chat with Manta (else a new one there)
@@ -2985,11 +3101,12 @@ export function buildHandlers({
     // Agent screens (docs/superpowers/specs/2026-11-26-agents-screens.md §6.2). Every channel takes ONE object; a refusal is an
     // AgentError sentence (HTTP 400), anything unexpected a safe literal — all through agentsCall.
     "agents:questions": (input) => agentsCall("questions", (a) => a.questions(input)),
-    "agents:question-answer": (input) => agentsCall("question-answer", (a) => a.questionAnswer(input)),
+    "agents:question-get": (input) => agentsCall("question-get", (a) => a.questionRead(input)),
+    "agents:question-answer": (input) => agentsCall("question-answer", (a) => a.questionAnswer(notFromClient(input))),
     "agents:question-dismiss": (input) => agentsCall("question-dismiss", (a) => a.questionDismiss(input)),
     "agents:needs-you": () => agentsCall("needs-you", (a) => (readNeedsYou ? readNeedsYou() : a.needsYou())),
     // Needs you: a tracker question answered, dismissed or read as an item, in place. A refusal is returned as { ok:false, code, error } (STALE, NOT_FOUND, INVALID, UNAVAILABLE)
-    "agents:item-wait-answer": (input) => agentsCall("item-wait-answer", (a) => a.itemWaitAnswer(input)),
+    "agents:item-wait-answer": (input) => agentsCall("item-wait-answer", (a) => a.itemWaitAnswer(notFromClient(input))),
     "agents:item-wait-dismiss": (input) => agentsCall("item-wait-dismiss", (a) => a.itemWaitDismiss(input)),
     "agents:tracker-item": (input) => agentsCall("tracker-item", (a) => a.trackerItem(input)),
     // Fleet redesign (2026-11-28): the Fleet page's one read — running / paused-by-you tasks and today's ended ones

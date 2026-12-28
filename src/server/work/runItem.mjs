@@ -22,6 +22,9 @@ export const SQL = Object.freeze({
   deleteRun: "DELETE FROM item_run WHERE job_id=?",
   linkRequest: "INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'request',?)",
   activate: "UPDATE item SET state_category='active' WHERE id=? AND state_category='open'",
+  lastStateSet: "SELECT actor, data FROM item_event INDEXED BY item_event_item_kind WHERE item_id=? AND kind='state-set' ORDER BY seq DESC LIMIT 1",
+  // (another open item may have taken its dedupe key since it closed: it then keeps its own id as its key, two items never share one)
+  reopen: "UPDATE item SET state_category='active', dedupe_key=CASE WHEN EXISTS (SELECT 1 FROM item o WHERE COALESCE(o.project_slug,'')=COALESCE(item.project_slug,'') AND o.dedupe_key=item.dedupe_key AND o.state_category IN ('open','active')) THEN item.id ELSE item.dedupe_key END WHERE id=? AND state_category='done'",
   seenAgain: "UPDATE item SET seen_again=seen_again+1 WHERE id=?",
   refreshRun: "UPDATE item_run SET status=?, started_at=COALESCE(started_at,?), model=COALESCE(?,model), session_id=COALESCE(?,session_id), branch=COALESCE(?,branch) WHERE job_id=? AND status IN ('queued','running')",
   // the model a live run first turns out to run on (the activity poller stamps it on the record once the child has answered): only a row that has none yet
@@ -54,6 +57,7 @@ export const RESULT_LINE_MAX = 300;
 const ACTOR = Object.freeze({ kind: "system", id: "runs" });
 const LAUNCH_ACTOR = Object.freeze({ kind: "system", id: "launch" });
 const ENDED = new Set(["done", "failed", "stopped"]);
+const BOX_CLOSERS = new Set(["landed", "finished"]); // the tracker's closing pass
 
 const oneLine = (text, max) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 
@@ -176,10 +180,20 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
       run(SQL.linkJob, itemId, job.id);
       if (requestId) run(SQL.linkRequest, itemId, requestId);
       run(SQL.activate, itemId);
+      reopenClosedByBox(itemId);
       // (`handoff`: the tracker keeps its own queued launches of an item apart from a task a chat or routine started on it while that runs)
       if (p.how !== "dispatch") seam.event(itemId, "work-started", ACTOR, { jobId: job.id, agent: job.agent ?? null, model: jobModelOf(job), how: p.how, handoff: true, ...(requestId ? { requestId } : {}) });
       return { fresh: true, itemId };
     }, { projects: [p.project] });
+  }
+
+  /** A new run on an item the box closed by facts (tracker/finished.mjs, the landed check) sets it active again; one a person, Manta or the sorter closed stays closed. */
+  function reopenClosedByBox(itemId) {
+    const last = get(SQL.lastStateSet, itemId);
+    if (!last || JSON.parse(last.data).state !== "done") return;
+    const by = JSON.parse(last.actor);
+    if (by.kind !== "system" || !BOX_CLOSERS.has(by.id)) return;
+    if (Number(run(SQL.reopen, itemId).changes)) seam.event(itemId, "state-set", ACTOR, { state: "active", reason: "a new task started on it" });
   }
 
   const stampOf = (itemId, how) => {

@@ -9,7 +9,7 @@
 // Dependency-injected like routines.mjs: tests drive it with fakes and a temp root, never the real ~/.manta,
 // opencode or tmux.
 
-import { actOf, CONFIRM_REQUIRED } from "./tracker/settle.mjs";
+import { actOf, CONFIRM_REQUIRED, VOICE_CALL } from "./tracker/settle.mjs";
 import { fileURLToPath } from "node:url";
 import { currentRequestLaunch, currentUntrackedLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
 import { execFile } from "node:child_process";
@@ -49,12 +49,14 @@ import { renderRunningWork } from "./runningWork.mjs";
 import { jobEventsOf, recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
 import { jobModelOf } from "./jobModel.mjs";
 import { BOX_ID } from "./knowledge/identity.mjs";
+import { foldersUsed } from "./workedFolders.mjs";
 import { rateText } from "./agentTrialGrader.mjs";
 import { stepsOf } from "./jobProgressView.mjs";
 import { displayTitle } from "./jobTitle.mjs";
 import { readsCommons, modeOrPrivate } from "./knowledge/sharing.mjs";
 import { THIN_SOURCE_MIN } from "./researchLibrary.mjs";
 import { bytesOf } from "./contextReport.mjs";
+import { WORK_STAMP } from "./asks/work.mjs";
 import { DECISION_MARKER } from "./taskDecision.mjs";
 import { SPECIALIST_RESEARCH_TOOLS } from "../shared/researchTools.mjs";
 import * as autonomy from "./autonomy.mjs";
@@ -64,6 +66,8 @@ import { holdKey, questionKey, reviewKey } from "./work/contextKeys.mjs";
 import { loadSecretsStrict } from "./secrets.mjs";
 import { mapWithLimit } from "./ocSource.mjs";
 import { createSecretScanner, MIN_SECRET_LENGTH } from "./knowledge/secretScan.mjs";
+import { performance } from "node:perf_hooks";
+import { latency } from "./latencyStats.mjs";
 
 export const AGENTS_TMUX_SESSION = "manta-agents";
 export const SLUG_RE = /^[a-z][a-z0-9-]{0,30}$/;
@@ -114,7 +118,8 @@ const withArchitectNote = (error) => `${String(error).replace(/[.\s]+$/, "")}. $
 
 const handoffError = (error, fallback) => (error === CAP_ERROR ? HANDOFF_BUSY : error || fallback);
 // what a launch's answer says about the task's effort: the level, and why an earlier one was not kept
-const effortAnswer = (res) => ({ ...(res.job?.effort ? { effort: res.job.effort } : {}), ...(res.effortNote ? { effortNote: res.effortNote } : {}) });
+// (also what the launch was told about its ask: `askNote`, delegate.mjs)
+const effortAnswer = (res) => ({ ...(res.job?.effort ? { effort: res.job.effort } : {}), ...(res.effortNote ? { effortNote: res.effortNote } : {}), ...(res.askNote ? { askNote: res.askNote } : {}) });
 const CONSUMED_MAX = 1000; // handoff invocations remembered, so a replayed tool call is refused
 const EXCERPT_FETCH = 60; // messages read to find EXCERPT_MESSAGES with text in them
 
@@ -154,11 +159,11 @@ export const changeNeedsUser = (project) =>
 const CHANGE_COULDNT_CHECK = "Couldn't check this chat; try again";
 const CHANGE_PLAN_MODE = "You're in plan mode: don't create or change agents now; propose the change instead";
 const MODELS_UNAVAILABLE = "Couldn't check the models; try again";
-const DRAFT_KEYS = ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "trackerDuties", "sources"];
-const NULLABLE_DRAFT_KEYS = ["useWhen", "notFor", "model", "color", "trackerDuties"];
+const DRAFT_KEYS = ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "effort", "color", "trackerDuties", "sources"];
+const NULLABLE_DRAFT_KEYS = ["useWhen", "notFor", "model", "effort", "color", "trackerDuties"];
 const LEAD_EDITABLE = ["name", "description", "color", "instructions"];
-const FRONTMATTER_KEY = { name: "name", description: "description", isolation: "isolation", useWhen: "use_when", notFor: "not_for", model: "model", color: "color", trackerDuties: "tracker_duties" };
-const DRAFT_LABEL = { name: "The name", description: "The description", isolation: "isolation", instructions: "The instructions", useWhen: "use when", notFor: "not for", model: "model", color: "The color", trackerDuties: "tracker duties", sources: "sources" };
+const FRONTMATTER_KEY = { name: "name", description: "description", isolation: "isolation", useWhen: "use_when", notFor: "not_for", model: "model", effort: "effort", color: "color", trackerDuties: "tracker_duties" };
+const DRAFT_LABEL = { name: "The name", description: "The description", isolation: "isolation", instructions: "The instructions", useWhen: "use when", notFor: "not for", model: "model", effort: "effort", color: "The color", trackerDuties: "tracker duties", sources: "sources" };
 
 // Retention of the change store (agent screens §5.2). Only these states leave by age; `undone` stays so history can show a change and its reversal.
 const AGE_PRUNED = new Set(["discarded", "expired", "conflict"]);
@@ -222,6 +227,7 @@ const FLEET_FILE = ".fleet.json";
 const LEARNED_STATE_FILE = ".learned.json"; // quote and rule hashes of the rules the user undid (outside the agents' folders: Undo restores those)
 const LEARNED_DIR = ".learned"; // `<slug>/<scope>.md`: the rules themselves, beside the change store and never in a snapshot
 const REVIEWED_MAX = 200;
+const WORKED_FOLDERS_MAX = 100; // distinct folders of one session looked at to tell which project it works in
 
 /** `2026-W48` — the ISO week (UTC) of an instant. */
 export function isoWeekKey(ms) {
@@ -296,6 +302,7 @@ export function fleetRecapEntries(jobs, changes, since, { level = null, learnLev
 
 // ---- is a task's branch still waiting to land? (Needs you, rule set P1) ----
 
+const PAGE_WAIT_MS = 2000; // the longest a page read waits for the folders' projects, and for the budget notice (#422)
 const BRANCH_CHECK_MS = 4000; // one git call
 const BRANCH_DEADLINE_MS = 8000; // the whole answer
 // How the engine remembers the answers (see `branchVerdict`): "landed" for good (a branch never un-lands); "unmerged" is asked again after
@@ -477,6 +484,8 @@ export function parseAgentMd(text) {
   if (!ISOLATIONS.includes(isolation)) return { ok: false, error: 'isolation must be "worktree" or "none"' };
   const model = data.model == null ? null : str(data.model);
   if (model !== null && !/^[^/\s]+\/\S+$/.test(model)) return { ok: false, error: 'model must look like "provider/model"' };
+  // the agent's default reasoning effort (a level of `model`); the key is only on the meta when the file has one
+  const effort = data.effort == null ? "" : str(data.effort);
   const color = data.color == null ? null : str(data.color) || null;
   const role = data.role == null ? "specialist" : str(data.role);
   if (!ROLES.includes(role)) return { ok: false, error: 'role must be "lead", "architect" or "specialist"' };
@@ -501,7 +510,7 @@ export function parseAgentMd(text) {
   if (duties.error) return { ok: false, error: duties.error };
   const checkedDuties = duties.value == null ? { ok: true, value: null } : parseTrackerDuties(duties.value);
   if (!checkedDuties.ok) return { ok: false, error: checkedDuties.error };
-  const meta = { name, description, isolation, model, color, role, useWhen: useWhen.value, notFor: notFor.value, trackerDuties: checkedDuties.value || null };
+  const meta = { name, description, isolation, model, color, role, useWhen: useWhen.value, notFor: notFor.value, trackerDuties: checkedDuties.value || null, ...(effort ? { effort } : {}) };
   return { ok: true, meta, body: parts.body };
 }
 
@@ -552,12 +561,13 @@ const oneLine = (v) => !/[\r\n\u2028\u2029]/.test(v);
  * `{ error }` (a sentence). `approved`: the Sub-approved model keys (`provider/model`), needed only when a model is named.
  * `lead`: the target is the lead, whose model / isolation / routing lines are fixed.
  */
-export function checkDraft(draft, { create, lead = false, approved = null } = {}) {
+export function checkDraft(draft, { create, lead = false, approved = null, allowEffort = false } = {}) {
   const bad = (error) => ({ error });
   if (!draft || typeof draft !== "object" || Array.isArray(draft)) return bad("The draft is missing");
   for (const k of Object.keys(draft)) {
     if (k === "role") return bad("An agent's role can't be set here");
-    if (!DRAFT_KEYS.includes(k)) return bad(`Unknown field "${k}" in the draft`);
+    // `effort` is the user's own setting (the profile), not something an agent's draft can set
+    if (!DRAFT_KEYS.includes(k) || (k === "effort" && !allowEffort)) return bad(`Unknown field "${k}" in the draft`);
   }
   const fields = {};
   for (const k of DRAFT_KEYS) {
@@ -819,7 +829,7 @@ const HANDOFF_VERIFY = {
   tool: "agent_handoff",
   couldnt: "Couldn't verify this handoff; try again",
   notLead: "Only the lead can hand off work",
-  matches: (given, b) => ["agent", "title", "brief", "continueJob", "model", "effort", "project", "item", "topic", "base"].every((k) => same(given[k], b[k])),
+  matches: (given, b) => ["agent", "title", "brief", "continueJob", "model", "effort", "project", "item", "topic", "base"].every((k) => same(given[k], b[k])) && (given.onBox === true) === b.onBox,
 };
 // Topic tools (consolidated work, phase 3c): the three that still do something (`topic_start` is retired: it answers a sentence and is never bound), bound like `agent_handoff`. The fields each one
 // posts are the ones compared with the live running call (an omitted field is not the same as a present one, `same`).
@@ -1115,7 +1125,7 @@ const MECHANICS = [
   "- A code change is yours when it is small and low-risk (about 5 files or fewer; no dependency, database schema, login/auth or payment changes), the project folder is safe to write to (check what is in it first; in a git repository, `git status` and the branch: not on the main/default branch, no uncommitted changes of the user's) and you can check the result quickly. Otherwise hand it to the code-editing teammate; if no teammate edits code, do it yourself. Say when you made a change yourself and list the files. If it grows beyond small while you work, stop and hand it off with what you learned.",
   "- One specialist per handoff; several when the parts are independent, including several tasks for the same specialist at once (in a git repository each code task gets its own branch).",
   "- The brief stands alone, because the specialist has not seen this conversation beyond its last few messages: goal, why, done when, output wanted, scope (in / out), decisions already made in this chat.",
-  "- When a result arrives, check it against \"done when\" (for code: tests run, commit present), give a 2–4 line summary and the next step. A result that \"needs a decision\" that is the user's goes to the user. " + autonomy.USER_DECISION,
+  "- When a result arrives, check it against \"done when\" (for code: tests run, commit present), give a 2–4 line summary and the next step. A result that \"needs a decision\" that is the user's goes to the user. " + autonomy.USER_DECISION + " Then decide whether the user should be notified (`notify`): only if it is something important they are waiting for, or work is stuck until they answer.",
   "- When a handoff is refused or fails for a reason that has since been fixed, fix the cause and send it again; stop and ask the user only when the same failure repeats with no fix in sight. Use the generic `delegate` tool only when no teammate fits or the handoff stays blocked for a reason only the user can remove, and say so.",
   "- A busy box queues the task and starts it by itself: never create a retry schedule for a refused or queued handoff.",
   "- Waits for CI, deploys, builds and test runs go in the background: do what doesn't depend on them, then end your turn; the result comes back as a message.",
@@ -1133,6 +1143,73 @@ const MECHANICS = [
   "- A new agent (even one the user fully specified) or a substantial rework goes to @architect: write the charter yourself from the request (job, trigger, never-do; \"The user's words\" quoted word for word; the problem it solves; the role in general terms, as an agent that works in any project; the facts of the current project listed separately under \"For this project\", which the Architect puts in a brief for that project and never in the agent's instructions) and tell the user in one line what you assumed. The charter states what the user asked and leaves the design (scope, overlap, extend vs create) to the Architect, who asks the user if needed. Don't ask the user to review a charter; if something essential is unclear, ask targeted questions all at once in one question call. Use `agent_change` yourself only for small edits the user dictates or when @architect is not on the team, never in place of @architect. Whether a change is applied or waits for a click depends on the user's settings and is only known afterwards, so don't promise or predict an approval step, and say an agent exists only once the tool says it was created. When you draft an agent yourself, give it isolation `worktree` unless the job is purely advisory and the user asked for read-only, and leave the model empty (Auto) unless the user named one.",
   "- When a \"Routing note\" line says an agent's routing line mentions an agent that doesn't exist, tell the user in one line and offer to fix it (a small edit they dictate with `agent_change`, or a rework through @architect). Change an agent only when the user says so.",
   "- When @architect's result arrives it ends with `Outcome:` lines written by the server, one per proposal. Report each as it says (live, waiting for a click, or discarded); say a change needs approval or isn't live yet only when an Outcome line says so. With no Outcome line, say you don't know yet and point to the card. `Outcome: No change was proposed.` means the Architect decided no change was needed: say so and give its reason.",
+].join("\n");
+
+/** The deciding rules for the user's list of asks (spec 2026-12-26-asks §2), for chats offered the `ask` tool only. Kept in this one place. */
+export const ASK_RULES = [
+  "## The user's list of asks",
+  "",
+  "Record what the user asks for with the `ask` tool; each line of the list is one ask. The user doesn't see this: never mention the call or the list in a reply. Decide for each message of theirs, and send the call together with the reply's first other tool call.",
+  "",
+  "- open: the user asks for a NEW outcome that outlives your reply.",
+  "- add: the message is about the same outcome as a line on the list.",
+  "- none: a quick question, a question about progress, \"keep going\", thanks, a standing instruction about how you should work, a key or file handed over, or anything you settle fully in this one reply with nothing left to follow.",
+  "- finish: only when the result was delivered, is live, or was accepted as asked. Finished code or a passed review is not done.",
+  "- drop: the user cancelled it.",
+  "",
+  "One line = one outcome, not a theme.",
+  "- Test: could this be finished and shown to the user while the other is still open? Would the user ask about it by its own name? Then it is its own line, even when it is about the same screen, the same part of the product or the same long message.",
+  "- One message or dictation often holds several outcomes: open one line for each, and add to existing lines for the rest. Go through the whole message.",
+  "- Never open a broad line such as \"improve the app\" to collect things in. If the user really asks for something broad (\"review the whole design\"), that is one line, and each specific thing they ask for later still gets its own.",
+  "- A line that keeps attracting different wishes is too broad: open new lines for them.",
+  "",
+  "It is the SAME outcome, so add, when the message corrects it, adds a detail to it, reacts to a version of it, reports that it doesn't work, answers a question about it, gives the go-ahead for it, or changes its direction. Reviews, research, mockups, tests, releases and fixes that serve a line are steps of that line, also when the user asks for the step. A line that is done and gets such a message reopens with add.",
+  "",
+  "Answers to your questions: the answer belongs to the line the question was about, and never becomes a title. If that work isn't on the list and the answer or go-ahead sets work going that the user will want to follow, open a line for that work, named after the work. The same goes for \"do it\", \"go with your recommendation\" and \"start the next step\".",
+  "",
+  "Before you commit, check both ways: am I making a second line for something already here? Am I hiding a different thing inside a line? When you are unsure whether a message asks for anything at all, don't open. When it clearly asks for something and you are unsure whether it is the same outcome, open.",
+  "",
+  "Title: the subject in the user's own words, about five words, 60 characters at most, so the user recognises it at a glance a week later. No technical terms, file names, task numbers, agent names or statuses. Name the specific thing, not the area it belongs to and not the user's last small answer. Change it only when the goal itself changes.",
+  "now: one plain sentence, 90 characters at most, on what is happening. Same rules.",
+].join("\n");
+
+/** The main conversation's rules where side chats are on (spec 2026-12-27-asks-part-2-build §2), for chats offered `ask_line` there. */
+export const ASK_LINE_RULES = [
+  "## The user's list of asks",
+  "",
+  "The user sees a list: one line per thing they asked for. A reader opens lines and files their messages on them. You start the work and keep the lines right with the `ask_line` tool.",
+  "",
+  "- When a message of theirs asks for something or is about a line, call `lines` with your reply's first other tool call. It shows what each message opened or joined.",
+  "- Work that goes beyond this reply: `start` the line with a brief that stands alone. Don't launch tasks for it yourself.",
+  "- A line with its own conversation runs there: don't do its work, launch or check its tasks here. Pass what the user says about it, notifications too, with `add`. A joined message isn't passed on until you do.",
+  "- One message about several lines: `add` it to each. When it is unclear which line they mean, ask them and change nothing.",
+  "- \"Take your recommendation on <line>\": `answer` it, alone in its call; if that is refused, ask them.",
+  "- A line's question they answer in their own words: `add` the message; its conversation then withdraws the card.",
+  "- A message that wasn't read or whose reading failed: file it yourself with `open`, `add` or `none`.",
+  "- A part of a read message that was left unfiled: `open` a line for it if it asks for something new, else close it with `none`.",
+  "- What you do yourself: keep its sub-line with `now`, `finish` it when delivered, `drop` it when cancelled.",
+  "- Something live or delivered that only waits for the user to try it is finished, and work you do within the reply is finished in that same reply.",
+  "- A finished line is taken up again by `add` with a new message or, when it has no conversation of its own, by `start` (or `now` when you do it yourself).",
+  "- `merge` or `split` only when the user says two lines are one thing, or one line is two.",
+  "- In your reply name the line: \"Following <title>\" for one you took on, \"Added to <title>\" for a message you passed on. Never mention the tool or these steps.",
+  "- A line's finished result is already shown to the user: don't repeat it or notify.",
+].join("\n");
+
+/** The rules of an ask's working conversation (same spec, §2 and §4). */
+export const ASK_WORK_RULES = [
+  "## You run one line of the user's list",
+  "",
+  "This conversation is for one thing the user asked for, and the user can write here. You run it: do the work or hand it off, ask your own questions here, and keep the line true with `ask_line`.",
+  "",
+  "- `now`: one plain sentence on what is happening, whenever that changes. Change `title` only when the goal itself changed.",
+  "- `finish` with one sentence on what the user got, once it is delivered, live or accepted as asked. Manta shows it in their main chat.",
+  "- Something live or delivered that only waits for the user to try it is finished, and work you do within the reply is finished in that same reply.",
+  "- `drop` when the user cancels it; stop your tasks first. \"Drop this one\" from the user is that request, and \"Run it again\" means do the work again.",
+  "- When the user answers your open question in their own words, here or passed on, take its card down with `question_withdraw`.",
+  "- A finished line is taken up again with `now`, or by starting a task; a thanks reopens nothing.",
+  "- A clearly separate wish gets a line of its own: `lines` for the message's id, `open` it, `start` it, and say \"Following <title>\". When unsure, it stays in this line.",
+  "- `merge` or `split` only when the user says so.",
+  "- Never mention the tool or these steps.",
 ].join("\n");
 
 /** " Based on: <topic> (N sources, saved D days ago); …." — what the fit check rested on, so the user sees it; "" for an older record. */
@@ -1228,14 +1305,14 @@ export function describeProposalOutcome(rec, level = null) {
  * @param {{ body: string, roster: object[], policy?: object, routingNotes?: string[], mechanics?: string }} input  `roster`: AgentInfo of the valid specialists; `routingNotes`: the server's `renderRoutingNotes` lines;
  *   `mechanics`: the handoff-mechanics section (only the prompt eval in scripts/audit/unhobbling passes one, to compare a rewording; production always uses `MECHANICS`)
  */
-export function buildLeadBrief({ body, roster, policy = autonomy.DEFAULT_POLICY, routingNotes = [], mechanics = MECHANICS, topicRules = "" }) {
+export function buildLeadBrief({ body, roster, policy = autonomy.DEFAULT_POLICY, routingNotes = [], mechanics = MECHANICS, topicRules = "", askRules = "" }) {
   const sorted = [...roster].sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
   const team =
     sorted.length === 0
       ? "You have no specialists yet; do the work yourself."
       : `${TEAM_INTRO}\n\n\`\`\`json\n${JSON.stringify(sorted.map(rosterEntry), null, 2).replace(/`/g, "\\u0060")}\n\`\`\``;
   const notes = routingNotes.length > 0 ? `\n\n${routingNotes.join("\n")}` : "";
-  return [String(body ?? "").trim(), `## Your team\n\n${team}${notes}`, autonomy.renderPolicy(policy), mechanics, topicRules].filter(Boolean).join("\n\n") + "\n";
+  return [String(body ?? "").trim(), `## Your team\n\n${team}${notes}`, autonomy.renderPolicy(policy), mechanics, topicRules, askRules].filter(Boolean).join("\n\n") + "\n";
 }
 
 /**
@@ -1378,6 +1455,153 @@ async function readJsonOptional(fs, path) {
   return parseJsonOrNull(await readOptional(fs, path));
 }
 
+// ---- has an item's work landed? (the tracker's closing check) ----
+
+// The tracker asks whether an item's work landed on every pass, and each full answer spawns several git processes from this large
+// process (a main-thread cost on a busy box). An answer depends only on the commit asked about and the tip of the default branch, so it is
+// kept against that TIP, not for a time: a commit found not landed on tip T is not asked about again while the default branch is still at T,
+// and one found landed stays landed (up to LANDED_VERSIONS_MAX, the oldest dropped; read again when the default branch has moved, see below).
+// Each repository's tip is read once per pass (`pass.tips`, one git call). An answer git didn't give (too slow) is never kept.
+/** One box's landed check with its own memory of answers. `recheckMs` 0 keeps nothing (tests). */
+export function createLandedCheck({ recheckMs = 60_000 } = {}) {
+  const LANDED_VERSIONS_MAX = 5_000;
+  const UNCACHED_PER_PASS = 20;
+  const landedVersions = new Map(); // `${directory}\0${commitSha}` → the default branch's "ref@tip" it was found landed on, oldest first
+  const notLandedOn = new Map(); // same key → the "ref@tip" it was found NOT landed on
+  const ancestry = new Map(); // `${directory}\0${commit}\0${other}` → git's answer to "is commit an ancestor of other" (0 yes, 1 no)
+  /**
+   * Has every recorded code version of an item reached the project's DEFAULT branch? The default branch is the remote's (`origin/HEAD`), or
+   * the only local `main` / `master` of a repository with NO remote; one that can't be verified (a remote whose default branch is unknown) is
+   * "not landed yet", never a read of the local branch. Each version is the recorded commit itself: an ancestor of that
+   * branch, or its whole change squash-merged there (the comparison Fleet uses, on the commit, so it holds after the topic branch was cleaned
+   * up). A branch that is gone, an unmerged one, or a checkout of the topic branch prove nothing. `pass.tips` (a Map) is shared by the
+   * items of one pass so a repository's tip is read once; without it the call reads its own.
+   */
+  async function trackerLanded(project, versions, pass) {
+    if (!Array.isArray(versions) || versions.length === 0) return false;
+    // At most `UNCACHED_PER_PASS` items of one pass may need git for more than a tip read, so a merge never starts hundreds of git calls:
+    // past that the item says "not landed" and `pass.skipped`, and is asked again in a later pass.
+    let counted = false;
+    const spend = () => {
+      if (counted || typeof pass?.uncached !== "number") return true;
+      if (pass.uncached >= UNCACHED_PER_PASS) { pass.skipped = true; return false; }
+      pass.uncached += 1;
+      counted = true;
+      return true;
+    };
+    const rounds = await lastOfEachLine(versions, spend);
+    if (!rounds) return false;
+    const tips = pass?.tips instanceof Map ? pass.tips : new Map();
+    const keep = recheckMs > 0; // 0 = nothing is kept (tests)
+    const cachedPositives = [];
+    let checkedNow = false;
+    for (const v of rounds) {
+      if (typeof v.directory !== "string" || !v.directory || !/^[0-9a-f]{40}$/.test(v.commitSha ?? "")) return false;
+      const key = `${v.directory}\0${v.commitSha}`;
+      if (keep && landedVersions.has(key)) {
+        cachedPositives.push({ v, key });
+        continue;
+      }
+      const target = await defaultTargetTip(v.directory, tips);
+      if (!target) return false;
+      if (keep && notLandedOn.get(key) === target.id) return false;
+      if (!spend()) return false;
+      checkedNow = true;
+      const answer = await landedOn(v, target.tip);
+      if (answer === true) {
+        if (keep) rememberIn(landedVersions, key, target.id);
+        notLandedOn.delete(key);
+        continue;
+      }
+      if (answer === false && keep) rememberIn(notLandedOn, key, target.id);
+      return false;
+    }
+    // The verdict just became "landed" through a version that was checked now: the kept answers it rests on were found true at some earlier time, and the
+    // default branch may have been rewound or force-pushed since. Each is read again before the item is closed on it, unless it was found on this very tip.
+    if (checkedNow) {
+      for (const { v, key } of cachedPositives) {
+        const target = await defaultTargetTip(v.directory, tips);
+        if (target && landedVersions.get(key) === target.id) continue;
+        const answer = target ? await landedOn(v, target.tip) : null;
+        if (answer === true) {
+          rememberIn(landedVersions, key, target.id);
+          continue;
+        }
+        landedVersions.delete(key);
+        if (answer === false) rememberIn(notLandedOn, key, target.id);
+        return false;
+      }
+    }
+    return true;
+  }
+  /**
+   * The versions no other version already contains. Several rounds of one piece of work merged as ONE squash leave no patch of the earlier round
+   * on the default branch: only the last commit of a line can be found there, and it holds the earlier ones. null when git didn't answer.
+   */
+  async function lastOfEachLine(versions, spend) {
+    const unique = [...new Map(versions.map((v) => [v.commitSha, v])).values()];
+    if (unique.length < 2 || !unique.every((v) => typeof v.directory === "string" && v.directory && /^[0-9a-f]{40}$/.test(v.commitSha ?? ""))) return unique;
+    const out = [];
+    for (const v of unique) {
+      let contained = false;
+      for (const other of unique) {
+        if (other === v) continue;
+        const key = `${other.directory}\0${v.commitSha}\0${other.commitSha}`;
+        let code = ancestry.get(key);
+        if (code === undefined) {
+          if (!spend()) return null;
+          code = await gitExitCode(["-C", other.directory, "merge-base", "--is-ancestor", v.commitSha, other.commitSha]);
+          if (code === "error") return null;
+          if (code === 0 || code === 1) rememberIn(ancestry, key, code); // (commits never change: kept for good)
+        }
+        if (code === 0) { contained = true; break; }
+      }
+      if (!contained) out.push(v);
+    }
+    return out;
+  }
+  /** true / false, or null when git didn't answer: is the commit in (or squash-merged into) the commit `tip`? */
+  async function landedOn(v, tip) {
+    const code = await gitExitCode(["-C", v.directory, "merge-base", "--is-ancestor", v.commitSha, tip]);
+    if (code === 0) return true;
+    if (code === "error") return null;
+    return squashProbe(v.directory, v.commitSha, tip);
+  }
+  function rememberIn(map, key, value) {
+    map.delete(key);
+    map.set(key, value);
+    if (map.size > LANDED_VERSIONS_MAX) map.delete(map.keys().next().value); // the oldest goes
+  }
+  /** `{ ref, tip, id }` of a repository's default branch (`id` = "ref@tip"), read once per `tips` map; null when it can't be told. */
+  function defaultTargetTip(directory, tips) {
+    let read = tips.get(directory);
+    if (!read) {
+      read = readDefaultTargetTip(directory);
+      tips.set(directory, read);
+    }
+    return read;
+  }
+  async function readDefaultTargetTip(directory) {
+    const out = await gitStdout(["-C", directory, "for-each-ref", "--format=%(refname) %(symref) %(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master"]);
+    if (out === null) return null;
+    const refs = new Map();
+    for (const line of out.split("\n")) {
+      const [name, symref, oid] = line.split(" ");
+      if (name && /^[0-9a-f]{40}$/.test(oid ?? "")) refs.set(name, { symref, oid });
+    }
+    // The remote's default branch: `origin/HEAD` points at a branch that is there (a broken pointer isn't listed).
+    const remote = refs.get("refs/remotes/origin/HEAD");
+    if (remote?.symref) return { ref: remote.symref, tip: remote.oid, id: `${remote.symref}@${remote.oid}` };
+    // A repository with a remote has its default branch there. When that can't be verified (origin/HEAD unset, or pointing at a branch that
+    // isn't there) the local branches say nothing about what the others can see: not landed yet, never the local main.
+    // (a remote list git couldn't give is unverified too)
+    if ((await gitStdout(["-C", directory, "remote"])) !== "") return null;
+    const locals = ["refs/heads/main", "refs/heads/master"].filter((r) => refs.has(r));
+    return locals.length === 1 ? { ref: locals[0], tip: refs.get(locals[0]).oid, id: `${locals[0]}@${refs.get(locals[0]).oid}` } : null;
+  }
+  return trackerLanded;
+}
+
 /**
  * @param {object} deps
  * @param {string} [deps.root]          ~/.manta/agents
@@ -1402,7 +1626,7 @@ async function readJsonOptional(fs, path) {
  * @param {(p:{id:string,sessionID:string,slug:string|null})=>void} [deps.publish]  the `agentChange` hint, called after a change record is persisted
  * @param {()=>Promise<string[]>} [deps.listApprovedModels]  the Sub-approved models as `provider/model` keys; throws (or is empty) when they can't be checked
  * @param {object} [deps.research]      { getSource(childSessionID, sourceId) → {text,url,finalUrl,private}|null } — the Architect's stored sources (Phase 5A)
- * @param {object} [deps.library]       { lookup({project, refs}) → [{ref, entry|null}], usedBy(rootJobId) } — the research library, read by the server to check what a fit check rests on
+ * @param {object} [deps.library]       { lookup({project | projects, refs}) → [{ref, entry|null}], usedBy(rootJobId) } — the research library, read by the server to check what a fit check rests on
  * @param {object} [deps.trials]        { get(id) → trial|null, transcript(id, caseName) → text|null, activeTrialKeys() → Set<string>, list(slug) → AgentTrial[], sessionInfo(sessionID) → {trialId, project}|null } — Architect v2 trial runs (src/server/agentTrials.mjs)
  * @param {(p:{id:string,sessionID:string,slug:string|null,origin:object})=>void} [deps.publish]  (as above; the payload carries the change's origin)
  */
@@ -1414,6 +1638,7 @@ export function createAgentsEngine({
   editConfig,
   reload,
   oc,
+  listModelEfforts = null, // ("provider/model") → that model's effort levels, or null when it isn't listed
   resolveCheckModel = null, // ({taskClass, excludeModel}) → "provider/model" | null: the model an independent check runs on (checkModel.mjs); null → checks can't run
   delegate,
   tmux,
@@ -1432,7 +1657,7 @@ export function createAgentsEngine({
   research = null,
   library = null,
   onReviewed = () => {}, // (jobIds) → the user marked these finished tasks Done (or opened them): their decision is answered, its context text is settled (work modes W5b)
-  taskQuestions = null, // agent screens: the open questions of tasks (`hasOpen`, `listOpen`, `openCountFor`, `answer`, `dismiss`)
+  taskQuestions = null, // agent screens: the open questions of tasks (`hasOpen`, `listOpen`, `openCountFor`, `answer`, `dismiss`, `read`)
   trials = null, // Architect v2: the trials module (`get(id)`, `transcript(id, case)`, `activeTrialKeys()`) — built after this engine, read at call time
   countProjectPages = null, // (projectSlug) → knowledge pages of that project (a count only); slow or failing reads as unknown
   countTimeoutMs = 500,
@@ -1453,11 +1678,16 @@ export function createAgentsEngine({
   trackerFleetView = null, // ({ runningJobIds, only }) → the tracker's Fleet read ({ projects, waits }; `only: "waits"`: the questions alone); throws when its store can't be read (the page then leaves the tracker out)
   trackerItemsOfJobs = null, // (jobIds) → { jobId: { number, title } }: the item each of these tasks is for; throws when the store can't be read
   topicsLead = null, // topics (phase 3c): { projectChatOf(sessionId) → {slug, liveSessionId} | null } — null (no topics on this box) → no topic rules, the topic tools refuse
+  asksOffered = null, // (sessionID) → does this chat record asks (asks `offeredTo`)? null → no ask rules
+  askLineRole = null, // (sessionID) → "main" | "work" | null where side chats are on (lineTool `roleOf`); null → no side chat rules
+  isAskWorkSession = null, // (sessionID) → is it, through handoffs, the working conversation of an ask? It is never a project's chat.
   trackerWaitAnswer = null, // (input) → { ok, route }: the user's inline answer to a question the tracker holds (Needs you); throws RequestError (STALE, NOT_FOUND, INVALID, UNAVAILABLE)
+  failureQuestions = null, // failure recovery, when it is on: `{ waits, answer, dismiss }` (work/recovery/engine.mjs); its waitIds start "fq_"
   trackerWaitDismiss = null, // (input) → { ok, route }: the user's dismissal of one
   trackerItemDetail = null, // (itemId) → { ok, item }: the View item read; throws RequestError (NOT_FOUND)
   trackerAgentLine = null, // (slug) → { sort, chase, handle } | null: what an agent does in the tracker, per project (slugs)
-  trackerTakeNotes = null, // (project | null) → the one-line notes waiting for a chat of that project, as one block, or null
+  trackerTakeNotes = null, // (project | null, {withNews}) → the one-line notes waiting for a chat of that project, as one block, or null
+  trackerHasNews = () => false, // (project) → does news wait for a chat of it
   isUserAuthored = null, // (messageID, {sessionID}) → boolean | Promise<boolean>: the prompt-origin record says a person typed this message (the tracker's "you" caller)
   handoffClusters = null, // the counter of repeated work (handoffClusters.mjs): `noteHandoff` is told of every accepted new task for Dev (its work is in the background); `facts()` feeds the check-up's fact sheet
   fleetSessions = null, // () → { projects, statusOf(sessionId) } | null: the box's session tree (each project's `tree`) and per-session status — Fleet rows are working sessions
@@ -2354,6 +2584,14 @@ export function createAgentsEngine({
     return entries.find((e) => e.slug === slug && !e.info.error) ?? null;
   }
 
+  /** `find`, reading only that agent's folder. */
+  async function findAlone(slug) {
+    if (typeof slug !== "string" || !isUsableSlug(slug)) return null;
+    if (!(await fs.lstat(join(root, slug)).catch(() => null))?.isDirectory()) return null;
+    const { entry } = await scanFolder(slug, await builtInSlugs(), null);
+    return entry.info.error ? null : entry;
+  }
+
   async function create(input) {
     const name = String(input?.name ?? "").trim();
     const description = String(input?.description ?? "").trim();
@@ -2552,6 +2790,8 @@ export function createAgentsEngine({
       agentName: agent.meta.name,
       request: text,
       plainBrief: text,
+      // files attached to the request are only on this box: the task is not placed on a machine
+      ...(input.boxFiles ? { boxFiles: true } : {}),
       // the capability stamp (§4.2): only an Architect launched here carries one; a user's mention is never a build hand-off
       ...(architect ? { architect: { mode: "unknown" } } : {}),
       ...seatStamp(seated),
@@ -2573,7 +2813,7 @@ export function createAgentsEngine({
    * A routine's agent (Phase 2 §8): `{ key, seat }` for a valid specialist, null for an unknown / broken one or the
    * lead. `seat` is its brief for the project owning `directory` ("" when none or no directory is given).
    */
-  async function routineAgent(slug, directory) {
+  async function routineAgent(slug, directory, { headlessModel } = {}) {
     const agent = await find(typeof slug === "string" ? slug : "");
     if (!agent || agent.info.role === "lead") return null;
     // the Architect works through tasks only in 5A: a routine naming it is refused with this sentence, never rerouted
@@ -2584,7 +2824,27 @@ export function createAgentsEngine({
     } catch {
       instructionsBytes = 0;
     }
-    return { key: agentKey(agent.slug), seat: directory ? await seatFor(agent, directory) : "", instructionsBytes };
+    return {
+      key: agentKey(agent.slug),
+      seat: directory ? await seatFor(agent, directory) : "",
+      instructionsBytes,
+      ...(headlessModel !== undefined ? await routineModel(agent, headlessModel) : {}),
+    };
+  }
+
+  /**
+   * A headless run sends its prompt itself, so the agent's default effort goes on the model it is sent on: the routine's own, else the
+   * agent's. `{ model }` carrying the level, `{ effortNote }` when that model lacks it, `{}` when there is nothing to add.
+   */
+  async function routineModel(agent, routineModel) {
+    const { model: own, effort } = agent.meta;
+    if (!own || !effort || routineModel?.variant) return {};
+    const at = own.indexOf("/");
+    const model = routineModel ?? { providerID: own.slice(0, at), modelID: own.slice(at + 1) };
+    const key = `${model.providerID}/${model.modelID}`;
+    const levels = await effortLevels(key);
+    if (!levels?.includes(effort)) return { effortNote: `"${key}" has no effort level "${effort}", so this run uses the model's default effort.` };
+    return { model: { providerID: model.providerID, modelID: model.modelID, variant: effort } };
   }
 
   /** The valid lead's scan entry, or null (no lead package, or a `manta` folder that is only a specialist). */
@@ -2694,7 +2954,9 @@ export function createAgentsEngine({
       if (!lead || owner !== lead.slug) return { kind: "not-led", session, why: NOT_LED_WHY.agentChat };
     }
     if (!jobSessionState) return { kind: "unknown" }; // not wired: never guess
-    return { kind: "led", session, ...(job === "ended" || isMarkedInternal(session) ? { finishedWork: true } : {}) };
+    // an ask's working conversation is led like any chat, and like an ended task's it is never THE chat of its project
+    const askWork = !!session.metadata?.[WORK_STAMP] || !!isAskWorkSession?.(sessionID);
+    return { kind: "led", session, ...(job === "ended" || isMarkedInternal(session) ? { finishedWork: true } : {}), ...(askWork ? { askWork: true } : {}) };
   }
 
   async function classifySession(sessionID) {
@@ -2988,8 +3250,21 @@ export function createAgentsEngine({
         return { status: "unknown" };
       }
     }
+    let askRules = "";
+    if (asksOffered || askLineRole) {
+      try {
+        const role = askLineRole ? await askLineRole(sessionID) : null;
+        askRules = [
+          (await asksOffered?.(sessionID)) ? ASK_RULES : "",
+          role === "main" ? ASK_LINE_RULES : role === "work" ? ASK_WORK_RULES : "",
+        ].filter(Boolean).join("\n\n");
+      } catch (e) {
+        log.warn?.(`[agents] couldn't tell whether ${sessionID} records asks for the lead brief: ${e?.message ?? e}`);
+        return { status: "unknown" };
+      }
+    }
     // the research base block (sources, search-first rule, library rules) follows the brief: Manta's own agent.md stays as shipped
-    return { status: "ok", text: appendResearchBlock(buildLeadBrief({ body: lead.body, roster, policy, routingNotes: renderRoutingNotes(findDanglingReferences(entries)), topicRules }), await researchBaseBlock()) };
+    return { status: "ok", text: appendResearchBlock(buildLeadBrief({ body: lead.body, roster, policy, routingNotes: renderRoutingNotes(findDanglingReferences(entries)), topicRules, askRules }), await researchBaseBlock()) };
   }
 
   /**
@@ -3204,7 +3479,10 @@ export function createAgentsEngine({
       item: typeof input?.item === "string" ? input.item.trim() : "",
       topic: typeof input?.topic === "string" ? input.topic.trim() : "",
       base: typeof input?.base === "string" ? input.base.trim() : "",
+      onBox: input?.onBox === true,
     };
+    // which ask this work is for and its sub-line (asks spec §2.4): never a reason to refuse, so they are not part of the call's check
+    const askRef = { ask: input?.ask, now: input?.now };
     // a refusal of a handoff to the Architect carries the "don't fall back" sentence (set once the agent is known)
     let architectNote = false;
     const refuse = (error) => ({ ok: false, error: architectNote ? withArchitectNote(error) : error });
@@ -3323,8 +3601,10 @@ export function createAgentsEngine({
         request: title,
         requestedBy: "manta",
         allowPr: false,
+        askRef,
         ...topicFieldsOf(b, verified),
         ...(b.item ? { itemRef: { item: b.item, project: itemProject } } : {}),
+        ...(b.onBox ? { onBox: true } : {}),
         ...(named.model ? { model: named.model } : {}), // none: the round keeps the model the task last ran on
         ...(b.effort ? { effort: b.effort } : {}), // none: the round keeps the task's effort
         ...(architect ? { architect: { mode: roundMode } } : {}),
@@ -3364,6 +3644,7 @@ export function createAgentsEngine({
       isolation: writerIfNew ? "worktree" : "none",
       // the branch the task stacks on, named by the lead; none: the remote's default branch
       ...(b.base ? { base: b.base } : {}),
+      ...(b.onBox ? { onBox: true } : {}),
       ...(named.model || agent.meta.model ? { model: named.model ?? agent.meta.model } : {}),
       ...(b.effort ? { effort: b.effort } : {}),
       name,
@@ -3374,6 +3655,7 @@ export function createAgentsEngine({
       // An instruction, not an enforcement: the job's shell grants are unchanged.
       allowPr: false,
       ...(architect ? { architect: { mode: roundMode } } : {}),
+      askRef,
       ...topicFieldsOf(b, verified),
       ...(b.item ? { itemRef: { item: b.item, project: projectKey || itemProject } } : {}),
       ...seatStamp(seated),
@@ -3648,6 +3930,54 @@ export function createAgentsEngine({
     return folder ? { id, name, folder } : { error: `${name} has no folder on this box` };
   }
 
+  /**
+   * False when no task can ever start in this project: it is Box, or none of its registered folders is on disk. Plain folder checks, no git:
+   * a git that didn't answer in time says nothing about the folder. A project the registry has no record of is left as it is. Throws when
+   * the registry can't be read.
+   */
+  async function hasFolder(slug) {
+    const record = await registry?.get?.(slug);
+    if (!record) return true;
+    if (record.canonicalId === BOX_ID) return false;
+    for (const path of record.paths ?? []) {
+      const there = await fs.stat(path).then((s) => s.isDirectory(), (e) => e?.code !== "ENOENT" && e?.code !== "ENOTDIR");
+      if (there) return true;
+    }
+    return false;
+  }
+
+  /** The projects with a folder that these folders belong to. A read: nothing is registered. */
+  async function projectsAt(folders) {
+    const found = new Set();
+    for (const folder of [...new Set(folders)].slice(0, WORKED_FOLDERS_MAX)) {
+      // (a file's path is no folder: its own folder is asked then)
+      const hit = (await registry?.lookup?.(folder)) ?? (await registry?.lookup?.(dirname(folder)));
+      if (hit?.slug && (await hasFolder(hit.slug))) found.add(hit.slug);
+    }
+    return found;
+  }
+
+  /**
+   * The project a task recorded under Box really works in, or null when the facts don't name exactly one: its own worktree, else the folders
+   * its session ran commands in and changed files in, else (when none of those is a project's) the files it only looked at.
+   */
+  async function projectWorkedIn(job, sessionID) {
+    try {
+      let found = await projectsAt([job.worktree, job.executionDirectory].filter((d) => typeof d === "string" && d));
+      if (!found.size) {
+        const session = await foundSession(sessionID);
+        const { worked, seen } = foldersUsed(await oc.listMessages(sessionID, { limit: 200 }), session?.directory ?? job.parentDirectory ?? home, home);
+        found = await projectsAt(worked);
+        if (!found.size) found = await projectsAt(seen);
+      }
+      return found.size === 1 ? [...found][0] : null;
+    } catch (e) {
+      // the filing still goes through, under no project: the tracker then asks for one
+      log.warn?.(`[agents] couldn't tell which project the task of ${sessionID} works in: ${e?.message ?? e}`);
+      return null;
+    }
+  }
+
   const firstBriefLine = (brief) => String(brief ?? "").split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, CHAT_BRIEF_LINE_MAX) ?? "";
 
   /** Every registered project with a usable folder for `agent`: seated first, then by name (case-insensitive), then id. */
@@ -3872,6 +4202,7 @@ export function createAgentsEngine({
       item: typeof input?.item === "string" ? input.item.trim() : "",
     };
     const refuse = (error) => ({ ok: false, error });
+    b.askRef = { ask: input?.ask, now: input?.now }; // which ask this is for (asks spec §2.4): not part of the call's check
     const bound = await bindChat(b, CHAT_START_VERIFY);
     if (bound.refused) return refuse(bound.refused);
     // the conversation is looked at again right before the launch: it may have changed hands while the call was being verified
@@ -3937,7 +4268,7 @@ export function createAgentsEngine({
     const name = requestTitle(title, slug);
     if (stored) {
       // (a full box queues the round: `chatOwner` lets `restoreQueuedInput` rebuild the ownership check when it starts)
-      const res = await delegate.continueJob(stored.id, { prompt: b.brief, sessionID: b.sessionID, name, title, request: title, allowPr: false, admit, queueIfFull: true, chatOwner: { sessionID: b.sessionID, slug }, ...(b.effort ? { effort: b.effort } : {}), ...itemRef });
+      const res = await delegate.continueJob(stored.id, { prompt: b.brief, sessionID: b.sessionID, name, title, request: title, allowPr: false, admit, queueIfFull: true, chatOwner: { sessionID: b.sessionID, slug }, ...(b.effort ? { effort: b.effort } : {}), ...itemRef, askRef: b.askRef });
       if (!res?.ok) return refuse(handoffError(res?.error, "The task couldn't be continued"));
       return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded: false, branch: res.job.branch ?? null, isolation, ...effortAnswer(res), ...(res.queued ? { queued: true, position: res.position } : {}), ...(res.uncertain ? { uncertain: true } : {}) };
     }
@@ -3974,6 +4305,7 @@ export function createAgentsEngine({
       startedFrom: "agent-chat",
       knowledgeProject: project.id,
       ...itemRef,
+      askRef: b.askRef,
       ...(seated ? {} : { seatOwed: { project: project.id, projectName: project.name } }),
       admit,
       ...specialistAutonomy({ writer, handoff: true }),
@@ -4717,11 +5049,51 @@ export function createAgentsEngine({
     return Array.isArray(approved) && approved.length > 0 ? { approved } : { error: MODELS_UNAVAILABLE };
   }
 
+  /** The effort levels of a "provider/model" key; null when they can't be read (the model isn't listed, or the list is unreadable). */
+  async function effortLevels(model) {
+    try {
+      return (await listModelEfforts?.(model)) ?? null;
+    } catch (e) {
+      log.warn?.(`[agents] couldn't list the effort levels of ${model}: ${e?.message ?? e}`);
+      return null;
+    }
+  }
+
+  /**
+   * The default effort belongs to the agent's model: one being set must be a level of it, and a model change keeps the stored one only
+   * when the new model offers it (Auto offers none). Edits `fields` in place; returns the refusal sentence, or null.
+   */
+  async function settleEffort(fields, base) {
+    const model = Object.hasOwn(fields, "model") ? fields.model : base.model;
+    const asked = fields.effort ?? null;
+    const kept = !Object.hasOwn(fields, "effort") && model !== base.model ? (base.effort ?? null) : null;
+    const effort = asked ?? kept;
+    if (!effort) return null;
+    if (!model) {
+      if (asked) return "Pick a model first: with Auto there is no effort to set";
+      fields.effort = null;
+      return null;
+    }
+    const levels = await effortLevels(model);
+    if (!levels) return `Couldn't check the effort levels of ${model}; try again`;
+    if (levels.includes(effort)) return null;
+    if (asked) return levels.length ? `${model} has no effort level "${effort}"; it has ${levels.join(", ")}` : `${model} has no effort levels`;
+    fields.effort = null;
+    return null;
+  }
+
+  /** The default effort of the agent a task runs as (`agent-<slug>`), or null. Only an agent with its own model has one. */
+  async function effortOfAgentKey(key) {
+    if (typeof key !== "string" || !key.startsWith(AGENT_PACKAGE_PREFIX)) return null;
+    const meta = (await find(key.slice(AGENT_PACKAGE_PREFIX.length)))?.meta;
+    return meta?.model ? (meta.effort ?? null) : null;
+  }
+
   /**
    * What an `agent_change` / `agent_propose` call would write, or `{ error }`. The caller holds `syncLock`.
    * `via`: "change" (the lead's tool: sources only on an update of the Architect) or "propose" (never sources).
    */
-  async function planChange({ action, agent, draft, approved, via = "change", skillsOnly = false, allowUnchanged = false }) {
+  async function planChange({ action, agent, draft, approved, via = "change", skillsOnly = false, allowUnchanged = false, allowEffort = false }) {
     if (action === "create") {
       const checked = checkDraft(draft, { create: true, approved });
       if (checked.error) return checked;
@@ -4747,11 +5119,13 @@ export function createAgentsEngine({
       if (!only) return { error: `@${slug} can't be edited safely; fix it by hand` };
       return { kind: "update", slug, agentName: target.entry.info.name, before: only.text, after: only.text, hash: only.hash, lead, core, raisesIsolation: false };
     }
-    const checked = checkDraft(draft, { create: false, lead, approved });
+    const checked = checkDraft(draft, { create: false, lead, approved, allowEffort });
     if (checked.error) return checked;
     const snap = await readAgentSnapshot(slug);
     if (!snap) return { error: `@${slug} can't be edited safely; fix it by hand` };
     const before = snap.text;
+    const effortProblem = await settleEffort(checked.fields, parseAgentMd(before).meta ?? {});
+    if (effortProblem) return { error: effortProblem };
     const edited = editAgentMd(before, checked.fields, target.entry.info.name);
     if (!edited.ok) return { error: edited.error };
     // a trial may run an agent as it is (`allowUnchanged`); a proposal or a change of nothing is still refused
@@ -7169,8 +7543,8 @@ export function createAgentsEngine({
 
   // ---- settings saved from the profile (docs/superpowers/specs/2026-11-28-agent-profile-redesign.md §2.1) ----
 
-  const SETTINGS_FIELDS = ["name", "description", "useWhen", "notFor", "model", "isolation"];
-  const SETTINGS_LABEL = { name: "Name", description: "Description", useWhen: "Use it when", notFor: "Not for", model: "Model", isolation: "Works" };
+  const SETTINGS_FIELDS = ["name", "description", "useWhen", "notFor", "model", "effort", "isolation"];
+  const SETTINGS_LABEL = { name: "Name", description: "Description", useWhen: "Use it when", notFor: "Not for", model: "Model", effort: "Effort", isolation: "Works" };
   const SETTINGS_HANDLE_FIXED = "The handle can't be renamed yet: the agent's seats, history and mentions are filed under it";
   const NOTHING_WOULD_CHANGE = "Nothing would change";
   const clip = (s, n = 80) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
@@ -7178,8 +7552,8 @@ export function createAgentsEngine({
   /** What a row of History says about one saved field: the new text for a wording field, `old → new` for the rest. */
   function settingsSummary(field, before, after) {
     const label = SETTINGS_LABEL[field];
-    const shown = (v) => (field === "isolation" ? (v === "worktree" ? "edits files" : "read-only") : field === "model" ? (v ? v : "Auto") : String(v ?? ""));
-    if (field === "name" || field === "model" || field === "isolation") return `${label}: ${clip(shown(before))} → ${clip(shown(after))}.`;
+    const shown = (v) => (field === "isolation" ? (v === "worktree" ? "edits files" : "read-only") : field === "model" ? (v ? v : "Auto") : field === "effort" ? (v ? v : "Default") : String(v ?? ""));
+    if (field === "name" || field === "model" || field === "effort" || field === "isolation") return `${label}: ${clip(shown(before))} → ${clip(shown(after))}.`;
     const now2 = String(after ?? "").trim();
     return now2 ? `${label}: ${clip(now2)}` : `${label}: cleared.`;
   }
@@ -7199,7 +7573,7 @@ export function createAgentsEngine({
     const entry = await find(slug);
     if (!entry) throw new AgentError(`No agent named @${slug}`);
     // Manta and the Architect keep their wording and how they work "via Manta"; only the Architect's model is the user's to set
-    if ((entry.info.role === "lead" || isArchitect(entry)) && field !== "model") {
+    if ((entry.info.role === "lead" || isArchitect(entry)) && field !== "model" && !(field === "effort" && isArchitect(entry))) {
       throw new AgentError(`${entry.info.name} is built into Manta, so its ${SETTINGS_LABEL[field].toLowerCase()} changes only through Manta`);
     }
     await requireChangeAllowed();
@@ -7208,7 +7582,7 @@ export function createAgentsEngine({
     if (models.error) throw new AgentError(models.error);
     let rec = null;
     await syncLock.runExclusive(async () => {
-      const plan = await planChange({ action: "update", agent: slug, draft, approved: models.approved, via: "change" });
+      const plan = await planChange({ action: "update", agent: slug, draft, approved: models.approved, via: "change", allowEffort: true });
       if (plan.error) {
         if (plan.error.startsWith(NOTHING_WOULD_CHANGE)) return;
         throw new AgentError(plan.error);
@@ -7233,7 +7607,8 @@ export function createAgentsEngine({
         decidedAt: null,
         error: null,
         origin: { kind: "settings", field },
-        summary: settingsSummary(field, was[field], is[field]),
+        // a model change that dropped the effort says so on the same row
+        summary: [settingsSummary(field, was[field], is[field]), field === "model" && (was.effort ?? null) !== (is.effort ?? null) ? settingsSummary("effort", was.effort, is.effort) : ""].filter(Boolean).join(" "),
       });
       await attachBundles(rec);
       if (!waits) {
@@ -7381,25 +7756,84 @@ export function createAgentsEngine({
     return [...byRoot.values()];
   }
 
-  /** A per-read lookup folder → project slug. It keeps the PROMISE, so many tasks asking about one folder at once share one lookup. */
-  const projectCache = () => {
+  /**
+   * What `p` resolves to, or `undefined` when it has not within `ms`. A `p` already answered wins even at 0 ms. `p` must not resolve to
+   * `undefined` nor reject.
+   */
+  const within = async (ms, p) => {
+    let timer;
+    try {
+      return await Promise.race([p, new Promise((resolve) => (timer = setTimeout(resolve, Math.max(0, ms))))]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  /**
+   * The one deadline a PAGE read gives "which project is this folder?" (#422): PAGE_WAIT_MS of waiting for the whole read, not per folder,
+   * counted only while a lookup is under way. Past it a folder is the registered project whose recorded `paths` hold exactly it, else none,
+   * and the lookup goes on: one that finds a project raises the Fleet hint, once per read, so the page reads again.
+   */
+  const pageWait = () => {
+    let spent = 0;
+    let since = 0;
+    let pending = 0;
+    let missed = false;
+    let hinted = false;
+    let registered = null;
+    const recorded = async (dir) => {
+      registered ??= (async () => {
+        try {
+          return (await registry?.list?.()) ?? [];
+        } catch (e) {
+          log.warn?.(`[agents] couldn't read the registered projects: ${e?.message ?? e}`);
+          return [];
+        }
+      })();
+      const owners = (await registered).filter((p) => p.paths?.includes(dir));
+      return owners.length === 1 && PROJECT_RE.test(owners[0].slug) ? owners[0].slug : null;
+    };
+    return {
+      /** `lookup` (a slug or null, never rejecting) under the deadline. */
+      async bound(dir, lookup) {
+        if (pending++ === 0) since = performance.now();
+        const answer = await within(
+          PAGE_WAIT_MS - spent - (performance.now() - since),
+          lookup.then((slug) => ({ slug })),
+        );
+        if (--pending === 0) spent += performance.now() - since;
+        if (answer) return answer.slug;
+        missed = true;
+        latency.add("foldersPastDeadline", 1);
+        void lookup.then((slug) => {
+          if (!slug || hinted) return;
+          hinted = true;
+          onFleetChanged();
+        });
+        return recorded(dir);
+      },
+      missed: () => missed,
+      spentMs: () => spent,
+    };
+  };
+
+  /** The project that owns a folder, else null; a failing lookup is null. */
+  const identifiedSlug = async (dir) => {
+    let slug = null;
+    try {
+      slug = (await registry?.identify(dir))?.slug ?? null;
+    } catch {
+      slug = null;
+    }
+    return slug && PROJECT_RE.test(slug) ? slug : null;
+  };
+
+  /** A per-read lookup folder → project slug. It keeps the PROMISE, so many tasks asking about one folder at once share one lookup. `wait` (`pageWait()`) bounds a page read's. */
+  const projectCache = (wait = null) => {
     const cache = new Map();
     return (dir) => {
       if (typeof dir !== "string" || !dir) return Promise.resolve(null);
-      if (!cache.has(dir)) {
-        cache.set(
-          dir,
-          (async () => {
-            let slug = null;
-            try {
-              slug = (await registry?.identify(dir))?.slug ?? null;
-            } catch {
-              slug = null;
-            }
-            return slug && PROJECT_RE.test(slug) ? slug : null;
-          })(),
-        );
-      }
+      if (!cache.has(dir)) cache.set(dir, wait ? wait.bound(dir, identifiedSlug(dir)) : identifiedSlug(dir));
       return cache.get(dir);
     };
   };
@@ -7692,14 +8126,21 @@ export function createAgentsEngine({
   /**
    * The Fleet page (Fleet redesign 2026-11-28, spec §2.2): what is in progress or paused by the user, and what ended today, each ended
    * task with one sentence from recorded facts. Git is asked (cached, outside any lock) only for the ended tasks with branch work.
+   * The page waits PAGE_WAIT_MS at most for the folders' projects and for the budget notice; `waitInFull` (the summary writer) waits for both.
    */
-  async function fleetTasks() {
+  async function fleetTasks({ waitInFull = false } = {}) {
     const t = now();
+    const wait = waitInFull ? null : pageWait();
+    const projectOf = projectCache(wait);
+    // how long each part of a page read takes (`[latency] task-list`, once a minute)
+    const part = (name, read) => (waitInFull ? read() : latency.time("task-list", name, read));
+    const budgetRead = part("budget", readBudgetPause).then((value) => ({ value }));
+    const budgetAnswer = waitInFull ? budgetRead : within(PAGE_WAIT_MS, budgetRead);
     let queueOrder = []; // every queued task on the box, oldest first (read with the running count below)
     // Independent reads go out together. On a busy box every disk, git or opencode call waits its turn, so the page's time was the
     // NUMBER of calls made one after another, not their size.
     const [jobs, names, fleetDoc, changes, boxRunning, summaries, scheduled] = await Promise.all([
-      readSpecialistJobs(),
+      part("records", readSpecialistJobs),
       projectNames(),
       readFleet(),
       readChanges(),
@@ -7722,10 +8163,9 @@ export function createAgentsEngine({
           return {};
         }
       })(),
-      scheduledByProject(),
+      part("scheduled", () => scheduledByProject(projectOf)),
     ]);
     const rounds = newestRounds(jobs);
-    const projectOf = projectCache();
     const reviewed = new Set(fleetDoc.reviewed);
     const projectByJob = new Map();
     const verdicts = new Map();
@@ -7785,7 +8225,7 @@ export function createAgentsEngine({
       shapeFleetTasks({ ...input, sessions, lineOf: (target) => (target.sessionId ? (targets.push(target), "") : "") });
       let lines = {};
       try {
-        lines = (await sessionLines.read(targets)) ?? {};
+        lines = (await part("lines", () => sessionLines.read(targets))) ?? {};
       } catch (e) {
         log.warn?.(`[agents] couldn't read what the sessions are doing: ${e?.message ?? e}`);
       }
@@ -7810,7 +8250,10 @@ export function createAgentsEngine({
     }
     // `summaryRefresh`: this box can rewrite one project's summary on request, so the page may offer the refresh icon (an older box has no such key)
     // the background budget is read once for the page (`budget`: the pause it is under, or null); a tracker that couldn't be read is said, never drawn as zeros
-    const budget = await readBudgetPause();
+    const answered = await budgetAnswer;
+    if (!answered) log.warn?.(`[agents] the background budget didn't answer within ${PAGE_WAIT_MS / 1000} s: left out of this read`);
+    const budget = answered?.value;
+    if (wait) latency.observe("task-list", "folders", wait.spentMs());
     return { ...shaped, projects, ...(typeof projectSummaries?.refresh === "function" ? { summaryRefresh: true } : {}), ...(budget !== undefined ? { budget } : {}), ...(trackerFailed ? { workItemsUnreadable: true } : {}) };
   }
 
@@ -7831,15 +8274,17 @@ export function createAgentsEngine({
    * The enabled routines and scheduled tasks of every project, by slug (the Projects overview: listed, and the summary writer's context —
    * §13.2). A routine's or scheduled task's folder is mapped to its project with the same lookup the Fleet read uses; a folder in no project
    * is left out; folders are not passed on. A failing read is "none" — it never breaks the page or a writer pass.
+   * @param {(dir: string) => Promise<string|null>} [projectOf]  the page read's lookup, under its deadline
    * @returns {Promise<Record<string, {name: string, routines: object[], followups: object[]}>>}
    */
-  async function scheduledByProject() {
+  async function scheduledByProject(projectOf = projectCache()) {
     if (!scheduledWork) return {};
     const out = {};
     try {
       const raw = await scheduledWork();
       const names = await projectNames();
-      const projectOf = projectCache();
+      // every folder is asked at once: one that stays silent mustn't use up the deadline before the others are even asked
+      await Promise.all([...(raw?.routines ?? []), ...(raw?.followups ?? [])].map((x) => projectOf(x.directory)));
       const slot = async (directory) => {
         const slug = await projectOf(directory);
         if (!slug) return null;
@@ -7970,8 +8415,11 @@ export function createAgentsEngine({
     };
   }
 
-  async function needsYou() {
+  /** `waitInFull` (the summary writer): no deadline on the folders' projects. A bounded read that missed one says so in `projectsMissing` (never on the wire). */
+  async function needsYou({ waitInFull = false } = {}) {
     const t = now();
+    const wait = waitInFull ? null : pageWait();
+    const projectOf = projectCache(wait);
     // the reads are independent: they go out together (on a busy box each waits its turn, so one after another they add up)
     const [questions, allChanges, fleetDoc, jobs, chatQuestions, chatPermissions] = await Promise.all([
       (async () => {
@@ -7986,14 +8434,13 @@ export function createAgentsEngine({
       readFleet(),
       readSpecialistJobs(),
       openChatQuestions(),
-      openChatPermissions(),
+      openChatPermissions(projectOf),
     ]);
     const changes = allChanges
       .filter((r) => r.state === "pending" && !isExpiredAt(r, t))
       .sort((a, b) => baseOf(b) - baseOf(a))
       .map(wire);
     const reviewed = new Set(fleetDoc.reviewed);
-    const projectOf = projectCache();
     const attended = [];
     for (const job of newestRounds(jobs)) {
       const attention = await attentionOf(job, reviewed);
@@ -8034,7 +8481,8 @@ export function createAgentsEngine({
     const itemWaits = await itemWaitsOf();
     // each entry that has a context text names its key (additive): the panel asks `needs:context` with it. A form nobody captured has none (no one raised it).
     const withKey = (list, keyOf) => list.map((e) => ({ ...e, contextKey: keyOf(e) }));
-    return { questions: withKey(questions, questionKey), changes, reviews: withKey(reviews, (r) => reviewKey(r.jobId)), changeProjects, chatQuestions, chatPermissions, ...(itemWaits ? { itemWaits } : {}), count: questions.length + changes.length + reviews.length + chatQuestions.length + chatPermissions.length + (itemWaits?.length ?? 0) };
+    const needs = { questions: withKey(questions, questionKey), changes, reviews: withKey(reviews, (r) => reviewKey(r.jobId)), changeProjects, chatQuestions, chatPermissions, ...(itemWaits ? { itemWaits } : {}), count: questions.length + changes.length + reviews.length + chatQuestions.length + chatPermissions.length + (itemWaits?.length ?? 0) };
+    return wait?.missed() ? Object.defineProperty(needs, "projectsMissing", { value: true }) : needs;
   }
 
   /**
@@ -8042,6 +8490,11 @@ export function createAgentsEngine({
    * question of a duty conflict as a sentence. `undefined` when the tracker can't be read (the page then shows nothing of it and counts none).
    */
   async function itemWaitsOf() {
+    const tracked = await trackerWaitsOf();
+    if (!failureQuestions) return tracked;
+    return [...(tracked ?? []), ...(await failureQuestions.waits())];
+  }
+  async function trackerWaitsOf() {
     const tracked = readTrackerView({ only: "waits" });
     if (!tracked) return undefined;
     if (tracked.waits.length === 0) return [];
@@ -8052,6 +8505,11 @@ export function createAgentsEngine({
       policy = await autonomyPolicy();
     } catch (e) {
       log.warn?.(`[agents] couldn't read the autonomy settings for the tracker's questions: ${e?.message ?? e}`);
+    }
+    // a project with no folder is no choice: no task could start there
+    const placeable = [];
+    if (tracked.waits.some((w) => w.reason === "no-project")) {
+      for (const [slug, name] of names) if (await hasFolder(slug).catch(() => true)) placeable.push([slug, name]); // (unreadable: offered, and the answer is checked again)
     }
     return tracked.waits.map((w) => {
       const { agents, next, actKind, actOption, ...rest } = w;
@@ -8066,7 +8524,7 @@ export function createAgentsEngine({
         out.optionValues = [...(agents ?? []), "manta"];
       }
       if (w.reason === "no-project") {
-        const projects = [...names].map(([slug, name]) => ({ slug, name })).sort((a, b) => a.name.localeCompare(b.name));
+        const projects = [...placeable].map(([slug, name]) => ({ slug, name })).sort((a, b) => a.name.localeCompare(b.name));
         out.options = projects.map((p) => p.name);
         out.optionValues = projects.map((p) => p.slug);
       }
@@ -8083,6 +8541,8 @@ export function createAgentsEngine({
   const noTracker = { ok: false, code: "UNAVAILABLE", error: "The work tracker isn't available on this box" };
   /** `agents:item-wait-answer` — `{ waitId, holdSeq, answer? | choice? }` → `{ ok:true, route }` | `{ ok:false, code, error }`. The caller is the user. */
   async function itemWaitAnswer(input) {
+    if (input?.via === VOICE_CALL && String(input.waitId ?? "").startsWith("fq_")) return { ok: false, ...CONFIRM_REQUIRED }; // failure recovery doesn't read `via`
+    if (failureQuestions && String(input?.waitId ?? "").startsWith("fq_")) return failureQuestions.answer(input);
     if (typeof trackerWaitAnswer !== "function") return noTracker;
     try {
       return await trackerWaitAnswer(input && typeof input === "object" ? input : {});
@@ -8092,6 +8552,7 @@ export function createAgentsEngine({
   }
   /** `agents:item-wait-dismiss` — `{ waitId, holdSeq }` → `{ ok:true, route }` | `{ ok:false, code, error }`. */
   async function itemWaitDismiss(input) {
+    if (failureQuestions && String(input?.waitId ?? "").startsWith("fq_")) return failureQuestions.dismiss(input);
     if (typeof trackerWaitDismiss !== "function") return noTracker;
     try {
       return await trackerWaitDismiss(input && typeof input === "object" ? input : {});
@@ -8183,11 +8644,10 @@ export function createAgentsEngine({
    * The chats waiting for a permission (a tool the user must allow): one entry per pending request, with the project owning the chat's folder. It waits like a question does,
    * so it counts. A job's or a trial's session is not listed (its permission is the task's, not a chat's). A read that fails is logged and lists none (never an error).
    */
-  async function openChatPermissions() {
+  async function openChatPermissions(projectOf) {
     const out = [];
     try {
       const pending = pendingAsks?.permissions?.() ?? (await oc.listPermissions?.()) ?? [];
-      const projectOf = projectCache();
       const listed = pending.filter((p) => p?.id && p.sessionID && !delegate?.ownsSession?.(p.sessionID) && !trials?.ownsSession?.(p.sessionID));
       // the folder and title of every chat waiting: one read of opencode's database, else one session read each
       let records = null;
@@ -8220,13 +8680,14 @@ export function createAgentsEngine({
         out.push({
           id,
           sessionId: p.sessionID,
-          project: await projectOf(directory),
+          project: projectOf(directory), // asked now, awaited together below: one silent folder mustn't delay the next lookup
           chatTitle: title,
           permission: String(p.permission ?? ""),
           target: String(p.patterns?.[0] ?? p.metadata?.command ?? p.metadata?.filepath ?? ""),
           askedAt: permissionSeenAt.get(id),
         });
       }
+      for (const entry of out) entry.project = await entry.project;
     } catch (err) {
       log.warn?.(`[agents] couldn't read the chats waiting for a permission: ${err?.message ?? err}`);
     }
@@ -8274,6 +8735,9 @@ export function createAgentsEngine({
     if (!taskQuestions) return [];
     const sessionID = typeof input?.sessionID === "string" && input.sessionID ? input.sessionID : undefined;
     return taskQuestions.listOpen({ sessionID });
+  }
+  async function questionRead(input) {
+    return needTaskQuestions().read(typeof input?.id === "string" ? input.id : "");
   }
   async function questionAnswer(input) {
     const res = await needTaskQuestions().answer(typeof input?.id === "string" ? input.id : "", input?.answers, { via: input?.via, confirmed: input?.confirmed });
@@ -8386,23 +8850,16 @@ export function createAgentsEngine({
   async function resolveEntries(items, scopes) {
     const out = [];
     const seen = new Set();
+    const found = new Map(); // ref → entry
+    const refs = [...new Set(items.flatMap((item) => [item.id, item.topic]).filter(Boolean))];
+    try {
+      // one call for every reference: the library is one file, read and parsed per call
+      for (const r of (refs.length > 0 ? await library?.lookup?.({ projects: scopes, refs }) : null) ?? []) if (r.entry) found.set(r.ref, r.entry);
+    } catch {
+      found.clear(); // a library that can't be read shows every entry as missing
+    }
     for (const item of items) {
-      let hit = null;
-      for (const ref of [item.id, item.topic]) {
-        if (!ref || hit) continue;
-        for (const project of scopes) {
-          let found = null;
-          try {
-            found = (await library?.lookup?.({ project, refs: [ref] }))?.[0]?.entry ?? null;
-          } catch {
-            found = null;
-          }
-          if (found) {
-            hit = found;
-            break;
-          }
-        }
-      }
+      const hit = found.get(item.id) ?? found.get(item.topic) ?? null;
       const entry = hit
         ? { id: hit.id, topic: hit.topic, sourceCount: Number.isInteger(hit.sourceCount) ? hit.sourceCount : null, ageDays: Number.isInteger(hit.ageDays) ? hit.ageDays : null, status: hit.status === "stale" ? "stale" : "fresh", thin: hit.thin === true, ...sourcesOf(hit.findings) }
         : { id: item.id, topic: item.topic, sourceCount: null, ageDays: null, status: "missing", thin: false };
@@ -8434,9 +8891,9 @@ export function createAgentsEngine({
   }
 
   /** Each entry gains `usedBy`: the other agents (still on the box) whose applied changes rest on it, by name, sorted. */
-  async function withUsedBy(research, ownSlug, changes) {
+  async function withUsedBy(research, ownSlug, changes, entries) {
     const byKey = new Map(); // entry id or topic → names
-    const names = new Map((await scan()).entries.map((e) => [e.slug, e.info.name || e.slug]));
+    const names = new Map(entries.map((e) => [e.slug, e.info.name || e.slug]));
     for (const r of changes) {
       if (r.state !== "applied" || !r.slug || r.slug === ownSlug || !names.has(r.slug)) continue;
       for (const b of basisItems(r)) for (const key of [b.id, b.topic.trim().toLowerCase()]) if (key) (byKey.get(key) ?? byKey.set(key, new Set()).get(key)).add(names.get(r.slug));
@@ -8736,36 +9193,45 @@ export function createAgentsEngine({
   }
 
   async function profile(slug) {
-    const entry = await find(typeof slug === "string" ? slug : "");
+    const { entries } = await scan();
+    const entry = entries.find((e) => e.slug === slug && !e.info.error);
     if (!entry) throw new AgentError(`No agent named @${slug}`);
-    const seats = await seatsOf(entry);
-    const allChanges = await readChanges();
+    const [seats, allChanges] = await Promise.all([seatsOf(entry), readChanges()]);
     const records = allChanges.filter((r) => r.slug === entry.slug);
     const applied = records.filter((r) => r.state === "applied").sort((a, b) => (b.decidedAt ?? b.createdAt) - (a.decidedAt ?? a.createdAt));
     const made = records.filter((r) => r.kind === "create").sort((a, b) => a.createdAt - b.createdAt)[0];
     const builtBy = entry.info.builtIn ? "built-in" : made?.origin?.kind === "job" ? "architect" : made?.origin?.kind === "chat" ? "manta" : "user";
     const items = applied.flatMap(basisItems);
-    const research = await resolveEntries(items, seats.length > 0 ? seats.map((s) => s.project) : [null]);
+    // the parts below don't depend on each other: read together
+    const [refresh, instructions, research, researchLine, trackerLine, skills, learned] = await Promise.all([
+      refreshOf(entry),
+      instructionsOf(entry.slug),
+      resolveEntries(items, seats.length > 0 ? seats.map((s) => s.project) : [null]).then((list) => withUsedBy(list, entry.slug, allChanges, entries)),
+      researchLineOf(entry.slug),
+      trackerLineOf(entry.slug),
+      skillInfosOf(entry.dir),
+      entry.info.role === "lead" ? [] : learnedRules(entry.slug),
+    ]);
     return {
       info: entry.info,
       seats,
       lastChangedAt: applied.length > 0 ? (applied[0].decidedAt ?? applied[0].createdAt) : null,
       builtBy,
       // the day of the month the refresh runs (read-only on the profile); null for an agent that has none
-      refresh: { ...(await refreshOf(entry)), day: isRefreshable(entry) ? refreshDay(entry.slug) : null },
+      refresh: { ...refresh, day: isRefreshable(entry) ? refreshDay(entry.slug) : null },
       // the agent file's body, for the Overview (the profile used to read it from the history's last snapshot, which a built-in with no changes lacks)
-      instructions: await instructionsOf(entry.slug),
-      research: await withUsedBy(research, entry.slug, allChanges),
+      instructions,
+      research,
       // research layer US5: the sources it searches and the library's size (absent when the sources can't be read)
-      researchLine: await researchLineOf(entry.slug),
+      researchLine,
       // the work tracker: what it does there, per project (absent when nothing, or the tracker can't be read)
-      ...(await trackerLineOf(entry.slug)),
+      ...trackerLine,
       // Architect v2 §3.4: the Tests tab — this agent's trial runs, newest first (≤ 20)
       trials: (trials?.list?.(entry.slug) ?? []).filter(Boolean),
       // Architect v2 §4: the skills it has, with where they came from
-      skills: await skillInfosOf(entry.dir),
+      skills,
       // Architect v2 §5.1: what it has learned from the user's corrections (the Learned tab); the lead learns nothing
-      learned: entry.info.role === "lead" ? [] : await learnedRules(entry.slug),
+      learned,
     };
   }
 
@@ -9359,6 +9825,19 @@ export function createAgentsEngine({
   }
 
   /**
+   * Is this session an agent's conversation (any agent, the Architect and a broken definition included: its folder is still
+   * its home)? Such a conversation keeps its own delete. Throws when that can't be told; a session that is gone is not one.
+   */
+  async function isAgentConversation(sessionId) {
+    const rs = await oc.readSession(sessionId);
+    if (rs?.state === "missing") return false;
+    if (rs?.state !== "found") throw new AgentError(CHAT_COULDNT_CHECK);
+    if (rs.session.parentID || isMarkedInternal(rs.session)) return false;
+    const homes = await Promise.all((await scan()).entries.map(async (entry) => ({ slug: entry.slug, homes: await homeSpellings(entry) })));
+    return agentOfDirectory(rs.session.directory, homes) !== null;
+  }
+
+  /**
    * The top-level sessions of these agents' home folders (every spelling of each), from opencode's own database in ONE read: slug → its sessions. null when that store
    * can't be read (or no reader is wired): the caller lists each home through opencode instead.
    */
@@ -9710,7 +10189,8 @@ export function createAgentsEngine({
     // was cleaned up), and then from the tracker's own launch row, which stays: the session the row names now, as the agent the row names, while
     // the round it launched is open. A row Manta handled binds nothing here (its own turn path exists).
     let late = null;
-    const ended = jobs.find((j) => j.childSessionID === b.sessionID && j.tracker && ["done", "failed", "stopped"].includes(j.status));
+    // (the newest: the rounds of a step share one session)
+    const ended = jobs.findLast((j) => j.childSessionID === b.sessionID && j.tracker && ["done", "failed", "stopped"].includes(j.status));
     if (ended) {
       const root = ended.rootJobId ?? ended.id;
       late = { agent: ended.agent, number: null, caller: { kind: "duty", late: true, project: ended.tracker.project, itemId: ended.tracker.itemId, labelId: ended.tracker.labelId, round: ended.tracker.round, id: slugOfJob(ended) ?? "agent", jobId: ended.id, filerKind: "agent", filerId: slugOfJob(ended) ?? "agent", capKey: root } };
@@ -9739,7 +10219,10 @@ export function createAgentsEngine({
     }
     if (job) {
       // never its execution folder: a task on a machine runs out of a checkout under Manta's own folders
-      const project = await storedProjectId(job);
+      let project = await storedProjectId(job);
+      // a task started from Manta's own chat is recorded under Box, where no task can start: what it files belongs to the project it works in
+      // (a real project whose folder is missing stays named: its finding never goes to another project)
+      if (op === "file" && !b.project && (!project || (await registry?.get?.(project))?.canonicalId === BOX_ID)) project = (await projectWorkedIn(job, b.sessionID)) ?? project;
       return { caller: { kind: "filer", project, filerKind: "agent", filerId: slugOfJob(job) ?? "agent", jobId: job.id, capKey: job.rootJobId ?? job.id, ...(job.routine ? { routineId: job.routine.routineId } : {}) } };
     }
     let rs;
@@ -9782,7 +10265,7 @@ export function createAgentsEngine({
 
   /** Does this agent hold a seat in the project: it exists, isn't Manta or the Architect, and the project has a seat file for it (its membership). */
   async function trackerHasSeat(project, slug) {
-    const agent = await find(slug);
+    const agent = await findAlone(slug); // asked once per seat of every project (the profile's tracker line): never a scan of them all
     if (!agent || agent.info.role !== "specialist" || isArchitect(agent)) return false;
     return (await readSeatFile(agent.dir, project)) !== null;
   }
@@ -9816,124 +10299,35 @@ export function createAgentsEngine({
       return null;
     }
   }
-  // The tracker asks whether an item's work landed on every pass, and each full answer spawns several git processes from this large
-  // process (a main-thread cost on a busy box). An answer depends only on the commit asked about and the tip of the default branch, so it is
-  // kept against that TIP, not for a time: a commit found not landed on tip T is not asked about again while the default branch is still at T,
-  // and one found landed stays landed (up to LANDED_VERSIONS_MAX, the oldest dropped; read again when the default branch has moved, see below).
-  // Each repository's tip is read once per pass (`pass.tips`, one git call). An answer git didn't give (too slow) is never kept.
-  const LANDED_VERSIONS_MAX = 5_000;
-  const landedVersions = new Map(); // `${directory}\0${commitSha}` → the default branch's "ref@tip" it was found landed on, oldest first
-  const notLandedOn = new Map(); // same key → the "ref@tip" it was found NOT landed on
-  /**
-   * Has every recorded code version of an item reached the project's DEFAULT branch? The default branch is the remote's (`origin/HEAD`), or
-   * the only local `main` / `master` of a repository with NO remote; one that can't be verified (a remote whose default branch is unknown) is
-   * "not landed yet", never a read of the local branch. Each version is the recorded commit itself: an ancestor of that
-   * branch, or its whole change squash-merged there (the comparison Fleet uses, on the commit, so it holds after the topic branch was cleaned
-   * up). A branch that is gone, an unmerged one, or a checkout of the topic branch prove nothing. `pass.tips` (a Map) is shared by the
-   * items of one pass so a repository's tip is read once; without it the call reads its own.
-   */
-  async function trackerLanded(project, versions, pass) {
-    if (!Array.isArray(versions) || versions.length === 0) return false;
-    const tips = pass?.tips instanceof Map ? pass.tips : new Map();
-    const keep = trackerLandedRecheckMs > 0; // 0 = nothing is kept (tests)
-    const cachedPositives = [];
-    let checkedNow = false;
-    for (const v of versions) {
-      if (typeof v.directory !== "string" || !v.directory || !/^[0-9a-f]{40}$/.test(v.commitSha ?? "")) return false;
-      const key = `${v.directory}\0${v.commitSha}`;
-      if (keep && landedVersions.has(key)) {
-        cachedPositives.push({ v, key });
-        continue;
-      }
-      const target = await defaultTargetTip(v.directory, tips);
-      if (!target) return false;
-      if (keep && notLandedOn.get(key) === target.id) return false;
-      checkedNow = true;
-      const answer = await landedOn(v, target.tip);
-      if (answer === true) {
-        if (keep) rememberIn(landedVersions, key, target.id);
-        notLandedOn.delete(key);
-        continue;
-      }
-      if (answer === false && keep) rememberIn(notLandedOn, key, target.id);
-      return false;
-    }
-    // The verdict just became "landed" through a version that was checked now: the kept answers it rests on were found true at some earlier time, and the
-    // default branch may have been rewound or force-pushed since. Each is read again before the item is closed on it, unless it was found on this very tip.
-    if (checkedNow) {
-      for (const { v, key } of cachedPositives) {
-        const target = await defaultTargetTip(v.directory, tips);
-        if (target && landedVersions.get(key) === target.id) continue;
-        const answer = target ? await landedOn(v, target.tip) : null;
-        if (answer === true) {
-          rememberIn(landedVersions, key, target.id);
-          continue;
-        }
-        landedVersions.delete(key);
-        if (answer === false) rememberIn(notLandedOn, key, target.id);
-        return false;
-      }
-    }
-    return true;
-  }
-  /** true / false, or null when git didn't answer: is the commit in (or squash-merged into) the commit `tip`? */
-  async function landedOn(v, tip) {
-    const code = await gitExitCode(["-C", v.directory, "merge-base", "--is-ancestor", v.commitSha, tip]);
-    if (code === 0) return true;
-    if (code === "error") return null;
-    return squashProbe(v.directory, v.commitSha, tip);
-  }
-  function rememberIn(map, key, value) {
-    map.delete(key);
-    map.set(key, value);
-    if (map.size > LANDED_VERSIONS_MAX) map.delete(map.keys().next().value); // the oldest goes
-  }
-  /** `{ ref, tip, id }` of a repository's default branch (`id` = "ref@tip"), read once per `tips` map; null when it can't be told. */
-  function defaultTargetTip(directory, tips) {
-    let read = tips.get(directory);
-    if (!read) {
-      read = readDefaultTargetTip(directory);
-      tips.set(directory, read);
-    }
-    return read;
-  }
-  async function readDefaultTargetTip(directory) {
-    const out = await gitStdout(["-C", directory, "for-each-ref", "--format=%(refname) %(symref) %(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master"]);
-    if (out === null) return null;
-    const refs = new Map();
-    for (const line of out.split("\n")) {
-      const [name, symref, oid] = line.split(" ");
-      if (name && /^[0-9a-f]{40}$/.test(oid ?? "")) refs.set(name, { symref, oid });
-    }
-    // The remote's default branch: `origin/HEAD` points at a branch that is there (a broken pointer isn't listed).
-    const remote = refs.get("refs/remotes/origin/HEAD");
-    if (remote?.symref) return { ref: remote.symref, tip: remote.oid, id: `${remote.symref}@${remote.oid}` };
-    // A repository with a remote has its default branch there. When that can't be verified (origin/HEAD unset, or pointing at a branch that
-    // isn't there) the local branches say nothing about what the others can see: not landed yet, never the local main.
-    // (a remote list git couldn't give is unverified too)
-    if ((await gitStdout(["-C", directory, "remote"])) !== "") return null;
-    const locals = ["refs/heads/main", "refs/heads/master"].filter((r) => refs.has(r));
-    return locals.length === 1 ? { ref: locals[0], tip: refs.get(locals[0]).oid, id: `${locals[0]}@${refs.get(locals[0]).oid}` } : null;
-  }
+  const trackerLanded = createLandedCheck({ recheckMs: trackerLandedRecheckMs });
   /**
    * The chats Manta leads, most recently active first, across every workspace's windows (activity is the session's own last update, not the
    * window's number: a user who goes back to an older tab is working in it). With a `project`, only chats whose OWN folder is verified to belong
    * to that project (a workspace can hold chats of several). Each `{ sessionId, tmuxSession, windowIndex }`; the lead is classified lazily, newest
    * first, so `limit` 1 asks about as few chats as it must. An ended task's or routine run's chat is left out, however recent.
    */
-  async function ledChatsByActivity(project, { limit = Infinity } = {}) {
+  async function ledChatsByActivity(project, { limit = Infinity, projectOf = trackerProjectOf, skipSession = null } = {}) {
     const lead = await leadEntry();
     if (!lead) return [];
     const newest = await chatWindowsByActivity();
     const out = [];
     for (const w of newest) {
-      if (project && (await trackerProjectOf(w.rs.session?.directory)) !== project) continue;
+      if (w.tmuxSession === skipSession || (project && (await projectOf(w.rs.session?.directory)) !== project)) continue;
       const c = await classify(w.sessionId, lead, w.rs);
-      if (c.kind !== "led" || c.finishedWork) continue;
+      if (c.kind !== "led" || c.finishedWork || c.askWork) continue;
       out.push({ sessionId: w.sessionId, tmuxSession: w.tmuxSession, windowIndex: w.windowIndex });
       if (out.length >= limit) break;
     }
     return out;
+  }
+  /**
+   * The workspace holding the project's most recent chat with Manta, never the agents' shared space; null when there is none. A read: the chats'
+   * folders are only looked up, so asking registers no project (`projects:start-target`).
+   */
+  async function projectChatWorkspace(slug) {
+    const projectOf = async (directory) => (directory ? ((await registry?.lookup?.(directory))?.slug ?? null) : null);
+    const [chat] = await ledChatsByActivity(slug, { limit: 1, projectOf, skipSession: AGENTS_TMUX_SESSION });
+    return chat?.tmuxSession ?? null;
   }
   /**
    * Every chat window of every workspace with its session read, most recently active first (the order both "led chat" questions are answered in).
@@ -9994,6 +10388,21 @@ export function createAgentsEngine({
     return (await ledChatsByActivity(project, { limit: 1 }))[0]?.sessionId ?? null;
   }
   /**
+   * The one chat a project's news goes to (notify by judgment §3.4): its main chat when that is one of the open led ones, else the open led chat
+   * used last. null when none is open. A main chat that can't be read: the one used last.
+   */
+  async function trackerNewsChat(project) {
+    const open = await ledChatsByActivity(project);
+    if (!open.length) return null;
+    let main = null;
+    try {
+      main = (await topicsLead?.liveChatOf?.(project)) ?? null;
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the project chat of ${project}: ${e?.message ?? e}`);
+    }
+    return (open.find((c) => c.sessionId === main) ?? open[0]).sessionId;
+  }
+  /**
    * `trackerLedChat` for several projects in one pass over the chats (the sidebar nests work a hidden session started under it): the same
    * rule — newest first, the chat's own folder belongs to the project, Manta leads it — so the question and the work end up in one chat.
    * `{ [slug]: sessionId }`, a project with none left out.
@@ -10009,7 +10418,7 @@ export function createAgentsEngine({
       const project = await trackerProjectOf(w.rs.session?.directory);
       if (!project || !wanted.has(project) || out[project]) continue;
       const c = await classify(w.sessionId, lead, w.rs);
-      if (c.kind === "led" && !c.finishedWork) out[project] = w.sessionId;
+      if (c.kind === "led" && !c.finishedWork && !c.askWork) out[project] = w.sessionId;
     }
     return out;
   }
@@ -10061,13 +10470,36 @@ export function createAgentsEngine({
   }
 
   /**
-   * Needs you's "Open conversation" for a question Manta holds: the most recently active chat Manta leads (in the project, when it is known),
-   * else a new chat with Manta: in the project's folder (its own workspace when one is open, else the agents' one), or, for an item nobody
-   * placed yet, in the box's home folder (the chat is where Manta places it). `{ tmuxSession, windowIndex }`, or an AgentError with a sentence.
+   * Opens a project's conversation (the project's Conversation button, and Needs you's "Open conversation" for a question Manta holds): the
+   * project's designated thread when it has one, opened in a window when none shows it; else the most recently active chat Manta leads (in the
+   * project, when it is known), else a new chat with Manta: in the project's folder (its own workspace when one is open, else the agents' one),
+   * or, for an item nobody placed yet, in the box's home folder (the chat is where Manta places it).
+   * `{ sessionId, tmuxSession, windowIndex }` (no `sessionId` for a new chat that has none yet), or an AgentError with a sentence.
    */
   async function openProjectChat(input) {
-    const chat = await projectChat(typeof input?.project === "string" && input.project ? input.project : null);
-    return { tmuxSession: chat.tmuxSession, windowIndex: chat.windowIndex };
+    const project = typeof input?.project === "string" && input.project ? input.project : null;
+    const thread = project ? await designatedThread(project) : null;
+    if (thread) return { sessionId: thread, ...(await openSessionChat({ sessionId: thread })) };
+    const chat = await projectChat(project);
+    return { ...(chat.sessionId ? { sessionId: chat.sessionId } : {}), tmuxSession: chat.tmuxSession, windowIndex: chat.windowIndex };
+  }
+  /**
+   * The live session of the project's designated thread, or null when the box KNOWS there is none (no thread, or its conversation was deleted).
+   * When it can't tell, an AgentError: never a reason to open another chat.
+   */
+  async function designatedThread(project) {
+    if (typeof topicsLead?.liveChatOf !== "function") return null; // no topics on this box
+    let live, rs;
+    try {
+      live = await topicsLead.liveChatOf(project); // undefined: the topics engine isn't built yet
+      if (live) rs = await oc.readSession(live);
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the project chat of ${project}: ${e?.message ?? e}`);
+      throw new AgentError(CHAT_COULDNT_CHECK);
+    }
+    if (live === null || rs?.state === "missing") return null;
+    if (rs?.state !== "found") throw new AgentError(CHAT_COULDNT_CHECK);
+    return live;
   }
   /**
    * The sentence for a chat that is gone. The questions waiting on it are retired now (the sweep that runs every minute would have), and "dropped" is only said once
@@ -10224,9 +10656,9 @@ export function createAgentsEngine({
    * (the user answered a question in Needs you, so nobody is going to open a chat for it): with none open, a new chat is made in the project's folder
    * and receives it, with no window shown.
    */
-  async function trackerPostToManta({ project, messageId, text, itemId, createChat = false }) {
+  async function trackerPostToManta({ project, messageId, text, itemId, createChat = false, news = false }) {
     await trackerFolder(project); // the project must be one with a usable folder
-    let sid = await trackerLedChat(project);
+    let sid = news ? await trackerNewsChat(project) : await trackerLedChat(project);
     if (!sid && createChat) {
       sid = (await projectChat(project)).sessionId;
       if (!sid) throw new Error("the new chat has no conversation to post in");
@@ -10269,9 +10701,12 @@ export function createAgentsEngine({
       const d = await backgroundGate.check({ workType: TRACKER_TASK_WORK, model: agent.meta.model ?? null });
       if (!d?.ok) return { ok: false, code: "BUDGET", error: `The background budget says to wait (${d?.reason ?? "unavailable"})` };
     }
-    // A launch that follows a failed run of the same step goes on where it stopped: same session, folder (uncommitted files too) and branch.
+    // A launch that follows a failed run of the same step, or an earlier round of it, goes on there: same session, folder (uncommitted
+    // files too) and branch.
     const records = spec.resume ? ((await delegate.loadRecordsStrict()) ?? []) : [];
-    const cut = records.find((j) => j.id === spec.resume) ?? null;
+    let cut = records.find((j) => j.id === spec.resume) ?? null;
+    // a task continued after it ended (an answer to its question) goes on in its newest run
+    for (let next; cut?.supersededBy && (next = records.find((j) => j.id === cut.supersededBy)); ) cut = next;
     const title = `${spec.label.name}: ${spec.title}`.replace(/\s+/g, " ").trim().slice(0, 80);
     // the box's task cap has no code of its own: the tracker is told it was capacity (not the budget) so it can say why a task waits
     const notStarted = (res) => ({ ok: false, ...(res?.code ? { code: res.code } : res?.error === CAP_ERROR ? { code: "CAPACITY" } : {}), ...(res?.noMachine ? { noMachine: true } : {}), error: handoffError(res?.error, "The task couldn't be started") });
@@ -10281,7 +10716,8 @@ export function createAgentsEngine({
       if (records.some((j) => j.id === spec.ids.jobId)) return { ok: false, code: "ALREADY_STARTED", error: "a task with these ids already exists" };
       if (await canGoOn(cut, spec, writer)) {
         const res = await delegate.continueJob(cut.id, {
-          prompt: `${spec.prompt}\n\nThe last run of this task was cut off before it finished. You are in the same folder, on the same branch: check \`git status\` and \`git log\`, and carry on from there instead of starting over.`,
+          prompt: `${spec.prompt}\n\n${cut.status === "failed" ? "The last run of this task was cut off before it finished." : "This is a new round of your earlier task."} You are in the same folder, on the same branch: check \`git status\` and \`git log\`, and carry on from there instead of starting over.`,
+          ...(agent.meta.model ? { model: agent.meta.model } : {}),
           sessionID: spec.trackerSessionId,
           premint: spec.ids,
           messageID: spec.ids.launchMessageId,
@@ -10293,13 +10729,17 @@ export function createAgentsEngine({
           admit,
         });
         if (!res?.ok && res?.error === TRACKER_NOT_WANTED) return { ok: false, code: "NOT_WANTED", error: TRACKER_NOT_WANTED };
-        if (!res?.ok) return notStarted(res);
-        await countLaunchForProject(spec.handler, project.id);
-        return { ok: true, jobId: res.job.id, sessionId: res.job.childSessionID, ...(res.uncertain ? { uncertain: true } : {}) };
+        // (its folder can't be made again: a new task starts from its commits, below)
+        if (!res?.ok && res?.code !== "NO_FOLDER") return notStarted(res);
+        if (res.ok) {
+          await countLaunchForProject(spec.handler, project.id);
+          return { ok: true, jobId: res.job.id, sessionId: res.job.childSessionID, ...(res.uncertain ? { uncertain: true } : {}) };
+        }
       }
     }
-    // a new task for a run that left commits still starts from them
-    const base = writer && cut?.branch && cut.endHead && cut.endHead !== cut.baseSha ? cut.branch : null;
+    // a new task for a run that left commits still starts from them (the task list may have dropped that run: then from the recorded commit)
+    // (a run the user stopped may have left commits nobody wants: then from the earlier round's commit)
+    const base = !writer ? null : cut?.branch && cut.status !== "stopped" && cut.endHead && cut.endHead !== cut.baseSha ? cut.branch : (spec.earlier?.commitSha ?? null);
     // where its window goes: the project's own workspace when one is open, else the server's hidden one
     let targetProject;
     if (!resolveDirectoryOwner((await tmux.listProjects()) ?? [], project.folder)) {
@@ -10319,7 +10759,7 @@ export function createAgentsEngine({
     const seat = await seatForProject(agent, project.id);
     const learned = await learnedBlockForProject(spec.handler, project.id);
     const job = {
-      prompt: buildDispatchPrompt({ text: base ? `${spec.prompt}\n\nAn earlier run of this task was cut off. Your branch starts from its commits (branch ${base}): check \`git log\` and carry on from there.` : spec.prompt, seat, learned }),
+      prompt: buildDispatchPrompt({ text: base ? `${spec.prompt}\n\n${spec.earlier ? "An earlier round of this task left commits. Your branch starts from them" : "An earlier run of this task was cut off. Your branch starts from its commits"} (${base}): check \`git log\` and carry on from there.` : spec.prompt, seat, learned }),
       ...(base ? { base } : {}),
       contextParts: await contextPartsFor(agent, { seat, learned }),
       parentSessionID: spec.trackerSessionId,
@@ -10356,11 +10796,12 @@ export function createAgentsEngine({
   }
 
   /**
-   * Can a failed run be continued as it is? It edited its own branch from this tracker conversation, its session is still there (a session
-   * that can't be read is tried, and the continuation says why it failed) and the autonomy settings are those it started under.
+   * Can an earlier run be continued as it is? The same agent edited its own branch from this tracker conversation, its session is still
+   * there (a session that can't be read is tried, and the continuation says why it failed) and the autonomy settings are those it started
+   * under. Never a run the user stopped. One that is still working is left to the continuation to refuse, so the launch waits for it.
    */
   async function canGoOn(cut, spec, writer) {
-    if (!writer || cut.status !== "failed" || !cut.worktree || !cut.childSessionID || cut.submittedAt == null) return false;
+    if (!writer || cut.status === "stopped" || cut.agent !== agentKey(spec.handler) || !cut.worktree || !cut.childSessionID || cut.submittedAt == null) return false;
     if (cut.parentSessionID !== spec.trackerSessionId || cut.autonomyKey !== autonomy.policyKey(await autonomyPolicy())) return false;
     if (cut.place?.on === "machine") return true; // its session isn't in this box's OpenCode
     let rs;
@@ -10379,8 +10820,17 @@ export function createAgentsEngine({
     }
     if (rs?.state !== "found" || !rs.session || isMarkedInternal(rs.session)) return { text: "" };
     const lead = await leadEntry();
-    if (!lead || (await classify(sessionID, lead, rs)).kind !== "led") return { text: "" };
-    return { text: trackerTakeNotes(await trackerProjectOf(rs.session.directory)) ?? "" };
+    const c = lead ? await classify(sessionID, lead, rs) : null;
+    if (c?.kind !== "led" || c.askWork) return { text: "" };
+    const project = await trackerProjectOf(rs.session.directory);
+    // the news goes to one chat of the project (asked only when some waits); another gets its notes without it
+    let withNews = false;
+    try {
+      withNews = trackerHasNews(project) && (await trackerNewsChat(project)) === sessionID;
+    } catch (e) {
+      log.warn?.(`[agents] couldn't tell the news chat of ${project}: ${e?.message ?? e}`);
+    }
+    return { text: trackerTakeNotes(project, { withNews }) ?? "" };
   }
   /**
    * Does a handler's session still have work running: a turn in flight, or a command it started that OpenCode still lists (listed per folder,
@@ -10432,7 +10882,7 @@ export function createAgentsEngine({
   async function trackerModelOf(slug) {
     return (await find(slug))?.meta?.model ?? null;
   }
-  const trackerHost = { modelOf: trackerModelOf, notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, projectChoices: registryProjects, removedProjects: trackerRemovedProjects, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
+  const trackerHost = { modelOf: trackerModelOf, notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, hasFolder, projectChoices: registryProjects, removedProjects: trackerRemovedProjects, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, ledChat: trackerLedChat, newsChat: trackerNewsChat, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
 
   return {
     init,
@@ -10444,6 +10894,7 @@ export function createAgentsEngine({
     dispatch,
     openChat,
     openProjectChat,
+    projectChatWorkspace,
     openSessionChat,
     routineProjectOf,
     routineFolderOf,
@@ -10457,6 +10908,7 @@ export function createAgentsEngine({
     chats,
     conversations,
     conversationReplaced,
+    isAgentConversation,
     conversationDeleted,
     deleteConversation,
     handoff,
@@ -10474,6 +10926,7 @@ export function createAgentsEngine({
     classifySession,
     conversationKind,
     routineAgent,
+    effortOfAgentKey,
     scan,
     readAgentSnapshot,
     root,
@@ -10535,6 +10988,7 @@ export function createAgentsEngine({
     questions,
     questionAnswer,
     questionDismiss,
+    questionRead,
     itemWaitAnswer,
     itemWaitDismiss,
     trackerItem,

@@ -24,7 +24,7 @@ function memoryStore() {
 
 function wire(engine) {
   const delivery = createPromptDelivery({
-    sendPrompt: (a) => engine.admitPrompt(a),
+    sendPrompt: (a) => engine.admitOwnedPrompt(a),
     resolveTarget: (sid) => engine.resolveAdmissionTarget(sid),
     isCancelled: isJobCancelled,
   });

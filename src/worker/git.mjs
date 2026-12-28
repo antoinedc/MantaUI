@@ -6,7 +6,8 @@
 //   stranded({ path, branch, baseSha }) → string[]                                          commits that are on no branch `deliver` sends
 //   fetchCopy({ jobId, attempt, branch? }) → { ok: true, copyPath, updated, note? }          what `git_fetch` gives the agent: `HTTP.latest`
 //
-// A branch that was rewritten is reported (an error with code "rewritten"), never forced.
+// `deliver` sends the branch as the machine has it, rewritten history included; the box decides what it takes (a 409 says why not).
+// `checkout` never forces: a branch that went another way than the run's base is reported (an error with code "rewritten").
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
@@ -133,15 +134,13 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
     if (!headSha) throw failure("no_branch", `the task's branch ${branch} no longer exists; nothing was sent`);
     const mark = `refs/manta/delivered/${createHash("sha256").update(jobId).digest("hex").slice(0, 16)}-${attempt}`;
     const sent = await revParse(path, mark);
-    if (!(await isAncestor(path, baseSha, headSha)) || (sent && !(await isAncestor(path, sent, headSha)))) {
-      // (`delivered`: the commit the new history has to hold again)
-      throw Object.assign(failure("rewritten", `the history of ${branch} was rewritten; nothing was sent`), { delivered: sent ?? baseSha });
-    }
     const commits = Number(await git(path, ["rev-list", "--count", `${baseSha}..${headSha}`]));
     const done = { headSha, commits, delivered: true };
+    // Sent whenever the box is elsewhere, also with nothing after the base: the box publishes its own copy, never a commit dropped here.
     if (headSha === (sent ?? baseSha)) return done;
     return scratch("work", async (file) => {
-      await git(path, ["bundle", "create", file, `${baseSha}..${own}`]);
+      // with no commit after the base, the head commit alone
+      await git(path, ["bundle", "create", file, own, commits ? `^${baseSha}` : `^${headSha}^@`]);
       let res;
       try {
         res = await api(runPath(HTTP.work, { jobId, attempt }), {
@@ -154,7 +153,7 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
         log("warn", `the commits of ${branch} could not be sent: ${e?.cause?.code ?? e?.name}`);
         return { ...done, delivered: false };
       }
-      if (res.status === 409) throw failure("rewritten", `the server refused ${branch}: it no longer descends from what it has`);
+      if (res.status === 409) throw failure("refused", (await res.json()).error);
       if (!res.ok) {
         log("warn", `the commits of ${branch} could not be sent (HTTP ${res.status})`);
         return { ...done, delivered: false };

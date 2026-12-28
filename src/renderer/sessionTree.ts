@@ -41,6 +41,14 @@ export function conversationWindowIndex(p: Project, c: WorkspaceConversation): n
   return c.windowIndex != null && p.windows.some((w) => w.index === c.windowIndex) ? c.windowIndex : null;
 }
 
+/** Can the app open this window? Only a conversation: terminals are no longer shown (spec 2026-12-23). The ONE rule the lists, shortcuts and start-up share. */
+export const canOpenWindow = (w: Pick<TmuxWindow, "opencodeSessionId">): boolean => Boolean(w.opencodeSessionId);
+
+/** The window the app picks on its own in a workspace: its tmux-active one, else its first — among those it can open. */
+export function defaultWindowIndex(windows: TmuxWindow[]): number | undefined {
+  return (windows.find((w) => w.active && canOpenWindow(w)) ?? windows.find(canOpenWindow))?.index;
+}
+
 /** Every window of a project in the order its session tree lists them (the windows' own order when the box sent no tree). ⌘1..9, ⌥⌘↑/↓ and the ⌘K palette walk these;
  *  virtual rows have no window and are reached by click. */
 export function windowsInRailOrder(p: Project): TmuxWindow[] {

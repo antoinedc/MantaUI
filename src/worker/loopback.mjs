@@ -5,8 +5,11 @@
 //
 // `git_publish` is sent only once this machine's commits are on the box: the server publishes what it has there.
 //
+// With a `token` (a server of the user's own, where other tasks share the loopback interface) every request needs it, reads too.
+//
 // Answered here, never sent: what the add-ons ask before a model step (the box is too far to ask each time, and for a task on a
 // machine the answer is fixed), the Claude sign-in add-on's questions about seats, and `git_fetch`, which needs this machine's files.
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { FileRefusal } from "./files.mjs";
 
@@ -38,8 +41,11 @@ const FAILED = {
   failed: [502, "Manta's server could not do this."],
 };
 
-export function createLoopback({ core, conversationOf, rootConversation, flush, deliver, fetchCopy, prepareFile = async (_convId, _pathname, payload) => payload, ulid, ready, log = () => {} }) {
+const digest = (s) => createHash("sha256").update(s).digest();
+
+export function createLoopback({ token, core, conversationOf, rootConversation, flush, deliver, fetchCopy, prepareFile = async (_convId, _pathname, payload) => payload, ulid, ready, log = () => {} }) {
   async function answer(req) {
+    if (token && !timingSafeEqual(digest(req.headers.authorization ?? ""), digest(`Bearer ${token}`))) return [401, { error: "unauthorized" }];
     const url = new URL(req.url, "http://127.0.0.1");
     const local = `${req.method} ${url.pathname}`;
     if (Object.hasOwn(LOCAL, local)) return [200, LOCAL[local]];
@@ -78,13 +84,7 @@ export function createLoopback({ core, conversationOf, rootConversation, flush, 
         await deliver(convId);
       } catch (e) {
         log("warn", `git_publish: the delivery failed: ${e?.message}`);
-        const why =
-          e?.code === "rewritten"
-            ? "commits already on the box were amended or rebased, so your new ones can't be added to them. " +
-              "If you rewrote history to remove a secret or private file, do not run the command below and do not publish: the old commit would be pushed. Stop and say so in your result. Otherwise: " +
-              `Run \`git merge -s ours ${e.delivered ?? "<the commit from before the rewrite, see git reflog>"}\` (your files stay as they are; this merge inside your own branch is allowed), then call git_publish again.`
-            : `this task's latest commits could not be delivered to the box (${e?.message}). Try git_publish again.`;
-        return [200, { ok: false, error: "delivery_failed", message: `Nothing was published: ${why}` }];
+        return [200, { ok: false, error: "delivery_failed", message: `Nothing was published: this task's latest commits could not be delivered to the box (${e?.message}). Try git_publish again.` }];
       }
     }
     if (req.method === "POST") {
@@ -116,11 +116,13 @@ export function createLoopback({ core, conversationOf, rootConversation, flush, 
   });
 
   return {
-    /** → the address, `http://127.0.0.1:<port>`. */
+    /** `port`, or `{ fd }`: a socket already listening (systemd holds it). → the address, `http://127.0.0.1:<port>`. */
     listen(port) {
       return new Promise((resolve, reject) => {
         server.once("error", reject);
-        server.listen(port, "127.0.0.1", () => resolve(`http://127.0.0.1:${server.address().port}`));
+        const listening = () => resolve(`http://127.0.0.1:${server.address().port}`);
+        if (typeof port === "object") server.listen(port, listening);
+        else server.listen(port, "127.0.0.1", listening);
       });
     },
     close() {

@@ -53,7 +53,7 @@ export function createFreestyleClient({ keyFile, key: given, load = () => import
     } catch (e) {
       if ("gone" in opts && e?.status === 404) return opts.gone;
       const text = [key, ...secretsOf(opts.args)].filter(Boolean).reduce((m, s) => m.replaceAll(s, "***"), String(e?.message ?? e));
-      throw Object.assign(new Error(`freestyle ${op} failed: ${e?.status ?? ""} ${e?.code ?? e?.name ?? ""}: ${text.slice(0, 300)}`), { status: e?.status, code: e?.code });
+      throw Object.assign(new Error(`freestyle ${op} failed: ${e?.status ?? ""} ${e?.code ?? e?.name ?? ""}: ${text.slice(0, 300)}`), { status: e?.status, code: e?.code, unanswered: e?.name === "FreestyleTransportError" });
     }
   }
 

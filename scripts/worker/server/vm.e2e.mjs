@@ -43,9 +43,9 @@ async function until(what, fn, ms = 90_000) {
 const sh = (cmd) => execFileSync("bash", ["-c", cmd], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const shTry = (cmd) => spawnSync("bash", ["-c", cmd], { encoding: "utf8" }).stdout.trim();
 
-/** `manta-workspace` as Manta calls it over SSH: the words in one argument, secrets on standard input. */
+/** `manta-workspace` as the link calls it: the words as arguments, secrets on standard input. */
 function ws(words, input) {
-  const r = spawnSync(`${REL}/node/bin/node`, [WS, "ssh", words], { input: input ?? "", encoding: "utf8" });
+  const r = spawnSync(`${REL}/node/bin/node`, [WS, ...words.split(" ")], { input: input ?? "", encoding: "utf8" });
   let body = null;
   try {
     body = JSON.parse(r.stdout);
@@ -169,6 +169,7 @@ const usersService = (unit, js) => execFileSync("systemd-run", ["--quiet", `--un
 async function processorShares(enrolFile) {
   for (const name of ["p", "q"]) {
     must(`make ${name} --image proj --limit-ms 3600000 --keep-ms 3600000`);
+    must(`login ${name}`, `${TOKEN}\n`);
     must(`start ${name}`, enrolFile());
     await until(`${name}'s engine`, () => engineUp(name), 120_000);
   }
@@ -222,11 +223,12 @@ async function competing(enrolFile) {
   usersService("users-own-memory", `const held = []; for (let left = ${hold}; left > 0; left -= 268435456) held.push(Buffer.alloc(Math.min(left, 268435456), 1)); setInterval(() => {}, 1e9)`);
   await until("the user's service to hold its memory", () => Number(shTry("systemctl show -p MemoryCurrent --value users-own-memory")) > hold * 0.95);
   const service = Number(shTry("systemctl show -p MainPID --value users-own-memory"));
+  must("readings"); // as the link would: the tasks' limit follows what the user's service now holds
   writeFileSync(`${home}/go-memory`, "");
   await until("memory to run out", () => !alive(pid) || !alive(service), 120_000);
   rmSync(`${home}/go-memory`);
   await sleep(3000);
-  check("memory runs out: the task is killed, not the user's service, though that holds more", !alive(pid) && alive(service) && shTry("systemctl is-active users-own-memory") === "active", `${shTry(`journalctl -k --no-pager -o cat | grep -E 'Out of memory' | tail -n 2 | cut -c1-200`)}; the user's service held ${(hold / 1e9).toFixed(1)} GB`);
+  check("memory runs out: the task is killed, not the user's service, though that holds more", !alive(pid) && alive(service) && shTry("systemctl is-active users-own-memory") === "active", `${shTry(`journalctl -k --no-pager -o cat | grep -iE 'Out of memory' | tail -n 2 | cut -c1-200`)}; the user's service held ${(hold / 1e9).toFixed(1)} GB`);
   check("the workspace's daemon and engine go on after that kill", daemonPid("a") === daemon && shTry("systemctl is-active manta-ws@a") === "active" && !!enginePid("a"), `daemon ${daemon} → ${daemonPid("a")}, engine ${enginePid("a")}`);
   shTry("systemctl stop users-own-memory; systemctl reset-failed users-own-memory");
   sh("swapon -a");
@@ -277,6 +279,7 @@ async function fullDisk(enrolFile) {
     const removed = ws("remove f");
     check("full disk: remove removes a workspace all the same", removed.ok && gone("f"), JSON.stringify(removed));
     rmSync(`${STATE}/filler`, { force: true });
+    must("login g", TOKEN);
     must("start g", enrolFile());
     await until("g's engine", () => engineUp("g"), 120_000);
     fill();
@@ -316,6 +319,8 @@ async function main() {
   const configInode = shTry(`stat -c %i ${STATE}/config.json`);
   sh(`${REL}/node/bin/node ${APP}/scripts/worker/server/install.mjs`); // again: nothing changes
   check("the installer replaces its config in one step, never writes into it", shTry(`stat -c %i ${STATE}/config.json`) !== configInode && !existsSync(`${STATE}/config.json.tmp`));
+  check("before the probe nothing is made", /not proven/.test(ws("make z --image proj --limit-ms 1000 --keep-ms 1000").error ?? ""));
+  check("the probe: the walls work here, and nothing of it stays", must("probe").walls === true && !shTry("getent passwd mw-probe_") && !existsSync(`${STATE}/homes/probe_`) && !existsSync("/root/.manta-probe"));
   mkdirSync("/etc/systemd/system/manta-login.service.d", { recursive: true });
   writeFileSync("/etc/systemd/system/manta-login.service.d/test.conf", `[Service]\nEnvironment=MANTA_LOGIN_UPSTREAM=http://127.0.0.1:${UPSTREAM_PORT}\n`);
   mkdirSync("/etc/systemd/system/manta-ws@.service.d", { recursive: true });
@@ -558,9 +563,10 @@ async function main() {
 
   // as when the 15 minutes' wait runs out, in one second
   writeFileSync("/usr/sbin/flock", '#!/bin/sh\n[ "$1" = --wait ] && { shift 2; exec /usr/bin/flock --wait 1 "$@"; }\nexec /usr/bin/flock "$@"\n', { mode: 0o755 });
-  const holder = spawn("/usr/bin/flock", [`${STATE}/.lock`, "sleep", "8"], { stdio: "ignore" });
+  const holder = spawn("/usr/bin/flock", [`${STATE}/.ws-x.lock`, "sleep", "8"], { stdio: "ignore" });
   await sleep(1000);
-  const busy = ws("list");
+  check("readings take no lock", ws("readings").ok === true);
+  const busy = ws("remove x");
   rmSync("/usr/sbin/flock");
   await new Promise((r) => holder.once("exit", r));
   check("the lock wait runs out: \"the server is busy\", status 75", !busy.ok && busy.status === 75 && /server is busy/.test(busy.error), `${busy.status} ${busy.error}`);
@@ -611,13 +617,14 @@ async function main() {
 
   // left for the `reboot` phase: one running, one resting
   must("make keep --image proj --limit-ms 3600000 --keep-ms 3600000");
+  must("login keep", TOKEN);
   must("start keep", enrolFile());
   await until("keep's engine", () => enginePid("keep"), 120_000);
   must("make nap --image proj --limit-ms 3600000 --keep-ms 3600000");
+  must("login nap", TOKEN);
   must("start nap", enrolFile());
   await until("nap's engine", () => enginePid("nap"), 120_000);
   must("rest nap --for-ms 3600000");
-  must("login keep", TOKEN);
 }
 
 async function fetchEngine(home, path) {
@@ -627,11 +634,14 @@ async function fetchEngine(home, path) {
 
 async function reboot() {
   console.log("## after a reboot");
+  check("no task starts before this boot's walls are proven", !daemonPid("keep") && processesOf("keep").length === 0);
+  check("the walls are not taken as proven across a boot, and prove again", must("readings").walls === false && must("probe").walls === true);
+  check("logins are gone (memory only): the box has to send them again", must("get keep").workspace.login === false);
+  must("login keep", TOKEN);
   await until("the running workspace's daemon", () => daemonPid("keep"));
-  check("a running workspace's service is back", daemonPid("keep") > 0);
+  check("the login starts the running workspace again", daemonPid("keep") > 0);
   check("a resting one stays stopped", !daemonPid("nap") && processesOf("nap").length === 0);
   check("the login proxy's port is held again", shTry("systemctl is-active manta-login.socket") === "active" && shTry("systemctl is-active manta-expire.timer") === "active");
-  check("logins are gone (memory only): the box has to send them again", must("get keep").workspace.login === false);
 }
 
 await (process.argv[2] === "reboot" ? reboot : main)().catch((e) => {

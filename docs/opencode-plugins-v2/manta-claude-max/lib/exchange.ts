@@ -71,6 +71,9 @@ export const sha12 = (token: string): string => createHash("sha256").update(toke
  * On a task workspace of the user's own server the model login is not on the machine's side of the wall: a proxy there holds it
  * (scripts/worker/server/login-proxy.mjs), and Claude's calls go to it, signed with the workspace's placeholder. Only a port on
  * 127.0.0.1; null (no variable): calls go to Anthropic as always.
+ *
+ * With a proxy, the only login here is that placeholder. A 401 therefore never retires it (the real one is renewed behind the
+ * proxy), and no Claude call goes anywhere but the proxy, signed or not.
  */
 export function loginProxyOrigin(env: Record<string, string | undefined>): string | null {
   const raw = env.MANTA_CLAUDE_LOGIN_PROXY;
@@ -243,6 +246,9 @@ export function createExchange(deps: ExchangeDeps) {
   const env = deps.env ?? process.env;
   const log = deps.log ?? (() => {});
   const proxy = loginProxyOrigin(env); // throws at setup: a wrong address must not end as calls Anthropic refuses one by one
+  // A task machine: the login here is a placeholder that the network edge replaces (manta-worker.service). A 401 says the edge
+  // did not, never that the placeholder is dead.
+  const loginAtEdge = env.MANTA_CLAUDE_LOGIN_AT_EDGE === "1";
   const viaProxy = (url: string): string => {
     if (!proxy) return url;
     const u = new URL(url);
@@ -396,7 +402,7 @@ export function createExchange(deps: ExchangeDeps) {
         headers.delete("content-length"); // the body length changed
       }
     }
-    const next = new Request(req.url, { method: req.method, headers, body: body ?? undefined, signal: req.signal });
+    const next = new Request(base.provider === "claude" ? viaProxy(req.url) : req.url, { method: req.method, headers, body: body ?? undefined, signal: req.signal });
     unsigned.set(next, { base, kind });
     event.request = next;
     log("unsigned", { provider: base.provider, sessionID: base.ids.sessionID, kind, seatsExist: base.seatsExist });
@@ -548,6 +554,7 @@ export function createExchange(deps: ExchangeDeps) {
       if (!identity) {
         // The box has seats but none can sign this request: never let OpenCode's own key go out.
         if (decision.closed && (provider === "claude" || decision.held)) return refuse(event, req, text, base, decision.closed, cacheTtl);
+        if (proxy && provider === "claude") return refuse(event, req, text, base, "no-usable-seat", cacheTtl);
         return cacheOnly(cacheTtl); // fail open: send what OpenCode built (cache fix and lifetime aside)
       }
       if (provider === "codex" && !identity.creds) return; // live Codex login: the request stays as OpenCode built it
@@ -570,6 +577,7 @@ export function createExchange(deps: ExchangeDeps) {
       log("http_request_error", { msg: String((e as any)?.message ?? e) });
       stripStoredCredentials(event);
     } finally {
+      await keepOnProxy(event);
       // whatever Request finally goes out (signed, unsigned, or the original) is the one whose response reports the cache result
       if (fpId && deps.fingerprintResult && event?.request) {
         const provider = matchTarget(event.request.url, event.request.method, proxy);
@@ -601,6 +609,23 @@ export function createExchange(deps: ExchangeDeps) {
       log("unsigned_after_error", { sessionID: typeof event.sessionID === "string" ? event.sessionID : null });
     } catch {
       /* nothing more can be done without throwing */
+    }
+  }
+
+  /** A Claude call that was not signed or refused above (no session, an unexpected throw): to the proxy, without credentials. */
+  async function keepOnProxy(event: any): Promise<void> {
+    try {
+      const req: Request | undefined = event?.request;
+      if (!proxy || !req || sent.has(req) || unsigned.has(req) || matchTarget(req.url, req.method) !== "claude") return;
+      const headers = new Headers(req.headers);
+      headers.delete("authorization");
+      headers.delete("x-api-key");
+      const body = req.body ? await req.clone().arrayBuffer() : undefined;
+      event.request = new Request(viaProxy(req.url), { method: req.method, headers, body, signal: req.signal });
+    } catch (e) {
+      log("http_request_error", { msg: String((e as any)?.message ?? e) });
+      // never directly: an empty call that the proxy refuses, with its own reason
+      if (proxy) event.request = new Request(`${proxy}/v1/messages`, { method: "POST" });
     }
   }
 
@@ -692,7 +717,7 @@ export function createExchange(deps: ExchangeDeps) {
       // 1. rejected token → refresh server-side, re-read, retry once; if that does not
       //    cure it, move to another seat (once)
       if (res.status === 401) {
-        if (s.provider === "claude" && s.identity.kind === "live" && s.identity.creds) markDead(s.identity.creds.accessToken);
+        if (!proxy && !loginAtEdge && s.provider === "claude" && s.identity.kind === "live" && s.identity.creds) markDead(s.identity.creds.accessToken);
         if (used.auth < 1) {
           used.auth++;
           const identity = await reauth(s);

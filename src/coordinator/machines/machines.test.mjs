@@ -7,12 +7,16 @@ import { createCoordinatorCore, memStore } from "../../shared/workerProtocol/ind
 import { createFakeFreestyle } from "./fakeFreestyle.mjs";
 import { createFreestyleProvider } from "./freestyle.mjs";
 import { createMachines } from "./machines.mjs";
+import { hourlyUsd } from "./spend.mjs";
 import { openState } from "./state.mjs";
+import { usageNow } from "./usage.mjs";
 
 const HOUR = 3600000;
 const LOGIN = { token: "MARKER-model-token" };
 const CODE = "MARKER-enrol-code";
 
+// `acquireMs` is a real clock that a busy machine can use up: wide here, so a launch that should succeed does; a test that waits for it to
+// run out passes its own short one.
 function world({ settings = {}, hello = true, ...options } = {}) {
   const w = { t: Date.parse("2026-12-23T10:00:00Z"), runs: {}, logs: [], coreCalls: [], file: join(mkdtempSync(join(tmpdir(), "d-m-")), "machines.json"), settings: { maxMachines: 3, dailyUsd: 30, ...settings }, snapshotStarts: [] };
   w.f = createFakeFreestyle({ now: () => w.t });
@@ -20,10 +24,10 @@ function world({ settings = {}, hello = true, ...options } = {}) {
   if (hello) w.f.hooks.exec = (vmId, command, o) => void (o?.stdin && setImmediate(() => w.m.onWorker("online", JSON.parse(o.stdin).workerId)));
   w.boot = () => {
     w.m = createMachines({
-      provider: createFreestyleProvider({ client: w.f.client, box: "box-1", runningLimit: options.runningLimit, log: (level, msg) => w.logs.push(`${level} ${msg}`) }), core, state: openState(w.file), settings: () => w.settings, enrol: async () => ({ url: "https://box.example", code: CODE }),
+      provider: createFreestyleProvider({ client: w.f.client, box: "box-1", loginRetryMs: 1, runningLimit: options.runningLimit, log: (level, msg) => w.logs.push(`${level} ${msg}`) }), core, state: openState(w.file), settings: () => w.settings, enrol: async () => ({ url: "https://box.example", code: CODE }),
       lookup: async (runKey) => w.runs[runKey] ?? null,
       images: { ready: (p) => (p === "none" ? null : { id: "sh-base", cpu: 8, memoryGiB: 16, storageGiB: 64 }), started: async (...a) => void w.snapshotStarts.push(a), sweep: async () => {} },
-      now: () => w.t, acquireMs: 300, log: (level, msg) => w.logs.push(`${level} ${msg}`), ...options,
+      now: () => w.t, acquireMs: 20_000, log: (level, msg) => w.logs.push(`${level} ${msg}`), ...options,
     });
     return w.m;
   };
@@ -49,12 +53,56 @@ test("acquire: a machine from the project's snapshot with its limits, its login 
   assert.equal(vm.spec.maxRunSeconds, 2 * 3600 + 900);
   assert.equal(vm.spec.tls.rules[0].match.path.exact, "/v1/messages");
   assert.deepEqual(vm.spec.firewall.rules, [{ action: "allow", source: {}, destination: { public: true } }]);
-  const [{ command, stdin }] = vm.execs;
+  const [check, { command, stdin }] = vm.execs;
+  assert.match(check.command, /api\.anthropic\.com\/v1\/messages/, "the login is checked before the worker is enrolled");
+  assert.equal(vm.execs.length, 2);
   assert.deepEqual(JSON.parse(stdin), { url: "https://box.example", code: CODE, kind: "freestyle-task", vmId: vm.id, workerId: r.workerId });
   assert.doesNotMatch(command, /MARKER/);
   assert.deepEqual(w.coreCalls[0], ["add", { id: r.workerId, kind: "freestyle-task", lostAfterMs: 2.5 * HOUR, jobId: "job-1" }]);
   assert.deepEqual(w.snapshotStarts, [["proj", "sh-base"]]);
 });
+
+// ---- the login is checked from inside the machine before its worker may make a call ----
+const NOT_ADDED = "HTTP status 401, address 192.0.2.7";
+/** The check command answers each of `answers` in turn, then "" (passed); everything else as the world does. */
+function loginAnswers(w, ...answers) {
+  const exec = w.f.hooks.exec;
+  w.f.hooks.exec = (vmId, command, o) => (command.includes("api.anthropic.com") ? (answers.shift() ?? "") : exec?.(vmId, command, o));
+}
+const commands = (w) => w.f.calls.filter(([n]) => n === "exec").map(([, , command]) => command);
+const workerStarts = (w) => commands(w).filter((c) => /systemctl (enable -q --now|start) manta-worker/.test(c)).length;
+
+test("a machine whose calls leave without the login is deleted, its worker never started, and the error says so", async () => {
+  const w = world();
+  loginAnswers(w, NOT_ADDED, NOT_ADDED, NOT_ADDED);
+  await assert.rejects(w.acquire(), { message: `the model login is not added to this machine's calls (${NOT_ADDED})` });
+  assert.equal(commands(w).length, 3, "three tries and nothing else");
+  assert.equal(workerStarts(w), 0);
+  assert.equal(w.f.vms.size, 0);
+  assert.deepEqual(w.saved().machines, {});
+});
+
+test("a check that passes on the second try starts the worker once", async () => {
+  const w = world();
+  loginAnswers(w, NOT_ADDED);
+  await w.acquire();
+  assert.equal(commands(w).length, 3);
+  assert.equal(workerStarts(w), 1);
+});
+
+for (const [what, keep, git, left] of [["with nothing unsaved is deleted", false, SAVED, 0], ["with unsaved work is paused again, not deleted", true, LEFT, 1]]) {
+  test(`a woken machine whose calls leave without the login gets no worker; one ${what}`, async () => {
+    const w = world();
+    await w.acquire();
+    await w.m.pause("job-1:1", { keep, git });
+    w.f.calls.length = 0;
+    loginAnswers(w, NOT_ADDED, NOT_ADDED, NOT_ADDED);
+    await assert.rejects(w.m.resume("job-1:1", { runKey: "job-1:2", login: LOGIN, limitMs: HOUR }), /model login is not added/);
+    assert.equal(workerStarts(w), 0);
+    assert.equal(w.f.vms.size, left);
+    if (left) assert.equal(w.vm().state, "paused");
+  });
+}
 
 test("neither the login nor the enrol code reaches the file or the log", async () => {
   const w = world();
@@ -64,7 +112,7 @@ test("neither the login nor the enrol code reaches the file or the log", async (
 });
 
 test("no hello in time: acquire fails and removes what it made", async () => {
-  const w = world({ hello: false });
+  const w = world({ hello: false, acquireMs: 300 });
   await assert.rejects(w.acquire(), /no machine within/);
   assert.equal(w.f.vms.size, 0);
   assert.equal(w.f.rules.size, 0);
@@ -81,7 +129,7 @@ test("a create that fails leaves nothing", async () => {
 });
 
 test("a create that answers after the deadline: the late machine is deleted", async () => {
-  const w = world();
+  const w = world({ acquireMs: 300 });
   let release;
   w.f.hooks.createVm = () => new Promise((r) => (release = r));
   await assert.rejects(w.acquire(), /no machine within/);
@@ -118,7 +166,7 @@ test("the server dies between create and record: the sweep of the next one ends 
 });
 
 test("a Freestyle that doesn't answer at all doesn't hold the launch", async () => {
-  const w = world();
+  const w = world({ acquireMs: 300 });
   w.f.hooks.listVms = () => new Promise(() => {});
   await assert.rejects(w.acquire(), /no machine within/);
   assert.equal(w.f.calls.filter(([n]) => n === "createVm").length, 0);
@@ -195,11 +243,11 @@ test("a paused machine stays paused: its worker and open connections are ended f
   const w = world();
   const first = await w.acquire();
   await w.m.pause("job-1:1", { keep: true, git: LEFT });
-  const order = () => w.f.calls.filter(([n]) => ["exec", "pauseVm", "startVm"].includes(n)).map(([n, , command]) => (n === "exec" ? command.split(" >")[0] : n)).slice(1);
+  const order = () => w.f.calls.filter(([n]) => ["exec", "pauseVm", "startVm"].includes(n)).map(([n, , command]) => (n !== "exec" ? n : command.includes("api.anthropic.com") ? "login check" : command.split(" >")[0])).slice(2);
   assert.deepEqual(order(), ["systemctl stop manta-worker && ss -K -tn state established", "pauseVm"]);
   w.f.hooks.startVm = () => void setImmediate(() => w.m.onWorker("online", first.workerId));
   await w.m.resume("job-1:1", { login: LOGIN, limitMs: HOUR });
-  assert.deepEqual(order().slice(2), ["startVm", "systemctl start manta-worker"]);
+  assert.deepEqual(order().slice(2), ["startVm", "login check", "systemctl start manta-worker"]);
 });
 
 for (const [what, keep, git] of [["a clean one", false, SAVED], ["one kept for uncommitted files", true, LEFT]]) {
@@ -268,6 +316,27 @@ test("a kept machine woken for a follow-up that never got submitted is paused ag
   await w.m.sweep();
   assert.equal(w.f.vms.size, 1);
   assert.equal(w.vm().state, "paused");
+});
+
+test("two tasks given more time at once can't both take the last of the day; a clear no gives the cost back, an unclear one doesn't", async () => {
+  const w = world();
+  await w.acquire("a:1");
+  await w.acquire("b:1");
+  const cost = (key) => w.saved().machines[key].billing.maxRunSeconds;
+  w.settings.dailyUsd = 4.5;
+  const got = await Promise.allSettled([w.m.extend("a:1", 5 * HOUR), w.m.extend("b:1", 5 * HOUR)]);
+  assert.deepEqual(got.map((r) => r.status).sort(), ["fulfilled", "rejected"]);
+  assert.match(got.find((r) => r.reason).reason.message, /daily limit/);
+  w.settings.dailyUsd = 30;
+  const old = cost("b:1");
+  const { updateVm } = w.f.client;
+  w.f.client.updateVm = async () => { throw Object.assign(new Error("no"), { status: 401 }); };
+  await assert.rejects(w.m.extend("b:1", 6 * HOUR));
+  assert.equal(cost("b:1"), old);
+  w.f.client.updateVm = async () => { throw new Error("timed out"); };
+  await assert.rejects(w.m.extend("b:1", 6 * HOUR));
+  assert.equal(cost("b:1"), 6 * 3600 + 900);
+  w.f.client.updateVm = updateVm;
 });
 
 test("a paused machine's disk and saved memory count against the daily limit", async () => {
@@ -355,13 +424,30 @@ test("a follow-up of another job is refused: the machine was made for one", asyn
   await assert.rejects(w.m.resume("job-1:1", { runKey: "job-2:1", login: LOGIN, limitMs: HOUR }), /made for job-1/);
 });
 
-test("a resume with no hello pauses the machine again and fails", async () => {
-  const w = world();
-  await w.acquire();
-  await w.m.pause("job-1:1", { keep: false, git: SAVED });
-  await assert.rejects(w.m.resume("job-1:1", { login: LOGIN, limitMs: HOUR }), /no machine within/);
-  assert.equal(w.vm().state, "paused");
-  assert.equal(w.vm().patches.at(-1).autoDeleteSeconds, 4 * 3600);
+test("a wake with no hello: a machine with nothing unsaved is deleted; one kept for unsaved work is paused again on its old terms and wakes later", async () => {
+  for (const keep of [false, true]) {
+    const store = memStore();
+    const core = createCoordinatorCore({ store, transmit: () => {}, close: () => {}, host: {}, accept: { min: "0.0.0", max: "9.0.0" }, desired: { build: "x", sha256: "x", url: "x" }, kinds: ["freestyle-task"], setTimer: () => {}, clearTimer: () => {} });
+    const w = world({ core, acquireMs: 300 });
+    const { workerId, vmId } = await w.acquire();
+    // the worker's hello at the coordinator: its link is online, as a real one's is before its first result
+    core.onFrame(core.connected(workerId), { v: 1, type: "hello", body: { protocol: 1, build: "1.0.0", workerId, kind: "freestyle-task", credMode: "local", os: "", arch: "", capacity: { slots: 1, ptys: 0 }, opencode: { version: "2", records: "r" }, lastAck: 0, runs: [], convs: [], ptys: [] } });
+    assert.equal(core.linkState(workerId), "online");
+    await w.m.pause("job-1:1", { keep, git: keep ? LEFT : SAVED });
+    const { deleteAt } = w.saved().machines["job-1:1"];
+    w.t += HOUR;
+    await assert.rejects(w.m.resume("job-1:1", { runKey: "job-1:2", login: LOGIN, limitMs: HOUR }), /no machine within .*worker/);
+    assert.equal(w.f.vms.has(vmId), keep);
+    if (!keep) {
+      assert.deepEqual(w.saved().machines, {});
+      assert.equal(core.linkState(workerId), "revoked");
+      continue;
+    }
+    assert.equal(w.saved().machines["job-1:2"].deleteAt, deleteAt);
+    assert.equal(core.linkState(workerId), "paused");
+    w.f.hooks.startVm = () => void setImmediate(() => w.m.onWorker("online", workerId));
+    assert.equal((await w.m.resume("job-1:2", { runKey: "job-1:3", login: LOGIN, limitMs: HOUR })).vmId, vmId);
+  }
 });
 
 test("remove deletes at once (branch merged or dropped), and isGone says so", async () => {
@@ -527,7 +613,7 @@ test("a full account with one resting machine with unsaved work and one without:
 });
 
 test("a full account: a resting machine with a live run, or being worked on, is not taken; a second 'full' is the answer", async () => {
-  const w = world({ jobLive: (jobId) => jobId === "followed" });
+  const w = world({ jobLive: (jobId) => jobId === "followed", acquireMs: 300 });
   await rests(w, "followed:1", SAVED);
   await rests(w, "live:1", SAVED);
   await rests(w, "busy:1", SAVED);
@@ -555,7 +641,7 @@ test("a full account that stays full after a delete: one machine goes, not every
 // the saved states of making room: the victim marked for deletion, then the victim gone with the new one only recorded
 for (const cut of ["deleteVm", "createVm"]) {
   test(`a restart while room is made, held at ${cut}: the same machines in the end`, async () => {
-    const w = world({ acquireMs: 100 });
+    const w = world({ acquireMs: 2000 });
     await rests(w, "unsaved:1", LEFT);
     await rests(w, "saved:1", SAVED);
     limited(w, 2);
@@ -575,3 +661,210 @@ for (const cut of ["deleteVm", "createVm"]) {
     w.m.stop();
   });
 }
+
+// ---- the step a late machine was at, and the one timing line ----
+const NEVER = () => new Promise(() => {});
+const timing = (w) => w.logs.filter((l) => / machine (ready in|after) /.test(l));
+/** Lets everything that waits on no mocked timer happen. */
+const settle = async () => {
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+};
+/** → `{ done, error, machine }` of an acquire, filled in when it ends. */
+function started(promise) {
+  const run = { done: false };
+  promise.then(
+    (machine) => Object.assign(run, { done: true, machine }),
+    (e) => Object.assign(run, { done: true, error: e.message }),
+  );
+  return run;
+}
+const enrolled = (w) => w.m.onWorker("enrolled", JSON.parse(w.vm().execs.find((e) => e.stdin).stdin).workerId);
+const online = (w) => w.m.onWorker("online", JSON.parse(w.vm().execs.find((e) => e.stdin).stdin).workerId);
+
+test("a new machine that is too late says which step it was at, and is removed", async () => {
+  for (const [hook, step] of [["createVm", "making it"], ["listRules", "checking it"], ["exec", "starting its worker"], [null, "waiting for its worker"]]) {
+    const w = world({ hello: false, acquireMs: 100 });
+    if (hook) w.f.hooks[hook] = NEVER;
+    await assert.rejects(w.acquire(), (e) => e.message.endsWith(`(${step})`));
+    assert.equal(w.f.vms.size, 0);
+  }
+});
+
+test("an account that never answers: too late while asking it, and nothing is recorded or made", async () => {
+  const w = world({ acquireMs: 100 });
+  w.f.hooks.listVms = NEVER;
+  await assert.rejects(w.acquire(), { message: "no machine within 0.1 s (asking the account)" });
+  assert.equal(w.f.calls.filter(([n]) => n === "createVm").length, 0);
+  assert.throws(() => w.saved(), /ENOENT/);
+  assert.deepEqual(timing(w).map((l) => l.replace(/after [\d.]+ s/, "after N s")), ["warn run job-1:1: no machine after N s"]);
+});
+
+test("a worker that enrolled and never said hello: too late while waiting for its engine", async () => {
+  const w = world({ hello: false, acquireMs: 100 });
+  w.f.hooks.exec = (_vm, _command, o) => void (o?.stdin && setImmediate(() => w.m.onWorker("enrolled", JSON.parse(o.stdin).workerId)));
+  await assert.rejects(w.acquire(), { message: "no machine within 0.1 s (waiting for its engine)" });
+  assert.equal(w.f.vms.size, 0);
+});
+
+test("the second make after a full account is 'making it' again", async () => {
+  const w = world({ acquireMs: 100 });
+  await rests(w, "old:1", SAVED);
+  let creates = 0;
+  w.f.hooks.createVm = () => {
+    if (++creates === 1) throw Object.assign(new Error("limit"), { status: 429, code: "LIMIT_EXCEEDED" });
+    return NEVER();
+  };
+  await assert.rejects(w.acquire("job-1:1"), { message: "no machine within 0.1 s (making it)" });
+});
+
+test("a new machine has 30 s: a hello at 25 s gives the task its machine, one still missing at 30 s is refused once and the machine deleted", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  for (const late of [false, true]) {
+    const w = world({ hello: false, acquireMs: undefined });
+    const run = started(w.acquire());
+    await settle();
+    t.mock.timers.tick(25_000);
+    await settle();
+    assert.equal(run.done, false);
+    if (!late) online(w);
+    else t.mock.timers.tick(5_000);
+    await settle();
+    assert.equal(run.done, true);
+    assert.equal(run.error, late ? "no machine within 30 s (waiting for its worker)" : undefined);
+    assert.equal(w.f.vms.size, late ? 0 : 1);
+    assert.equal(w.f.calls.filter(([n]) => n === "deleteVm").length, late ? 1 : 0);
+  }
+});
+
+/** Each step of a launch takes its part of mocked time: account 0.3 s, made 0.6, checked 0.2, started 1.1. */
+function slowSteps(t, w) {
+  w.f.hooks.listVms = () => t.mock.timers.tick(300);
+  w.f.hooks.createVm = () => t.mock.timers.tick(600);
+  w.f.hooks.listRules = () => t.mock.timers.tick(200);
+  w.f.hooks.exec = (_vm, _command, o) => void (o?.stdin && t.mock.timers.tick(1100));
+}
+
+test("a new machine that is ready writes one line with each step's time, and one that fails one with the steps reached", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const w = world({ hello: false, acquireMs: undefined });
+  slowSteps(t, w);
+  const run = started(w.acquire());
+  await settle();
+  t.mock.timers.tick(1400);
+  enrolled(w);
+  t.mock.timers.tick(3600);
+  online(w);
+  await settle();
+  assert.equal(run.error, undefined);
+  assert.deepEqual(timing(w), ["info run job-1:1: machine ready in 7.2 s (account 0.3, made 0.6, checked 0.2, started 1.1, enrolled 1.4, engine 3.6)"]);
+
+  const failed = world({ hello: false, acquireMs: undefined });
+  slowSteps(t, failed);
+  const late = started(failed.acquire());
+  await settle();
+  t.mock.timers.tick(27_800);
+  await settle();
+  assert.equal(late.error, "no machine within 30 s (waiting for its worker)");
+  assert.deepEqual(timing(failed), ["warn run job-1:1: no machine after 30.0 s (account 0.3, made 0.6, checked 0.2, started 1.1)"]);
+  assert.doesNotMatch([...w.logs, ...failed.logs].join("\n"), /MARKER|box\.example/);
+});
+
+test("a wake writes one line with its own steps, ready or not", async (t) => {
+  const w = world({ acquireMs: undefined });
+  const { workerId } = await w.acquire();
+  await w.m.pause("job-1:1", { keep: true, git: LEFT });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  w.f.hooks.updateRule = () => t.mock.timers.tick(400);
+  w.f.hooks.startVm = () => t.mock.timers.tick(900);
+  w.f.hooks.exec = undefined;
+  w.logs.length = 0;
+  const run = started(w.m.resume("job-1:1", { runKey: "job-1:2", login: LOGIN, limitMs: HOUR }));
+  await settle();
+  t.mock.timers.tick(2000);
+  w.m.onWorker("online", workerId);
+  await settle();
+  assert.equal(run.error, undefined);
+  assert.deepEqual(timing(w), ["info run job-1:2: machine ready in 3.3 s (prepared 0.4, started 0.9, engine 2.0)"]);
+
+  await w.m.pause("job-1:2", { keep: true, git: LEFT });
+  w.logs.length = 0;
+  const late = started(w.m.resume("job-1:2", { runKey: "job-1:3", login: LOGIN, limitMs: HOUR }));
+  await settle();
+  t.mock.timers.tick(28_700);
+  await settle();
+  assert.equal(late.error, "no machine within 30 s (waiting for its worker)");
+  assert.deepEqual(timing(w), ["warn run job-1:3: no machine after 30.0 s (prepared 0.4, started 0.9)"]);
+});
+
+// The provider's usage ledger (usage.mjs), as the machines write it.
+function ledgered() {
+  const w = world();
+  writeFileSync(w.file, JSON.stringify({ usage: { freestyle: { from: 0, days: {} } } }));
+  w.boot();
+  w.used = () => usageNow(w.saved(), "freestyle", w.t).days.reduce((sum, d) => ({ usd: sum.usd + d.usd, hours: sum.hours + d.hours }), { usd: 0, hours: 0 });
+  // the machine takes a while to be made: that is start-up, not agent hours
+  w.f.hooks.createVm = () => void (w.t += HOUR / 4);
+  return w;
+}
+const close = (got, want) => assert.ok(Math.abs(got - want) < 1e-9, `${got} is not ${want}`);
+
+test("usage: agent hours run from the ready worker to the result, not while starting up or paused", async () => {
+  const w = ledgered();
+  await w.acquire();
+  w.t += HOUR;
+  w.m.worked("job-1:1"); // the result
+  w.t += HOUR / 10; // a slow pause
+  await w.m.pause("job-1:1", { keep: false, git: SAVED });
+  w.t += 2 * HOUR;
+  close(w.used().hours, 1);
+  w.m.worked("job-1:1"); // a result delivered again adds nothing
+  close(w.used().hours, 1);
+});
+
+test("usage: a machine paused without a result stops counting there; its cost is the limit's, apart from paused storage", async () => {
+  const w = ledgered();
+  await w.acquire();
+  w.t += HOUR;
+  await w.m.pause("job-1:1", { keep: false, git: SAVED });
+  close(w.used().hours, 1);
+  const days = Object.values(w.saved().days).reduce((a, b) => a + b, 0);
+  close(w.used().usd, days);
+});
+
+test("usage: a restart in the middle of a run loses and doubles nothing; a woken machine counts again from ready", async () => {
+  const w = ledgered();
+  const first = await w.acquire();
+  w.t += HOUR;
+  w.boot();
+  w.t += HOUR / 2;
+  await w.m.pause("job-1:1", { keep: false, git: SAVED });
+  w.boot();
+  close(w.used().hours, 1.5);
+  w.t += 3 * HOUR;
+  w.f.hooks.startVm = () => void setImmediate(() => w.m.onWorker("online", first.workerId));
+  await w.m.resume("job-1:1", { runKey: "job-1:2", login: LOGIN, limitMs: 2 * HOUR });
+  w.t += HOUR;
+  w.m.worked("job-1:2");
+  close(w.used().hours, 2.5);
+});
+
+test("usage: a machine past its time limit stops counting", async () => {
+  const w = ledgered();
+  await w.acquire(); // 2 h and 15 min of margin, from when it was made: a quarter of an hour of that was start-up
+  w.t += 10 * HOUR;
+  close(w.used().hours, 2);
+  w.m.worked("job-1:1");
+  close(w.used().hours, 2);
+});
+
+test("usage: with a damaged ledger, repeated clean-up books a machine's spend once", async () => {
+  const w = world();
+  writeFileSync(w.file, JSON.stringify({ usage: { freestyle: { from: 0, days: null } } }));
+  w.boot();
+  await w.acquire();
+  w.t += 10 * HOUR; // nobody knows its run: the sweep deletes it, billed up to its cap of 2 h 15
+  for (let i = 0; i < 3; i++) await w.m.sweep().catch(() => {});
+  assert.deepEqual(w.saved().machines, {});
+  const booked = Object.values(w.saved().days).reduce((a, b) => a + b, 0);
+  close(booked, hourlyUsd({ cpu: 8, memoryGiB: 16, storageGiB: 64 }) * 2.25);
+});

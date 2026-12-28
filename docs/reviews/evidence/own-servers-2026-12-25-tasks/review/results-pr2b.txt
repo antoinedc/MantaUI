@@ -1,0 +1,12 @@
+# Owner review of PR 2b, 2026-12-25. Two kinds of run, both on throwaway machines (deleted).
+# 1. round2.sh ubuntu:24.04, unmodified, at 323e8861f1: every check PASS, 0 FAIL, "all passed" at 817 s, status 0. Among them:
+[111s] walls proven; login file no service inactive socket active
+PASS  (a) connections after the proof and before the login don't start the worker  (30/30 connected; service inactive, 0 processes, login file no)
+PASS  (a) and the port stays held  (socket active success)
+PASS  (a) it starts once the box gives the login  (45 s later)
+PASS  TAG-reboot: continued once, on the server  (failed:1 done:2)
+PASS  TAG-both: continued once, on the server  (failed:1 done:2)
+# 2. The changes 6254f5f2f1..323e8861f1 on main 5ebbdd26aa, one file at a time (npm run test:file), every status 0:
+workspace.test.mjs 41 pass 1 skipped; ownPlugin 8; plugin 42; giveUp 5; delegateRemote 112; delegateLocalWorker 12; repeatGate 68; repeatCallers 7
+# Not run: the reviewer's own diagnostic (systemd's record of starts, a hostile program during worker kills, a five-minute outage, the
+# reported cause after a failed safety check). The command that would have created it was refused by a permission rule; not retried.

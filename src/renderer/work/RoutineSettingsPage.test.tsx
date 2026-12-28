@@ -412,12 +412,12 @@ describe("Active", () => {
 });
 
 describe("Kind", () => {
-  it("Digest or Watch; the Ping me line that depends on it follows the choice", async () => {
+  it("Digest or Watch; \"When there's news\" leaves the ping to Manta under both", async () => {
     const m = await open();
     expect(radio("kind", "digest").checked).toBe(true);
-    expect(radio("notify", "findings").closest("label")!.textContent).toContain("When a report has findings.");
+    expect(radio("notify", "findings").closest("label")!.textContent).toContain("Manta decides if it's worth a ping.");
     await press(radio("kind", "watch"));
-    expect(radio("notify", "findings").closest("label")!.textContent).toContain("When it trips a threshold or reaches its conclusion.");
+    expect(radio("notify", "findings").closest("label")!.textContent).toContain("Manta decides if it's worth a ping.");
     expect(bar()!.textContent).toContain("Unsaved: Kind");
     await press(button("Save changes"));
     expect(lastPatch(m.api)).toEqual({ kind: "watch" });

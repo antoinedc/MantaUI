@@ -10,10 +10,23 @@
 //   lead       agent_handoff, agent_change, git_merge,    only a chat the lead leads
 //              research_source, secret_share, …
 //   ownChat    agent_start_task                only an agent's own conversation
+//   asks       ask                             only a chat whose asks are recorded (asks `offeredTo`; off unless a project is in the trial)
+//   askLine    ask_line                        only where side chats are on: a main or working conversation (lineTool `offeredTo`)
 //
 // No agent's permission settings are involved: this is enforced per request, so no agent block changes.
 
-export const TOOL_SCOPE = Object.freeze({ architect: "architect", lead: "lead", ownChat: "ownChat" });
+export const TOOL_SCOPE = Object.freeze({ architect: "architect", lead: "lead", ownChat: "ownChat", asks: "asks", askLine: "askLine" });
 
 /** Every group name, the order the plugin's table uses. */
 export const TOOL_SCOPE_NAMES = Object.freeze(Object.values(TOOL_SCOPE));
+
+/** `toolSet`'s answer with `group` (`asks`, or `askLine`) added for a session `offeredTo` says gets it. Unknown when that can't be told. */
+export async function withAsksScope(result, sessionID, offeredTo, group = TOOL_SCOPE.asks) {
+  if (result.status !== "ok") return result;
+  try {
+    return (await offeredTo(sessionID)) ? { ...result, keep: [...result.keep, group] } : result;
+  } catch (e) {
+    console.warn("[asks] couldn't tell whether this session records asks:", e?.message ?? e);
+    return { status: "unknown" };
+  }
+}

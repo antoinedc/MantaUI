@@ -1237,3 +1237,14 @@ test("S2 a routine run's captured question is in agents:needs-you with its proje
     await f.cleanup();
   }
 });
+
+test("a task started from an agent's conversation passes the ask and sub-line along", async () => {
+  const f = await fixture();
+  try {
+    const r = await f.engine.chatStart({ ...startCall(f), ask: "ask_1", now: "Looking into it" });
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual([...f.calls.startJob, ...f.calls.startApproval][0].askRef, { ask: "ask_1", now: "Looking into it" });
+  } finally {
+    await f.cleanup();
+  }
+});

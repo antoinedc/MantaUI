@@ -10,7 +10,7 @@ import Foundation
 //
 // This file holds ONLY the decisions (band, which window, banner gate, reset
 // format) so they are unit-testable with plain values and
-// no SwiftUI hierarchy, mirroring `BranchFreshnessPolicy` in ChatScreen.swift.
+// no SwiftUI hierarchy.
 // Missing values are expressed with Swift optionals rather than a bespoke
 // enum: a nil session window hides the dot; a nil context percentage hides
 // the context strip. A missing value renders nothing — never a confident 0%.

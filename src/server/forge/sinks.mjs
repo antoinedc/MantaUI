@@ -1,8 +1,7 @@
-// src/server/forge/sinks.mjs — the forge + push PROGRESS sinks (BET-798, spec
-// §6.2).
+// src/server/forge/sinks.mjs — the forge PROGRESS sink (BET-798, spec §6.2).
 //
 // A background job's progress report can name sinks beyond the default `ui`.
-// This module implements the two that touch the forge:
+// This module implements the one that touches the forge:
 //
 //   `forge` — upsert ONE comment on the linked pull request or issue, in
 //             place, so a live checklist never duplicates. Idempotent by a
@@ -11,13 +10,7 @@
 //             the comment stays single. One API write per change (debounced
 //             by the caller's throttle, if any).
 //
-//   `push`  — nothing on `working`. On `blocked`/`failed`: an immediate
-//             notification. On `done`: an informational one that follows the
-//             normal desktop-first escalation. Both route straight through the
-//             EXISTING notification router (fireNotify) — no second delivery
-//             path.
-//
-// Both are wired in index.mjs; the pure decision logic lives here and is fully
+// Wired in index.mjs; the pure decision logic lives here and is fully
 // unit-testable.
 
 // The hidden marker appended to a forge-sink comment. A stable string the
@@ -85,36 +78,4 @@ export async function ensureCommentByTopic({
   // the note id. The contract is `(repo, number, commentId, body)` on both.
   await updateComment(repo, number, plan.id, plan.body);
   return { ok: true, updated: true, id: plan.id };
-}
-
-// ---------------------------------------------------------------------------
-// push sink — map a progress record to a notification, or nothing on working
-// ---------------------------------------------------------------------------
-
-/**
- * Map a progress record to the push message it earns, or null when nothing
- * should fire. Pure:
- *   - working → null (progress is ambient, never interrupts).
- *   - blocked / failed → an URGENT (immediate/blocking-tier) notification.
- *   - done → an INFORMATIONAL notification following desktop-first escalation.
- *
- * @param {object} record  the merged progress record {state, label, ...}
- * @returns {{title: string, message: string, urgent: boolean, sessionID: string|null} | null}
- */
-export function pushSinkAction(record) {
-  if (!record) return null;
-  const state = record.state;
-  if (state === "working") return null;
-  const label = record.label || "A background job";
-  const sessionID = typeof record.sessionID === "string" ? record.sessionID : null;
-  if (state === "done") {
-    return { title: "Background job done", message: label, urgent: false, sessionID };
-  }
-  if (state === "failed") {
-    return { title: "Background job failed", message: label, urgent: true, sessionID };
-  }
-  if (state === "blocked") {
-    return { title: "Needs your input", message: label, urgent: true, sessionID };
-  }
-  return null;
 }

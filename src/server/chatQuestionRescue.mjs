@@ -39,7 +39,7 @@ export function createAbortedQuestionKeeper({ keep, now = () => Date.now(), ttlM
       if (held.size === 0) return;
       const d = raw?.data;
       if (raw?.type === "form.replied") {
-        for (const [k, v] of held) if (v.form.id === d?.id) held.delete(k);
+        for (const [k, v] of held) if (v.form.id === d?.id && (!d?.sessionID || v.form.sessionID === d.sessionID)) held.delete(k);
         return;
       }
       if (raw?.type !== "session.tool.failed") return;

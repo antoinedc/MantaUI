@@ -293,11 +293,14 @@ for (const [name, answer, why, pause] of [["refused", UNAUTHORIZED, "refused", 6
     let tried = 0;
     w.a.hooks.createVm = () => (tried++, said(answer)());
     const source = { repoDir: join(w.dir, "project") };
-    const prepare = async () => {
+    const failed = (n) => () => w.logs.filter((l) => l.includes("its snapshot is not built")).length === n;
+    /** `done`: what the build ends in; without it none is expected, and one gets 300 ms to show itself. */
+    const prepare = async (done) => {
       w.plugin.prepare("proj", source);
-      await new Promise((r) => setTimeout(r, 300));
+      const end = Date.now() + (done ? 20_000 : 300);
+      while (Date.now() < end && !done?.()) await new Promise((r) => setTimeout(r, 20));
     };
-    await prepare();
+    await prepare(failed(1));
     assert.equal(tried, 1);
     assert.equal(w.a.vms.size, 0);
     assert.equal(w.blocked(), why);
@@ -306,11 +309,11 @@ for (const [name, answer, why, pause] of [["refused", UNAUTHORIZED, "refused", 6
     await prepare();
     assert.equal(tried, 1);
     w.t += 2 * MINUTE;
-    await prepare();
+    await prepare(name === "unknown" ? failed(2) : undefined);
     assert.equal(tried, name === "unknown" ? 2 : 1);
     w.t += 50 * MINUTE;
     delete w.a.hooks.createVm;
-    await prepare();
+    await prepare(() => w.plugin.prepare("proj", source).ready);
     assert.ok(w.plugin.prepare("proj", source).ready);
     assert.equal(w.blocked(), null);
   });

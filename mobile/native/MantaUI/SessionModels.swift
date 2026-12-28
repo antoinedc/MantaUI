@@ -55,6 +55,9 @@ struct MantaWindow: Codable, Equatable, Sendable, Identifiable {
     /// status, and the top-level window it nests under (nil = it stays top-level). Absent on every other window
     /// and on an older box, which sends no nesting.
     var job: MantaWindowJob? = nil
+    /// The conversation the window shows (`handoff-thread-1`): it stays the same when the conversation continues
+    /// in a new session. Absent on an older box.
+    var threadId: String? = nil
 
     var id: Int { index }
 
@@ -68,6 +71,20 @@ struct MantaWindow: Codable, Equatable, Sendable, Identifiable {
     var hasChatSession: Bool { !(opencodeSessionId ?? "").isEmpty }
 }
 
+struct MantaWorkspaceConversation: Codable, Equatable, Sendable {
+    var sessionId: String
+    /// `"project"`, `"workspace"` or `"manta"`.
+    var kind: String
+    /// The project of a `"project"` conversation. Absent for the other kinds and on an older box.
+    var slug: String? = nil
+
+    /// The project whose conversation `sessionId` is, as the box names it on any workspace.
+    static func projectSlug(of sessionId: String, in projects: [MantaProject]) -> String? {
+        projects.lazy.compactMap(\.conversation)
+            .first { $0.sessionId == sessionId && $0.kind == "project" }?.slug
+    }
+}
+
 struct MantaProject: Codable, Equatable, Sendable, Identifiable {
     var tmuxSession: String
     var defaultCwd: String
@@ -77,11 +94,13 @@ struct MantaProject: Codable, Equatable, Sendable, Identifiable {
     /// The project's rows as the box decided them (session tree, stage (b)): roots in display order, each with its
     /// descendants. Absent on an older box — the list then renders `windows` + `job.parentWindowIndex` as before.
     var tree: [SessionTreeNode]? = nil
+    /// The workspace's one conversation as the box names it. Absent on an older box.
+    var conversation: MantaWorkspaceConversation? = nil
 
     var id: String { tmuxSession }
 
     fileprivate enum CodingKeys: String, CodingKey {
-        case tmuxSession, defaultCwd, windows, attached, mantaOwned, tree
+        case tmuxSession, defaultCwd, windows, attached, mantaOwned, tree, conversation
     }
 }
 
@@ -97,6 +116,8 @@ extension MantaProject {
         attached = try c.decode(Bool.self, forKey: .attached)
         mantaOwned = try c.decodeIfPresent(Bool.self, forKey: .mantaOwned)
         tree = ((try? c.decodeIfPresent(LenientSessionTree.self, forKey: .tree)) ?? nil)?.nodes
+        // Tolerant for the same reason: a conversation this app can't read is no conversation.
+        conversation = (try? c.decodeIfPresent(MantaWorkspaceConversation.self, forKey: .conversation)) ?? nil
     }
 }
 
@@ -106,6 +127,40 @@ struct MantaWorktree: Codable, Equatable, Sendable {
     var branch: String?
     var bare: Bool
     var detached: Bool
+}
+
+// MARK: - Manta's own conversation (#589)
+
+/// The folder rule desktop uses (`isLeadConversationWindow`): a chat window of the agents' tmux session running in
+/// Manta's home. That conversation can't be deleted, and Clear goes through Manta's own channel.
+enum MantaOwnChat {
+    static let tmuxSession = "manta-agents"
+    static let slug = "manta"
+
+    static func matches(project: String, window: MantaWindow) -> Bool {
+        guard project == tmuxSession, window.hasChatSession else { return false }
+        var folder = window.paneCurrentPath
+        if folder.hasSuffix("/") { folder.removeLast() }
+        return folder == "agents/manta/home" || folder.hasSuffix("/agents/manta/home")
+    }
+
+    /// The chat menu's Delete. `clearRoute` is nil until the screen has found its window: Delete stays hidden
+    /// until then.
+    static func offersDelete(clearRoute: SessionClearRoute?) -> Bool {
+        clearRoute == .window
+    }
+}
+
+/// Which channel "Clear session" goes through.
+enum SessionClearRoute: Equatable, Sendable {
+    /// `opencode:clear-session`: a new session in the same window.
+    case window
+    /// `agents:clear-chat`: also moves the box's record of Manta's conversation.
+    case mantaChat
+
+    static func of(project: String, window: MantaWindow) -> SessionClearRoute {
+        MantaOwnChat.matches(project: project, window: window) ? .mantaChat : .window
+    }
 }
 
 // MARK: - Background jobs (BET-1213)
@@ -148,12 +203,27 @@ struct DelegateJob: Codable, Equatable, Sendable, Identifiable {
     /// box, and when the box's view is malformed or of a kind this build does
     /// not know — rows then look as they did before.
     var view: DelegateJobProgressView? = nil
+    /// Set while the box is recovering a failed job (`status` stays `failed`).
+    /// nil on an older box or with recovery off.
+    var recovery: DelegateJobRecovery? = nil
+    /// What the transcript's task pill reads. All absent on an older box.
+    var title: String? = nil
+    var agentName: String? = nil
+    var request: String? = nil
+    var launchState: String? = nil
+    var completionOwner: String? = nil
+    var completionDelivery: String? = nil
+    var supersededBy: String? = nil
+    var error: String? = nil
+    /// The task this run is for, when it is for one.
+    var item: DelegateJobItem? = nil
 
     fileprivate enum CodingKeys: String, CodingKey {
         case id, parentSessionID, childSessionID, status
         case name, origin, branch, activity
         case createdAt, startedAt, finishedAt
-        case statusLabel, summary, view
+        case statusLabel, summary, view, recovery
+        case title, agentName, request, launchState, completionOwner, completionDelivery, supersededBy, error, item
     }
 
     /// Whether the job is still live. `done`/`failed`/`stopped` are terminal;
@@ -166,6 +236,35 @@ struct DelegateJob: Codable, Equatable, Sendable, Identifiable {
     /// Whether the job can be stopped: the box's `stopJob` accepts a running
     /// job and a paused one, and nothing else.
     var isStoppable: Bool { status == "running" || status == "paused" }
+
+    /// What the box is doing about a failure, to show on the row; nil unless it
+    /// is recovering or acting. `retry-at` gets its time in the user's zone.
+    func recoveryText(timeZone: TimeZone = .current, locale: Locale = .current) -> String? {
+        guard let recovery, recovery.state == "recovering" || recovery.state == "acting" else { return nil }
+        let text = recovery.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        guard recovery.step == "retry-at", let at = recovery.at else { return text }
+        let style = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, timeZone: timeZone)
+        return "\(text) \(Date(timeIntervalSince1970: at / 1000).formatted(style))"
+    }
+}
+
+/// The `item` block of a `delegate:list` row: the task the run belongs to, and its project's slug.
+struct DelegateJobItem: Codable, Equatable, Sendable {
+    var id: String
+    var number: Int
+    var project: String
+}
+
+/// The `recovery` block of a `delegate:list` row (failed-tasks spec §8). The
+/// values stay strings so one a newer box adds does not drop the block.
+struct DelegateJobRecovery: Codable, Equatable, Sendable {
+    var state: String
+    var step: String?
+    /// Epoch milliseconds; `retry-at` only.
+    var at: Double?
+    /// Written by the box.
+    var text: String
 }
 
 extension DelegateJob {
@@ -187,6 +286,16 @@ extension DelegateJob {
         statusLabel = Self.lenientString(c, .statusLabel)
         summary = Self.lenientString(c, .summary)
         view = DelegateJobProgressView(json: (try? c.decodeIfPresent(JSONValue.self, forKey: .view)) ?? nil)
+        recovery = (try? c.decodeIfPresent(DelegateJobRecovery.self, forKey: .recovery)) ?? nil
+        title = Self.lenientString(c, .title)
+        agentName = Self.lenientString(c, .agentName)
+        request = Self.lenientString(c, .request)
+        launchState = Self.lenientString(c, .launchState)
+        completionOwner = Self.lenientString(c, .completionOwner)
+        completionDelivery = Self.lenientString(c, .completionDelivery)
+        supersededBy = Self.lenientString(c, .supersededBy)
+        error = Self.lenientString(c, .error)
+        item = (try? c.decodeIfPresent(DelegateJobItem.self, forKey: .item)) ?? nil
     }
 
     private static func lenientString(_ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys) -> String? {

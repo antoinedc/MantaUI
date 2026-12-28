@@ -51,6 +51,17 @@ test("prepare answers at once and builds in the background; capacity counts the 
   assert.ok(Math.abs(after.spentUsd - before.spentUsd - cap) < 0.001, `the open machine counts up to its cap: ${before.spentUsd} → ${after.spentUsd}`);
 });
 
+test("capacity for a project counts one more machine of that project's size, not of the cheapest one", LONG, async (t) => {
+  const box = await createBox(t, { settings: { projects: { "proj-1": { setup: "true" }, "proj-2": { setup: "true", cpu: 8, memoryGiB: 16 } } } });
+  await box.ready("proj-1");
+  await box.ready("proj-2");
+  // a task's usual time limit and margin: 4 h 15 min; nothing is open, so the whole difference is the machine's size
+  const extra = (hourlyUsd({ cpu: 8, memoryGiB: 16, storageGiB: 64 }) - hourlyUsd({ cpu: 2, memoryGiB: 4, storageGiB: 32 })) * 4.25;
+  const [any, small, large] = await Promise.all([box.link.capacity(), box.link.capacity("proj-1"), box.link.capacity("proj-2")]);
+  assert.ok(Math.abs(large.spentUsd - any.spentUsd - extra) < 0.001, `proj-2 counts its own size: ${any.spentUsd} → ${large.spentUsd}`);
+  assert.ok(Math.abs(small.spentUsd - any.spentUsd) < 0.001, `proj-1 is the cheapest: ${any.spentUsd} → ${small.spentUsd}`);
+});
+
 test("submit without a snapshot: refused, nothing stored, nothing built", LONG, async (t) => {
   const box = await createBox(t);
   assert.deepEqual(await box.submit(), { ok: false, code: "no-snapshot", error: "no snapshot of the project is ready" });
@@ -66,6 +77,8 @@ test("submit: a fresh machine; the same key again is the same answer, no second 
   assert.deepEqual(again, first);
   assert.equal(box.vms().length, 1);
   const worker = await box.worker();
+  // the launch's one timing line reaches the server, with the enrolment the coordinator's own endpoint saw
+  await until(() => box.logs.some((l) => /^info run j1:1: machine ready in [\d.]+ s \(.*enrolled [\d.]+, engine [\d.]+\)$/.test(l)));
   await worker.end("j1", 1);
   await until(() => box.results.length === 1);
   await until(() => box.vms()[0].state === "paused");
@@ -477,4 +490,119 @@ test("Manta's own key swapped for another account's while a task runs: its machi
   assert.equal(existsSync(join(box.dir, `machines.${keyHash("MARKER-key-A")}.json`)), true);
   const seen = readFileSync(join(box.dir, "machines.json"), "utf8") + box.logs.join("\n") + readFileSync(`/proc/${box.link.child().pid}/cmdline`, "utf8") + readFileSync(`/proc/${box.link.child().pid}/environ`, "utf8");
   assert.doesNotMatch(seen, /MARKER-key/);
+});
+
+const HOUR_MS = 3_600_000;
+/** What the machine's own time cap was last set to, in seconds. */
+const capOf = (box) => Object.assign({}, box.vms()[0].spec, ...box.vms()[0].patches).maxRunSeconds;
+
+test("more time for a running task reaches its worker and its machine's own cap, and a worker that dials again is told", LONG, async (t) => {
+  const box = await createBox(t);
+  await box.ready();
+  const s = server(box);
+  assert.equal((await s.launch("j1")).accepted, true);
+  await running(box);
+  const worker = await box.worker();
+  const spent = (await box.link.capacity()).spentUsd;
+  const before = capOf(box);
+  await s.remote.limits({ place: { key: "j1:1" } }, { ceilingMs: 5 * HOUR_MS });
+  await until(() => worker.limits.length === 1);
+  assert.deepEqual(worker.limits.map((l) => l.ceilingMs), [5 * HOUR_MS]);
+  assert.equal(before, 2 * 3600 + 900);
+  assert.equal(capOf(box), 5 * 3600 + 900, "the task's time and the same margin");
+  assert.ok((await box.link.capacity()).spentUsd > spent, "the longer run is counted");
+
+  // its link drops: nothing is granted that it can't be told
+  worker.down();
+  await until(async () => !(await box.link.limits("j1:1", { ceilingMs: 5 * HOUR_MS })).ok);
+  assert.equal((await box.link.limits("j1:1", { ceilingMs: 6 * HOUR_MS })).ok, false);
+  assert.equal(capOf(box), 5 * 3600 + 900);
+  const given = worker.limits.length;
+  worker.up();
+  await until(() => worker.limits.length > given);
+  assert.equal(worker.limits.at(-1).ceilingMs, 5 * HOUR_MS);
+});
+
+test("more time the daily limit can't pay for is refused, and the task keeps its limit", LONG, async (t) => {
+  const box = await createBox(t, { settings: { dailyUsd: 0.6 } });
+  await box.ready();
+  const s = server(box);
+  assert.equal((await s.launch("j1")).accepted, true);
+  await running(box);
+  const worker = await box.worker();
+  const before = capOf(box);
+  await assert.rejects(s.remote.limits({ place: { key: "j1:1" } }, { ceilingMs: 12 * HOUR_MS }), /daily limit of \$0\.6/);
+  assert.equal(capOf(box), before);
+  await sleep(300);
+  assert.deepEqual(worker.limits, []);
+  await assert.rejects(s.remote.limits({ place: { key: "gone:1" } }, { ceilingMs: HOUR_MS }), /run is over/);
+});
+
+test("a given-up worker's machine is not woken again: the next round gets a new one", LONG, async (t) => {
+  const { box } = await submittedBox(t);
+  const [vm] = box.vms();
+  await endRound(box);
+  // as `giveUp` leaves it: the worker's credential revoked, its machine still recorded
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const db = new DatabaseSync(join(box.dir, "c.sqlite"));
+  db.exec("PRAGMA busy_timeout = 10000");
+  const changed = db.prepare("UPDATE worker SET data = json_set(data, '$.link.status', 'revoked')").run().changes;
+  db.close();
+  assert.equal(changed, 1);
+  await box.kill(); // the process reads the store again
+  assert.equal((await box.submit("j1", 2)).fresh, true);
+  assert.ok(box.vms().some((v) => v.id !== vm.id && v.state === "running"));
+});
+
+test("a failed wake whose delete fails too: giving the round up doesn't bring the machine back, and the next round gets a new one", LONG, async (t) => {
+  const { box } = await submittedBox(t);
+  const [vm] = box.vms();
+  await endRound(box);
+  await until(() => box.vms()[0].state === "paused");
+  box.control({ fail: { startVm: "no start", deleteVm: "no delete" } });
+  await assert.rejects(box.submit("j1", 2));
+  await box.link.abandon("j1:2");
+  await until(() => box.sql("SELECT status FROM run WHERE key = 'j1:2'")[0].status === "terminal");
+  await sleep(500);
+  assert.equal((await box.link.capacity()).machines, 1, "still counted as a machine to delete");
+  box.control({});
+  await box.sweep();
+  assert.equal(box.vms().length, 0);
+  assert.deepEqual(await box.submit("j1", 3), { ok: true, key: "j1:3", fresh: true });
+  assert.notEqual(box.vms()[0].id, vm.id);
+});
+
+const saved = (box) => JSON.parse(readFileSync(join(box.dir, "machines.json"), "utf8"));
+const used = (box) => Object.values(saved(box).usage.freestyle.days).reduce((sum, d) => ({ usd: sum.usd + d.usd, hours: sum.hours + d.hours }), { usd: 0, hours: 0 });
+
+test("usage: preparing a project adds cost and no hours; a task's result ends its hours", LONG, async (t) => {
+  const box = await createBox(t);
+  await box.ready();
+  await until(() => used(box).usd > 0);
+  assert.equal(used(box).hours, 0);
+  await box.submit();
+  await endRound(box);
+  const { hours } = used(box);
+  assert.ok(hours > 0 && hours < 0.1, `the seconds it ran: ${hours}`);
+  assert.equal(Object.values(saved(box).machines)[0].agentSince, undefined);
+});
+
+test("a provider that gets no answer is remembered from when, until it answers again; the account's pause says until when", LONG, async (t) => {
+  const box = await createBox(t);
+  await box.ready();
+  const from = Date.now();
+  box.control({ fail: { "*": { unanswered: true } } }); // every call: one answer, as to a background snapshot check, ends the outage
+  await box.sweep();
+  const since = saved(box).silent.freestyle;
+  assert.ok(since >= from && since <= Date.now());
+  await box.sweep();
+  assert.equal(saved(box).silent.freestyle, since, "the first failure's time stays");
+  box.control({});
+  await box.sweep();
+  assert.deepEqual(saved(box).silent, {});
+  box.control({ fail: { createVm: { status: 429, code: "LIMIT_EXCEEDED" } } });
+  await box.submit().catch(() => {});
+  const capacity = await box.link.capacity();
+  assert.equal(capacity.blocked, "full");
+  assert.ok(capacity.until > Date.now());
 });

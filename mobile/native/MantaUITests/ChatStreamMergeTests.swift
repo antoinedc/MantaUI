@@ -236,8 +236,8 @@ final class ChatStreamMergeTests: XCTestCase {
             return false
         }
         XCTAssertEqual(userBlocks.count, 0, "a failed send must not leave the message in the transcript")
-        XCTAssertEqual(store.pendingPrompts.filter { $0.state == .failed }.count, 1,
-                       "a failed send must leave a failed pending row with tap-to-retry")
+        XCTAssertEqual(store.pendingPrompts.filter { $0.state == .uncertain }.count, 1,
+                       "no verdict from the box: a \"may have been sent\" row with tap-to-retry")
     }
 
     // MARK: - Permissions routing (BET-715)
@@ -526,11 +526,15 @@ final class ChatStreamMergeTests: XCTestCase {
     // MARK: - Live tools (BET-753)
 
     /// The tool parts across every activity run in the rendered blocks, in order,
-    /// for asserting the live-tool merge (BET-823, spec §1).
+    /// for asserting the live-tool merge (BET-823, spec §1). A reply that isn't
+    /// running holds its runs in its steps line.
     private static func activityParts(in blocks: [TranscriptBlock]) -> [OpencodePart] {
         blocks.flatMap { block -> [OpencodePart] in
-            guard case .activity(let run) = block else { return [] }
-            return run.parts
+            switch block {
+            case .activity(let run): return run.parts
+            case .replySteps(let reply): return reply.runs.flatMap(\.parts)
+            default: return []
+            }
         }
     }
 

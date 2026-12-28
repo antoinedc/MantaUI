@@ -6,12 +6,12 @@ import SwiftUI
 // The `+` on the session list opens THIS. The project is a choice inside the
 // sheet — any existing project, or a new one — and the session name is optional.
 //
-// Existing project: Session (name · folder · open as) and, when the folder is a
-// git repository, "Create in a fresh git worktree" + an editable branch name.
+// Existing project: Session (name · folder · open as). Whether a git repository
+// gets a separate worktree follows the box's setting; there is no choice here.
 //
 // New project: first the repository scan (check what to set up, or Browse /
 // Clone from GitHub / Start from scratch); once a source is picked, the same
-// session + worktree sections, or the scratch name + location.
+// session section, or the scratch name + location.
 //
 // A "new session from this" draft (D2) prefills the folder, the worktree and the
 // carried-over text; nothing is created until the user taps Create.
@@ -77,7 +77,6 @@ struct SessionCreateSheet: View {
     @State private var nameEdited = false
     @State private var folder = ""
     @State private var sessionName = ""
-    @State private var openAs: SessionMode = .chat
     @State private var scratchName = ""
     @State private var scratchRoot = ""
     /// The box's preview of the scratch folder name and its one hint (`sessions:propose-name`).
@@ -128,7 +127,6 @@ struct SessionCreateSheet: View {
         f.worktreeBranch = worktreeBranch
         f.checkedRepoCount = setup.checked.count
         f.fanOutCount = fanOut?.count ?? 0
-        f.openAs = openAs
         f.draft = carriedDraft
         f.dropCarryOver = dropCarryOver
         return f
@@ -147,8 +145,6 @@ struct SessionCreateSheet: View {
 
     private var batchRunning: Bool { setup.batch?.isRunning == true }
     private var batchFinished: Bool { setup.batch != nil && !batchRunning }
-
-    private var cliChoicesAuthoritative: Bool { store.launcherCatalog.authoritativeIDs != nil }
 
     /// The folder the box will create under the scratch root, and the one hint under the field — both the
     /// box's preview (WS11 D5 / S1).
@@ -301,10 +297,6 @@ struct SessionCreateSheet: View {
                 Button("Don't carry over") { dropCarryOver = true }
             } header: {
                 Text("Carried over")
-            } footer: {
-                if plan.mode != .chat {
-                    Text("Terminal sessions don't take a first message")
-                }
             }
         }
     }
@@ -314,13 +306,12 @@ struct SessionCreateSheet: View {
         Section {
             sessionNameField
             folderRow
-            openAsPicker
         } header: {
             Text("Session")
         } footer: {
             Text("Leave the name empty and the session is named for you.")
         }
-        worktreeSection
+        worktreeNote
     }
 
     @ViewBuilder
@@ -358,13 +349,12 @@ struct SessionCreateSheet: View {
             } else {
                 Section {
                     sessionNameField
-                    openAsPicker
                 } header: {
                     Text("Session")
                 } footer: {
                     Text("Leave the name empty and the session is named for you.")
                 }
-                worktreeSection
+                worktreeNote
             }
         case .scratch:
             Section {
@@ -397,9 +387,6 @@ struct SessionCreateSheet: View {
             } header: {
                 Text("Start something new")
             }
-            Section {
-                openAsPicker
-            }
         }
     }
 
@@ -424,68 +411,15 @@ struct SessionCreateSheet: View {
         .buttonStyle(.plain)
     }
 
-    /// "Open as": Chat (default), Terminal, then each installed AI CLI — only
-    /// once the box has confirmed which are installed. While the check is
-    /// loading or failed the picker offers Chat and Terminal, and a failure
-    /// carries a working retry.
+    /// A "new session from this" draft asks for a worktree and the folder can't have one: say so.
     @ViewBuilder
-    private var openAsPicker: some View {
-        Picker("Open as", selection: $openAs) {
-            Text("Chat").tag(SessionMode.chat)
-            Text("Terminal").tag(SessionMode.terminal)
-            if cliChoicesAuthoritative {
-                ForEach(store.launchers) { launcher in
-                    Text(launcher.label).tag(SessionMode.cli(launcherID: launcher.id))
-                }
-            }
-        }
-        .pickerStyle(.menu)
-        if case .failed = store.launcherCatalog, !cliChoicesAuthoritative {
-            Button("Couldn't check which AI CLIs are installed — Try again") {
-                Task { await store.refreshLaunchers() }
-            }
-            .font(.footnote)
-        }
-    }
-
-    @ViewBuilder
-    private var worktreeSection: some View {
-        switch gitProbe {
-        case .checking:
+    private var worktreeNote: some View {
+        if gitProbe == .notRepo && draftWantsWorktree {
             Section {
-                HStack(spacing: 8) {
-                    ProgressView()
-                    Text("Checking for git…").foregroundStyle(.secondary)
-                }
-            }
-        case .repo:
-            Section {
-                Toggle("Create in a fresh git worktree", isOn: Binding(
-                    get: { worktreeOn },
-                    set: { worktreeOn = $0; worktreeTouched = true }
-                ))
-                if worktreeOn {
-                    TextField("Branch name", text: $worktreeBranch, prompt: Text(SessionWorktreeDefaults.branch))
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                }
-            } header: {
-                Text("Git worktree")
+                EmptyView()
             } footer: {
-                if worktreeOn {
-                    Text("The branch is created next to the repository; a name already in use gets a number added.")
-                }
+                Text("This folder isn't a git repository — the worktree can't be created.")
             }
-        case .notRepo:
-            if draftWantsWorktree {
-                Section {
-                    EmptyView()
-                } footer: {
-                    Text("This folder isn't a git repository — the worktree can't be created.")
-                }
-            }
-        case .idle, .failed:
-            EmptyView()
         }
     }
 
@@ -512,7 +446,6 @@ struct SessionCreateSheet: View {
             if !worktreeTouched { worktreeOn = false }
             Task { await setup.runProbe() }
         }
-        openAs = .chat
     }
 
     private func defaultFolder(for project: String) -> String {
@@ -528,7 +461,6 @@ struct SessionCreateSheet: View {
         boxWorktreeDefault = await store.readWorktreePerSession()
         applyInitialSelection()
         if target == .newProject { await setup.runProbe() }
-        if store.launcherCatalog.authoritativeIDs == nil { await store.refreshLaunchers() }
     }
 
     private func applyInitialSelection() {

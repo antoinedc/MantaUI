@@ -98,6 +98,16 @@ async function bootDemo(): Promise<void> {
   );
   // The "research" fixture state IS the Settings page (docs/screens/research): open Settings on it through the same bridge the
   // composer menus use, retrying until App has mounted the listener (it mounts after the first reads settle).
+  // The "asks" state is Envie's Conversation tab: open it from the sidebar once it is drawn.
+  if (demoParams.get("state") === "asks") {
+    let tries = 0;
+    const open = window.setInterval(() => {
+      const press = (sel: string, name: string) => [...document.querySelectorAll<HTMLButtonElement>(sel)].find((b) => b.textContent?.trim().startsWith(name))?.click();
+      if (document.querySelector(".asks-pane") || ++tries > 50) return window.clearInterval(open);
+      if (document.querySelector('[data-testid="wm-project-bar"]')) press('[data-testid="wm-project-bar"] nav button', "Conversation");
+      else press("button", "Envie");
+    }, 300);
+  }
   if (demoParams.get("state") === "research") {
     let tries = 0;
     const open = window.setInterval(() => {

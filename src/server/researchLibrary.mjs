@@ -520,15 +520,29 @@ export function createResearchLibrary({ bind, getSource, root = statePath("resea
   /**
    * Resolve references (an entry id, or an exact topic: case and spacing ignored) to entries as the project can see them.
    * `[{ ref, entry }]` in the order given; `entry` is the find wire shape (age, status, source count, thin) or null. The
-   * same topic in two scopes resolves to the most recently checked one. An unreadable library THROWS (never "missing").
+   * same topic in two scopes resolves to the most recently checked one. `projects` (instead of `project`): each reference
+   * is answered for the first of these, in order, that sees one. The library is read once for the whole call, however many
+   * references and projects. An unreadable library THROWS (never "missing").
    * Not a tool: the caller has already been bound by its own engine.
    */
-  async function lookup({ project, refs }) {
-    const entries = (await load()).filter((e) => visibleTo(e, project));
+  async function lookup({ project, projects = [project], refs }) {
+    const entries = await load();
     const t = now();
+    const byId = new Map();
+    const byTopic = new Map();
+    const add = (map, key, e) => (map.get(key) ?? map.set(key, []).get(key)).push(e);
+    for (const e of entries) add(byId, e.id, e);
+    for (const e of [...entries].sort((a, c) => c.checkedAt - a.checkedAt)) add(byTopic, topicKey(e.topic), e);
+    const find = (ref) => {
+      for (const p of projects) {
+        const seen = (e) => visibleTo(e, p);
+        const hit = byId.get(collapse(ref))?.find(seen) ?? byTopic.get(topicKey(ref))?.find(seen);
+        if (hit) return hit;
+      }
+      return null;
+    };
     return (Array.isArray(refs) ? refs : []).map((ref) => {
-      const key = topicKey(ref);
-      const hit = entries.find((e) => e.id === collapse(ref)) ?? entries.filter((e) => topicKey(e.topic) === key).sort((a, c) => c.checkedAt - a.checkedAt)[0] ?? null;
+      const hit = find(ref);
       return { ref, entry: hit ? wire(hit, t) : null };
     });
   }

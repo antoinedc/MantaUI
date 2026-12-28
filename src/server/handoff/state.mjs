@@ -1,6 +1,10 @@
 // handoff/state.mjs — the persisted shape of ~/.manta/handoffs.json (spec §7)
 // and its pure helpers: normalization, retention, record ids, the public view.
 //
+// On disk (store.mjs), a finished record sits in its own file `handoff-records/<id>.json` instead. THE ONE RULE:
+// a record leaves handoffs.json only once its own file is flushed to disk and identical to it. Files only ever hold
+// bytes that already landed in a save, and on start handoffs.json wins.
+//
 //   records       prunable card history
 //   links         {replacedBy?, replaces?, branchedFrom?, branches[]} per session
 //   continuations per successor: {recordId, preamble?, claim?, draft?, draftRevision?, draftConsumed?, send?}
@@ -163,8 +167,9 @@ export function pruneRecords(state, now, { maxAge = RECORD_RETENTION_MS, max = R
 }
 
 /**
- * Drop links while NEITHER end exists any more (§7). `exists(sessionId)` is
- * async and must answer true when unsure — only a definitive absence prunes.
+ * Drop the links of a conversation once NO part of it exists any more (§7). Parts joined by replacement links are kept or
+ * dropped together: losing the oldest ones must not change the conversation's id or lose their places in it.
+ * `exists(sessionId)` is async and must answer true when unsure — only a definitive absence prunes.
  */
 export async function pruneLinks(state, exists) {
   const gone = new Set();
@@ -174,8 +179,20 @@ export async function pruneLinks(state, exists) {
     if (!ok) gone.add(sid);
     return ok;
   };
+  // every chain is read BEFORE any link is dropped
+  const chains = new Map();
+  for (const sid of Object.keys(state.links)) {
+    if (chains.has(sid)) continue;
+    const chain = new Set([sid]);
+    for (const s of chain) {
+      const l = state.links[s];
+      for (const next of [l?.replaces, l?.replacedBy]) if (next) chain.add(next);
+    }
+    for (const s of chain) chains.set(s, chain);
+  }
+  const dead = [];
   for (const [sid, l] of Object.entries(state.links)) {
-    const ends = [sid, l.replacedBy, l.replaces, l.branchedFrom, ...(l.branches ?? [])].filter(Boolean);
+    const ends = new Set([sid, ...chains.get(sid), l.branchedFrom, ...(l.branches ?? [])].filter(Boolean));
     let any = false;
     for (const e of ends) {
       if (await alive(e)) {
@@ -183,8 +200,9 @@ export async function pruneLinks(state, exists) {
         break;
       }
     }
-    if (!any) delete state.links[sid];
+    if (!any) dead.push(sid);
   }
+  for (const sid of dead) delete state.links[sid];
 }
 
 const isSendRecord = (r) => r?.internal?.plan?.disposition === "send" || r?.disposition === "send";

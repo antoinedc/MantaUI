@@ -22,6 +22,10 @@ struct AnswerFailure: Equatable, Sendable {
 
     /// The call itself threw.
     init(error: Error) {
+        if error is BoxChanged {
+            self = .refused("This phone is no longer paired with your box.")
+            return
+        }
         switch error as? MantaError {
         case .server(let message):
             self = .refused(message)
@@ -60,15 +64,55 @@ struct AnswerFailure: Equatable, Sendable {
     }
 }
 
+/// Delivered alerts and the icon number belong to one box.
+enum BoxAlerts {
+    /// The pairing went from `previous` to `current` (nil: removed). True when what is on the phone's lock
+    /// screen could now be answered at a box that didn't send it.
+    static func belongToAnotherBox(previous: String?, current: String?) -> Bool {
+        guard let current else { return true }
+        return previous != nil && previous != current
+    }
+
+    /// The icon number, read from `box` and set only while it is still the paired one.
+    static func setNumber(
+        for box: BoxBinding, read: @Sendable () async throws -> Int,
+        set: @Sendable (Int) async throws -> Void
+    ) async throws {
+        try box.check()
+        let number = try await read()
+        try box.check()
+        try await set(number)
+    }
+}
+
 /// Where a tapped alert goes.
 enum AlertDestination: Equatable, Sendable {
     case session(String)
     case home
+    /// Home, with this question open; a question that is gone opens the chat the alert came from.
+    case decision(String, sessionId: String?)
+    case artifact(String)
+    /// A failed task: its project's page.
+    case failure(String)
 
-    /// The chat the alert came from, else Home. The alert's `target` names a Home card, an artifact or a failed
-    /// run; the app has no screen of its own for any of them yet, so each falls through to this.
+    /// The alert's `target` (a Home card, an artifact or a failed run), else the chat it came from, else Home.
     static func of(userInfo: [AnyHashable: Any]) -> AlertDestination {
-        if let sessionId = userInfo["sessionId"] as? String, !sessionId.isEmpty { return .session(sessionId) }
+        let target = userInfo["target"] as? [String: Any]
+        func text(_ key: String) -> String? {
+            (target?[key] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        }
+        let sessionId = (userInfo["sessionId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        switch target?["kind"] as? String {
+        case "decision":
+            if let key = text("key") { return .decision(key, sessionId: sessionId) }
+        case "artifact":
+            if let id = text("id") { return .artifact(id) }
+        case "failure":
+            if let item = text("itemId") { return .failure(item) }
+        default:
+            break
+        }
+        if let sessionId { return .session(sessionId) }
         return .home
     }
 }
@@ -130,9 +174,10 @@ enum AnswerPress {
         case .success(let reply):
             failure = AnswerFailure.of(reply: reply, to: ref, sent: answer)
             // The box acknowledges a question's answer before it delivers it, and sends no alert if that fails.
-            if failure == nil, ref.kind == .question, case .object? = reply?["delivering"] {
-                failure = await undelivered(
-                    ref.id, budget: budget, until: pressed.advanced(by: budget.lookUntil), questions: questions)
+            if failure == nil, ref.kind == .question, case .object? = reply?["delivering"],
+               case .failed(let why) = await delivery(
+                    ref.id, budget: budget, until: pressed.advanced(by: budget.lookUntil), questions: questions) {
+                failure = why
             }
         case .failure(let error):
             failure = AnswerFailure(error: error)
@@ -143,13 +188,22 @@ enum AnswerPress {
         _ = await TimeLimit.run(budget.icon) { await refreshIcon() }
     }
 
-    /// Why the box gave up on delivering an answer: the question is listed again, with the reason. Nil while it
-    /// stays off the list, and when the list can't be read (nothing is known then).
-    private static func undelivered(
+    enum Delivery: Equatable, Sendable {
+        /// The question stayed off the list.
+        case delivered
+        /// The box gave up: the question is listed again, with the reason.
+        case failed(AnswerFailure)
+        /// The list couldn't be read: nothing is known.
+        case unknown
+    }
+
+    /// What became of an answer the box acknowledged but had still to deliver.
+    static func delivery(
         _ id: String, budget: PressBudget, until end: ContinuousClock.Instant,
         questions: @escaping @Sendable () async throws -> [ListedQuestion]
-    ) async -> AnswerFailure? {
+    ) async -> Delivery {
         let clock = ContinuousClock()
+        var looked = false
         for wait in budget.lookAfter {
             if clock.now.advanced(by: wait) >= end { break }
             try? await Task.sleep(for: wait)
@@ -159,10 +213,12 @@ enum AnswerPress {
                     return nil
                 }
             }
-            if let listed = read??.first(where: { $0.id == id }) {
-                return .refused(listed.error ?? "Your box didn’t deliver it.")
+            guard let listed = read ?? nil else { continue }
+            looked = true
+            if let question = listed.first(where: { $0.id == id }) {
+                return .failed(.refused(question.error ?? "Your box didn’t deliver it."))
             }
         }
-        return nil
+        return looked ? .delivered : .unknown
     }
 }

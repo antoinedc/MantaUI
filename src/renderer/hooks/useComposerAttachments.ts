@@ -21,10 +21,10 @@
 // path early-return, so a chip is never stranded "uploading" against a target
 // that cannot receive it.
 
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import type { PendingScreenshot } from "../store";
 import { useStore } from "../store";
-import { type Attachment, guessMime, mimeToInputMode } from "../chatShared";
+import { type Attachment, guessMime } from "../chatShared";
 
 export type ComposerAttachments = {
   /** Patch one chip by id — the single owner of uploading → ready/error. */
@@ -49,8 +49,10 @@ export function useComposerAttachments(params: {
   // The parent-owned attachments array setter (chips live with the parent so
   // the host's send path reads them without a second copy).
   setAttachments: React.Dispatch<React.SetStateAction<Attachment[]>>;
+  /** The composer is paused (a handoff is running): nothing new is attached, by any door. */
+  paused?: boolean;
 }): ComposerAttachments {
-  const { uploadProjectName, setAttachments } = params;
+  const { uploadProjectName, setAttachments, paused = false } = params;
 
   // The single owner of the "uploading" → "ready"/"error" transition — every
   // upload path routes its completion through this (duplication gate, BET-732).
@@ -61,19 +63,21 @@ export function useComposerAttachments(params: {
     [setAttachments],
   );
 
+  // Uploads in flight, so the ✕ on a chip stops sending a large file.
+  const uploads = useRef(new Map<string, AbortController>());
+
   const addDroppedFiles = useCallback(
     async (files: FileList | File[]) => {
-      if (!uploadProjectName) return;
+      if (!uploadProjectName || paused) return;
       const list = Array.from(files);
       if (list.length === 0) return;
-      type Pending = { file: File; lp: string; mime: string; asPathRef: boolean; id: string };
+      type Pending = { file: File; lp: string; mime: string; id: string };
       const pending: Pending[] = list.map((f) => {
         const mime = f.type || guessMime(f.name);
         return {
           file: f,
           lp: window.api.getPathForFile(f),
           mime,
-          asPathRef: mimeToInputMode(mime) === "other",
           id: `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         };
       });
@@ -83,7 +87,6 @@ export function useComposerAttachments(params: {
         mime: p.mime,
         status: "uploading",
         source: "drop",
-        asPathRef: p.asPathRef,
       }));
       setAttachments((prev) => [...prev, ...newChips]);
       const settleReady = (id: string, rp: string | null) =>
@@ -112,26 +115,31 @@ export function useComposerAttachments(params: {
       const bytePending = pending.filter((p) => !p.lp);
       const byteBatch = Promise.all(
         bytePending.map(async (p) => {
+          const abort = new AbortController();
+          uploads.current.set(p.id, abort);
           try {
-            const buffer = await p.file.arrayBuffer();
             const rp = await window.api.uploadBuffer({
               projectName: uploadProjectName,
               filename: p.file.name,
-              buffer,
+              buffer: p.file,
+              signal: abort.signal,
             });
             settleReady(p.id, rp || null);
           } catch (e) {
             patchAttachment(p.id, { status: "error", errorMsg: String((e as Error)?.message ?? e) });
+          } finally {
+            uploads.current.delete(p.id);
           }
         }),
       );
       await Promise.all([pathBatch, byteBatch]);
     },
-    [uploadProjectName, patchAttachment, setAttachments],
+    [uploadProjectName, paused, patchAttachment, setAttachments],
   );
 
   const removeAttachment = useCallback(
     (id: string) => {
+      uploads.current.get(id)?.abort();
       setAttachments((prev) => prev.filter((a) => a.id !== id));
     },
     [setAttachments],
@@ -140,7 +148,7 @@ export function useComposerAttachments(params: {
   // Clipboard paste of image/* → same chip + upload path as drag-drop.
   const onPaste = useCallback(
     async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-      if (!uploadProjectName) return;
+      if (!uploadProjectName || paused) return;
       const items = Array.from(e.clipboardData.items);
       const imageItems = items.filter((item) => item.type.startsWith("image/"));
       if (imageItems.length === 0) return;
@@ -169,7 +177,7 @@ export function useComposerAttachments(params: {
         }
       }
     },
-    [uploadProjectName, patchAttachment, setAttachments],
+    [uploadProjectName, paused, patchAttachment, setAttachments],
   );
 
   // Pending screenshots the OS detector saw — only the active surface acts on

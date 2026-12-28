@@ -5,7 +5,7 @@
 //   Artifacts      the new page (work/ArtifactsScreen.tsx), in the same slot; it needs no window
 //   Conversation   today's chat panel of the project's window, under the project's own top bar: choosing the tab asks the box for the project's conversation and selects its window
 //   File explorer  today's Explorer, open and expanded over that same chat panel; leaving the tab closes it again
-//   Sessions       the new page (work/SessionsTab.tsx); one of its sessions opens in the same slot (an agent's read-only view) or, for a terminal, as today's terminal under its own bar
+//   Sessions       the new page (work/SessionsTab.tsx); one of its sessions opens in the same slot (an agent's read-only view)
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { errText } from "../agents/agentsView";
@@ -19,16 +19,8 @@ import { openFailure, openProject, openSessionWindow, projectWindowIsActive } fr
 import { forgetTabsExcept, rememberedTab, rememberTab } from "./projectTabMemory";
 import { tabNeedsWindow, type ProjectTab, type SessionTarget, type WmView } from "./wmView";
 
-/** Is the terminal window the project's page opened (its terminal view) the one on screen? */
-function terminalWindowIsActive(v: NonNullable<WmView> & { page: "project" }): boolean {
-  const t = v.session;
-  if (t?.kind !== "terminal") return false;
-  const s = useStore.getState();
-  return s.activeProjectName === t.tmuxSession && s.activeWindowByProject[t.tmuxSession] === t.windowIndex;
-}
-
-/** Selecting a window closes the new shell's page over it, unless it is the project's own page asking for its window (its conversation, or a terminal it opened). */
-export const keepWmView = (v: WmView): WmView => (v?.page === "project" && (projectWindowIsActive(v.slug) || terminalWindowIsActive(v)) ? v : null);
+/** Selecting a window closes the new shell's page over it, unless it is the project's own page asking for its window (its conversation). */
+export const keepWmView = (v: WmView): WmView => (v?.page === "project" && projectWindowIsActive(v.slug) ? v : null);
 
 export function useWmProject({ wmView, setWmView, activeChatSessionId }: {
   wmView: WmView;
@@ -165,7 +157,7 @@ export function useWmProject({ wmView, setWmView, activeChatSessionId }: {
     [setWmView],
   );
 
-  // Sessions (P5): what the tab's rows open. A terminal is today's terminal window, so it is selected as a window (the page keeps itself over the selection: `keepWmView`).
+  // Sessions (P5): what the tab's rows open.
   const sessions = useMemo<SessionsActions | null>(() => {
     if (!slug) return null;
     const onSessions = (session?: SessionTarget): WmView => ({ page: "project", slug, tab: "sessions", ...(session ? { session } : {}) });
@@ -180,25 +172,9 @@ export function useWmProject({ wmView, setWmView, activeChatSessionId }: {
         }
       },
       openAgent: (key) => setWmView(onSessions({ kind: "agent", key })),
-      openTerminal: async (tmuxSession, windowIndex) => {
-        setWmView(onSessions({ kind: "terminal", tmuxSession, windowIndex }));
-        try {
-          await useStore.getState().activateWindow(tmuxSession, windowIndex);
-        } catch (e) {
-          setWmView(onSessions());
-          pushAppToast({ tone: "error", message: openFailure("the terminal", e) });
-        }
-      },
       back: () => setWmView(onSessions()),
     };
   }, [slug, name, selectTab, pushAppToast, setWmView]);
-
-  // a terminal that is gone (closed from outside) is not shown: back to the list
-  const terminal = view?.session?.kind === "terminal" ? view.session : null;
-  const terminalGone = useStore((s) => terminal != null && !s.projects.some((p) => p.tmuxSession === terminal.tmuxSession && p.windows.some((w) => w.index === terminal.windowIndex)));
-  useEffect(() => {
-    if (terminalGone && slug) setWmView({ page: "project", slug, tab: "sessions" });
-  }, [terminalGone, slug, setWmView]);
 
   return { view, name, open, selectTab, busy, showWhere, sessions };
 }

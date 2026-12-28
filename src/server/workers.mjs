@@ -5,13 +5,14 @@ import { existsSync, unwatchFile, watchFile } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startCoordinator } from "../coordinator/link/client.mjs";
 import { FILE_HEADER, SESSIONS_HEADER } from "../coordinator/link/common.mjs";
 import { createSessionHost } from "../coordinator/link/sessionHost.mjs";
 import { createLocalWorker } from "./localWorker.mjs";
-import { createRemoteJobs } from "../coordinator/runs/remoteJobs.mjs";
+import { createRemoteJobs, within } from "../coordinator/runs/remoteJobs.mjs";
+import { createStartTracker, serverState } from "../coordinator/runs/serverState.mjs";
 import { createWorkerSettings, OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { serverOnlyRoot, statePath } from "../shared/paths.mjs";
 import { describeBuild } from "../cli/manta.mjs";
@@ -22,10 +23,13 @@ import { isDirectLoopbackRequest } from "./accountsRoute.mjs";
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { isQuestionForm } from "../shared/opencodeV2.mjs";
 import { readOpencodeConfig } from "./providers.mjs";
+import { readFreestyleSandbox } from "./sandboxes.mjs";
 
 const PLUGIN = fileURLToPath(new URL("../coordinator/runs/plugin.mjs", import.meta.url));
+const OWN_PLUGIN = fileURLToPath(new URL("../coordinator/runs/ownPlugin.mjs", import.meta.url));
 const ASK_AGAIN_MS = 30_000; // one question reaches the server by its live event and by the link's own event
 const LOGIN_FILE_CHECK_MS = 5000;
+const SERVER_FACTS_MS = 5000;
 
 /** Test seam, as `opencode.mjs`'s `_setApiBase`: the fake Freestyle's plugin, a local forge remote, a public address, a way in once started. */
 let testOverrides = {};
@@ -87,18 +91,32 @@ export async function agentDefinition(agent, { readConfig = readOpencodeConfig }
  * publicUrl(), boxId(), api (this server's loopback address), releaseRoot, onEvent(raw) (the opencode event pump),
  * resync(sessionIds) (the re-read after a stream reconnect), hasForm(formID), onAccountRefused(why) (the Freestyle account said no).
  */
-export async function createWorkers({ oc, engine, records, git, copiesDir, registry, seats, onAccounts, publicUrl, boxId, api, releaseRoot, onEvent, resync, hasForm, onAccountRefused = () => {}, settingsFile = statePath("workers.json"), log = console.log, start = startCoordinator }) {
+export async function createWorkers({ oc, engine, records, git, copiesDir, registry, seats, onAccounts, publicUrl, boxId, api, releaseRoot, onEvent, resync, hasForm, askHolder = () => undefined, onAccountRefused = () => {}, ownServers = null, settingsFile = statePath("workers.json"), log = console.log, start = startCoordinator }) {
   // Manta's own copy of the key (`ownFreestyleKey.mjs`), and beside it the one in use
   const keyCopy = join(serverOnlyRoot(), "freestyle-key");
   const read = createWorkerSettings({ file: settingsFile, absent: () => (existsSync(keyCopy) ? OWN_ACCOUNT : null), log });
   const enabled = () => read()?.enabled === true;
+  // launches that failed to start on a server of the user's own: memory only
+  const starts = createStartTracker();
+  let listError = "";
+  /** A list that can't be read counts as no server, and is said once: it must not stop the box, at its start or later. */
+  const ownList = () => {
+    try {
+      return ownServers ? ownServers.list().filter((s) => s.address) : [];
+    } catch (e) {
+      if (listError !== e.message) log(`[workers] ${(listError = e.message)}`);
+      return [];
+    }
+  };
+  const machinesOn = () => enabled() || ownList().length > 0;
   // tasks already on a machine finish, also when workers were turned off before this start
   const busyAtBoot = async () => ((await records()) ?? []).some((j) => j.status === "running" && (offBox(j) || j.launchState === "placing"));
-  const wantedAtBoot = enabled() || (await busyAtBoot());
+  const wantedAtBoot = machinesOn() || (await busyAtBoot());
   const version = (await describeBuild(releaseRoot)).version;
 
   let link = null;
   let withMachines = false;
+  let withOwn = false;
   let jobs = null;
   let host = null; // the session host, with the sessions that went back to the box taken out
   let unsubscribe = null;
@@ -122,6 +140,9 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
   async function question({ ask }) {
     const now = Date.now();
     for (const [id, at] of asked) if (now - at > ASK_AGAIN_MS) asked.delete(id);
+    // an id another task holds is ignored: a machine writes its own ids, and an answer must reach the task that asked
+    const holder = askHolder(ask.kind, ask.body.id);
+    if (holder && holder !== ask.body.sessionID) return void log(`[workers] a ${ask.kind} of session ${ask.body.sessionID} has the id of another's: ignored`);
     if (asked.has(ask.askId)) return;
     if (ask.kind === "question" && (await hasForm(ask.body.id))) return;
     asked.set(ask.askId, now);
@@ -168,14 +189,48 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
   async function usage(key, row) {
     const mine = await ofTask(key);
     if (mine.some((j) => j.place.usageRows?.includes(row.id))) return;
-    const to = mine.some((j) => j.place.key === key) || mine.length === 0 ? key : newestAttempt(mine).place.key;
+    const rounds = mine.filter(offBox); // (the local worker's number is not a newer round)
+    const to = mine.some((j) => j.place.key === key) || rounds.length === 0 ? key : newestAttempt(rounds).place.key;
     await engine().remoteUsage(to, row);
+  }
+
+  /** Every server the box lists, or null when the list can't be read: nothing may be forgotten for that. */
+  function listedIds() {
+    try {
+      return ownServers?.ids() ?? null;
+    } catch (e) {
+      log(`[workers] ${e.message}`);
+      return null;
+    }
+  }
+
+  /** → `rows` (of `ownServers.list()`), each with what state it is in now: the one answer for placement and for the app's list. */
+  async function serverViews(rows) {
+    if (!rows.length) return [];
+    let facts = {};
+    if (ensure()) {
+      try {
+        facts = await within(link.ownServers(), SERVER_FACTS_MS);
+      } catch (e) {
+        log(`[workers] the coordinator can't be asked about the servers: ${e?.message ?? e}`);
+      }
+    }
+    const now = Date.now();
+    return rows.map((row) => {
+      // (without the coordinator's answer nobody knows what work is only there: null, never "none")
+      const { running = 0, unsaved = null, copies, lostAt } = facts[row.id] ?? {};
+      return { ...row, running, unsaved, ...serverState(row, { now, running, lostAt, copies, startsUntil: starts.restingUntil(row.id) }) };
+    });
   }
 
   /** → the running link, started now if it isn't, or null when a machine could not reach this box. */
   function ensure({ machines = true } = {}) {
-    if (link && (withMachines || !machines)) return link;
-    const address = enabled() || wantedAtBoot || machines ? (testOverrides.publicUrl ?? publicUrl()) : null;
+    // the machines of the user's own servers are another plugin: the first server starts the coordinator again with it
+    const own = ownList();
+    const wantsOwn = own.length > 0 || existsSync(statePath("coordinator-own-servers.json"));
+    if (link && (withMachines || !machines) && (withOwn || !wantsOwn)) return link;
+    // a box only its own servers reach (over a tailnet) has the address they joined with
+    const address = enabled() || wantedAtBoot || machines || wantsOwn ? (testOverrides.publicUrl ?? (publicUrl() || own[0]?.address)) : null;
     if (machines && !address) {
       log("[workers] this box has no address a machine can reach, so tasks run on the box");
       return null;
@@ -184,6 +239,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
     const before = link;
     unsubscribe?.();
     withMachines = !!address;
+    withOwn = withMachines && wantsOwn;
     const url = address || api;
     const s = read();
     // without a path written by hand: the copy
@@ -210,8 +266,8 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
         desired: { build: version, sha256: "0".repeat(64), url },
         ...(withMachines
           ? {
-              plugin: testOverrides.plugin ?? PLUGIN,
-              machines: { url, box: boxId(), stateFile: statePath("coordinator-machines.json"), ...keys, releaseRoot, settings: limits(s), ...testOverrides.machines },
+              plugin: testOverrides.plugin ?? (withOwn ? OWN_PLUGIN : PLUGIN),
+              machines: { url, box: boxId(), stateFile: statePath("coordinator-machines.json"), ...keys, releaseRoot, settings: limits(s), ...(withOwn ? { own: { servers: own.map(({ id, address }) => ({ id, address })), listed: listedIds() } } : {}), ...testOverrides.machines },
             }
           : {}),
         ...testOverrides.config,
@@ -219,6 +275,10 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
       handlers,
       fetchForge: forge,
       boxSession,
+      serverCommand: async ({ serverId, argv, stdin, file, timeoutMs }) => {
+        if (!ownServers.reachable(serverId)) throw new Error("the server can't be reached");
+        return ownServers.send(serverId, argv, stdin, { file, timeoutMs });
+      },
     });
     link = startNow();
     before?.close().catch((e) => log(`[workers] the earlier coordinator did not close: ${e?.message ?? e}`));
@@ -231,6 +291,8 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
         remoteUsage: usage,
       }),
       settings: read,
+      servers: () => serverViews(ownList()),
+      started: (serverId, ok) => starts.started(serverId, ok),
       home: homedir(),
       projectOf: async (directory) => (await (await registry())?.lookup(directory))?.slug ?? null,
       author: async (directory) => {
@@ -303,16 +365,16 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
   const remote = {
     /** Is any machine open to a task now? */
     async free() {
-      return enabled() && ensure() ? jobs.free() : false;
+      return machinesOn() && ensure() ? jobs.free() : false;
     },
     /** → "yes": a machine can take this task now; "no": not this task; "full": no machine for any. */
     async room(job) {
-      if (!enabled() || !ensure()) return "full";
+      if (!machinesOn() || !ensure()) return "full";
       sendSettings();
       return jobs.room(job);
     },
     async launch(job, options) {
-      let why = enabled() ? null : "workers are off";
+      let why = machinesOn() ? null : "workers are off";
       if (!why && !ensure()) why = UNREACHABLE;
       if (why) {
         // the same key may have been submitted before a restart
@@ -331,6 +393,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
       return claim(await jobs.nextRound(job, options));
     },
     stop: async (job) => need().stop(job),
+    limits: async (job, limits) => need().limits(job, limits),
     pause: async (job) => need().pause(job),
     async remove(job) {
       need();
@@ -345,11 +408,58 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
   const fromMachine = (req) => Boolean(link) && isDirectLoopbackRequest(req) && link.authorizes(req);
 
   return {
+    /** Every listed server as `serverViews` has it, `unsaved` as task titles (null: not known now). Throws when the list can't be read. */
+    async servers() {
+      if (!ownServers) return [];
+      const views = await serverViews(ownServers.list());
+      if (!views.some((v) => v.unsaved?.length)) return views;
+      const mine = ((await records()) ?? []).filter(onMachine);
+      const titleOf = (jobId) => {
+        const of = mine.filter((j) => runRoot(j.place.key) === jobId);
+        const job = of.length ? newestAttempt(of) : null;
+        return job?.title || job?.name || "a task";
+      };
+      return views.map((v) => ({ ...v, unsaved: v.unsaved?.map(titleOf) ?? null }));
+    },
+    /** The sandbox providers as the app's list has them (`sandboxes.mjs`). Never throws. */
+    async sandboxes() {
+      return [
+        await readFreestyleSandbox({
+          settings: read,
+          settingsFileThere: () => existsSync(settingsFile),
+          keyCopy,
+          publicUrl: () => testOverrides.publicUrl ?? publicUrl(),
+          stateFile: statePath("coordinator-machines.json"),
+          live: async () => {
+            if (!ensure()) throw new Error(UNREACHABLE);
+            return link.capacity();
+          },
+          taskOf: async (runKey) => {
+            const mine = (await ofTask(runKey)).filter((j) => j.place.key);
+            if (!mine.length) return { title: "a task", project: "" };
+            const job = newestAttempt(mine);
+            return { title: job.title || job.name || "a task", project: job.project?.name || basename(job.parentDirectory ?? "") };
+          },
+          log: (line) => log(`[workers] ${line}`),
+        }),
+      ];
+    },
+    /** Does a task run, or start, on that server? Throws when that can't be known. */
+    async serverBusy(serverId) {
+      if (!ensure()) throw new Error(UNREACHABLE);
+      if (jobs.placing(serverId)) return true;
+      return ((await within(link.ownServers(), SERVER_FACTS_MS))[serverId]?.running ?? 0) > 0;
+    },
+    /** A server's row went: the coordinator forgets what it keeps of it. Not running: it does at its next start. */
+    async serversRemoved() {
+      const ids = listedIds();
+      if (link && withOwn && ids) await link.ownListed(ids);
+    },
     keyCopy,
     /** The machines' settings in force: `workers.json`, or what a saved key turns on. */
     settings: read,
     /** The engine's `deps.remote`: nothing while workers are off and nothing was started. Read at every use. */
-    remote: () => (withMachines || wantedAtBoot || enabled() ? remote : undefined),
+    remote: () => (withMachines || wantedAtBoot || machinesOn() ? remote : undefined),
     /** The engine's `deps.local`: the worker beside this server. */
     local: () => (local.wanted() ? local : undefined),
     /** Called once the server listens: with workers on, runs that survived a restart report to it from here on. */

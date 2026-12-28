@@ -673,41 +673,30 @@ struct AccountsScreen: View {
 
     @ViewBuilder
     private var endpointsSection: some View {
+        // Adding one is done on the desktop: with none saved and nothing to retry there is nothing to show.
+        if !plan.endpoints.isEmpty || endpointsRetryReason != nil {
         Section {
             ForEach(plan.endpoints) { endpoint in
                 ProviderEndpointSection(endpoint: endpoint, store: connections, tokens: tokens)
             }
-            addEndpointRow
+            endpointsRetryRow
         } header: {
             Text("Custom endpoints")
-        } footer: {
-            // A plain stack so further links can be appended below the text.
-            VStack(alignment: .leading, spacing: Metrics.spacing.sp2) {
-                Text("Custom endpoints are OpenAI-compatible servers you add yourself.")
-                // M-09-6: unpriced models are set up in Settings → Models.
-                NavigationLink {
-                    ModelsScreen()
-                } label: {
-                    Text("Set prices for unpriced models")
-                        .font(.footnote)
-                        .foregroundColor(tokens.accentTx)
-                }
-                .accessibilityIdentifier("accounts-set-prices")
-            }
+        }
         }
     }
 
-    /// "Add endpoint…" needs a COMPLETE endpoint inventory (its collision guard
-    /// checks the new id against it), so it is only offered while that is loaded.
+    private var endpointsRetryReason: String? {
+        if case .retry(let reason) = AccountsSectionPlan.addEndpointState(inventory: connections.endpointPhase) {
+            return reason
+        }
+        return nil
+    }
+
+    /// The saved endpoints couldn't be read: say so, with a way to try again.
     @ViewBuilder
-    private var addEndpointRow: some View {
-        switch AccountsSectionPlan.addEndpointState(inventory: connections.endpointPhase) {
-        case .loading:
-            HStack(spacing: Metrics.spacing.sp2) {
-                ProgressView()
-                Text("Add endpoint…").foregroundStyle(.secondary)
-            }
-        case .retry(let reason):
+    private var endpointsRetryRow: some View {
+        if let reason = endpointsRetryReason {
             VStack(alignment: .leading, spacing: Metrics.spacing.sp2) {
                 Text("\(ProviderEndpointDraft.inventoryUnavailable) — \(reason)")
                     .font(.footnote)
@@ -715,15 +704,9 @@ struct AccountsScreen: View {
                 Button("Try again") { Task { await connections.loadEndpoints() } }
                     .buttonStyle(.bordered)
             }
-        case .enabled:
-            NavigationLink {
-                ProviderEndpointForm(connections: connections, accounts: store)
-            } label: {
-                Label("Add endpoint…", systemImage: "plus")
-            }
-            .disabled(anyBusy)
         }
     }
+
 }
 
 // MARK: - Shared pieces

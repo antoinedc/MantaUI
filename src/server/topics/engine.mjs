@@ -41,7 +41,8 @@ export class TopicsError extends Error {
  * @param {() => Promise<object[]>} [d.loadScheduleJobs]
  * @param {() => { running: Set<string>, asks: Map<string, string> }} [d.liveFactsFresh]   the same, read now (the cached `liveFacts` may be a few seconds old): what posting a card and closing a topic read
  * @param {() => { running: Set<string>, asks: Map<string, string> }} [d.liveFacts]   running sessions; pending asks (session → "question" | "permission")
- * @param {(sessionId: string) => Promise<{ slug: string }|null>} [d.projectOfSession]   a led chat of a registered project (the first-send rule)
+ * @param {(sessionId: string) => Promise<{ slug: string }|null>} [d.projectOfSession]   a led chat of a registered project (the first-send and project-chat rule); `undefined` = the box doesn't list the chat yet
+ * @param {() => Promise<unknown>|unknown} [d.onMainChanged]   a project chat moved to another chat: the session list reads it again
  * @param {(slug: string) => string|null} [d.projectName]
  * @param {(sessionId: string) => string|null} [d.sessionTitle]
  * @param {(sessionId: string, messageId: string) => Promise<boolean>} [d.isUserMessage]
@@ -246,18 +247,39 @@ export function createTopicsLive(d) {
   async function projectCandidate(sessionId) {
     const hit = candidates.get(sessionId);
     if (hit && now() - hit.at < 60_000) return hit.value;
-    const value = (await d.projectOfSession?.(sessionId)) ?? null;
+    const found = await d.projectOfSession?.(sessionId);
+    if (found === undefined && d.projectOfSession) return null; // not listed yet: ask again on the next message
+    const value = found ?? null;
     candidates.set(sessionId, { at: now(), value });
     if (candidates.size > 200) candidates.delete(candidates.keys().next().value);
     return value;
   }
 
+  let sends = 0;
+  /** Per project, the newest of the person's sends that decided its project chat: a slower lookup for an earlier send never overrides a later one. */
+  const decided = new Map();
+  const isMainChat = (thread, sessionId) => core.chainOf(core.effectiveLive(thread)).includes(sessionId);
+
+  /** The project chat is the chat the person last wrote in. `seq` is the send's place in line. */
+  async function followUser(sessionId, seq) {
+    let thread = live.threads().find((t) => isMainChat(t, sessionId));
+    const slug = thread?.project ?? (await projectCandidate(sessionId))?.slug;
+    thread = slug ? live.threads().find((t) => t.project === slug) : null;
+    if (!thread || (decided.get(slug) ?? 0) > seq) return;
+    decided.set(slug, seq);
+    if (isMainChat(thread, sessionId)) return;
+    live.switchMain(thread.key, sessionId);
+    Promise.resolve(d.onMainChanged?.()).catch((e) => log("[topics] the session list couldn't be told about the new project chat:", e?.message ?? e));
+  }
+
   /**
    * The chokepoint hook (`opencode.mjs` postPrompt, before the message is posted): record the message's topic. With a `topicId` a failure is the send's
-   * failure (nothing posted); without one it is bookkeeping (the first send of a project chat, a message in a topic's old conversation).
+   * failure (nothing posted); without one it is bookkeeping (the first send of a project chat, moving the project chat to the chat written in, a message in a topic's old conversation). An answer to (or dismissal of) a question card
+   * (`cardAnswer`) is not a message the person wrote: it never moves the project chat.
    */
-  async function beforeSend({ sessionId, messageId, topicId = null, origin } = {}) {
+  async function beforeSend({ sessionId, messageId, topicId = null, origin, cardAnswer } = {}) {
     if (origin !== "user" || !sessionId) return;
+    const seq = ++sends; // taken before anything is awaited: the order the person sent in
     if (topicId) topicId = live.follow(topicId); // a topic the re-sort replaced: the send lands in the topic that now holds its first message
     let where = core.threadOfSession(sessionId);
     if (!where && !topicId) {
@@ -268,8 +290,15 @@ export function createTopicsLive(d) {
       }
     }
     if (topicId) validateSend({ sessionId, topicId });
+    if (!cardAnswer) {
+      try {
+        await followUser(sessionId, seq);
+      } catch (e) {
+        log("[topics] the project chat couldn't be moved to the chat just written in; the message is still sent:", e?.message ?? e);
+      }
+    }
     if (!where) return;
-    const liveSid = core.effectiveLive(where.thread);
+    const liveSid = core.effectiveLive(live.threadByKey(where.thread.key));
     if (topicId) {
       live.setRow({ sessionId, messageId, topicId, reason: "chip", at: now() });
       core.noteSend(liveSid, topicId);
@@ -281,9 +310,9 @@ export function createTopicsLive(d) {
 
   // ---------- following the box ----------
 
-  /** A conversation continued in a successor (handoff): the project chat's live session follows. */
+  /** A conversation continued in a successor (handoff, /clear): the project chat follows when the replaced conversation is the project chat now. */
   function onConversationReplaced(pred, succ) {
-    for (const t of live.threads()) if (core.lineageOf(t).has(pred) || core.lineageOf(t).has(succ)) live.setLiveSession(t.key, core.endOfChain(succ));
+    for (const t of live.threads()) if (isMainChat(t, pred) || isMainChat(t, succ)) live.setLiveSession(t.key, core.endOfChain(succ));
   }
 
   let lastSignature = "";
@@ -356,7 +385,8 @@ export function createTopicsLive(d) {
   /** Every session of the project chat that `sessionId` is part of (its parts after a handoff, the sessions a clear left behind), the session itself included; `[]` for any other session (another chat, a topic's old source, no project chat). */
   const lineageOf = (sessionId) => {
     const where = core.threadOfSession(sessionId);
-    return where?.role === "lineage" ? [...core.lineageOf(where.thread)] : [];
+    const chat = where?.role === "lineage" ? core.chatOf(where.thread) : null;
+    return chat?.has(sessionId) ? [...chat] : [];
   };
   /** The live session of a project's chat (its newest part after a handoff), or null when the project has no project chat. */
   const liveChatOf = (slug) => {

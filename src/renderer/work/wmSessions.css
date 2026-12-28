@@ -31,7 +31,6 @@ button.wm-srow:focus-visible, .wm-fold-sum:focus-visible { outline: 2px solid va
 .wm-sr-t .wm-id { margin-right: 6px; color: var(--tx3); font-weight: 450; }
 .wm-srow .wm-logo { justify-self: center; }
 .wm-tag { padding: 1px 7px; border-radius: 99px; background: var(--sunk); color: var(--tx2); font: 550 11px var(--font-sans); }
-.wm-tico { padding: 2px 3px; border-radius: 5px; background: var(--sunk); color: var(--tx2); font: 600 11px var(--font-mono); text-align: center; }
 /* the fold: a native <details>; its summary is a row of the list (the browser's marker is replaced by the row's own words) */
 .wm-fold-sum { cursor: pointer; list-style: none; }
 .wm-fold-sum::-webkit-details-marker { display: none; }

@@ -421,6 +421,8 @@ export function createScheduler({
   now = () => new Date(),
   publish,
   directoryExists = existsSync,
+  // (sessionId) → is a handoff switching this chat right now? Its prompts wait for the next tick.
+  isSwitching = () => false,
 } = {}) {
   let inFlight = false;
 
@@ -455,7 +457,8 @@ export function createScheduler({
           continue;
         }
 
-        const due = job.lastFiredMinute !== key && cronMatches(job.cron, when);
+        // `deferred`: it came due while a handoff was switching its chat and has not been sent yet.
+        const due = job.deferred || (job.lastFiredMinute !== key && cronMatches(job.cron, when));
         if (!due) {
           // A one-shot whose due instant has passed never fires (there is no
           // catch-up). Dropping it here is what stops a yearless cron re-matching
@@ -480,6 +483,10 @@ export function createScheduler({
         // flight) must win over that snapshot.
         if (isJobCancelled(job.id)) {
           console.warn(`[schedule] drop firing of ${job.id}: its schedule was cancelled`);
+          continue;
+        }
+        if (job.kind !== "notify" && isSwitching(job.sessionID)) {
+          changes.set(job.id, { ...job, deferred: true }); // not used up
           continue;
         }
         // Fire. Failures are swallowed (logged) so one bad job can't wedge the
@@ -521,6 +528,7 @@ export function createScheduler({
         firedSessions.add(job.sessionID);
         if (job.recurring) {
           const fired = { ...job, lastFiredMinute: key };
+          delete fired.deferred;
           if (preambleUsed) delete fired.preamble;
           changes.set(job.id, fired);
         } else {
@@ -564,7 +572,7 @@ export function createScheduler({
  * @param {string} [opts.storePath]
  * @returns {{ stop: () => void }}
  */
-export function startSchedulePoller({ sendPrompt, fireNotify, publish } = {}, { intervalMs = POLL_MS, storePath } = {}) {
+export function startSchedulePoller({ sendPrompt, fireNotify, publish, isSwitching } = {}, { intervalMs = POLL_MS, storePath } = {}) {
   const path = storePath ?? STORE_PATH;
   const { tick } = createScheduler({
     load: () => loadJobs(path),
@@ -572,6 +580,7 @@ export function startSchedulePoller({ sendPrompt, fireNotify, publish } = {}, { 
     sendPrompt,
     fireNotify,
     publish,
+    isSwitching,
   });
 
   return startPoller(tick, { intervalMs, label: "schedule" });

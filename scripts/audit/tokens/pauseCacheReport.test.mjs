@@ -129,3 +129,44 @@ describe("runtime-report section 8", () => {
     assert.match(sec, /weighted cache cost per request: 1250\.0 /); // (1000 + 1000) * 1.25 / 2
   });
 });
+
+// Who is background work: the same metadata test as the cache rule itself (no parent, not marked internal, not a housekeeping
+// agent = a conversation), not the report's spend "kind". And the log coverage a verdict needs before it can be trusted.
+describe("runtime-report section 8: classification by session metadata, and log coverage", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "manta-pausecache-meta-"));
+  after(() => rmSync(scratch, { recursive: true, force: true }));
+  const here = dirname(fileURLToPath(import.meta.url));
+  const section = (sess, lines) => {
+    const scanFile = join(scratch, "scan.json");
+    const fpFile = join(scratch, "fp.jsonl");
+    writeFileSync(scanFile, JSON.stringify({ start: 0, now: 86_400_000, tools: [], synth: [], sys: [], comp: [], users: [], reqs: [], sess }));
+    writeFileSync(fpFile, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    const out = execFileSync(process.execPath, [join(here, "runtime-report.mjs"), scanFile, "--fingerprints", fpFile], { encoding: "utf8" });
+    return out.slice(out.indexOf("8. Background work"));
+  };
+
+  test("a root housekeeping-agent session is background; a root session that only carries a routine id is a conversation", () => {
+    const sess = {
+      titler: { p: null, agent: "title", meta: "{}" },
+      routine: { p: null, agent: "build", meta: JSON.stringify({ manta: { routineId: "r1" } }) },
+      hidden: { p: null, agent: "build", meta: JSON.stringify({ manta: { internal: true } }) },
+    };
+    const sec = section(sess, [req("titler", 0, { cw: 100 }), req("titler", 1, { cr: 100 }), req("routine", 0, { cw: 100 }), req("hidden", 0, { cw: 100 })]);
+    assert.match(sec, /3 successful background requests in 2 sessions/); // titler 2 + hidden 1
+  });
+
+  test("prints the period the log covers and what it could not classify", () => {
+    const sess = { job: { p: "x", agent: "agent-dev", meta: "{}" } };
+    // minute 0 = 1970-01-01T00:00, minute 90 = 01:30. "gone" is not in the scan: 2 requests of 1 session.
+    const sec = section(sess, [req("job", 0, { cw: 100 }), req("gone", 30, { cw: 100 }), req("gone", 90, { cw: 100 })]);
+    assert.match(sec, /log covers 1970-01-01T00:00 to 1970-01-01T01:30 UTC/);
+    assert.match(sec, /2 successful requests in 1 sessions are not in the scan and are left out/);
+    assert.match(sec, /1 successful background requests in 1 sessions/);
+  });
+
+  test("when nothing can be classified, it says so beside the empty result", () => {
+    const sec = section({}, [req("gone", 0, { cw: 100 })]);
+    assert.match(sec, /no background requests/);
+    assert.match(sec, /1 successful requests in 1 sessions are not in the scan/);
+  });
+});

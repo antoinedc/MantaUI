@@ -23,6 +23,28 @@ async function setup(t, result, deliver = async () => {}) {
   return { sent, ask };
 }
 
+test("with a token, every call needs it, reads and the machine's own answers included", async (t) => {
+  const sent = [];
+  const loopback = createLoopback({
+    token: "tok-1",
+    core: { toolCall: async (call) => (sent.push(call), { status: 200, body: {} }) },
+    ready: Promise.resolve(),
+    ulid: () => "call-1",
+    conversationOf: async () => "conv-1",
+    flush: async () => {},
+    rootConversation: () => "conv-1",
+  });
+  const url = await loopback.listen(0);
+  t.after(() => loopback.close());
+  const status = async (authorization, path = "/api/progress?sessionID=ses-1") =>
+    (await fetch(`${url}${path}`, authorization ? { headers: { authorization } } : {})).status;
+  for (const bad of [undefined, "Bearer tok-2", "Bearer ", "tok-1"]) assert.equal(await status(bad), 401, String(bad));
+  assert.equal(await status(undefined, "/api/agents/tool-set"), 401);
+  assert.equal(sent.length, 0);
+  assert.equal(await status("Bearer tok-1"), 200);
+  assert.equal(sent.length, 1);
+});
+
 test("the Claude add-on's seat questions are answered on the machine: no seat, the login is live", async (t) => {
   const { sent, ask } = await setup(t, () => assert.fail("sent"));
   const none = [200, { seatId: null, live: true }];
@@ -87,16 +109,14 @@ test("a delivery that fails publishes nothing and tells the task why", async (t)
   assert.equal(sent.length, 0);
 });
 
-test("a publish after delivered commits were rewritten says so and how to mend it, not to try again", async (t) => {
+test("a delivery the box refuses says the server's words and gives no merge advice", async (t) => {
   const { ask, sent } = await setup(t, () => assert.fail("sent"), async () => {
-    throw Object.assign(new Error("the history of manta/job-1 was rewritten; nothing was sent"), { code: "rewritten", delivered: "c".repeat(40) });
+    throw Object.assign(new Error("The task's branch has commits these don't contain."), { code: "rewritten" }); // no code gets advice of its own
   });
   const [, body] = await ask("/api/agent/publish", "POST");
   assert.equal(body.ok, false);
-  assert.match(body.message, /amended or rebased/);
-  assert.ok(body.message.includes(`git merge -s ours ${"c".repeat(40)}`), body.message);
-  assert.match(body.message, /to remove a secret or private file, do not run the command below and do not publish.*git merge -s ours/); // merging the old commit back would push the secret
-  assert.doesNotMatch(body.message, /Try git_publish again/);
+  assert.match(body.message, /Nothing was published.*The task's branch has commits these don't contain\./);
+  assert.doesNotMatch(body.message, /merge -s ours/);
   assert.equal(sent.length, 0);
 });
 

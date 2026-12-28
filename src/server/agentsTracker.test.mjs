@@ -47,7 +47,7 @@ async function fixture({ human = true, gate = null, hasItem = null, branchState 
   const delegate = {
     loadRecords: async () => world.records.map((j) => structuredClone(j)),
     loadRecordsStrict: async () => world.records.map((j) => structuredClone(j)),
-    continueJob: async (id, i) => (world.continued?.push({ id, ...i }), { ok: true, job: { id: "job_cont", continues: id } }),
+    continueJob: async (id, i) => (world.continued?.push({ id, ...i }), world.continueResult ?? { ok: true, job: { id: "job_cont", continues: id } }),
     startJob: async (i) => (world.started.push(i), world.startResult ?? { ok: true, job: { id: i.premint?.jobId ?? "job_x" } }),
     startJobWithApproval: async (i) => {
       world.started.push(i);
@@ -340,7 +340,7 @@ test("the tracker launch starts the handler under the project's tracker conversa
 const CUT_SPEC = { handler: "dev", project: RONDA, label: { id: "lbl_1", name: "L1" }, number: 7, title: "t", prompt: "You are handling L1 on #7", ids: PREMINT, resume: "job_cut", trackerSessionId: "ses_tracker", tracker: { itemId: "itm_7", labelId: "lbl_1", label: "L1", round: 1, dispatchId: "dsp_7", project: RONDA } };
 /** The record of a run of the same step that was cut off half way, its session still there. */
 function cutRun(f, patch = {}) {
-  const job = { id: "job_cut", status: "failed", childSessionID: "ses_cut", parentSessionID: "ses_tracker", submittedAt: 1, worktree: "/wt/cut", branch: "agent/dev/cut", baseSha: "a".repeat(40), endHead: "b".repeat(40), autonomyKey: policyKey(f.world.policy), ...patch };
+  const job = { id: "job_cut", status: "failed", agent: "agent-dev", childSessionID: "ses_cut", parentSessionID: "ses_tracker", submittedAt: 1, worktree: "/wt/cut", branch: "agent/dev/cut", baseSha: "a".repeat(40), endHead: "b".repeat(40), autonomyKey: policyKey(f.world.policy), ...patch };
   f.world.records.push(job);
   f.world.sessions.ses_cut = { id: "ses_cut", directory: "/wt/cut" };
   f.world.continued = [];
@@ -378,6 +378,67 @@ test("a launch that follows a cut-off run and was already made is not made twice
   f.world.records.push({ id: PREMINT.jobId, status: "running" });
   assert.equal((await f.host.launch(CUT_SPEC)).code, "ALREADY_STARTED");
   assert.equal(f.world.continued.length + f.world.started.length, 0);
+}));
+
+const ROUND_SPEC = { ...CUT_SPEC, round: 2, resume: "job_cut", earlier: { jobId: "job_cut", commitSha: "b".repeat(40) } };
+
+test("a fix round goes on in the finished task of the earlier round: same session and branch", () => run(async (f) => {
+  cutRun(f, { status: "done" });
+  const out = await f.host.launch(ROUND_SPEC);
+  assert.equal(out.ok, true, JSON.stringify(out));
+  assert.equal(f.world.started.length, 0, "no second branch");
+  const [c] = f.world.continued;
+  assert.equal(c.id, "job_cut");
+  assert.match(c.prompt, /You are handling L1 on #7/);
+  assert.match(c.prompt, /new round/);
+  assert.doesNotMatch(c.prompt, /cut off/);
+}));
+
+test("a fix round goes on in the newest run of that task, when it was continued after it ended", () => run(async (f) => {
+  cutRun(f, { status: "done", supersededBy: "job_answered" });
+  f.world.records.push({ ...f.world.records.at(-1), id: "job_answered", supersededBy: undefined });
+  assert.equal((await f.host.launch(ROUND_SPEC)).ok, true);
+  assert.equal(f.world.continued[0].id, "job_answered");
+}));
+
+test("a fix round whose earlier task can't be continued starts from its commits: the branch while the record is kept, else the recorded commit", () => run(async (f) => {
+  // another agent holds the step now
+  cutRun(f, { status: "done", agent: "agent-scout" });
+  assert.equal((await f.host.launch(ROUND_SPEC)).ok, true);
+  assert.equal(f.world.continued.length, 0);
+  assert.equal(f.world.started[0].base, "agent/dev/cut");
+  assert.match(f.world.started[0].prompt, /earlier round/);
+  // the record was dropped with age
+  f.world.records.length = 0;
+  assert.equal((await f.host.launch({ ...ROUND_SPEC, ids: { ...PREMINT, jobId: "job_55555555-eeee" } })).ok, true);
+  assert.equal(f.world.started[1].base, "b".repeat(40));
+  assert.match(f.world.started[1].prompt, /earlier round/);
+}));
+
+test("a fix round never revives a run the user stopped: a new task starts from the earlier round's commit, not from the stopped branch", () => run(async (f) => {
+  cutRun(f, { status: "done", supersededBy: "job_stopped" });
+  f.world.records.push({ ...f.world.records.at(-1), id: "job_stopped", status: "stopped", supersededBy: undefined, endHead: "c".repeat(40) });
+  assert.equal((await f.host.launch(ROUND_SPEC)).ok, true);
+  assert.equal(f.world.continued.length, 0);
+  assert.equal(f.world.started[0].base, "b".repeat(40));
+}));
+
+test("a fix round whose folder can't be made again starts a new task from its branch; any other refusal waits", () => run(async (f) => {
+  cutRun(f, { status: "done" });
+  f.world.continueResult = { ok: false, status: 409, error: "that job's session is busy" };
+  assert.equal((await f.host.launch(ROUND_SPEC)).ok, false);
+  assert.equal(f.world.started.length, 0);
+  f.world.continueResult = { ok: false, status: 409, code: "NO_FOLDER", error: "couldn't put that job's worktree back" };
+  assert.equal((await f.host.launch(ROUND_SPEC)).ok, true);
+  assert.equal(f.world.started[0].base, "agent/dev/cut");
+}));
+
+test("two rounds in one session: after the task ended, its tracker_label is the newest round's", () => run(async (f) => {
+  f.world.sessions.ses_latejob = { id: "ses_latejob", parentID: "ses_tracker", directory: "/wt/late", metadata: { manta: { internal: true } } };
+  const round = (id, n) => ({ id, childSessionID: "ses_latejob", status: "done", agent: "agent-dev", rootJobId: "job_r1", tracker: { itemId: "itm_2", labelId: "lbl_2", label: "L2", round: n, dispatchId: `dsp_${n}`, project: RONDA } });
+  f.world.records.push(round("job_r1", 1), round("job_r2", 2));
+  const { caller } = await f.host.caller("label", call(f, "label", "ses_latejob", { item: "itm_2", next: "L3", note: "x" }, { agent: "agent-dev" }));
+  assert.deepEqual([caller.round, caller.jobId], [2, "job_r2"]);
 }));
 
 test("a launch the user declined says so; a launch that names an existing task keeps its code; a handler that isn't an agent is refused", () => run(async (f) => {
@@ -827,7 +888,7 @@ async function chatWindowsScenario(f) {
   const byProject = await f.engine.ledChatsByProject([RONDA]);
   return { ronda, anywhere, byProject, windows: windows.length };
 }
-const SCENARIO_ANSWERS = { ronda: { tmuxSession: "ws", windowIndex: 1 }, anywhere: { tmuxSession: "ws", windowIndex: 300 }, byProject: { [RONDA]: "ses_ronda_old" }, windows: 300 };
+const SCENARIO_ANSWERS = { ronda: { sessionId: "ses_ronda_old", tmuxSession: "ws", windowIndex: 1 }, anywhere: { sessionId: "ses_w299", tmuxSession: "ws", windowIndex: 300 }, byProject: { [RONDA]: "ses_ronda_old" }, windows: 300 };
 
 test("the chat windows' pass with the one-read dep: 300 windows make no opencode session read and give the answers the per-window path gives; no warning either way", async () => {
   let world = null, reads = 0, dbReads = 0;
@@ -882,7 +943,7 @@ test("a caller that wants a fresh chat list never gets a pass that began before 
     world.tmuxProjects[0].windows.push({ index: 2, opencodeSessionId: "ses_new", paneCurrentPath: f.folders[RONDA] });
     const fresh1 = f.host.postToManta({ project: RONDA, messageId: "msg_f1", text: "one" });
     const fresh2 = f.host.postToManta({ project: RONDA, messageId: "msg_f2", text: "two" });
-    await new Promise((r) => setTimeout(r, 30)); // both fresh callers are waiting for the pass that is under way
+    await new Promise((r) => setTimeout(r, 500)); // both fresh callers are waiting for the pass that is under way (they read files first: 30 ms was too short on a loaded machine)
     release();
     assert.deepEqual(await background, { [RONDA]: "ses_old" }, "the background caller got the pass it joined");
     assert.deepEqual(await Promise.all([fresh1, fresh2]), [{ ok: true }, { ok: true }]);
@@ -1194,7 +1255,7 @@ test("a project's chat is never a finished task's or routine run's window, howev
   f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows });
   assert.equal(await f.engine.classifySession("ses_task_done"), "led", "a person may still continue in it");
   assert.equal(await f.engine.classifySession("ses_run"), "led");
-  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { tmuxSession: "ws", windowIndex: 1 });
+  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { sessionId: "ses_main", tmuxSession: "ws", windowIndex: 1 });
   assert.deepEqual(await f.engine.ledChatsByProject([RONDA]), { [RONDA]: "ses_main" });
 }, { extra: {
   jobSessionState: async (sid) => (sid === "ses_task_done" ? "ended" : "none"),
@@ -1211,13 +1272,13 @@ test("Open conversation for a question Manta holds: the most recently ACTIVE cha
     { index: 1, opencodeSessionId: "ses_old_tab", paneCurrentPath: f.folders[RONDA] },
     { index: 2, opencodeSessionId: "ses_new_tab", paneCurrentPath: f.folders[RONDA] },
   ] }, { tmuxSession: "ws2", defaultCwd: other, windows: [{ index: 1, opencodeSessionId: "ses_other", paneCurrentPath: other }] });
-  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { tmuxSession: "ws", windowIndex: 1 }, "by activity, out of index order");
-  assert.deepEqual(await f.engine.openProjectChat({ project: null }), { tmuxSession: "ws2", windowIndex: 1 }, "no project: the most active anywhere");
+  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { sessionId: "ses_old_tab", tmuxSession: "ws", windowIndex: 1 }, "by activity, out of index order");
+  assert.deepEqual(await f.engine.openProjectChat({ project: null }), { sessionId: "ses_other", tmuxSession: "ws2", windowIndex: 1 }, "no project: the most active anywhere");
   // a chat of the project in another workspace counts for it
   f.world.tmuxProjects[0].windows = [];
   at("ses_elsewhere", f.folders[RONDA], 7_000);
   f.world.tmuxProjects[1].windows.push({ index: 4, opencodeSessionId: "ses_elsewhere", paneCurrentPath: f.folders[RONDA] });
-  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { tmuxSession: "ws2", windowIndex: 4 });
+  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { sessionId: "ses_elsewhere", tmuxSession: "ws2", windowIndex: 4 });
   // none qualifies: a new chat in the project's folder (its workspace, else the agents')
   f.world.tmuxProjects[1].windows = [{ index: 1, opencodeSessionId: "ses_other", paneCurrentPath: other }];
   const made = await f.engine.openProjectChat({ project: RONDA });
@@ -1230,6 +1291,58 @@ test("Open conversation for a question Manta holds: the most recently ACTIVE cha
   assert.equal(f.world.newWindows.at(-1).cwd, f.world.home);
   await assert.rejects(f.engine.openProjectChat({ project: "no-such-project-0123456789" }), (e) => e.name === "AgentError");
 }));
+
+// The project's Conversation button: the designated project thread (topics: `liveChatOf`) wins over recency.
+async function designated(fn, liveChatOf) {
+  return run(async (f) => {
+    const dir = f.folders[RONDA];
+    const at = (sid, updated) => { f.world.sessions[sid] = { id: sid, directory: dir, time: { created: 1, updated } }; };
+    at("ses_thread", 1_000);
+    at("ses_thread_next", 1_500); // the thread after a handoff
+    at("ses_busy", 9_000);
+    const windows = (...sids) => sids.map((sid, i) => ({ index: i + 1, opencodeSessionId: sid, paneCurrentPath: dir }));
+    const show = (...sids) => f.world.tmuxProjects.splice(0, Infinity, { tmuxSession: "ws", defaultCwd: dir, windows: windows(...sids) });
+    return fn(f, show);
+  }, { extra: { topicsLead: { projectChatOf: async () => null, liveChatOf, topicInChat: () => ({ ok: false }) } } });
+}
+
+test("Open the project's conversation: the designated thread, not the busier chat", () => designated(async (f, show) => {
+  show("ses_thread", "ses_busy");
+  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { sessionId: "ses_thread", tmuxSession: "ws", windowIndex: 1 });
+  assert.equal(f.world.newWindows.length, 0);
+}, async () => "ses_thread"));
+
+test("Open the project's conversation after a handoff: the live session, in a window of its own when the window still shows the earlier one", () => designated(async (f, show) => {
+  show("ses_thread", "ses_busy");
+  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { sessionId: "ses_thread_next", tmuxSession: "ws", windowIndex: 3 });
+  assert.equal(f.world.newWindows.at(-1).existingSessionId, "ses_thread_next");
+}, async () => "ses_thread_next"));
+
+test("Open the project's conversation when no window shows the designated thread: it is opened in one", () => designated(async (f, show) => {
+  show("ses_busy");
+  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { sessionId: "ses_thread", tmuxSession: "ws", windowIndex: 3 });
+  assert.equal(f.world.newWindows.at(-1).existingSessionId, "ses_thread");
+}, async () => "ses_thread"));
+
+test("Open the project's conversation with no designated thread, or one whose conversation was deleted: the most active chat", async () => {
+  for (const thread of [null, "ses_deleted"]) {
+    await designated(async (f, show) => {
+      show("ses_thread", "ses_busy");
+      assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { sessionId: "ses_busy", tmuxSession: "ws", windowIndex: 2 });
+      assert.equal(f.world.newWindows.length, 0);
+    }, async () => thread);
+  }
+});
+
+test("Open the project's conversation while the project chats can't be told: an error, and nothing is opened", async () => {
+  for (const liveChatOf of [async () => undefined, async () => { throw new Error("store unreadable"); }]) {
+    await designated(async (f, show) => {
+      show("ses_busy");
+      await assert.rejects(f.engine.openProjectChat({ project: RONDA }), (e) => e.name === "AgentError" && /Couldn't check this conversation/.test(e.message));
+      assert.equal(f.world.newWindows.length, 0);
+    }, liveChatOf);
+  }
+});
 
 const sweeps = { n: 0, fail: false, left: [] };
 test("Needs you's open for a question in a chat with no window: that very conversation opens in a window of its project's workspace; an open one is reused; a task's session and a gone chat are refused with a sentence", () => run(async (f) => {
@@ -1340,6 +1453,28 @@ test("routines' chat: a project's chat is the topics chat while it exists, else 
   } finally { await f.cleanup(); }
 });
 
+test("two routines starting together whose chat has no window: opening it for both makes ONE window", async () => {
+  const holder = { f: null };
+  const tmux = {
+    ...chatMakingTmux(holder),
+    newWindow: async (a) => {
+      const w = holder.f.world;
+      w.newWindows.push(a);
+      await new Promise((r) => setTimeout(r, 25)); // the window takes a moment: the second open must wait for it
+      w.tmuxProjects.push({ tmuxSession: a.sessionName, defaultCwd: a.cwd, windows: [{ index: 1, opencodeSessionId: a.existingSessionId, paneCurrentPath: a.cwd }] });
+      return { sessionId: a.existingSessionId, windowIndex: 1 };
+    },
+  };
+  const f = await fixture({ extra: { tmux } });
+  holder.f = f;
+  try {
+    f.world.sessions.ses_closed = { id: "ses_closed", directory: f.folders[RONDA], time: { created: 1, updated: 5 } };
+    const [a, b] = await Promise.all([f.engine.openSessionChat({ sessionId: "ses_closed" }), f.engine.openSessionChat({ sessionId: "ses_closed" })]);
+    assert.equal(f.world.newWindows.length, 1, "one window");
+    assert.deepEqual(a, b);
+  } finally { await f.cleanup(); }
+});
+
 test("routineFolderOf: a project's folder gives that project's folder; a folder in no project, Manta's own folder (the Box project has none) and a project whose folders are gone give null", () => run(async (f) => {
   const folder = f.folders[RONDA];
   assert.equal(await f.engine.routineFolderOf(folder), await realpath(folder));
@@ -1446,6 +1581,10 @@ test("AC-B4: a tracker launch runs on the model the agent is pinned to and no ot
   assert.equal(await f.host.modelOf("dev"), "openai/gpt-6.2-sol");
   await f.host.launch({ ...spec, ids: { ...PREMINT, jobId: "job_other" } });
   assert.equal(f.world.started[1].model, "openai/gpt-6.2-sol", "the pin, exactly");
+  // a launch that goes on in an earlier task runs on the pin too, not on the model that task last ran on
+  cutRun(f, { status: "done" });
+  await f.host.launch({ ...ROUND_SPEC, ids: { ...PREMINT, jobId: "job_third" } });
+  assert.equal(f.world.continued[0].model, "openai/gpt-6.2-sol");
 }));
 
 test("mergeReach: the chat's kind and folder; a subagent reaches its chat; a specialist's chat is none; an unreadable session throws", () => run(async (f) => {
@@ -1515,3 +1654,156 @@ test("a routine's job says it is one, so what it files is not taken for work on 
   assert.equal((await f.host.caller("file", call(f, "file", "ses_job", { title: "t", why: "w" }))).caller.routineId, undefined);
 }));
 
+
+// #662: a task started from Manta's own chat is recorded under Box (that chat's folder), though it works in a project's worktree
+async function boxTask(f, patch = {}) {
+  const boxDir = join(f.base, "home");
+  f.world.dirSlug.set(boxDir, "box");
+  f.world.projects.set("box", { slug: "box", canonicalId: "box", displayName: "Box", paths: [] });
+  f.world.sessions.ses_boxjob = { id: "ses_boxjob", parentID: "ses_boxlead", directory: boxDir };
+  f.world.records.push({ id: "job_box", childSessionID: "ses_boxjob", status: "running", agent: "agent-dev", rootJobId: "job_box", parentDirectory: boxDir, projectKey: "box", ...patch });
+}
+/** The project a filing from `ses_boxjob` is bound to, after the session ran these tools. */
+async function filedAfter(f, tools) {
+  const body = call(f, "file", "ses_boxjob", { title: "t", why: "w" });
+  f.world.messages.ses_boxjob.unshift({ info: { id: `msg_work${seq}`, role: "assistant" }, parts: tools.map(([tool, input]) => ({ type: "tool", tool, state: { status: "completed", input } })) });
+  const out = await f.host.caller("file", body);
+  assert.equal(out.refused, undefined, out.refused);
+  return out.caller.project;
+}
+
+test("a task recorded under Box files into the project its own worktree belongs to", () => run(async (f) => {
+  await boxTask(f, { worktree: f.folders[RONDA] });
+  assert.equal(await filedAfter(f, []), RONDA);
+}));
+
+test("a task with no worktree of its own files into the project it worked in: the folder its commands ran in or the files it changed", async () => {
+  for (const tool of [["shell", (dir) => ({ command: "npm test", workdir: dir })], ["shell", (dir) => ({ command: `cd ${dir} && git status` })], ["shell", (dir) => ({ command: `git -C "${dir}" log` })], ["edit", (dir) => ({ path: `${dir}/a.ts` })], ["read", (dir) => ({ path: `${dir}/a.ts` })]]) {
+    await run(async (f) => {
+      await boxTask(f);
+      assert.equal(await filedAfter(f, [[tool[0], tool[1](f.folders[RONDA])]]), RONDA, JSON.stringify(tool[1]("<dir>")));
+    });
+  }
+});
+
+test("a task of a real project whose folder is gone never files into another project it touched", () => run(async (f) => {
+  await boxTask(f, { projectKey: "gone" });
+  f.world.projects.set("gone", { slug: "gone", canonicalId: "github.com/acme/gone", displayName: "Gone", paths: [join(f.base, "gone")] });
+  assert.equal(await filedAfter(f, [["shell", { command: "ls", workdir: f.folders[RONDA] }]]), "gone");
+}));
+
+test("what a task worked in decides over what it only read; two projects worked in, or none, leave it under Box for the tracker to ask", () => run(async (f) => {
+  await boxTask(f);
+  const other = join(f.base, "projects", "atlas");
+  await mkdir(other, { recursive: true });
+  const ATLAS = "atlas-0123456789";
+  f.world.dirSlug.set(other, ATLAS);
+  f.world.projects.set(ATLAS, { slug: ATLAS, canonicalId: "github.com/acme/atlas", displayName: "Atlas", paths: [other] });
+  assert.equal(await filedAfter(f, []), "box");
+  f.world.messages.ses_boxjob = [];
+  assert.equal(await filedAfter(f, [["shell", { command: "ls", workdir: f.folders[RONDA] }], ["read", { path: `${other}/README.md` }]]), RONDA);
+  f.world.messages.ses_boxjob = [];
+  assert.equal(await filedAfter(f, [["shell", { command: "ls", workdir: f.folders[RONDA] }], ["write", { path: `${other}/a.md` }]]), "box");
+}));
+
+test("projects:start-target's workspace: the project's latest chat outside the agents' space, and asking registers nothing", () => run(async (f) => {
+  const at = (sid, updated) => { f.world.sessions[sid] = { id: sid, directory: f.folders[RONDA], time: { created: 1, updated } }; };
+  at("ses_old", 1_000);
+  at("ses_shared", 9_000);
+  const win = (sid) => [{ index: 1, opencodeSessionId: sid, paneCurrentPath: f.folders[RONDA] }];
+  f.world.tmuxProjects.push({ tmuxSession: "manta-agents", defaultCwd: f.folders[RONDA], windows: win("ses_shared") });
+  assert.equal(await f.engine.projectChatWorkspace(RONDA), null);
+  f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows: win("ses_old") });
+  assert.equal(await f.engine.projectChatWorkspace(RONDA), "ws");
+}));
+
+// The project's news goes to ONE chat (notify by judgment §3.4, acceptance 14 and 15).
+function newsChats({ main = async () => "ses_main", waiting = true } = {}) {
+  const calls = { main: 0 };
+  const extra = {
+    topicsLead: { projectChatOf: async () => null, liveChatOf: async (p) => { calls.main++; return main(p); }, topicInChat: () => ({ ok: false }) },
+    trackerHasNews: () => waiting,
+    trackerTakeNotes: (_project, { withNews }) => (withNews ? "notes+news" : "notes"),
+  };
+  const set = (f, ...sids) => {
+    const dir = f.folders[RONDA];
+    for (const [sid, updated] of [["ses_main", 1_000], ["ses_busy", 9_000]]) f.world.sessions[sid] = { id: sid, directory: dir, time: { created: 1, updated } };
+    f.world.tmuxProjects.splice(0, Infinity, { tmuxSession: "ws", defaultCwd: dir, windows: sids.map((sid, i) => ({ index: i + 1, opencodeSessionId: sid, paneCurrentPath: dir })) });
+  };
+  return { calls, extra, set };
+}
+
+test("news goes to the project's main chat when it is open: a busier chat gets its notes without it", async () => {
+  const c = newsChats();
+  await run(async (f) => {
+    c.set(f, "ses_main", "ses_busy");
+    assert.equal(await f.host.newsChat(RONDA), "ses_main");
+    assert.deepEqual(await f.host.notesFor("ses_busy"), { text: "notes" });
+    assert.deepEqual(await f.host.notesFor("ses_main"), { text: "notes+news" });
+  }, { extra: c.extra });
+});
+
+test("news with the main chat closed goes to the open chat used last; with none open there is no news chat", async () => {
+  const c = newsChats();
+  await run(async (f) => {
+    c.set(f, "ses_busy");
+    assert.equal(await f.host.newsChat(RONDA), "ses_busy");
+    assert.deepEqual(await f.host.notesFor("ses_busy"), { text: "notes+news" });
+    c.set(f);
+    assert.equal(await f.host.newsChat(RONDA), null);
+  }, { extra: c.extra });
+});
+
+test("news when the main chat can't be read goes to the chat used last", async () => {
+  const c = newsChats({ main: async () => { throw new Error("topics unreadable"); } });
+  await run(async (f) => {
+    c.set(f, "ses_main", "ses_busy");
+    assert.equal(await f.host.newsChat(RONDA), "ses_busy");
+  }, { extra: c.extra });
+});
+
+test("with no news waiting a pickup doesn't look up the news chat", async () => {
+  const c = newsChats({ waiting: false });
+  await run(async (f) => {
+    c.set(f, "ses_main", "ses_busy");
+    assert.deepEqual(await f.host.notesFor("ses_main"), { text: "notes" });
+    assert.equal(c.calls.main, 0);
+  }, { extra: c.extra });
+});
+
+test("a news post goes to the main chat; another tracker post keeps the chat used last", async () => {
+  const c = newsChats();
+  await run(async (f) => {
+    c.set(f, "ses_main", "ses_busy");
+    await f.host.postToManta({ project: RONDA, messageId: "msg_news", text: "news", news: true });
+    await f.host.postToManta({ project: RONDA, messageId: "msg_other", text: "other" });
+    assert.deepEqual(f.world.prompts.map((p) => p.sessionId ?? p.sessionID), ["ses_main", "ses_busy"]);
+  }, { extra: c.extra });
+});
+
+test("a failure card takes no answer heard in a call: CONFIRM_REQUIRED before recovery is called, confirmed or not; tapped or spoken on the phone as before", () => {
+  const seen = [];
+  return run(async (f) => {
+    for (const confirmed of [undefined, true]) {
+      const got = await f.engine.itemWaitAnswer({ waitId: "fq_1", choice: "Run it again", via: "voice-call", confirmed });
+      assert.deepEqual([got.ok, got.code, typeof got.error], [false, "CONFIRM_REQUIRED", "string"]);
+    }
+    assert.deepEqual(seen, []);
+    for (const via of [undefined, "voice"]) await f.engine.itemWaitAnswer({ waitId: "fq_1", choice: "Run it again", via });
+    assert.equal(seen.length, 2);
+  }, { extra: { failureQuestions: { waits: async () => [], answer: async (i) => { seen.push(i); return { ok: true }; }, dismiss: async () => ({ ok: true }) } } });
+});
+
+test("an ask's working conversation is never the project's chat and gets no tracker notes, also after a handoff dropped its mark", () => run(async (f) => {
+  const at = (sid, updated, more = {}) => { f.world.sessions[sid] = { id: sid, directory: f.folders[RONDA], time: { created: 1, updated }, ...more }; };
+  at("ses_main", 1_000);
+  at("ses_marked", 9_000, { metadata: { mantaAsk: "ask_1" } });
+  at("ses_successor", 8_000);
+  f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows: ["ses_main", "ses_marked", "ses_successor"].map((opencodeSessionId, i) => ({ index: i + 1, opencodeSessionId, paneCurrentPath: f.folders[RONDA] })) });
+  assert.deepEqual(await f.engine.ledChatsByProject([RONDA]), { [RONDA]: "ses_main" });
+  assert.deepEqual(await f.host.postToManta({ project: RONDA, messageId: "msg_q1", text: "x" }), { ok: true });
+  assert.equal(f.world.prompts.at(-1).sessionId, "ses_main");
+  assert.deepEqual(await f.host.notesFor("ses_marked"), { text: "" });
+  assert.deepEqual(await f.host.notesFor("ses_successor"), { text: "" });
+  assert.notEqual((await f.host.notesFor("ses_main")).text, "");
+}, { extra: { trackerTakeNotes: (project) => `notes for ${project}`, isAskWorkSession: (sid) => sid === "ses_successor" } }));

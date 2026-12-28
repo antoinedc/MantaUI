@@ -347,9 +347,10 @@ function withRunViews(messages, ledger, { single = false, runContext = null, run
  * `running`: the session has a turn in flight (the box reads it from the interpreter), which withholds the footer of
  * the in-flight turn. `ledger` / `single` / `runContext`: see `withRunViews`.
  * @param {any[]} messages
- * @param {{running?: boolean, ledger?: any, single?: boolean, runContext?: any[]|null, runContextOpen?: boolean}} [opts]
+ * `handoffMessage`: the message holding the session's handoff text (`handoffMessageOf`), marked `view.handoff`.
+ * @param {{running?: boolean, ledger?: any, single?: boolean, runContext?: any[]|null, runContextOpen?: boolean, handoffMessage?: {id: string}|null}} [opts]
  */
-export function annotateView(messages, { running = false, ledger = null, single = false, runContext = null, runContextOpen = false } = {}) {
+export function annotateView(messages, { running = false, ledger = null, single = false, runContext = null, runContextOpen = false, handoffMessage = null } = {}) {
   const turns = computeTurns(messages, { running });
   const mediaByOwner = new Map();
   for (const entry of canonicalMediaEntries(messages)) {
@@ -362,6 +363,7 @@ export function annotateView(messages, { running = false, ledger = null, single 
   return withRuns.map((raw) => {
     const m = withFileViews(raw);
     const view = { ...(m.view ?? {}) };
+    if (handoffMessage && m?.info?.id === handoffMessage.id) view.handoff = true;
     const turn = turns.get(m?.info?.id);
     if (turn) view.turn = turn;
     const truncation = truncationOf(m);
@@ -377,11 +379,11 @@ export function annotateView(messages, { running = false, ledger = null, single 
 /**
  * A single message annotated alone (`getMessage`): truncation, media and its runs, never a turn (a turn needs neighbours).
  * @param {any} message
- * @param {{ledger?: any}} [opts]
+ * @param {{ledger?: any, handoffMessage?: {id: string}|null}} [opts]
  */
-export function annotateSingle(message, { ledger = null } = {}) {
+export function annotateSingle(message, { ledger = null, handoffMessage = null } = {}) {
   if (!message) return message;
-  const [annotated] = annotateView([message], { running: true, ledger, single: true });
+  const [annotated] = annotateView([message], { running: true, ledger, single: true, handoffMessage });
   if (!annotated?.view?.turn) return annotated;
   const { turn: _turn, ...rest } = annotated.view;
   const { view: _v, ...bare } = annotated;

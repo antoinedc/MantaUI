@@ -28,6 +28,8 @@
 // other server test; the fixture DB is always armed via MANTA_OPENCODE_DB
 // (withFixture → the P0 withFixtureDb wrapper, never a bare env toggle).
 
+import { partCandidates } from "./boxReadAnswer.mjs";
+import { withAttachedFiles } from "../shared/attachedFiles.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
@@ -1121,4 +1123,10 @@ test("contextSearch: a scan that runs out of time budget degrades to truncated +
     const huge = await contextSearch({ query: "lease", budgetMs: 1e12 });
     assert.deepEqual(huge.hits.map((h) => h.partId), full.hits.map((h) => h.partId));
   });
+});
+
+test("partCandidates: the attached-files note and its paths are not history evidence", () => {
+  const text = withAttachedFiles("look at this", [{ path: "/u/p/kept/1/a.zip", mime: "application/zip", bytes: 9 }]);
+  assert.deepEqual(partCandidates({ type: "text", text }), [{ field: "text", text: "look at this" }]);
+  assert.deepEqual(partCandidates({ type: "text", text: withAttachedFiles("", [{ path: "/u/a.zip", mime: "application/zip", bytes: 9 }]) }), []);
 });

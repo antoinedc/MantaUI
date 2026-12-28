@@ -123,3 +123,28 @@ test("over HTTP a HandoffError keeps its status and code: {error: code, message,
     assert.deepEqual(JSON.parse(res.body), want);
   }
 });
+
+// ---- handoff-thread-1 ----
+test("thread:get answers from the engine, and the reads and the window lists carry its facts", async () => {
+  const thread = { threadId: "ses_1", liveSessionId: "ses_2", parts: [{ sessionId: "ses_1" }, { sessionId: "ses_2" }], handoff: null };
+  const handoff = { thread: () => thread, threadResolver: () => () => thread, handoffMessageOf: () => ({ id: "msg_h" }) };
+  const reads = [];
+  const oc = { listMessages: async (_s, o) => (reads.push(o), []), getMessage: async (_s, _m, o) => (reads.push(o), null) };
+  const tmux = { killWindow: async () => [{ tmuxSession: "p", windows: [{ index: 0, opencodeSessionId: "ses_2" }] }] };
+  const deps = stubDeps();
+  const handlers = buildHandlers({ ...deps, oc, tmux, handoff });
+  assert.deepEqual(await dispatch(handlers, "thread:get", ["ses_2"]), thread);
+  await dispatch(handlers, "opencode:messages", ["ses_2", { view: true }]);
+  await dispatch(handlers, "opencode:message", ["ses_2", "msg_h", { view: true }]);
+  assert.deepEqual(reads.map((o) => o.handoffMessage), [{ id: "msg_h" }, { id: "msg_h" }]);
+  await dispatch(handlers, "opencode:messages", ["ses_2", { handoffMessage: { id: "forged" } }]);
+  const killed = await dispatch(handlers, "tmux:kill-window", [{}]);
+  assert.equal(killed[0].windows[0].threadId, "ses_1");
+});
+
+test("sessions:close wholeThread is refused and nothing is deleted or closed", async () => {
+  const no = async () => assert.fail("touched");
+  const handlers = buildHandlers({ ...stubDeps(), oc: { deleteSessionRaw: no }, tmux: { listProjects: no, killWindow: no } });
+  const res = await dispatch(handlers, "sessions:close", [{ project: "p", windowIndex: 0, deleteConversation: true, wholeThread: true, expect: { opencodeSessionId: "ses_2" } }]);
+  assert.deepEqual(res, { ok: false, error: "This box can't delete a whole conversation yet." });
+});

@@ -4,6 +4,7 @@
 import { FILING_RULE } from "../lib/filingRule.mjs";
 import { call } from "../lib/server.ts";
 import { arr, input, oneOf, str } from "../lib/schema.ts";
+import { ASK_DESCRIPTION } from "./delegate.ts";
 import type { ToolDef, ToolContext } from "../lib/types.ts";
 
 const PRIORITIES = ["urgent", "high", "normal", "low"];
@@ -27,7 +28,8 @@ export const tools: ToolDef[] = [
       dedupeKey: str("A stable key so filing the same thing again updates one item (default: the title)."),
       suggestLabels: arr(str(), "Labels you think apply; only a suggestion."),
       suggestPriority: oneOf(PRIORITIES, "A priority you think applies; only a suggestion."),
-    }, ["project", "serious", "parent", "notBefore", "dedupeKey", "suggestLabels", "suggestPriority"]),
+      ask: str(ASK_DESCRIPTION),
+    }, ["project", "serious", "parent", "notBefore", "dedupeKey", "suggestLabels", "suggestPriority", "ask"]),
     execute: (args, context) => send("file", args, context),
   },
   {

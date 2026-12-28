@@ -189,7 +189,7 @@ describe("AC-C2: a user Stop is never woken and never escalated", () => {
     r.sup.noteUserStop(LEAD);
     await r.turn(LEAD, { error: ABORTED });
     await r.clock.advance(24 * HOUR);
-    assert.deepEqual([r.delivered.length, r.lines.length, r.notified.length], [0, 0, 0]);
+    assert.deepEqual([r.delivered.length, r.lines, r.notified.length], [0, [`[supervise] stop session=${LEAD} from=button`], 0]);
   });
   test("any end within 60 s of a Stop is the user's, even a failure; one 61 s later is not (control)", async () => {
     const mine = rig();

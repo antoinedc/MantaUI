@@ -14,11 +14,13 @@ const RECOMMENDED = /\(\s*recommended\s*\)\s*$/i;
  * @param {(prompt: string) => Promise<{ok: boolean, text?: string, code?: string}>} deps.askModel
  * @param {(id: string, decision: {option: string, kind: string, level: string, why: string}) => Promise<{ok: boolean, error?: string}>} deps.settle
  * @param {(id: string, kind: string, option?: string) => Promise<void>} [deps.noteKind]  keeps the action the check found, and the answer it judged, on a question that stays the user's
+ * @param {(id: string) => Promise<object|null>} [deps.get]  one stored question, for `classifyQuestion`
  * @param {{ warn?: Function }} [deps.log]
- * @returns {(question: object) => Promise<{settled: boolean, why?: string}>}
+ * @returns {((question: object) => Promise<{settled: boolean, why?: string}>) & {classifyQuestion: (id: string) => Promise<void>}}
+ *   `classifyQuestion(id)` runs the same check on a stored question and only keeps what it found (kind and judged option): it never answers or settles.
  */
-export function createCapturedSettler({ policy, rulesFor = async () => "", askModel, settle, noteKind = async () => {}, log = console }) {
-  return async function settleCaptured(question) {
+export function createCapturedSettler({ policy, rulesFor = async () => "", askModel, settle, noteKind = async () => {}, get = async () => null, log = console }) {
+  async function check(question, classifyOnly) {
     try {
       // a card with several questions has no single answer to give: it is the user's
       if (!question || question.state !== "open" || !Array.isArray(question.questions) || question.questions.length !== 1) return { settled: false, why: "not a single question" };
@@ -50,6 +52,10 @@ export function createCapturedSettler({ policy, rulesFor = async () => "", askMo
         askModel,
         rules: project && rules !== null ? { [project]: rules } : {},
       });
+      if (classifyOnly) {
+        if (d?.kind) await noteKind(question.id, d.kind, d.option);
+        return { settled: false, why: d?.why };
+      }
       if (!d?.settle) {
         if (d?.kind) await noteKind(question.id, d.kind, d.option);
         return { settled: false, why: d?.why };
@@ -62,5 +68,16 @@ export function createCapturedSettler({ policy, rulesFor = async () => "", askMo
       log.warn?.(`[settle] the check of a captured question failed (it stays open for the user): ${e?.message ?? e}`);
       return { settled: false, why: "the check failed" };
     }
+  }
+  const settleCaptured = (question) => check(question, false); // (the capture hands a second argument: it is not read)
+  settleCaptured.classifyQuestion = async (id) => {
+    let question = null;
+    try {
+      question = await get(id);
+    } catch (e) {
+      log.warn?.(`[settle] couldn't read the question ${id} to classify it (it needs a tap): ${e?.message ?? e}`);
+    }
+    await check(question, true);
   };
+  return settleCaptured;
 }

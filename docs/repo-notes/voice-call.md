@@ -1,0 +1,18 @@
+# Voice call (`GET /voice`)
+
+Spec `docs/superpowers/specs/2026-12-27-voice-mode-v1.md`; code `src/server/voice/`; wire `src/shared/voiceWire.mjs`.
+
+- **The box decides every word and action; Meta only hears and speaks.** Replies are held (`create_response: false`), delegation is off, and a
+  sentence is said only through `say`. `serviceMeta.mjs` is the only file with Meta's voice address and events.
+- Off unless box config `voiceMode` is `"on"` (no Settings row). The key is the **shared** secret `META_DEV_API_KEY`, read at each start.
+- A command is one entry in `commands.mjs`. Add an entry, not a branch in `desk.mjs`. Section 4's checks are pure, in `chooser.mjs`.
+- Handlers run in-process through `dispatch`, so voice does what the buttons do.
+- The turn log is `~/.manta/voice-log/<day>.jsonl` (0600, 14 days). The server log gets event names and codes only, never words.
+- **A question about a project** (`ask_project`, spec `2026-12-27-voice-project-questions.md`): `lookup.mjs` gets named read functions only
+  (wired in `index.mjs`), never `rpc` or a sender; one tool-less model call writes the answer and code checks it (cited sources, numbers,
+  secrets, age). `forSpeech` there is the one place that decides what is spoken (it goes to Meta). Excerpts and the answer never enter
+  later choices: history holds "(answered about X)". `names.mjs` gives projects their other names.
+- Meta's small model: only the default `tool_choice` works. It sometimes writes its call as plain text; rules that say "call a tool; write no
+  text" reduce that, and a reply with no call is "What should I do?".
+- Paid scripts, key by `META_API_KEY_FILE` only: `scripts/voice/probe.mjs` (held replies and timings), `drive.mjs` (a call against a fake
+  window), `chooser-eval.mjs` (the chooser test; run it after changing the chooser's rules or a command's description).

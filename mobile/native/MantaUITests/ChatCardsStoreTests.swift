@@ -562,7 +562,7 @@ final class ChatCardsStubBoxTests: XCTestCase {
         let eventStore = MantaEventStore(stream: stream, tokenProvider: { nil }, serverProvider: { nil })
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ChatCardsRPCStub.self]
-        let api = MantaAPIClient(serverURL: URL(string: "https://127.0.0.1")!, tokenProvider: { nil },
+        let api = MantaAPIClient(serverURL: URL(string: "https://\(ChatCardsRPCStub.newBox())")!, tokenProvider: { nil },
                                  session: URLSession(configuration: config))
         let store = ChatSessionStore(sessionId: "ses", eventStore: eventStore, api: api, mutationPolicy: policy)
         store.capabilities.apply(["chat-cards-1"])
@@ -812,10 +812,18 @@ private actor LoadGate {
 }
 
 /// A box that answers `opencode:messages` from a list (honouring `limit` / `slim`) and
-/// `null` to every other channel; records each messages request.
+/// `null` to every other channel; records each messages request to the newest box (a store left over from an earlier
+/// test can still read from its own).
 private final class ChatCardsRPCStub: URLProtocol {
     nonisolated(unsafe) static var messages: [String] = []
     nonisolated(unsafe) static var messageCalls: [(limit: Int?, slim: Bool)] = []
+    nonisolated(unsafe) private static var boxes = 0
+    private static var host: String { "box\(boxes).test" }
+
+    static func newBox() -> String {
+        boxes += 1
+        return host
+    }
 
     static func reset() {
         messages = []
@@ -843,7 +851,7 @@ private final class ChatCardsRPCStub: URLProtocol {
             let opts = args.count > 1 ? args[1] as? [String: Any] : nil
             let limit = opts?["limit"] as? Int
             let slim = opts?["slim"] as? Bool ?? false
-            Self.messageCalls.append((limit, slim))
+            if request.url?.host == Self.host { Self.messageCalls.append((limit, slim)) }
             let all = Self.messages
             let page = limit.map { Array(all.suffix($0)) } ?? all
             body = #"{"result":[\#(page.joined(separator: ","))]}"#

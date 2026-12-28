@@ -26,7 +26,7 @@ function normalized(tool, raw) {
 }
 
 export function registerRequestArtifacts({ service, oc, authEngine, getBaseUrl, getProject,
-  store = createDeliverables(), now = Date.now, readJsonBody, respondJson, publish, pushFile, pages, recorder = null, deliver = null, fileOf, pageOwners }) {
+  onCaptured = null, store = createDeliverables({ onCaptured }), now = Date.now, readJsonBody, respondJson, publish, pushFile, pages, recorder = null, deliver = null, fileOf, pageOwners }) {
   const authenticate = (req) => authEngine.principalFor(req.headers.authorization);
   const enrollmentEpochs = new Map();
   function onEnrollment(e) {

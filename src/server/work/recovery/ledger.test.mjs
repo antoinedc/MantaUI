@@ -4,8 +4,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openFixture } from "../artifactFixture.mjs";
 import { planProblems } from "../queryPlan.mjs";
-import { LOST_RUN_MESSAGE } from "../../delegate.mjs";
-import { createRecoveryLedger, SQL, RECOVERY_WINDOW_MS } from "./ledger.mjs";
+import { LOST_MACHINE_MESSAGE, LOST_RUN_MESSAGE } from "../../delegate.mjs";
+import { createRecoveryLedger, planLimitOfEnd, SQL, RECOVERY_WINDOW_MS } from "./ledger.mjs";
 
 const T0 = 1_800_000_000_000;
 const HOUR = 3_600_000;
@@ -71,15 +71,29 @@ test("a lost sign-in groups without the project; a plan limit never asks and has
   const signedOut = rig({ usable: 0 });
   const limited = rig({ reset: T0 + HOUR });
   const restarted = rig({ startedAt: T0 - HOUR - 500 });
+  const machineLost = rig({ startedAt: T0 - HOUR - 500 });
   try {
     signedOut.run("job_a", signedOut.item(), { job: { error: "401 token revoked", model: "acme/large" } });
     limited.run("job_a", limited.item(), { job: { model: "acme/large" } });
     restarted.run("job_a", restarted.item(), { job: { error: LOST_RUN_MESSAGE } });
-    for (const x of [signedOut, limited, restarted]) await x.ledger.sweep();
+    machineLost.run("job_a", machineLost.item(), { job: { error: LOST_MACHINE_MESSAGE } });
+    for (const x of [signedOut, limited, restarted, machineLost]) await x.ledger.sweep();
     assert.equal(signedOut.rows()[0].group_key, "signed-out|acme");
     assert.deepEqual([limited.rows()[0].cause, limited.rows()[0].group_key, limited.rows()[0].deadline_at], ["plan-limit", null, null]);
     assert.equal(restarted.rows()[0].cause, "restart");
-  } finally { for (const x of [signedOut, limited, restarted]) x.close(); }
+    assert.equal(machineLost.rows()[0].cause, "restart", "a lost machine is grouped as before its own message");
+  } finally { for (const x of [signedOut, limited, restarted, machineLost]) x.close(); }
+});
+
+test("a task whose sign-in had expired, on a box that is signed in, is recorded so and grouped by project and provider", async () => {
+  const r = rig({ usable: 1 });
+  try {
+    r.run("job_a", r.item(), { job: { error: "provider.auth: OAuth access token has expired", model: "acme/large", failure: { type: "provider.auth" } } });
+    await r.ledger.sweep();
+    const [row] = r.rows();
+    assert.deepEqual([row.cause, row.subject, row.group_key, row.state], ["sign-in-expired", "acme", "orchard|sign-in-expired|acme", "recovering"]);
+    assert.equal(row.deadline_at, T0 - HOUR + RECOVERY_WINDOW_MS);
+  } finally { r.close(); }
 });
 
 test("the first sweep adopts, quietly, only the last 24 h that still count; a second sweep adds nothing", async () => {
@@ -254,4 +268,26 @@ test("a later sweep keeps the cause confirmed at the end, though the fact has si
     await r.ledger.sweep();
     assert.equal(r.rows()[0].cause, "folder-missing");
   } finally { r.close(); }
+});
+
+test("a routine run is held while its row is active, and a late report closes it", async () => {
+  const r = rig();
+  try {
+    r.run("job_r", r.item());
+    r.fx.handle.run("UPDATE item_run SET run_id='run_1' WHERE job_id='job_r'");
+    await r.ledger.sweep();
+    assert.equal(r.ledger.holdsRun("run_1"), true);
+    r.ledger.closeRun("run_1");
+    assert.deepEqual([r.ledger.holdsRun("run_1"), r.rows()[0].settled_as], [false, "fixed"]);
+  } finally { r.close(); }
+});
+
+test("a typed quota end suggests a plan limit even when the words are generic, read on its own account; the stored reset confirms it", () => {
+  const asked = [];
+  const limits = { limitOfJob: () => null, limitOf: (...a) => (asked.push(a), { limited: true, resetsAt: T0 + HOUR }) };
+  const job = { model: "anthropic/large", failure: { type: "provider.quota", seatId: "seat-a" } };
+  assert.equal(planLimitOfEnd(limits, job).resetsAt, T0 + HOUR);
+  assert.deepEqual(asked, [["anthropic", "seat-a", "large"]]);
+  assert.equal(planLimitOfEnd({ ...limits, limitOf: () => ({ limited: false }) }, job), null);
+  assert.equal(planLimitOfEnd(limits, { model: "anthropic/large", failure: { type: "provider.auth" } }), null);
 });

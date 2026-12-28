@@ -69,6 +69,7 @@
 //                  unsupported, missing, weboff, limit, savefail.
 // "work-chat"     — the work-modes conversation (UI build plan P6, docs/superpowers/specs/work-modes/r9/app.html `#chat`): the default session answered with
 //                  the mockup's Envie transcript (tool calls included, for the "N steps" line), answered by demoWorkChat.ts.
+// "asks"          — side chats (docs/screens/asks): the list beside Envie's conversation, answered by demoAsks.ts.
 export const DEMO_STATES = [
   "full",
   "empty",
@@ -89,6 +90,7 @@ export const DEMO_STATES = [
   "research",
   "background-messages",
   "work-chat",
+  "asks",
 ] as const;
 export type DemoState = (typeof DEMO_STATES)[number];
 

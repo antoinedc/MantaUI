@@ -42,12 +42,12 @@
 // next to the "Remove box" action.
 const FAILURE_MESSAGE = {
   network: "Couldn't reach the box. The box's token will be cleared locally only — re-pair to use it again.",
-  bad_request: "The local token is malformed. Remove this box and re-pair from scratch.",
+  bad_request: "The local token is malformed. Unpair this box, then pair it again.",
   auth_rejected: "The box rejected this device's token. Clear locally and re-pair.",
   server_error: "The box had a problem. Clear locally and try again later.",
   unexpected: "Unexpected response from the box. Clear locally and try again.",
   rate_limited: "Too many attempts. Wait a moment and try again.",
-  method_not_allowed: "The box doesn't support removing boxes this way.",
+  method_not_allowed: "The box doesn't support unpairing this way.",
 };
 
 function fail(kind) {

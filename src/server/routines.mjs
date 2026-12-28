@@ -27,6 +27,7 @@ import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { permissionKeysFor, mintSessionId } from "./delegate.mjs";
+import { neverLimits } from "./autonomy.mjs";
 import { jobModelOf } from "./jobModel.mjs";
 import { buildReport, bytesOf, instructionFiles } from "./contextReport.mjs";
 import { checkLookbackDays } from "./checkupSummaries.mjs";
@@ -37,6 +38,8 @@ import { BOX_ID } from "./knowledge/identity.mjs";
 import { deriveProjectName, slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs";
 import { firstCronMatchAtOrAfter, validateCron as validateFollowupCron } from "./schedule.mjs";
 import { ensureParentFolder } from "./parentFolder.mjs";
+import { isCutRound, LOST_RUN_GRACE_MS, LOST_RUN_MESSAGE } from "./delegate.mjs";
+import { restartPrompt } from "./work/handedActions.mjs";
 
 const STORE_PATH = statePath("routines.json");
 
@@ -111,12 +114,13 @@ const isLive = (run) => run?.status === "running" || run?.status === "needs_inpu
 // `unreadPrompt` is the rendered "reports you haven't read" section (built once at reserve, so a
 // resend after a crash sends the identical prompt); `terminalNotified` dedups the terminal
 // notification per phase (notifiedAt keeps its UI meaning even after a needs_input ping).
+// `sendModel`: the model (with the agent's default effort) a headless run is sent on, again on a resend; not the report's `model`.
 // `agentKey` / `openingText` (Agents Phase 2): the OpenCode agent the run's session was created with and the exact opening
 // prompt it was sent, persisted BEFORE the session exists so a crash-resend repeats the original, not a rebuild.
 // `chat` / `delivery` (routine runs as background jobs): the project chat picked when the run started, and what the box decided about the run's
 // findings card (what was new, what was already open). Clients read the outcome through `sent` and `alreadyOpen`.
 // `projectSlug` (S2): the project the run started in (a run as a job of its chat); it is on the wire (the report page opens the run's session in that project). `artifactRev` / `artifactRetry` (work modes S2): the report revision handed to the project's artifact book (or found to have nowhere to go), and the one an attempt failed on (the sweep asks again).
-const RUN_SERVER_ONLY = ["abortReason", "erroredWith", "erroredAt", "queuedBehind", "submittedAt", "phaseSince", "unreadPrompt", "terminalNotified", "agentKey", "openingText", "chat", "delivery", "artifactRev", "artifactRetry", "endedBlocked"];
+const RUN_SERVER_ONLY = ["abortReason", "erroredWith", "erroredAt", "queuedBehind", "submittedAt", "phaseSince", "unreadPrompt", "terminalNotified", "agentKey", "openingText", "chat", "delivery", "artifactRev", "artifactRetry", "endedBlocked", "sendModel"];
 // `openItems`: the findings a run already sent to the project chat and that are still open (§6.4 of the routines-as-jobs spec).
 const ROUTINE_SERVER_ONLY = ["disabledBy", "openItems"];
 
@@ -365,6 +369,22 @@ export function applyFold(store, run, t) {
     touched.push(c);
   }
   return touched;
+}
+
+const isFailedRun = (run) => run.status === "failed" || run.status === "timed_out";
+
+/**
+ * Rolling updates: failures in a row are one unread. A failed run leaves only the routine's newest unread failure; a run that ends `done` reads
+ * the failures before it. Never a run that filed findings, also when it failed after that. Returns the runs changed (under the lock).
+ */
+function readOlderFailures(store, run, t) {
+  if (run.status !== "done" && !isFailedRun(run)) return [];
+  if (store.routines.find((r) => r.id === run.routineId)?.rollUp === false) return [];
+  const unread = store.runs.filter((c) => c.routineId === run.routineId && isFailedRun(c) && c.readAt == null);
+  const upTo = run.status === "done" ? run.seq : Math.max(...unread.map((c) => c.seq));
+  const older = unread.filter((c) => c.seq < upTo && c.report?.outcome !== "findings");
+  for (const c of older) c.readAt = t;
+  return older;
 }
 
 /** A new report arrived on a run that had been replaced: it is its own unread report again (spec §5.4). Returns the runs changed. */
@@ -677,6 +697,14 @@ export function dedupeFindings(report, open, { at: sentAt, runId }) {
  * The findings card (§6.1): its title, its markdown text and the keys it sends. One card per run, never one per item.
  * A report with no items (older style) is one item: its own title and summary.
  */
+/** The card's line on what the user asked to be told, and whether the box already did (notify by judgment §3.5). */
+const notifyLine = (policy, notified) => {
+  if (notified) return "Ping me is set to this run: the box already notified the user, so don't notify them again.";
+  if (policy === "never") return "Ping me is \"Never\": no notification was sent. Don't notify the user.";
+  if (policy === "failures") return "Ping me is \"Only when a run fails\": no notification was sent.";
+  return `Ping me is "${policy === "always" ? "On every run" : "When there's news"}": no notification was sent. Decide whether the user should be notified.`;
+};
+
 export function buildFindingsCard(routine, run, { newItems, stillOpen }) {
   const report = run.report ?? {};
   const list = newItems.length > 0 ? newItems : [{ key: "", title: report.title || routine.name, detail: report.summary || "" }];
@@ -686,6 +714,7 @@ export function buildFindingsCard(routine, run, { newItems, stillOpen }) {
   if (stillOpen > 0) parts.push(`Still open from earlier: ${stillOpen}`);
   if (newItems.length > 0 && report.summary) parts.push(report.summary);
   if (newItems.length === 0 && report.body) parts.push(String(report.body).slice(0, 1500));
+  parts.push(notifyLine(routine.notify, run.terminalNotified === true));
   parts.push(`Report: ${routine.name} · run #${run.seq}`);
   return {
     description: `Routine ${routine.name} found: ${list[0].title}${more > 0 ? ` (+${more} more)` : ""}`.slice(0, 240),
@@ -932,10 +961,12 @@ const byQueued = (a, b) => a.queuedAt - b.queuedAt || (a.id < b.id ? -1 : a.id >
  * @param {object} deps.tmux      listProjects, newWindow, newSession
  * @param {object} deps.local     gitAddWorktree, gitRemoveWorktree, git(args) → {stdout}, isDirectory(path)
  * @param {object} deps.push      fireNotify
+ * @param {(a: object) => unknown} [deps.failureNews]
  * @param {(evt: object) => void} [deps.publish]
  * @param {() => Promise<object>} [deps.config]
  * @param {(a: {instruction: string, signal?: AbortSignal}) => Promise<string>} [deps.generateText]
  * @param {object} [deps.schedule] listJobs, createJob, deleteJob (the follow-up store, §8)
+ * @param {() => Promise<object>} [deps.autonomyPolicy] the user's current settings, with `deps.projectActions.listed`: what is on "Never" (autonomy.mjs `neverLimits`)
  * @param {object} [deps.agents]   { routineAgent(slug, directory?) → { key, seat } | null } — Agents Phase 2: a routine can run as an agent;
  *                                 agent screens §5.4: refresh(slug, {runId, runSessionId}) → {jobId} (throws a sentence), changesForJob(jobId), outcomeLinesForJob(jobId)
  * @param {(id: string) => Promise<object | null>} [deps.getJob]  a delegate job record by id (null: gone; throws when the store can't be read)
@@ -1000,6 +1031,15 @@ export function createRoutinesEngine(deps) {
       t.unref?.();
       return t;
     },
+    // a run cut off by a restart is picked up once (failed-tasks design, brief 4). `mayRepeat`: the gate of work/recovery/repeatGate.mjs;
+    // `sentBy`: what its check found already sent; `cutCommands(job)`: the killed commands (delegate.readJobCutCommands)
+    mayRepeat = null,
+    sentBy = null,
+    cutCommands = async () => null,
+    recovery = null, // `{ holdsRun(runId), closeRun(runId) }`: the recovery ledger, for a report filed late
+    failureNews = null, // `({ project, runId, text, send })`: a failed run the project chat judges, as news for it (tracker/news.mjs `failedRun`)
+    recordFailure = null, // `(jobId)`: records a run's ended task in that ledger now, true when recovery will speak of it; given only while failure recovery is on
+    recoveryView = null, // `{ byRoutine(id), byRun(id) }`: failure recovery, when it is on: routine rows and runs carry `recovery`
   } = deps;
 
   const lock = createMutex();
@@ -1013,6 +1053,8 @@ export function createRoutinesEngine(deps) {
   const pending = new Set();
   const chains = new Map();
   let reconciling = null;
+  /** runId → a headless run seen idle with no outcome (in memory: a restart of the server starts the grace again). */
+  const lost = new Map();
 
   // ---- store access ----------------------------------------------------------
   const loadStore = async () => normalizeStore(await load());
@@ -1213,8 +1255,8 @@ export function createRoutinesEngine(deps) {
     const names = await projectNamesOf(store.routines);
     const slots = await concurrency();
     const t = now();
-    const wire = (r) => runWire(r, { memory: false });
-    const routines = [...store.routines].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })).map((r) => routineWire(r, projectNameFor(names, r)));
+    const wire = (r) => shownRun(runWire(r, { memory: false }));
+    const routines = [...store.routines].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })).map((r) => shownRoutine(routineWire(r, projectNameFor(names, r))));
     const lastRuns = {};
     for (const r of store.routines) {
       let last = null;
@@ -1263,9 +1305,9 @@ export function createRoutinesEngine(deps) {
     const all = store.runs.filter((r) => r.routineId === id && r.startedAt != null);
     const tokens = all.map((r) => r.tokens).filter((n) => typeof n === "number");
     return {
-      routine: routineWire(routine, projectNameFor(names, routine)),
+      routine: shownRoutine(routineWire(routine, projectNameFor(names, routine))),
       memory: await readMemory(id),
-      runs: runs.slice(0, DETAIL_PAGE).map((r) => runWire(r, { memory: false })),
+      runs: runs.slice(0, DETAIL_PAGE).map((r) => shownRun(runWire(r, { memory: false }))),
       hasMore: runs.length > DETAIL_PAGE,
       stats: {
         runCount: all.length,
@@ -1324,8 +1366,8 @@ export function createRoutinesEngine(deps) {
       const siblings = store.runs.filter((r) => r.routineId === routine.id).sort((a, b) => a.seq - b.seq);
       const at = siblings.findIndex((r) => r.id === runId);
       return {
-        run: runWire(run),
-        routine: routineWire(routine, projectNameFor(names, routine)),
+        run: shownRun(runWire(run)),
+        routine: shownRoutine(routineWire(routine, projectNameFor(names, routine))),
         prevRunId: at > 0 ? siblings[at - 1].id : null,
         nextRunId: at >= 0 && at < siblings.length - 1 ? siblings[at + 1].id : null,
       };
@@ -1357,7 +1399,7 @@ export function createRoutinesEngine(deps) {
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }))
       .map((r) => {
         const last = newestRunOf(store.runs, r.id);
-        return {
+        return shownRoutine({
           id: r.id,
           name: r.name,
           cron: r.cron,
@@ -1366,7 +1408,7 @@ export function createRoutinesEngine(deps) {
           kind: isInternalKind(r.kind) ? r.kind : r.reportKind === "watch" ? "watch" : "digest",
           nextRunAt: r.nextRunAt,
           lastRun: last ? { status: last.status, outcome: last.report?.outcome ?? null, title: last.report?.title ?? last.error ?? null } : null,
-        };
+        });
       });
   }
 
@@ -1701,7 +1743,10 @@ export function createRoutinesEngine(deps) {
     if (!gone) return { deleted: false };
     for (const run of gone.doomed) {
       asks.delete(run.id);
-      if (run.via === "job" && run.jobId && isLive(run)) await jobs?.stop?.(run.jobId)?.catch?.((e) => log(`[routines] couldn't stop the task of run ${run.id}:`, e?.message ?? e));
+      if (run.via === "job" && run.jobId && isLive(run)) {
+        const jobId = (await currentJob(run).catch(() => null))?.id ?? run.jobId;
+        await jobs?.stop?.(jobId)?.catch?.((e) => log(`[routines] couldn't stop the task of run ${run.id}:`, e?.message ?? e));
+      }
       else if (run.sessionID && isLive(run)) await oc.abortSession(run.sessionID).catch(() => {});
       await disposeRun(run);
     }
@@ -1949,7 +1994,7 @@ export function createRoutinesEngine(deps) {
   }
 
   /** The run's headless session: created with its pre-minted id; an unknown outcome (timeout, 5xx) asks whether it landed. Throws when it did not. */
-  async function createRunSession(run, routine, { cwd = routine.directory, model, agentKey, access = routine.access } = {}) {
+  async function createRunSession(run, routine, { cwd = routine.directory, model, agentKey, access = routine.access, never = [] } = {}) {
     try {
       await oc.createSession({
         id: run.sessionID,
@@ -1957,7 +2002,7 @@ export function createRoutinesEngine(deps) {
         title: `Routine · ${routine.name} · ${fmtTitleStamp(run.startedAt)}`,
         ...(model ? { model } : {}),
         ...(agentKey ? { agent: agentKey } : {}),
-        permission: buildRoutineRuleset(access),
+        permission: [...buildRoutineRuleset(access), ...never],
         metadata: withInternalMarker({ manta: { routineId: routine.id, runId: run.id } }),
       });
     } catch (e) {
@@ -2000,12 +2045,12 @@ export function createRoutinesEngine(deps) {
    * unavailable — its name, for the one-line note. A saved agent that is now refused (the Architect) fails the run (the throw): no session or
    * task, no fallback to another agent.
    */
-  async function resolveRunAgent(routine) {
+  async function resolveRunAgent(routine, opts) {
     const out = NO_AGENT;
-    const found = agents ? await agents.routineAgent(routine.agent, routine.directory).catch(() => null) : null;
+    const found = agents ? await agents.routineAgent(routine.agent, routine.directory, opts).catch(() => null) : null;
     if (found?.refused) throw new Error(found.refused);
     if (!found) return { ...out, unavailable: routine.agent };
-    return { ...out, agentKey: found.key, seat: found.seat ?? "", instructionsBytes: Number.isFinite(found.instructionsBytes) ? found.instructionsBytes : 0 };
+    return { ...out, ...(found.model ? { model: found.model } : {}), ...(found.effortNote ? { effortNote: found.effortNote } : {}), agentKey: found.key, seat: found.seat ?? "", instructionsBytes: Number.isFinite(found.instructionsBytes) ? found.instructionsBytes : 0 };
   }
 
   /** §4.2 steps 2–6. Every failure is a human sentence on a `failed` run; nothing falls back to the user's checkout. */
@@ -2045,17 +2090,21 @@ export function createRoutinesEngine(deps) {
           return;
         }
       }
-      const model = routine.model ?? undefined;
       // The agent and the opening text are decided once and written down BEFORE the session exists: a crash-resend
       // sends exactly this, whatever the routine, the agent or the project brief say by then.
-      const { agentKey, seat, instructionsBytes, unavailable } = routine.agent ? await resolveRunAgent(routine) : NO_AGENT;
-      const openingText = buildOpeningText(buildRunPrompt(routine, run.memoryAtStart, run), { seat, unavailable });
+      const resolved = routine.agent ? await resolveRunAgent(routine, { headlessModel: routine.model ?? null }) : NO_AGENT;
+      const { agentKey, seat, instructionsBytes, unavailable, effortNote } = resolved;
+      // the routine's model (or the agent's) carrying the agent's default effort; recorded, so a resend uses the same
+      const model = resolved.model ?? routine.model ?? undefined;
+      // an action on "Never" is refused in a run, whether or not it names an agent
+      const limits = deps.autonomyPolicy ? await neverLimits(deps, routine.directory) : { rules: [], line: "" };
+      const openingText = [buildOpeningText(buildRunPrompt(routine, run.memoryAtStart, run), { seat, unavailable }), limits.line].filter(Boolean).join("\n\n");
       const contextReport = await runContextReport({ cwd, openingText, seat, instructionsBytes });
-      if (!(await patchRun(run.id, { agentKey, openingText, contextReport }))) {
+      if (!(await patchRun(run.id, { agentKey, openingText, contextReport, ...(resolved.model ? { sendModel: resolved.model } : {}), ...(effortNote ? { notes: [...run.notes, effortNote] } : {}) }))) {
         if (worktree) await removeWorktreeIfClean(worktree);
         return;
       }
-      await createRunSession(run, routine, { cwd, model, agentKey });
+      await createRunSession(run, routine, { cwd, model, agentKey, never: limits.rules });
       sessionCreated = true;
       try {
         await oc.sendPrompt({ sessionId: run.sessionID, text: openingText, ...(model ? { model } : {}), ...(agentKey ? { agent: agentKey } : {}) });
@@ -2146,10 +2195,25 @@ export function createRoutinesEngine(deps) {
    * else its last message as a synthesized one; failed / stopped / the time limit → failed / cancelled / timed out. The same transition
    * decides what the project chat is told (`decideCard`). Never takes `serial`: its callers already run inside it.
    */
-  async function settleJobRun(runId, job) {
-    if (!isEndedJob(job)) return;
+  /** The task that is the run now: its own, or the round the box resumed it as. Null when there is none. Throws when the store can't be read. */
+  async function currentJob(run) {
+    let job = await getJob(run.jobId);
+    while (job?.supersededBy) {
+      const next = await getJob(job.supersededBy);
+      if (next?.routine?.runId !== run.id) break;
+      job = next;
+    }
+    if (job && job.id !== run.jobId) await patchRun(run.id, { jobId: job.id });
+    return job ?? null;
+  }
+
+  async function settleJobRun(runId, ended) {
+    if (!isEndedJob(ended)) return;
     const run = (await readStore()).runs.find((r) => r.id === runId);
-    if (!run || !isLive(run) || run.jobId !== job.id) return;
+    if (!run || !isLive(run)) return;
+    const job = (await currentJob(run)) ?? ended;
+    // not the run's task, still going, or cut off and waiting for its resume: the run stays open
+    if ((job.id !== run.jobId && job.routine?.runId !== run.id) || !isEndedJob(job) || (isCutRound(job) && job.completionDelivery === "deferred" && !job.supersededBy)) return;
     const via = { job };
     if (job.status === "stopped") {
       await terminate(runId, "cancelled", null, { via });
@@ -2169,7 +2233,7 @@ export function createRoutinesEngine(deps) {
   async function reconcileJobRun(run) {
     let job;
     try {
-      job = await getJob(run.jobId);
+      job = await currentJob(run);
     } catch {
       return; // can't read the store: the next sweep tries again
     }
@@ -2263,7 +2327,7 @@ export function createRoutinesEngine(deps) {
   /** The delegate's end-of-task hook (`afterJobEnded`): settle the live run whose task this was. Idempotent; any other job is ignored. */
   async function settleFromJob(job) {
     if (!job || typeof job.id !== "string" || !isEndedJob(job)) return;
-    const run = (await readStore()).runs.find((r) => r.jobId === job.id && isLive(r));
+    const run = (await readStore()).runs.find((r) => (r.jobId === job.id || r.id === job.routine?.runId) && isLive(r));
     if (!run) return;
     await serial(run.id, () => (run.via === "job" ? settleJobRun(run.id, job) : settleRefreshRun(run.id, job)));
   }
@@ -2285,6 +2349,75 @@ export function createRoutinesEngine(deps) {
       return;
     }
     if (isEndedJob(job)) await settleRefreshRun(run.id, job);
+  }
+
+  // ---- a run cut off by a restart is picked up once --------------------------
+  /**
+   * May this run be picked up? Not when it is over, and not when another run of the routine stands for it: a newer one exists, or the next
+   * scheduled one is less than the shortest interval away (the work would be done twice).
+   */
+  function resumable(store, run) {
+    if (!run || !isLive(run)) return false;
+    const routine = store.routines.find((r) => r.id === run.routineId);
+    if (!routine || store.runs.some((x) => x.routineId === run.routineId && x.seq > run.seq && x.status !== "skipped")) return false;
+    return !(routine.enabled && routine.nextRunAt != null && routine.nextRunAt - now() < MIN_INTERVAL_MS);
+  }
+
+  /** The job engine's question before it resumes a cut-off routine run's task (`deps.routineResumes`). */
+  async function routineResumes(job) {
+    const store = await readStore();
+    return resumable(store, store.runs.find((r) => r.id === job.routine?.runId && r.jobId === job.id));
+  }
+
+  const cutError = (runId) => terminate(runId, "failed", LOST_RUN_MESSAGE, { startup: null });
+
+  /** Sends (or sends again, under the same message id) the one resume of a headless run. */
+  async function sendCutRunResume(run) {
+    const store = await readStore();
+    const routine = store.routines.find((r) => r.id === run.routineId);
+    if (!routine) return;
+    try {
+      await oc.sendPrompt({ sessionId: run.sessionID, text: run.resume.text, messageID: run.resume.messageId, ...(run.sendModel ?? routine.model ? { model: run.sendModel ?? routine.model } : {}), ...(run.agentKey ? { agent: run.agentKey } : {}) });
+    } catch (e) {
+      if (isDefiniteRefusal(e)) return void (await cutError(run.id));
+      const users = await oc.listRawTimeline(run.sessionID, { type: "user" }).catch(() => null);
+      if (!users?.some((m) => m.id === run.resume.messageId)) return void log(`[routines] couldn't resume run ${run.id} yet (the sweep tries again): ${e?.message ?? e}`);
+    }
+    await patchRun(run.id, { resume: { ...run.resume, sent: true }, phaseSince: now() });
+  }
+
+  /**
+   * A headless run's session is idle with no outcome: OpenCode records none for a turn a restart killed. Judged cut off as a task is (seen
+   * twice over the grace, the session untouched, nothing under it at work, nothing waiting for a person), then resumed once.
+   */
+  async function reconcileCutRun(run, session) {
+    const updatedAt = session?.time?.updated;
+    if (!Number.isFinite(updatedAt)) return void lost.delete(run.id);
+    try {
+      const active = new Set(await oc.listActiveSessionIds());
+      const children = (await oc.listChildSessions?.(run.sessionID)) ?? [];
+      const asked = [...((await oc.listPermissions?.(run.sessionID)) ?? []), ...((await oc.listQuestions?.(run.sessionID)) ?? [])];
+      if (asked.length > 0 || children.some((c) => active.has(c.id))) return void lost.delete(run.id);
+    } catch (e) {
+      return void log(`[routines] couldn't judge whether run ${run.id} was cut off: ${e?.message ?? e}`);
+    }
+    let seen = lost.get(run.id);
+    if (!seen || seen.updatedAt !== updatedAt) lost.set(run.id, (seen = { at: now(), updatedAt, checks: 0 }));
+    if (++seen.checks < 2 || now() - seen.at < LOST_RUN_GRACE_MS) return;
+    if (run.resume || !mayRepeat || !resumable(await readStore(), run)) {
+      lost.delete(run.id);
+      return void (await cutError(run.id));
+    }
+    const folder = run.worktree?.path ?? (await readStore()).routines.find((r) => r.id === run.routineId)?.directory;
+    const may = await mayRepeat({ jobId: run.id, how: "resume", ran: { sessionId: run.sessionID, started: true, folder } });
+    if (may === "checking") return; // asked again by the sweep, which leaves a run under judgement alone
+    lost.delete(run.id);
+    if (may !== "yes") return void (await cutError(run.id));
+    const cut = await cutCommands({ id: run.id, childSessionID: run.sessionID, parentSessionID: run.sessionID, parentDirectory: folder });
+    const text = `${restartPrompt(cut, (await sentBy?.(run.id, "resume")) ?? null)}\n\nThis is a routine run: end it by calling \`routine_report\`.`;
+    // written before it is sent: a restart in between sends this same message, never a second one
+    const resume = { at: now(), messageId: `msg_${randomBytes(16).toString("hex")}`, text, sent: false };
+    if (await patchRun(run.id, { resume, phaseSince: now() })) await sendCutRunResume({ ...run, resume });
   }
 
   // ---- what a finished run tells the project chat ----------------------------
@@ -2328,17 +2461,17 @@ export function createRoutinesEngine(deps) {
     if (!ref) return null;
     const read = async () => {
       const store = await readStore();
-      const run = store.runs.find((r) => r.id === ref.runId && r.jobId === job.id) ?? null;
+      // (the run's task, or the round the box resumed it as, before the run has followed it)
+      const run = store.runs.find((r) => r.id === ref.runId && (r.jobId === job.id || (isLive(r) && job.continues === r.jobId))) ?? null;
       return { run, routine: run ? store.routines.find((r) => r.id === run.routineId) ?? null : null };
     };
     let { run, routine } = await read();
     if (!run || !routine) return { post: false }; // the run or its routine was deleted: nobody is waiting for it
-    if (isLive(run)) {
-      await serial(run.id, () => settleJobRun(run.id, job));
-      ({ run, routine } = await read());
-      if (!run || !routine) return { post: false };
-      if (isLive(run)) throw new Error("the routine run isn't settled yet");
-    }
+    // (in the run's queue even when it has ended: an end still being handled notifies first, and the card says whether it did)
+    await serial(run.id, () => settleJobRun(run.id, job));
+    ({ run, routine } = await read());
+    if (!run || !routine) return { post: false };
+    if (isLive(run)) throw new Error("the routine run isn't settled yet");
     if (!run.delivery?.post) return { post: false };
     return { post: true, ...buildFindingsCard(routine, run, run.delivery) };
   }
@@ -2477,6 +2610,7 @@ export function createRoutinesEngine(deps) {
     if (status === "done" && ctx.endedBlocked === true) run.endedBlocked = true;
     // Rolling updates: a filed report replaces the unread ones it was handed (before the read-state decision).
     for (const c of applyFold(store, run, t)) ctx.touch?.({ routineId: c.routineId, runId: c.id });
+    for (const c of readOlderFailures(store, run, t)) ctx.touch?.({ routineId: c.routineId, runId: c.id });
     // §6.4: quiet outcomes file themselves away (a resolved update is not quiet); everything else waits to be read.
     if ((status === "done" && run.report?.outcome === "nothing" && (run.folds?.length ?? 0) === 0) || status === "cancelled" || status === "skipped") run.readAt = t;
     if (ctx.keepWorktree && run.worktree) run.notes.push(`Changes are on branch ${run.worktree.branch}`);
@@ -2529,8 +2663,8 @@ export function createRoutinesEngine(deps) {
       const res = await removeWorktreeIfClean(run.worktree);
       if (res !== "kept") await patchRun(run.id, { worktree: null }, { onlyLive: false });
     }
-    const viaArtifact = await deliverReportOf(run, routine);
-    await notifyRun(run, routine, { terminal: true, viaArtifact });
+    await deliverReportOf(run, routine);
+    await notifyRun(run, routine, { terminal: true });
     track(dispatch());
   }
 
@@ -2538,25 +2672,23 @@ export function createRoutinesEngine(deps) {
   const reportsInFlight = new Set();
   /**
    * A finished run's filed report becomes a `report` artifact of its project, "for you" (work/routineReports.mjs; it sits ALONGSIDE the findings card the
-   * project chat gets, which is still decided by `decideCard`: the card is what wakes Manta, the artifact is the document to read). It is also the run's ONE ping (S3):
-   * the artifact pings through the Ready rule, so `notifyRun` sends no notification of its own for it. Answers whether the artifact takes over the ping. Never throws: a run's end,
+   * project chat gets, which is still decided by `decideCard`: the card is what wakes Manta, the artifact is the document to read). The artifact notifies nobody: `notifyRun` and the chat do. Never throws: a run's end,
    * its notification and the next launch don't wait on it. A failure is logged and remembered on the run (`artifactRetry`), so the sweep asks again; a run whose
    * folder belongs to no project has nowhere to put it and is marked done (a headless run keeps its report on the Schedules page only).
    */
   async function deliverReportOf(run, routine) {
-    if (!deliverReport || !routine || isInternalKind(routine.kind) || !artifactVerdict(run, routine).ok) return false;
+    if (!deliverReport || !routine || isInternalKind(routine.kind) || !artifactVerdict(run, routine).ok) return;
     const rev = run.reportRev ?? 1;
-    if ((run.artifactRev ?? 0) >= rev) return true;
+    if ((run.artifactRev ?? 0) >= rev) return;
     const key = `${run.id}:${rev}`;
-    if (reportsInFlight.has(key)) return true;
+    if (reportsInFlight.has(key)) return;
     reportsInFlight.add(key);
     try {
       // the project the run started in (recorded at start: the registry may be unreadable now, and the lookup answers "none" when it can't tell);
       // a run with none recorded (a headless one, an older record) is asked, and a lookup that throws reaches the sweep's retry below
       let slug = typeof run.projectSlug === "string" && run.projectSlug ? run.projectSlug : null;
       if (!slug && chats) slug = (await chats.projectOf(routine.directory))?.slug ?? null;
-      // `ping`: the routine's notify setting for a run like this (`never` and `failures` make no Ready ping)
-      if (slug) await deliverReport({ run, routine, project: slug, ping: notifyDecision(routine.notify, run).send });
+      if (slug) await deliverReport({ run, routine, project: slug });
       await txn(async (store, touch) => {
         const r = store.runs.find((x) => x.id === run.id);
         if (!r) return;
@@ -2564,11 +2696,9 @@ export function createRoutinesEngine(deps) {
         delete r.artifactRetry;
         touch({ quiet: true }); // (saved, not announced: nothing on a page changes)
       });
-      return slug != null;
     } catch (e) {
       log(`[routines] couldn't record the report of run ${run.id} as an artifact (the sweep tries again):`, e?.message ?? e);
       await patchRun(run.id, { artifactRetry: rev }, { onlyLive: false }).catch(() => {});
-      return true; // (the sweep records it, and it pings then)
     } finally {
       reportsInFlight.delete(key);
     }
@@ -2578,7 +2708,7 @@ export function createRoutinesEngine(deps) {
    * The needs_input ping decides from the record it was handed. The terminal one re-reads the run
    * (a late report may have changed what it is) and goes out at most once (`terminalNotified`).
    */
-  async function notifyRun(run, routine, { terminal = false, viaArtifact = false } = {}) {
+  async function notifyRun(run, routine, { terminal = false } = {}) {
     if (terminal) {
       const store = await readStore();
       run = store.runs.find((r) => r.id === run.id);
@@ -2590,16 +2720,48 @@ export function createRoutinesEngine(deps) {
     if (run.status === "done" && isQuietWatchRun(run, routine)) return;
     const d = notifyDecision(routine.notify, run);
     if (!d.send) return;
-    // a findings report that became an artifact pings as that artifact ("Ready: <routine>", S3): the routine sends no second one. A run whose report can't be one (no project, already sent,
-    // not filed) keeps its own notification.
-    if (viaArtifact && run.status === "done" && run.report?.outcome === "findings") return;
+    // "When there's news" on a run of the project chat: that chat decides (§3.5). It gets a report as the findings card; a failure is news for it.
+    const chatJudges = run.via === "job" && routine.notify === "findings" && run.status !== "needs_input";
+    if (chatJudges && run.status === "done") return;
+    // a failure recovery holds says nothing: it asks its own question, or gives up and calls `notifyGivenUp`
+    if (await heldByRecovery(run)) return;
     const body = run.status === "needs_input" ? (run.question ?? "") : run.status === "failed" || run.status === "timed_out" ? (run.error ?? "") : (run.report?.title ?? "");
+    const message = { title: notifyTitle(routine.name, d.kind), message: body, urgent: d.urgent, tag: `routine-${routine.id}`, routineRunId: run.id };
     try {
-      await push.fireNotify({ title: notifyTitle(routine.name, d.kind), message: body, urgent: d.urgent, tag: `routine-${routine.id}`, routineRunId: run.id });
+      if (chatJudges) {
+        await failureNews({ project: run.projectSlug, runId: run.id, text: `Routine "${routine.name}" failed: ${body}`, send: { ...message, sessionId: null } });
+        await patchRun(run.id, { terminalNotified: true }, { onlyLive: false }); // (handed over once; no notification yet, so no `notifiedAt`)
+        return;
+      }
+      const out = await push.fireNotify({ source: "routine", ...message });
+      if (out?.unreached) return void log(`[routines] the notification of run ${run.id} reached nobody`);
       await patchRun(run.id, { notifiedAt: now(), ...(terminal ? { terminalNotified: true } : {}) }, { onlyLive: false });
     } catch (e) {
       log("[routines] notify failed:", e?.message ?? e);
     }
+  }
+
+  /**
+   * Is this failure recovery's to speak about? Never while it is off. The box's job-ended hooks record a failure only after the run is
+   * finished here, so it is recorded first. Anything that can't be read answers no: a false alarm beats silence.
+   * A record that notifies nobody (`quiet`) answers no too.
+   */
+  async function heldByRecovery(run) {
+    if (!recordFailure || !run.jobId || (run.status !== "failed" && run.status !== "timed_out")) return false;
+    try {
+      return await recordFailure(run.jobId);
+    } catch (e) {
+      log(`[routines] couldn't record the failure of run ${run.id} for recovery: ${e?.message ?? e}`);
+      return false;
+    }
+  }
+
+  /** Recovery let a failed run go without asking about it: its "failed" notification goes out now. */
+  async function notifyGivenUp(runId) {
+    const store = await readStore();
+    const run = store.runs.find((r) => r.id === runId);
+    if (run?.status !== "failed" && run?.status !== "timed_out") return;
+    await notifyRun(run, store.routines.find((r) => r.id === run.routineId), { terminal: true });
   }
 
   /** The execution ended (event, reconcile or sweep): decide how the run finishes. */
@@ -2629,7 +2791,7 @@ export function createRoutinesEngine(deps) {
         if (!run.report && !run.reprompted) {
           run.reprompted = true;
           touch({ routineId: run.routineId, runId });
-          return { reprompt: true, sessionID: run.sessionID, model: routine?.model ?? null, agentKey: run.agentKey ?? null };
+          return { reprompt: true, sessionID: run.sessionID, model: run.sendModel ?? routine?.model ?? null, agentKey: run.agentKey ?? null };
         }
         if (!run.report) {
           ctx.report = synthesizeReport(lastAssistantText(messages));
@@ -2673,6 +2835,7 @@ export function createRoutinesEngine(deps) {
     const runId = index.get(sid);
     if (!runId) return;
     if (type.startsWith("session.execution.")) {
+      if (d.reason === "shutdown") return; // opencode is stopping, nobody stopped the run: the sweep resumes it
       const outcome = type.slice("session.execution.".length);
       return serial(runId, () => settleRun(runId, { outcome, error: typeof d.error?.message === "string" ? d.error.message : undefined }));
     }
@@ -2774,6 +2937,7 @@ export function createRoutinesEngine(deps) {
       return;
     }
     if (active.has(run.sessionID)) {
+      lost.delete(run.id);
       // Still going. A run left needs_input across a restart may have been answered meanwhile.
       if (run.status === "needs_input" && typeof oc.listQuestions === "function" && typeof oc.listPermissions === "function") {
         const [q, p] = await Promise.all([oc.listQuestions(run.sessionID).catch(() => null), oc.listPermissions(run.sessionID).catch(() => null)]);
@@ -2784,6 +2948,7 @@ export function createRoutinesEngine(deps) {
       }
       return;
     }
+    if (run.resume && !run.resume.sent) return sendCutRunResume(run);
     if (run.submittedAt == null) {
       // The session exists but nobody confirmed the prompt landed (a crash between the two).
       const users = await oc.listRawTimeline(run.sessionID, { type: "user" }).catch(() => null);
@@ -2797,7 +2962,7 @@ export function createRoutinesEngine(deps) {
           await oc.sendPrompt({
             sessionId: run.sessionID,
             text: typeof run.openingText === "string" && run.openingText ? run.openingText : buildRunPrompt(routine, run.memoryAtStart, run),
-            ...(routine.model ? { model: routine.model } : {}),
+            ...(run.sendModel ?? routine.model ? { model: run.sendModel ?? routine.model } : {}),
             ...(run.agentKey ? { agent: run.agentKey } : {}),
           });
           await patchRun(runId, { submittedAt: now() });
@@ -2810,7 +2975,11 @@ export function createRoutinesEngine(deps) {
     }
     const outcome = rs.session?.outcome ?? null;
     const idleAt = rs.session?.time?.idle ?? null;
-    if (outcome && (idleAt == null || idleAt >= (run.startedAt ?? 0))) await settleRun(runId, { outcome });
+    if (outcome && (idleAt == null || idleAt >= (run.resume?.at ?? run.startedAt ?? 0))) {
+      lost.delete(runId);
+      return settleRun(runId, { outcome });
+    }
+    if (run.status === "running" && run.erroredAt == null) await reconcileCutRun(run, rs.session);
   }
 
   function onReconnect() {
@@ -2828,7 +2997,7 @@ export function createRoutinesEngine(deps) {
     for (const run of store.runs) {
       if (launching.has(run.id)) continue;
       const since = run.phaseSince ?? run.startedAt ?? t;
-      if (run.status === "running" && t - since > RUN_TIMEOUT_MS && !run.jobId) {
+      if (run.status === "running" && t - since > RUN_TIMEOUT_MS && !run.jobId && !lost.has(run.id)) {
         await serial(run.id, () => timeoutRun(run.id)).catch((e) => log(`[routines] timeout of ${run.id} failed:`, e?.message ?? e));
       } else if (run.status === "needs_input" && t - since > NEEDS_INPUT_TIMEOUT_MS) {
         if (run.sessionID) await oc.abortSession(run.sessionID).catch(() => {});
@@ -2882,6 +3051,14 @@ export function createRoutinesEngine(deps) {
     for (const run of gone) await disposeRun(run);
   }
 
+  // ---- what recovery shows of a routine or a run ------------------------------
+  const recovered = (row, of) => {
+    const r = of ?? null;
+    return r ? { ...row, recovery: r } : row;
+  };
+  const shownRoutine = (row) => recovered(row, recoveryView?.byRoutine(row.id));
+  const shownRun = (row) => recovered(row, recoveryView?.byRun(row.id));
+
   // ---- reports ---------------------------------------------------------------
   /** The last line of a report that filed work: the items by number and title (at most 5, then "and N more"); "" when the run filed none. */
   function filedLine(runId) {
@@ -2897,13 +3074,26 @@ export function createRoutinesEngine(deps) {
     const shown = items.slice(0, 5).map((i) => (i.number != null ? `#${i.number} ${i.title}` : i.title));
     return `\n\n**Filed in the tracker:** ${shown.join("; ")}${items.length > 5 ? `; and ${items.length - 5} more` : ""}`;
   }
+  /** A failed run the recovery ledger still holds may file its report late. A ledger that can't be read holds nothing, and says so. */
+  function stillRecovering(run) {
+    if (run.status !== "failed" && run.status !== "timed_out") return false;
+    try {
+      return recovery?.holdsRun(run.id) === true;
+    } catch (e) {
+      log(`[routines] couldn't tell whether run ${run.id} is still being recovered: ${e?.message ?? e}`);
+      return false;
+    }
+  }
+
   async function report({ sessionID, outcome, title, summary: sum, body, memory, items, escalate } = {}) {
+    let recovered = null; // the run a late report closes
     let late = null; // the report of a run that had already ended (within the grace window): its artifact is made again, as a newer version
     const answer = await txn(async (store, touch) => {
       const run = typeof sessionID === "string" && sessionID ? store.runs.find((r) => r.sessionID === sessionID) : null;
       if (!run) throw bad("routine_report only works inside a routine run");
       const t = now();
-      const graceful = isTerminal(run) && run.endedAt != null && t - run.endedAt < REPORT_GRACE_MS && run.status !== "skipped";
+      const recovering = stillRecovering(run);
+      const graceful = recovering || (isTerminal(run) && run.endedAt != null && t - run.endedAt < REPORT_GRACE_MS && run.status !== "skipped");
       if (!isLive(run) && !graceful) throw bad("this run has already finished");
       if (run.reportCount >= MAX_REPORT_CALLS) throw bad(`routine_report was already called ${MAX_REPORT_CALLS} times for this run`);
       if (outcome !== "findings" && outcome !== "nothing") throw bad('outcome must be "findings" or "nothing"');
@@ -2922,6 +3112,11 @@ export function createRoutinesEngine(deps) {
       run.report = { outcome, title: cleanTitle, summary: cleanSummary, body: `${cleanBody}${filedLine(run.id)}`.trim(), ...(cleanedItems ? { items: cleanedItems } : {}), ...(escalate ? { escalate } : {}) };
       run.reportCount += 1;
       run.reportRev = (run.reportRev ?? 0) + 1;
+      if (recovering) {
+        run.status = "done";
+        run.error = null;
+        recovered = run.id;
+      }
       if (graceful) {
         run.notes = run.notes.filter((n) => !n.startsWith("The run didn't file a report"));
         const changed = [];
@@ -2955,7 +3150,12 @@ export function createRoutinesEngine(deps) {
       if (graceful) late = { run: clone(run), routine: clone(routine) };
       return { ok: true };
     });
-    if (late) await deliverReportOf(late.run, late.routine);
+    if (recovered) recovery.closeRun(recovered);
+    if (late) {
+      await deliverReportOf(late.run, late.routine);
+      // a held failure that ended well after all never notified: it does now, as a run that finished
+      if (recovered && recordFailure) await notifyRun(late.run, late.routine, { terminal: true });
+    }
     return answer;
   }
 
@@ -3121,7 +3321,18 @@ export function createRoutinesEngine(deps) {
     return routineWire(routine, await projectNameOfRoutine(routine));
   }
 
+  /** Has a run of the routine been queued since `at`? (failure recovery, so a restart never starts one twice) */
+  const ranSince = async (routineId, at) => (await readStore()).runs.some((r) => r.routineId === routineId && r.queuedAt >= at);
+  /** `{ enabled, nextRunAt }` of a routine, or null when it is gone. */
+  const scheduleOf = async (routineId) => {
+    const r = (await readStore()).routines.find((x) => x.id === routineId);
+    return r ? { enabled: r.enabled === true, nextRunAt: r.nextRunAt ?? null } : null;
+  };
+
   return {
+    ranSince,
+    scheduleOf,
+    notifyGivenUp,
     summary,
     get,
     list,
@@ -3144,6 +3355,7 @@ export function createRoutinesEngine(deps) {
     memorySet,
     sendToChat,
     routineResult,
+    routineResumes,
     afterRoutineCard,
     onJobEvent,
     convertPreview,

@@ -153,3 +153,10 @@ test("a client given `key` calls with what it says now, reads no file, and keeps
   }
   assert.deepEqual(used, [["MARKER-key-one", { limit: 1 }], ["MARKER-key-two", { limit: 1 }]]);
 });
+
+test("a failure that got no answer says so, one the account answered doesn't", async () => {
+  const down = setup({ get: async () => { throw dropped(); } });
+  await assert.rejects(down.client.getVm("vm-1"), (e) => e.unanswered === true);
+  const no = setup({ get: async () => { throw Object.assign(new Error("no"), { status: 401 }); } });
+  await assert.rejects(no.client.getVm("vm-1"), (e) => e.unanswered === false);
+});

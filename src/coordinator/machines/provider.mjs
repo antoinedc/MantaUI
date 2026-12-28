@@ -5,8 +5,9 @@
 //   machineName(kind, ulid) → name            a new machine's name; `kind` is "task" or "build". It is saved before the machine is made.
 //   imageName(projectId, key, id) → name      a new image's name, saved before it is built.
 //   checkLogin(login)                         throws when `login` ({ token }) can't be used.
-//   refusal(error) → "refused" | "full" | null    why the account said no to a call that threw `error`: it doesn't take this key;
-//       it is at its limit; null is anything else, and what isn't known.
+//   refusal(error) → "refused" | "full" | "busy" | null    why the account said no to a call that threw `error`: it doesn't take this
+//       key; it is at its limit; "busy": it has no room just now (a user's own server), which pauses nothing and frees no machine; null is
+//       anything else, and what isn't known.
 //   sizes({ cpu, memoryGiB }) → { cpu, memoryGiB, storageGiB }     what a machine asked for that much really has.
 //   room({ id }?) → { more, why, machine }    how many more may run now, and why when none; `machine` is the one `id` names, or null.
 //
@@ -24,6 +25,7 @@
 //       the machine stops and keeps its disk for `forMs`. `expiring()` is called once it will go by itself; `unsure(error)` when
 //       it may start again. Already resting is success.
 //   wake(id, { limitMs, ageMs, tag, login, ready })                limits, then the login, then `ready()`, then the start.
+//   extend(id, { limitMs })                   the running machine may now run `limitMs`, counted from the start of this run.
 //   login(id, login)                          the running machine's login is replaced.
 //   remove(idOrName)                          of a missing one is fine; of one that isn't ours does nothing and is logged.
 //   get(idOrName) → { id, name, state, cpu, memoryGiB, storageGiB } | null        `state` is "running" or "paused".

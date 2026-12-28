@@ -46,6 +46,7 @@ A reference to a section "above" or "below" in a moved text means that heading o
 - `file-transfer` — upload, drag-drop, paste, screenshot, send_file, outbox, download
 - `server-and-auth` — a new /api route or opencode tool (Bearer auth), pairing, tunnel
 - `terminal` — Terminal.tsx, xterm, PTY, tmux config, mouse
+- `windows-store` — windowsStore.mjs, the box's own window record beside tmux (trial), a tmux command that changes windows
 - `auto-rename-oneshots` — a model one-shot (title, summary, label); hidden-session rule
 - `web-push` — push, desktop presence, notification routing
 - `temp-folder-gc` — tempFolderGc.mjs, the MANTA_TEMP_GC_DIRS scratch folders
@@ -71,6 +72,7 @@ A reference to a section "above" or "below" in a moved text means that heading o
 - `chat-cache-ttl` — cacheTtl, 1h cache, stale-cache pill, cache_control
 - `subagent-rendering` — task tool card, child sessions, subagent frames
 - `voice` — mic button, voice.ts, Groq
+- `voice-call` — voice mode on the box: src/server/voice, GET /voice, the chooser and its test
 - `subagents-settings` — SubagentsCard, subagent agent blocks
 - `ios-crashlytics` — Crashlytics, dSYM, reading iOS crashes
 - `ios-testflight` — codemagic.yaml, TestFlight, iOS signing, MARKETING_VERSION

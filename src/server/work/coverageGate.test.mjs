@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { openFixture } from "./artifactFixture.mjs";
 import { copyStores, coverageReport, renderReport } from "./coverageGate.mjs";
 
@@ -57,8 +58,30 @@ test("it reports the share of runs with an item, artifact counts by kind, every 
   assert.equal(r.projects[0].status, "needs-you", "the question that waits makes it Needs you");
   assert.equal(r.overview.project, SLUG, "Envie is found by its name");
   assert.equal(r.overview.workProject.project, SLUG);
+  // the fixture's item was filed by the box and has no record of what its task left
+  assert.deepEqual([r.finishedTasks.close, r.finishedTasks.stayOpen, r.finishedTasks.closedUnlanded], [[], { unknown: 1 }, []]);
+  assert.match(renderReport(r), /ITEMS FILED FOR A TASK: 0 would close, 1 stay open \(unknown 1\)/);
   assert.ok(r.overview.workProject.next.some((n) => n.kind === "scheduled"), "the routine's next run is in Next");
   assert.match(renderReport(r), /RUNS WITH AN ITEM: 50% \(1 of 2 runs of a project; 0 runs belong to no project\)/);
+});
+
+test("the dry run lists a finished task's item that would close, and counts why the others stay open, writing nothing to it", async (t) => {
+  const { live, work } = world(t);
+  const db = new DatabaseSync(live.store);
+  db.exec("PRAGMA foreign_keys=OFF");
+  for (const [n, status] of [[20, "done"], [21, "failed"]]) {
+    db.prepare("INSERT INTO item(id,project_slug,number,title,why,filer_kind,filer_id,state_category,suggested,dedupe_key,created_at,updated_at) VALUES (?,?,?,?,'w','box','launch','open','{}',?,?,?)").run(`itm_${n}`, SLUG, n, `Task ${n}`, `k${n}`, NOW, NOW);
+    db.prepare("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,title,status,created_at,ended_at) VALUES (?,?,?,'task','filed','t',?,?,?)").run(`job_${n}`, `itm_${n}`, SLUG, status, NOW - 10, NOW - 5);
+    db.prepare("INSERT INTO evidence(id,request_id,request_revision,source_key,input_hash,kind,recorded_at,data) VALUES (?,'req',1,?,'h','work-ended',?,'{}')").run(`ev_${n}`, `work-ended:job_${n}`, NOW);
+  }
+  db.close();
+  const copies = copyStores({ live, dir: work });
+  const r = await coverageReport({ copies, needs: null, now: NOW, outbox: async () => [], pages: () => [] });
+  assert.deepEqual(r.finishedTasks.close.map((c) => [c.number, c.why]), [[20, "the task finished; nothing to merge"]]);
+  assert.deepEqual(r.finishedTasks.stayOpen, { unknown: 1, "failed or stopped": 1 });
+  const after = new DatabaseSync(copies.store, { readOnly: true });
+  assert.equal(after.prepare("SELECT state_category AS s FROM item WHERE id='itm_20'").get().s, "open");
+  after.close();
 });
 
 test("without the Needs-you counts the report says so, and a project that isn't in the registry is refused", async (t) => {

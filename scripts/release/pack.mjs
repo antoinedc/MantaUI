@@ -156,12 +156,13 @@ function parseArgs(argv) {
 // below so the box ships with production-only deps (no devDeps → smaller
 // tarball, no `.bin/` shells that would resolve to a missing node).
 const INCLUDE = [
-  "src", // includes the role folders: src/cli (the `manta` entry point), src/worker, src/migrate, src/coordinator, src/shared/workerProtocol
-  "bin", // bin/manta — the one entry point (coordinator | worker | migrate); its sha256 is in the manifest
-  "scripts",
+  // The order is the swap order on a box: see OWNED_ON_BOX.
   "docs/opencode-tools", // GUIDANCE.md guidance only — the tools themselves are V2 plugins now
   "docs/opencode-plugins-v2",
   "docs/opencode/skills",
+  "scripts",
+  "src", // includes the role folders: src/cli (the `manta` entry point), src/worker, src/migrate, src/coordinator, src/shared/workerProtocol
+  "bin", // bin/manta — the one entry point (coordinator | worker | migrate); its sha256 is in the manifest
   "package.json",
   "package-lock.json",
   "README.md",
@@ -192,7 +193,12 @@ const INCLUDE = [
 // Tarballs are per-arch, so the copy a box downloads always matches it.
 // `vendor` carries the PINNED OpenCode V2 binary (staged by stageOpencodeBinary below, like
 // `runtime` it is produced during staging rather than copied from the repo).
-const OWNED_ON_BOX = [...INCLUDE, "runtime", "node_modules", "vendor"];
+//
+// Order matters: self-update.sh swaps the paths one by one, in this order, and can be cut off after any of them. So `src`
+// comes after everything it loads (dependencies, `scripts`, `docs`): the old code starts with the new ones, the new code
+// does not start with the old ones. package.json follows `src`, so a box cut off before it still reports the old version
+// and offers the update; RELEASE.json is written last, so the next update starts over.
+const OWNED_ON_BOX = ["node_modules", "runtime", "vendor", ...INCLUDE];
 
 // Parse the nodejs.org SHASUMS256.txt into {filename: sha256}. Tolerates the
 // `*` prefix some lines carry for binary-mode sha.

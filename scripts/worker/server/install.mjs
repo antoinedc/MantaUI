@@ -2,10 +2,10 @@
 // the units. Run as root by the install step (not one of `manta-workspace`'s verbs); running it again brings it to this release.
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
-import { join } from "node:path";
-import { PATHS, run, writeAtomic } from "./workspace.mjs";
+import { basename, join } from "node:path";
+import { PATHS, run, UNITS, writeAtomic } from "./workspace.mjs";
 
-const UNITS = new URL("./units/", import.meta.url);
+const UNIT_FILES = new URL("./units/", import.meta.url);
 const FIRST_PORT = 8790;
 
 const free = (port) =>
@@ -39,9 +39,8 @@ export async function install({ paths = PATHS } = {}) {
   const put = async (name, source) => writeFile(join(paths.units, name), (await readFile(source, "utf8")).replaceAll("@PORT@", String(port)).replaceAll("@RELEASES@", paths.releases), { mode: 0o644 });
   await mkdir(join(paths.units, "manta-ws@.service.d"), { recursive: true });
   // the service of a Freestyle machine, as it is; the walls are added beside it
-  await put("manta-ws@.service", new URL("../snapshot/manta-worker.service", import.meta.url));
-  await put("manta-ws@.service.d/walls.conf", new URL("walls.conf", UNITS));
-  for (const unit of ["mantaworkspaces.slice", "manta-login.socket", "manta-login.service", "manta-expire.service", "manta-expire.timer"]) await put(unit, new URL(unit, UNITS));
+  const source = (unit) => (unit === "manta-ws@.service" ? new URL("../snapshot/manta-worker.service", import.meta.url) : new URL(basename(unit), UNIT_FILES));
+  for (const unit of UNITS) await put(unit, source(unit));
   await run("systemctl", ["daemon-reload"]);
   await run("systemctl", ["enable", "--quiet", "--now", "manta-login.socket", "manta-expire.timer"]);
   await run("systemctl", ["try-restart", "manta-login.service"]); // a running proxy takes the new release

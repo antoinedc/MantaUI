@@ -82,12 +82,20 @@ export function serveGit(remote) {
         git(remote.dir, "bundle", "unbundle", file);
         rmSync(file);
         const branch = `refs/heads/manta/${url.pathname.split("/")[4]}`;
-        try {
-          git(remote.dir, "rev-parse", "--verify", branch);
-          git(remote.dir, "merge-base", "--is-ancestor", branch, head);
-        } catch (e) {
-          if (e.status === 1) return new Response("not forward", { status: 409 });
-        }
+        const says = (...args) => {
+          try {
+            git(remote.dir, ...args);
+            return true;
+          } catch (e) {
+            if (e.status === 1) return false;
+            throw e;
+          }
+        };
+        // the box's rule: history shared with the base, and nobody else's commits on the branch
+        if (!says("merge-base", "main", head)) return Response.json({ error: "These commits share no history with the commit the task started from." }, { status: 409 });
+        const tip = git(remote.dir, "for-each-ref", "--format=%(objectname)", branch);
+        if (tip && tip !== served.uploads.findLast((u) => u.branch === branch)?.head && !says("merge-base", "--is-ancestor", tip, head))
+          return Response.json({ error: "The task's branch has commits these don't contain." }, { status: 409 });
         git(remote.dir, "update-ref", branch, head);
         served.uploads.push({ head, branch });
         return new Response("{}");

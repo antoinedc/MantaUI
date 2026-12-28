@@ -54,7 +54,7 @@ import {
   readFileSync,
   watch as fsWatch,
 } from "node:fs";
-import { homedir } from "node:os";
+import { constants as osConstants, homedir } from "node:os";
 import { join } from "node:path";
 import type { AppConfig } from "../shared/types.js";
 
@@ -1045,13 +1045,15 @@ export function makeExec(
         if (!quiet) logLine(`[stderr] ${chunk}`);
       });
 
-      child.on("close", (code) => {
+      child.on("close", (code, killedBy) => {
         signal.removeEventListener?.("abort", onAbort);
         stepSignal?.removeEventListener?.("abort", onAbort);
         if (stdoutTruncated) {
           stdout = `[truncated to last ${EXEC_STDOUT_CAP_BYTES} bytes]\n${stdout}`;
         }
-        resolve({ code: code ?? 0, stdout });
+        // A killed process has no exit code. Report 128 + signal, as a shell
+        // does, so a step cut off by a timeout is never taken for a success.
+        resolve({ code: code ?? 128 + (killedBy ? osConstants.signals[killedBy] : 0), stdout });
       });
     });
 }

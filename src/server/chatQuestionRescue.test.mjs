@@ -167,3 +167,12 @@ test("D2: while the forms can't be read, the sweep says so at most once every 10
   await sweep.run();
   assert.equal(state.warn.length, 2, "still failing 10 minutes on: said again");
 });
+
+test("D3: a reply naming another session and this form's id does not forget the form", async () => {
+  const { k, state } = keeper();
+  k.noteUncaptured(FORM());
+  k.observe({ type: "form.replied", data: { id: "frm_1", sessionID: "ses_other" } });
+  k.observe(ABORTED());
+  await tick();
+  assert.deepEqual(state.kept, ["frm_1"]);
+});

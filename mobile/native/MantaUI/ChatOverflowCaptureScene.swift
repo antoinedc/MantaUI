@@ -31,13 +31,12 @@ struct ChatOverflowCaptureScene: View {
                     projectName: "manta",
                     onSchedules: {},
                     onSecrets: {},
-                    onArtifacts: {},
-                    onBackgroundJobs: {},
+                    onWebhooks: {},
                     onCompact: {},
                     onClear: {},
                     onFork: {},
-                    onOpenTerminal: {},
                     onDelete: {},
+                    canDelete: true,
                     settingsStore: settingsStore,
                     onToggleTrust: { _ in }
                 )

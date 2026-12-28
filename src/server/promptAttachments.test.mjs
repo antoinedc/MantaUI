@@ -13,6 +13,7 @@ import { uploadRoot } from "../shared/paths.mjs";
 import { _resetProvidersCacheForTests, _resetSessionDirectoryCache, _setOcTransport, listMessages, runCommand, sendPrompt } from "./opencode.mjs";
 import { makeWithV2 } from "./fixtures/opencodeV2Router.mjs";
 import { createUploadHandler } from "./uploadRoute.mjs";
+import { buildHandlers } from "./rpc.mjs";
 import { sweepUploads } from "./uploads.mjs";
 import { inboxItemFromV2 } from "./streamInterp.mjs";
 
@@ -71,6 +72,7 @@ test("29 photos of 3 MB: the message stays small, the agent gets every path, the
   const paths = [...message.text.matchAll(/^- (\S+) \(image\/heic, 3\.0 MB\)$/gm)].map((m) => m[1]);
   assert.equal(paths.length, 29);
   assert.deepEqual(paths.map((p) => sha(readFileSync(p))), originals);
+  assert.ok(paths.every((p) => p.includes("/photos/kept/ses_a/")), "kept with the conversation");
 
   // The sweep that removes old uploads leaves the files a message points at.
   const old = new Date(Date.now() - 100 * 3600_000);
@@ -219,4 +221,39 @@ test("a file of the project keeps its own path, and a slash command names big fi
   assert.equal(body.text, "this");
   assert.ok(noteOf(body.files[0]).includes(`\n- ${video} (video/quicktime, 11.0 MB)\n`));
   assert.equal(statSync(video).size, 11 * MB);
+});
+
+test("a type with parameters and a name with U+2028 are still shown as attachments", () => {
+  const path = "/u/p/kept/1/a\u2028b.webm";
+  const sent = splitAttachedFiles(withAttachedFiles("hi", [{ path, mime: 'video/webm;codecs="vp9,opus"', bytes: 9 }]));
+  assert.equal(sent.text, "hi");
+  assert.deepEqual(sent.files, [{ path, name: "a\u2028b.webm", mime: "video/webm" }]);
+});
+
+test("an @agent task's files are kept: the task is given paths the upload cleanup leaves alone", async () => {
+  const bytes = randomBytes(MB);
+  const file = await upload("clip.mp4", bytes, "video/mp4");
+  const asked = [];
+  const handlers = buildHandlers({ tmux: {}, oc: {}, agents: { dispatch: async (i) => (asked.push(i), { jobId: "job_1" }) } });
+  const input = { sessionId: "ses_a", directory: "/tmp", slug: "dev" };
+
+  await handlers["agents:dispatch"]({ ...input, text: `look @${file.remotePath}`, files: [file.remotePath] });
+
+  const old = new Date(Date.now() - 100 * 3600_000);
+  await utimes(join(file.remotePath, ".."), old, old);
+  await sweepUploads({ root: uploadRoot(), thresholdMs: 3600_000 });
+  assert.equal(existsSync(file.remotePath), false, "the upload was swept");
+  assert.equal(asked[0].files, undefined);
+  assert.equal(asked[0].boxFiles, true, "the task is told it has files only this box has");
+  const [words, path] = asked[0].text.split(" @");
+  assert.ok(path.includes("/photos/kept/ses_a/"), "kept with the chat it was attached in");
+  assert.equal(words, "look");
+  assert.equal(sha(readFileSync(path)), sha(bytes));
+
+  // A file that is already gone starts no task and says why.
+  await assert.rejects(
+    handlers["agents:dispatch"]({ ...input, text: `look @${file.remotePath}`, files: [file.remotePath] }),
+    { message: "An attached file is no longer on the server. Attach it again." },
+  );
+  assert.equal(asked.length, 1);
 });

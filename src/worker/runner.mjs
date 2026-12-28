@@ -5,7 +5,7 @@
 // `jobEnd.mjs`'s. The daemon subscribes `onEvent` to `engine.events`.
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, openSync, closeSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -18,6 +18,8 @@ import { chunkPart, splitRecord } from "../shared/workerProtocol/records.mjs";
 import { jobKey } from "../shared/workerProtocol/workerJobReducer.mjs";
 
 const run = promisify(execFile);
+/** How long an engine whose process is there may go without one answer before it is given up. */
+const SILENT_MS = 10 * 60_000;
 const sleep = (ms, signal) =>
   new Promise((done) => {
     if (signal?.aborted) return done();
@@ -64,6 +66,7 @@ export async function recordSetup(path, setup) {
   writeFileSync(marker, hash);
 }
 
+const INSTALL_FAILED_NOTE = "Note from Manta: this project's packages did not install when this task started, so they may be missing. If your work needs them, install what you need first and read its error. If they still can't be installed, say so in your report and name the checks you could not run.";
 const commandList = (commands) => commands.map((c) => ({ id: c.id ?? "", command: c.command, startedAt: c.startedAt ?? 0 }));
 const addCommands = (into, more) => [...into, ...commandList(more).filter((c) => !into.some((x) => x.id === c.id))];
 const nudgeText = (commands) =>
@@ -136,7 +139,8 @@ export function createRunner({
   const busy = new Set(); // background work, for `idle()`
   let ticker = null;
   let closed = false;
-  let misses = 0;
+  let misses = 0; // checks in a row that found no process
+  let silentSince = null; // since when its process is there and it has not answered
 
   const track = (promise, what) => {
     const p = Promise.resolve(promise).catch((e) => log(`${what}: ${clean(e)}`));
@@ -430,6 +434,7 @@ export function createRunner({
    * or cleaned here). null: nobody could look.
    */
   async function uncommittedOf(t) {
+    if (t.unopened) return null;
     if (!t.path) return { count: 0, paths: [] };
     try {
       const { stdout } = await run("git", ["-C", t.path, "status", "--porcelain", "-z", "--untracked-files=all"], { maxBuffer: 1 << 26 });
@@ -587,8 +592,12 @@ export function createRunner({
     if (done === hash || signal?.aborted) return;
     const logFile = join(dir, `setup-${t.jobId}.${t.attempt}.log`);
     const out = openSync(logFile, "w", 0o600);
+    // a setup that goes on after a failed install says so by making this file (a user's own server's does)
+    const failedFile = join(dir, `setup-${t.jobId}.${t.attempt}.failed`);
+    rmSync(failedFile, { force: true });
+    const env = { ...process.env, ...t.params.env };
     // its own process group: a stop ends the install and everything it started
-    const child = spawn("bash", ["-lc", command], { cwd: t.path, env: { ...process.env, ...t.params.env }, stdio: ["ignore", out, out], detached: true });
+    const child = spawn("bash", ["-lc", command], { cwd: t.path, env: { ...env, MANTA_WORKER_PATH: env.PATH, MANTA_SETUP_FAILED: failedFile }, stdio: ["ignore", out, out], detached: true });
     closeSync(out);
     const kill = () => {
       try {
@@ -605,6 +614,10 @@ export function createRunner({
     signal?.removeEventListener("abort", kill);
     if (signal?.aborted) return;
     if (code !== 0) throw new Error(`the setup command failed (${code}); its output is on the machine`);
+    if (existsSync(failedFile)) {
+      t.installFailed = true;
+      save(t); // before the marker: a daemon restarted here must not lose it
+    }
     writeFileSync(marker, hash);
   }
 
@@ -658,6 +671,10 @@ export function createRunner({
         if (t.params.workdir.source !== "local") await setup(t, signal); // a folder of this box is taken as it is
         if (!signal?.aborted) await report(t.key, "prepared");
       } catch (e) {
+        if (e.code === "rewritten") {
+          t.unopened = true; // the folder holds an earlier round's commits: what is in it is not known to be saved
+          save(t);
+        }
         await failStep(t, "prepare-failed", e, signal);
       }
     },
@@ -668,7 +685,8 @@ export function createRunner({
         keepConv(t.convId, { sessionId: s.id, key: t.key });
         // the first message has no parts of its own: every file it brings is one
         const files = (s.prompt.attachments ?? []).map((a) => ({ type: "file", url: `manta-attachment:${a.sha256}`, name: a.name }));
-        const parts = await orAbort(localParts(t, [{ type: "text", text: s.prompt.text }, ...files], s.prompt.attachments), signal);
+        const text = t.installFailed ? `${s.prompt.text}\n\n${INSTALL_FAILED_NOTE}` : s.prompt.text;
+        const parts = await orAbort(localParts(t, [{ type: "text", text }, ...files], s.prompt.attachments), signal);
         await engine.prompt(s.id, { id: s.prompt.messageId, parts }, { signal });
         liveOf(t.key).lastProgressAt = now();
         if (!signal?.aborted) await report(t.key, "launched");
@@ -938,10 +956,28 @@ export function createRunner({
   }
 
   async function engineCheck() {
-    if (await engine.alive()) return void (misses = 0);
-    if (++misses < 3) return;
+    if (await engine.alive()) {
+      if (silentSince !== null) log("the engine answers again");
+      silentSince = null;
+      misses = 0;
+      return;
+    }
+    // a process that is there may only be starved (a machine short of memory): it is given time, not taken for dead
+    if (engine.running()) {
+      misses = 0;
+      if (silentSince === null) {
+        silentSince = now();
+        log("the engine does not answer, but its process is there: its tasks are kept");
+      }
+      if (now() - silentSince < SILENT_MS) return;
+      await engine.kill(); // before another is started: two must never run together
+      log(`the engine gave no answer for ${SILENT_MS / 60_000} minutes and was ended: its running tasks are cut off, and it is started again`);
+    } else {
+      if (++misses < 3) return;
+      log("the engine is gone: its running tasks are cut off, and it is started again");
+    }
     misses = 0;
-    log("the engine is gone: its running tasks are cut off, and it is started again");
+    silentSince = null;
     for (const key of Object.keys(core.jobs())) {
       if (tasks.has(key)) engineWasLost(tasks.get(key));
       await report(key, "opencodeLost");

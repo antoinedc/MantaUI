@@ -573,7 +573,7 @@ test("deliverWebhook labels every delivery: origin webhook, source reference = t
       return { delivered: true, queued: false };
     },
   });
-  assert.deepEqual(viaEngine, { origin: "webhook", sourceRef: "h1" });
+  assert.deepEqual(viaEngine, { origin: "webhook", sourceRef: "h1", mayRefuse: true });
   let viaRaw = null;
   await deliverToBusySession({ sendPrompt: async (args) => { viaRaw = args; } });
   assert.equal(viaRaw.origin, "webhook");
@@ -615,6 +615,16 @@ test("deliverWebhook surfaces a defer-queue-full rejection as 429, not 202 (BET-
   assert.equal(res.error, "queue full");
   assert.equal(sent(), 0); // it was deferred-and-rejected, never sent now
   assert.equal(enqueueCalls, 1);
+});
+
+test("deliverWebhook answers a failure, not a receipt, when a handoff is switching the chat", async () => {
+  const { res, sent } = await deliverToBusySession({
+    enqueue: async () => ({ delivered: false, queued: false, refused: true }),
+  });
+  assert.equal(res.status, 503);
+  assert.equal(res.ok, false);
+  assert.equal(res.error, "handoff in progress, try again");
+  assert.equal(sent(), 0);
 });
 
 test("deliverWebhook returns a SAFE literal on the public 429 body and warns the real cause (BET-1460)", async () => {

@@ -99,8 +99,10 @@ export function createCore(d) {
     return members.filter((m) => !hasPred.has(m)).sort()[0] ?? sid;
   }
   const effectiveLive = (t) => endOfChain(t.liveSessionId);
-  /** Every session of a project chat: its key, its live session and every part of both handoff chains. */
-  const lineageOf = (t) => new Set([t.key, ...chainOf(t.key), ...chainOf(effectiveLive(t))]);
+  /** The project chat as a conversation: where it started (the key, until the person moves the project chat to another chat), its live session and every part of both handoff chains. */
+  const chatOf = (t) => new Set([...chainOf(t.rootSessionId ?? t.key), ...chainOf(effectiveLive(t))]);
+  /** Every session the thread's topics can be opened from: the project chat, plus the chat they are stored under (an earlier project chat keeps opening them). */
+  const lineageOf = (t) => new Set([...chainOf(t.key), ...chatOf(t)]);
 
   /**
    * Where a session sits: in a project chat's lineage, or as the history of one of its topics. Null = the box can't place it (`supported:false`).
@@ -301,5 +303,5 @@ export function createCore(d) {
     return { facts: f, list: f.topics.map((t) => summarize(t, f)).sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1)) };
   }
 
-  return { now, live, personTest, chainOf, endOfChain, rootOfChain, effectiveLive, lineageOf, threadOfSession, noteSend, lastSend, topicOfMessage, jobIndex, threadFacts, summarize, summaries, warnOnce, isWorking };
+  return { now, live, personTest, chainOf, endOfChain, rootOfChain, effectiveLive, chatOf, lineageOf, threadOfSession, noteSend, lastSend, topicOfMessage, jobIndex, threadFacts, summarize, summaries, warnOnce, isWorking };
 }

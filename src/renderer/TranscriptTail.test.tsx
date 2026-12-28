@@ -44,12 +44,12 @@ describe("TranscriptTail", () => {
     }
   });
 
-  it("renders the handoff cards right after the todo checklist and before the plan card", () => {
+  it("renders the handoff row right after the todo checklist and before the plan card", () => {
     h = mount(
       <TranscriptTail
         context={ctx({
           activeTodos: [{ content: "do it", status: "pending" }],
-          handoffCards: <div data-testid="hc" />,
+          handoffRow: <div data-testid="hc" />,
           planCard: <div data-testid="pc" />,
         })}
       />,
@@ -62,7 +62,7 @@ describe("TranscriptTail", () => {
   });
 
   it("takes the todo checklist's place when there are no todos", () => {
-    h = mount(<TranscriptTail context={ctx({ handoffCards: <div data-testid="hc" /> })} />);
+    h = mount(<TranscriptTail context={ctx({ handoffRow: <div data-testid="hc" /> })} />);
     expect(h.container.querySelector('[data-testid="hc"]')).not.toBeNull();
   });
 

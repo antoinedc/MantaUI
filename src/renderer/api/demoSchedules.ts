@@ -10,6 +10,7 @@
 import type { Api } from "../../shared/api.js";
 import type { RoutineDetail, RoutineInput, RoutineRun } from "../../shared/routines.js";
 import { nowMs } from "../clock.js";
+import { WM_RECOVERY } from "./demoRecovery.js";
 import { DEMO_INLINE_IDS, WM_INLINE } from "./demoWork.js";
 import { PULSE_BODY, PULSE_LONG_EXTRA, PULSE_ROUTINE_ID, pulseRuns } from "../work/routineReportFixtures.js";
 import { run, schedulesFixture } from "../work/schedulesFixtures.js";
@@ -43,6 +44,12 @@ function withPulse(f: ReturnType<typeof schedulesFixture>, now: number): ReturnT
   if (WM_RUN === "needs") Object.assign(newest, { status: "needs_input", report: null, reportCount: 0, endedAt: null, tokens: null, notifiedAt: null, memoryDiff: null, sent: undefined, question: "The PostHog key in the credential file is rejected. Use the key from the Ronda .env instead?" });
   const routine = f.summary.routines.find((r) => r.id === PULSE_ROUTINE_ID);
   if (!routine) return f;
+  // `wmrecovery`: the first failed check is being recovered, the second is asked about
+  if (WM_RECOVERY) {
+    const [first, second] = f.summary.routines.filter((r) => f.summary.lastRuns[r.id]?.status === "failed");
+    if (first) first.recovery = { state: "recovering", step: "look", text: "Manta is looking into it" };
+    if (second) second.recovery = { state: "asking", step: "look", text: "Waiting for your answer" };
+  }
   Object.assign(routine, { prompt: PULSE_PROMPT, cron: "0 9 * * *", memoryUpdatedByRunId: newest.id });
   if (WM_SETTINGS === "paused") Object.assign(routine, { enabled: false, nextRunAt: null });
   if (WM_SETTINGS === "watch") routine.kind = "watch";

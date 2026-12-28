@@ -7,9 +7,9 @@
 //     [--routines /tmp/replay/routines.json] [--days 14] [--run-checks <opencode url> [--model provider/model]]
 //
 // Without --run-checks no model is called: each line says whether the gate answers by itself or would run the check.
-// With it the real check runs on that OpenCode (password in MANTA_OPENCODE_PASSWORD): one hidden read-only session per check, deleted
-// after, reading the run's folder where it still is on this machine. It costs model calls.
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+// With it the real check runs on that OpenCode (password in MANTA_OPENCODE_PASSWORD): one hidden session per check, deleted
+// after, with no tool and no file access. It costs model calls.
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -45,9 +45,9 @@ if (args["run-checks"]) {
   const oc = await import("../src/server/opencode.mjs");
   oc._setApiBase(args["run-checks"]);
   const [providerID, ...rest] = (args.model ?? "").split("/");
-  ask = async ({ instruction, directory, permissions }) => {
+  ask = async ({ instruction, permissions }) => {
     const out = await oc.runSynchronousSession({
-      directory: directory ?? scratch, instruction, permissions, denyTools: true, agent: "general", title: "knowledge:outside-check", maxAttempts: 180,
+      directory: scratch, instruction, permissions, denyTools: true, agent: "general", title: "knowledge:outside-check", maxAttempts: 180,
       ...(rest.length ? { model: { providerID, modelID: rest.join("/") } } : {}),
     });
     if (!out.ok) throw new Error(`the check didn't run: ${out.code}`);
@@ -66,7 +66,7 @@ if (args.routines) {
   }
 }
 
-const gate = createRepeatGate({ loadJobs: async () => failed, readHistory, listChildSessions: async (sid) => children.all(sid), folderExists: existsSync, check: createOutsideCheck({ ask }), log: { log: (m) => console.log(`    ${m}`), warn: (m) => console.log(`    ${m}`) } });
+const gate = createRepeatGate({ loadJobs: async () => failed, readHistory, listChildSessions: async (sid) => children.all(sid), check: createOutsideCheck({ ask }), log: { log: (m) => console.log(`    ${m}`), warn: (m) => console.log(`    ${m}`) } });
 
 async function verdict(job, how) {
   // a session that isn't in the database never will be: tried once, not waited for as the gate waits for one it can't read yet

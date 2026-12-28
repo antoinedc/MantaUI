@@ -677,12 +677,16 @@ All ids live in `src/server/boxCapabilities.mjs` `BOX_CAPABILITIES`; format
 | `questions-plan-1` | WS11 | D10 | D, WS11 | `BoxCapabilitiesStore` |
 | `transcript-runs-1` | WS11 | D11 | D, WS11 | `BoxCapabilitiesStore` |
 | `work-reads-1` | work modes | S1: `work:counts` / `home` / `project` / `activity` / `item` / `looked`, `artifacts:ready` / `all` / `get` / `seen` / `dismiss` | UI P0 | accessor; unknown channel |
+| `handoff-thread-1` | handoff | `thread:get`, `threadId` on every window, `view.handoff`, `opencode:search-messages` `thread:true`, `sessions:close` `wholeThread:true` | B1 | accessor; unknown channel |
+| `handoff-run-1` | handoff | `handoff:create` `start: true` hands off by itself; `handoff.state` waiting / running, `paused` | B2 | a suggestion, no pause |
 | `needs-context-1` | work modes | S1 (W5b): `needs:context`, `contextKey` on Needs-you entries | UI P0 | accessor; unknown channel |
 | `question-act-1` | iPhone app | B2: `act` on questions and tracker holds, `via` / `confirmed` on the answer calls | A1 | part hidden; a voice answer needs a tap |
 | `question-push-1` | iPhone app | B2: answers, `answerRef`, `confirm`, `badge`, `timeSensitive` on the decision alert | A1 | part hidden |
 | `spoken-1` | iPhone app | B2: `spoken` on `opencode:prompt` | A1 | part hidden |
 | `merge-result-1` | iPhone app | B3: `result` on the merge question, a run's `Result:` line | A6 | part hidden |
 | `work-overview-1` | iPhone app | B4: `work:overview`, `push:register-activity`, `push:end-activity`, the box's card updates | A3 | part hidden |
+| `project-start-1` | start work (#503) | `projects:start-target`, `project` on each `forge:probe` repository | the "+" screen offers your projects; New chat starts in the project's folder | screen as before |
+| `failure-recovery-1` | failed tasks | `recovery` on tasks, routines and runs, `failure` on Needs-you entries; sent only while recovery is on | desktop, iPhone | today's screens |
 
 ## Shared member registry
 

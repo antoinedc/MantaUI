@@ -38,7 +38,6 @@ import { TaskCard } from "./TaskCard";
 import { isBackgroundResultPart } from "./backgroundRun";
 import { ResultStatusLine } from "./work/TaskStatusLine";
 import { CardMount } from "./components/CardMount";
-import { HandoffToolCard } from "./HandoffParts";
 import { isHandoffToolPart } from "./handoff";
 import { RoutineToolCard } from "./RoutineRunParts";
 import { routineToolKind } from "./routineToolParts";
@@ -148,8 +147,9 @@ function renderAssistantPart(
   }
 
   if (part.type === "tool") {
-    // Auto-handoff (§3): the agent's `handoff` tool call IS the handoff card.
-    if (isHandoffToolPart(part)) return <HandoffToolCard part={part} />;
+    // The agent's `handoff` call draws nothing by itself: the row at the end of the thread speaks for it. One that
+    // errored stays an ordinary failed tool line.
+    if (isHandoffToolPart(part) && (part as { state?: { status?: string } }).state?.status !== "error") return null;
     // Routines: a COMPLETED routine_create / routine_update / routine_report call is a card (R5 / R3).
     if (routineToolKind(part) != null) return <RoutineToolCard part={part} />;
     return <ToolCall part={part} verbose={showThinking} defaultExpanded={defaultExpanded} />;

@@ -89,10 +89,10 @@ final class MantaTransportTests: XCTestCase {
 
     // N4 (opencode-v2-next): a background child's result reaches the transcript
     // as an assistant message flagged `info.background` holding one
-    // `background-result` part. The app has no card for it yet — it must keep
-    // decoding the whole transcript, keep the part's fields as extras, and draw
-    // nothing for it while the messages around it render as before.
-    func testDecodesTranscriptWithBackgroundResultMessageAndDrawsNothingForIt() throws {
+    // `background-result` part. The app must keep decoding the whole transcript,
+    // keep the part's fields as extras, and draw one task pill for it while the
+    // messages around it render as before.
+    func testDecodesTranscriptWithBackgroundResultMessageAndDrawsOnePillForIt() throws {
         let payload = """
         {"result": [
           { "info": { "id": "msg_1", "sessionID": "ses_p", "role": "user", "time": { "created": 1750000000 } },
@@ -122,18 +122,21 @@ final class MantaTransportTests: XCTestCase {
         XCTAssertEqual(result.extra["name"], .string("/review HEAD~1"))
 
         let blocks = ChatTranscriptMapper.blocks(from: BoxViewFixture.stamp(messages))
-        XCTAssertEqual(blocks.count, 5, "user + two prose blocks, each followed by its turn footer; the result message draws nothing")
+        XCTAssertEqual(blocks.count, 6, "user + two prose blocks, each followed by its turn footer; the result message is one pill between them")
         guard case .user(let first, _) = blocks[0],
               case .prose(let second, _, _) = blocks[1],
               case .turnFooter(let firstFooter) = blocks[2],
-              case .prose(let third, _, _) = blocks[3],
-              case .turnFooter(let secondFooter) = blocks[4] else {
+              case .taskPill(let pill) = blocks[3],
+              case .prose(let third, _, _) = blocks[4],
+              case .turnFooter(let secondFooter) = blocks[5] else {
             return XCTFail("unexpected blocks: \(blocks)")
         }
         XCTAssertEqual(firstFooter.messageID, "msg_2", "the background result starts a new turn, so the first turn's footer stays on msg_2")
         XCTAssertEqual(secondFooter.messageID, "msg_4")
         XCTAssertEqual(first, "run it in the background")
         XCTAssertEqual(second, "started")
+        XCTAssertEqual(pill.sentence, "/review HEAD~1 · done")
+        XCTAssertEqual(pill.childSessionId, "ses_child")
         XCTAssertEqual(third, "the review passed")
     }
 
@@ -302,62 +305,6 @@ final class MantaTransportTests: XCTestCase {
 
         try store.delete()
         XCTAssertNil(try store.load())
-    }
-
-    // MARK: - Branch-freshness poll (BET-747 task 3)
-
-    /// A tick with no prior fetch always refetches.
-    func testBranchPollRefetchesWhenNeverFetched() {
-        let now = Date(timeIntervalSince1970: 1_000)
-        XCTAssertTrue(BranchFreshnessPolicy.shouldRefetchAfterTick(now: now, lastFetch: nil),
-                      "the first tick with no prior fetch must refetch")
-    }
-
-    /// A tick before the 5s interval elapses does not refetch.
-    func testBranchPollSkipsEarlyTick() {
-        let lastFetch = Date(timeIntervalSince1970: 1_000)
-        let early = lastFetch.addingTimeInterval(BranchFreshnessPolicy.pollInterval - 1)
-        XCTAssertFalse(BranchFreshnessPolicy.shouldRefetchAfterTick(now: early, lastFetch: lastFetch))
-    }
-
-    /// A tick at/after the 5s interval refetches — the desktop's cadence, so a
-    /// terminal-side checkout reflects within one tick.
-    func testBranchPollRefetchesOnInterval() {
-        let lastFetch = Date(timeIntervalSince1970: 1_000)
-        let at = lastFetch.addingTimeInterval(BranchFreshnessPolicy.pollInterval)
-        let later = lastFetch.addingTimeInterval(BranchFreshnessPolicy.pollInterval + 5)
-        XCTAssertTrue(BranchFreshnessPolicy.shouldRefetchAfterTick(now: at, lastFetch: lastFetch))
-        XCTAssertTrue(BranchFreshnessPolicy.shouldRefetchAfterTick(now: later, lastFetch: lastFetch))
-    }
-
-    /// A submit ALWAYS refetches, even immediately after a fetch (the 5s tick
-    /// interval has not yet elapsed) — the next message may land on a freshly
-    /// checked-out branch, so the submit edge can't wait for the next tick.
-    func testBranchRefetchOnSubmitOverridesInterval() {
-        let lastFetch = Date(timeIntervalSince1970: 1_000)
-        XCTAssertTrue(
-            BranchFreshnessPolicy.shouldRefresh(didSubmit: true, now: lastFetch.addingTimeInterval(1), lastFetch: lastFetch),
-            "a submit must refetch even before the poll interval elapses"
-        )
-    }
-
-    /// A submit with no prior fetch also refetches.
-    func testBranchRefetchOnSubmitWhenNeverFetched() {
-        XCTAssertTrue(
-            BranchFreshnessPolicy.shouldRefresh(didSubmit: true, now: Date(timeIntervalSince1970: 1_000), lastFetch: nil)
-        )
-    }
-
-    /// A plain tick (didSubmit == false) still follows the poll interval — it is
-    /// not upgraded to an unconditional refetch by the submit path.
-    func testBranchTickRespectsIntervalEvenWhenNotSubmit() {
-        let lastFetch = Date(timeIntervalSince1970: 1_000)
-        XCTAssertFalse(
-            BranchFreshnessPolicy.shouldRefresh(didSubmit: false, now: lastFetch.addingTimeInterval(1), lastFetch: lastFetch)
-        )
-        XCTAssertTrue(
-            BranchFreshnessPolicy.shouldRefresh(didSubmit: false, now: lastFetch.addingTimeInterval(BranchFreshnessPolicy.pollInterval), lastFetch: lastFetch)
-        )
     }
 }
 

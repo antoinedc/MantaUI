@@ -226,6 +226,9 @@ async function inFlight(r) {
 
 // what the form of the only stored card is answered with
 const note = async (r) => placeholderAnswer({ id: (await r.stored())[0].id });
+// a chat's or an agent's own conversation is also reminded that nothing was pushed (notify by judgment §3.2)
+const chatAnswer = (a) => `${placeholderAnswer(a)}`.replace(`Its card is ${a.id}.`, `Its card is ${a.id}. No notification was sent. If work is stuck until they answer, send one with notify and card "question:${a.id}".`);
+const chatNote = async (r) => chatAnswer({ id: (await r.stored())[0].id });
 
 // a question as an earlier run left it in the store
 const stored = (over = {}) => ({
@@ -584,6 +587,20 @@ test("listOpen: follows the task's chat when the chat was replaced (a handoff re
   await r.cleanup();
 });
 
+test("openCardRefs: each unresolved card names its task's jobs, or the items a chat's card mentions; an unreadable store throws", async () => {
+  const r = await rig();
+  await r.write([
+    stored({ id: "tq_1111111111111111", item: { id: "itm_1" } }),
+    stored({ id: "tq_2222222222222222", rootJobId: "", jobId: "", project: "proj-1", questions: [{ question: "Ship #12 now?" }] }),
+    stored({ id: "tq_3333333333333333", rootJobId: "r3", state: "dismissed" }),
+  ]);
+  const refs = await r.tq.openCardRefs();
+  assert.deepEqual(refs.map((c) => [c.itemId, c.rootJobId, c.numbers]), [["itm_1", "job1", []], [null, null, [12]]]);
+  await writeFile(join(r.root, QUESTIONS_FILE), "{not json");
+  const broken = createTaskQuestions({ root: r.root, now: () => T0, publish() {}, delegate: {}, oc: {}, log: { warn() {} } });
+  await assert.rejects(broken.openCardRefs());
+});
+
 test("hasOpen: open, delivering and continue-pending count; answered, dismissed and failed don't. openCountFor (the badge) counts only what still waits for the user: an answer being sent is not one. Keyed by the task's root", async () => {
   const r = await rig();
   await r.write([
@@ -773,12 +790,17 @@ test("sweep: a continue-pending answer whose task is finished (and not being def
   await r.cleanup();
 });
 
+/** The rig's answers go through the real `deliverToTask`, over the rig's records. */
+function deliverForReal(r) {
+  const jobs = { load: async () => structuredClone(r.records), save: async (next) => void r.records.splice(0, r.records.length, ...next) };
+  r.out.deliverResult = ({ root, text, ...opts }) => deliverToTask(root, text, opts, jobs);
+}
+
 /** A finished round whose result is still being delivered, with one open question, behind the real `deliverToTask`. */
 async function whileDelivering() {
   const r = await rig({ jobs: [JOB({ status: "done", completionDelivery: "pending" })] });
   const { id } = await r.capture();
-  const jobs = { load: async () => structuredClone(r.records), save: async (next) => void r.records.splice(0, r.records.length, ...next) };
-  r.out.deliverResult = ({ root, text, ...opts }) => deliverToTask(root, text, opts, jobs);
+  deliverForReal(r);
   return { r, id };
 }
 
@@ -804,6 +826,27 @@ test("settle while the round's result is still being delivered is refused and th
   assert.equal(res.ok, false);
   assert.match(res.error, /still being delivered/);
   assert.equal((await r.stored())[0].state, "open");
+  await r.cleanup();
+});
+
+test("settle just as the task's round ends is refused and the question stays open: nothing would send it later", async () => {
+  const r = await rig({ jobs: [JOB({ status: "running", ending: true })] });
+  const { id } = await r.capture();
+  deliverForReal(r);
+  const res = await r.tq.settle(id, { option: "a", kind: "close-item", level: "tracker", why: "the work shipped" });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /finishing a round/);
+  assert.equal((await r.stored())[0].state, "open");
+  await r.cleanup();
+});
+
+test("dismissing an ended subagent's question while the task's result is being delivered warns: a dismissal is not kept to be sent later", async () => {
+  const r = await rig({ jobs: [JOB({ status: "done", completionDelivery: "pending" })] });
+  await r.write([stored({ sessionID: "ses_kid", owner: { kind: "subagent", title: "Check the roster", parentSessionID: CHILD } })]);
+  deliverForReal(r);
+  const res = await r.tq.dismiss("tq_0123456789abcdef");
+  assert.equal(res.ok, true);
+  assert.match(res.warning ?? "", /still being delivered/);
   await r.cleanup();
 });
 
@@ -981,7 +1024,7 @@ test("AC-1 chat: a question in a chat is stored `open` and its form answered wit
   const r = await rig({ jobs: [] });
   const res = await r.tq.captureSession(CHATFORM(), chatCtx());
   assert.equal(res.captured, true);
-  assert.deepEqual(r.calls.reply, [{ requestId: "frm_1", sessionId: CHAT, answers: [[await note(r)]] }]);
+  assert.deepEqual(r.calls.reply, [{ requestId: "frm_1", sessionId: CHAT, answers: [[await chatNote(r)]] }]);
   const [q] = await r.stored();
   assert.equal(q.state, "open");
   assert.match(q.id, /^sq_[0-9a-f]{16}$/);
@@ -1240,7 +1283,7 @@ test("AC-D1: a reply that fails twice ('socket hang up') never takes the blockin
   assert.equal(q.pendingReply, false, "the third call went through: the reply is recorded");
   assert.equal(q.state, "open");
   assert.equal(r.calls.reply.length, 3);
-  assert.deepEqual(r.calls.reply.at(-1), { requestId: "frm_1", sessionId: CHAT, answers: [[await note(r)]] });
+  assert.deepEqual(r.calls.reply.at(-1), { requestId: "frm_1", sessionId: CHAT, answers: [[await chatNote(r)]] });
   assert.deepEqual(r.lines.info, ["[supervise] question-reply-retry form=frm_1 try=1", "[supervise] question-reply-retry form=frm_1 try=2"], "exactly 2 retry lines");
   assert.deepEqual(r.after, [res.id], "the settle check ran once the reply went through");
   assert.deepEqual(r.timers, [], "no more retries");
@@ -2265,7 +2308,7 @@ test("the reply to a new question names it and the conversation's other open car
   const fresh = await chatForm(5);
   const [[said]] = r.calls.reply.at(-1).answers;
   const words = async (id) => (await r.stored()).find((q) => q.id === id).questions[0].question;
-  assert.equal(said, placeholderAnswer({ id: fresh.id, others: [{ id: task.id, question: await words(task.id) }, { id: mine.id, question: await words(mine.id) }] }));
+  assert.equal(said, chatAnswer({ id: fresh.id, others: [{ id: task.id, question: await words(task.id) }, { id: mine.id, question: await words(mine.id) }] }));
   await r.cleanup();
 });
 
@@ -2273,12 +2316,12 @@ test("a repeated question is told the card it already has; a retried reply is to
   const r = await rig({ jobs: [] });
   const first = await r.tq.captureSession(CHATFORM(), chatCtx());
   await r.tq.captureSession(CHATFORM({ id: "frm_2" }), chatCtx());
-  assert.deepEqual(r.calls.reply.at(-1).answers, [[placeholderAnswer({ id: first.id })]]);
+  assert.deepEqual(r.calls.reply.at(-1).answers, [[chatAnswer({ id: first.id })]]);
   r.fail.replyFn = (a) => (a.requestId === "frm_3" && !r.retried ? ((r.retried = true), new Error("socket hang up")) : null);
   r.pendingForms.add({ id: "frm_3", sessionID: CHAT });
   await r.tq.captureSession(CHATFORM({ id: "frm_3" }), chatCtx());
   await r.fire();
-  assert.deepEqual(r.calls.reply.at(-1), { requestId: "frm_3", sessionId: CHAT, answers: [[placeholderAnswer({ id: first.id })]] });
+  assert.deepEqual(r.calls.reply.at(-1), { requestId: "frm_3", sessionId: CHAT, answers: [[chatAnswer({ id: first.id })]] });
   await r.cleanup();
 });
 
@@ -2319,9 +2362,9 @@ test("stand-in: the led chat's new question is told about the tracker task's ope
   };
   const mine = await asked(2, "ses_led");
   const question = (await r.stored()).find((q) => q.id === id).questions[0].question;
-  assert.equal(mine.said, placeholderAnswer({ id: mine.fresh.id, others: [{ id, question }] }));
+  assert.equal(mine.said, chatAnswer({ id: mine.fresh.id, others: [{ id, question }] }));
   const other = await asked(3, "ses_led_other");
-  assert.equal(other.said, placeholderAnswer({ id: other.fresh.id }));
+  assert.equal(other.said, chatAnswer({ id: other.fresh.id }));
   await r.cleanup();
 });
 
@@ -2372,4 +2415,183 @@ test("full store: a closed card whose note couldn't be sent yet is kept until it
   assert.equal(r.notes.length, 1);
   assert.match(r.notes[0].text, new RegExp(id));
   await r.cleanup();
+});
+
+test("a dismissed chat card is recorded as no answer: it opens no turn for an Ask action (chatCommandRules.mjs)", async () => {
+  const r = await rig({ jobs: [] });
+  const { id } = await r.tq.captureSession(CHATFORM(), chatCtx());
+  assert.equal((await r.tq.dismiss(id)).ok, true);
+  assert.equal(r.sess.sent[0].sourceRef, "card-dismissed");
+  const other = await r.tq.captureSession(CHATFORM({ id: "frm_2", fields: [{ ...CHATFORM().fields[0], description: "Another one?" }] }), chatCtx());
+  await r.answered(other.id, [["Create @pricing-copy"]]);
+  assert.equal(r.sess.sent[1].sourceRef, undefined);
+  assert.deepEqual(r.sess.sent.map((m) => m.cardAnswer), [true, true], "neither is a message written in the chat: the project chat stays");
+  await r.cleanup();
+});
+
+// ---------------------------------------------------------------------------
+// read: one question by id (`agents:question-get`), so a client can tell what became of its answer
+// ---------------------------------------------------------------------------
+
+const QID = "tq_0123456789abcdef";
+
+/** The read, with proof that it left the store file as it was. */
+async function readUnchanged(r, ...ids) {
+  const id = ids.length ? ids[0] : QID;
+  const before = await readFile(r.file, "utf-8");
+  const out = await r.tq.read(id);
+  assert.equal(await readFile(r.file, "utf-8"), before, "a read writes nothing");
+  return out;
+}
+
+test("read: an open question with a failed delivery comes back with its error, takes an answer still, and carries no server bookkeeping", async () => {
+  const r = await rig();
+  await r.write([stored({ error: "This task is paused; resume it first, then answer." })]);
+  const out = await readUnchanged(r);
+  assert.equal(out.closed, null);
+  assert.equal(out.question.id, QID);
+  assert.equal(out.question.state, "open");
+  assert.equal(out.question.error, "This task is paused; resume it first, then answer.");
+  assert.deepEqual([out.question.formID, out.question.childSessionID, out.question.pendingReply], [undefined, undefined, undefined]);
+  await r.cleanup();
+});
+
+test("read: a question being delivered is there (the list hides it) with delivering set; continue-pending and answered say their delivery", async () => {
+  const r = await rig();
+  const delivering = { messageID: "msg_1", at: T0 };
+  await r.write([stored({ delivering, answer: [["Add"]] })]);
+  assert.deepEqual(await r.tq.listOpen(), []);
+  let out = await readUnchanged(r);
+  assert.deepEqual([out.closed, out.question.state, out.question.delivering, out.question.answer], [null, "open", delivering, [["Add"]]]);
+  for (const delivery of ["continue-pending", "steer"]) {
+    await r.write([stored({ state: "answered", answeredAt: T0, answer: [["Add"]], delivery })]);
+    out = await readUnchanged(r);
+    assert.deepEqual([out.closed, out.question.state, out.question.delivery, out.question.answer], [null, "answered", delivery, [["Add"]]]);
+  }
+  await r.cleanup();
+});
+
+test("read: a question that takes no answer any more says why, in the sentence answering it is refused with", async () => {
+  const r = await rig();
+  const cases = [
+    [{ state: "dismissed" }, "That question was dismissed."],
+    [{ state: "settled", settled: { why: "your settings allow it" } }, "Manta already settled it: your settings allow it"],
+    [{ state: "lapsed", lapsedAt: T0, error: "It was left unanswered for 7 days" }, "It was left unanswered for 7 days"],
+    [{ state: "failed", error: "The box couldn't answer the question's form for 15 minutes" }, "The box couldn't answer the question's form for 15 minutes"],
+    [{ state: "failed" }, "That question can't be answered any more."],
+  ];
+  for (const [over, sentence] of cases) {
+    await r.write([stored(over)]);
+    const out = await readUnchanged(r);
+    assert.deepEqual([out.closed, out.question.state], [sentence, over.state]);
+    assert.equal((await r.tq.answer(QID, [["Add"]])).error, sentence);
+  }
+  // a withdrawn card says why it was taken down, though an answer from a screen still showing it is taken
+  await r.write([stored({ state: "lapsed", lapsedAt: T0, error: "It was withdrawn: it stopped mattering", withdrawn: { by: PARENT, reason: "done", at: T0 } })]);
+  assert.equal((await readUnchanged(r)).closed, "It was withdrawn: it stopped mattering");
+  await r.cleanup();
+});
+
+test("read: an unknown, missing or non-string id is no question; so is any id before the box has ever saved one", async () => {
+  const r = await rig();
+  assert.deepEqual(await r.tq.read(QID), { question: null, closed: null });
+  await assert.rejects(readFile(r.file), { code: "ENOENT" });
+  await r.write([stored()]);
+  for (const id of ["sq_nope", undefined, 7, ""]) assert.deepEqual(await readUnchanged(r, id), { question: null, closed: null });
+  await r.cleanup();
+});
+
+test("read: an unreadable store is an error, never 'no such question' — even after a good read", async () => {
+  const r = await rig();
+  await r.write([stored()]);
+  await r.tq.read(QID);
+  for (const bad of ["{ not json", JSON.stringify({ version: 1, questions: [{}] })]) {
+    await writeFile(r.file, bad);
+    await assert.rejects(r.tq.read(QID), /Couldn't read the saved questions/);
+    assert.equal(await readFile(r.file, "utf-8"), bad);
+  }
+  await r.cleanup();
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Voice mode §6: an answer given in a call (`via: "voice-call"`, the box only)
+// ---------------------------------------------------------------------------------------------------------------------------
+const PICK = "Add to @conversion-cro";
+
+test("voice-call: an ordinary product choice goes, also the option that isn't the judged one; no settings ask about it", async (t) => {
+  const r = await rig({ policy: async () => BALANCED });
+  t.after(r.cleanup);
+  const { id } = await r.capture();
+  await r.tq.noteKind(id, "product", PICK);
+  assert.equal((await r.tq.answer(id, [["Create @pricing-copy"]], { via: "voice-call" })).ok, true);
+  await r.tq.idle();
+  assert.equal(r.calls.deliver.length, 1);
+});
+
+test("voice-call: a merge at Ask, an unclassified question and unreadable settings are refused and nothing moves, confirmed or not", async (t) => {
+  let readable = true;
+  const r = await rig({ policy: async () => { if (!readable) throw new Error("EACCES"); return BALANCED; } });
+  t.after(r.cleanup);
+  const { id } = await r.capture();
+  const refused = async (said) => {
+    const before = await readFile(r.file, "utf-8");
+    for (const confirmed of [undefined, true]) {
+      const res = await r.tq.answer(id, [[PICK]], { via: "voice-call", confirmed });
+      assert.deepEqual([res.ok, res.code], [false, "CONFIRM_REQUIRED"], said);
+    }
+    await r.tq.idle();
+    assert.equal(await readFile(r.file, "utf-8"), before, said);
+    assert.equal(r.calls.deliver.length, 0, said);
+  };
+  await refused("not classified");
+  await r.tq.noteKind(id, "merge", PICK);
+  await refused("merge at Ask");
+  await r.tq.noteKind(id, "product", PICK);
+  readable = false;
+  await refused("unreadable settings");
+  assert.equal((await r.answered(id, [[PICK]])).ok, true, "a tap: as before");
+});
+
+test("voice-call: the settings are read at the answer, and a card with two questions needs a tap", async (t) => {
+  let policy = AUTONOMOUS;
+  const r = await rig({ policy: async () => policy });
+  t.after(r.cleanup);
+  const field = (key, description) => ({ key, title: key, description, type: "select", options: [{ label: "Yes", value: "y" }, { label: "No", value: "n" }] });
+  const two = await r.capture(FORM({ fields: [field("a", "First?"), field("b", "Second?")] }));
+  await r.tq.noteKind(two.id, "product");
+  assert.equal((await r.tq.answer(two.id, [["Yes"], ["No"]], { via: "voice-call" })).code, "CONFIRM_REQUIRED");
+
+  const one = await r.capture(FORM({ id: "form_2", fields: [field("a", "Third?")] }));
+  await r.tq.noteKind(one.id, "merge", "Yes");
+  policy = BALANCED;
+  assert.equal((await r.tq.answer(one.id, [["Yes"]], { via: "voice-call" })).code, "CONFIRM_REQUIRED");
+  policy = AUTONOMOUS;
+  assert.equal((await r.tq.answer(one.id, [["Yes"]], { via: "voice-call" })).ok, true);
+  await r.tq.idle();
+});
+
+test("voice-call: the box's own Merge card at Ask never reaches the merger", async (t) => {
+  const r = await rig({ policy: async () => BALANCED });
+  t.after(r.cleanup);
+  const taken = [];
+  r.tq.onBoxAnswer("merge", async (q, a) => { taken.push(a); return { failed: false, delivery: "box" }; });
+  const { id } = await r.tq.raise({ sessionID: PARENT, question: "Merge it?", options: [{ label: "Merge", description: "" }, { label: "Don't merge", description: "" }], box: { kind: "merge", key: "k", sha: "s", base: "main" } });
+  assert.equal((await r.tq.answer(id, [["Merge"]], { via: "voice-call" })).code, "CONFIRM_REQUIRED");
+  await r.tq.idle();
+  assert.deepEqual(taken, []);
+});
+
+test("voice-call: a question that names a deploy needs a tap with deploy at Ask, though classed as product and answered Yes; at Auto it goes", async (t) => {
+  let policy = effectivePolicy({ mode: "balanced" });
+  const r = await rig({ policy: async () => policy });
+  t.after(r.cleanup);
+  for (const [n, question] of ["Approve the new layout and deploy it to production?", "The new layout is ready. Ship it?"].entries()) {
+    policy = effectivePolicy({ mode: "balanced" });
+    const { id } = await r.capture(FORM({ id: `form_${n}`, fields: [{ key: "a", title: "Next", description: question, type: "select", options: [{ label: "Yes", value: "y" }, { label: "No", value: "n" }] }] }));
+    await r.tq.noteKind(id, "product", "Yes");
+    assert.equal((await r.tq.answer(id, [["Yes"]], { via: "voice-call" })).code, "CONFIRM_REQUIRED", question);
+    policy = effectivePolicy({ mode: "balanced", overrides: { deploy: "auto" } });
+    assert.equal((await r.tq.answer(id, [["Yes"]], { via: "voice-call" })).ok, true, question);
+    await r.tq.idle();
+  }
 });

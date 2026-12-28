@@ -135,7 +135,7 @@ export async function saveRecords(records, path = STORE_PATH) {
  * not break its own turn).
  *
  * `sinks` is a map of sink-name → handler invoked with `{record, sessionID}`
- * for every sink the report names (BET-798 wires `forge` and `push` here).
+ * for every sink the report names (BET-798 wires `forge` here).
  * A named sink with no handler is ignored with a warning. Sink failures never
  * fail the report (progress is ambient; a wedged forge write must not break
  * the turn).

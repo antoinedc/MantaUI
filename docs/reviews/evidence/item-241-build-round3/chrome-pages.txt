@@ -1,0 +1,129 @@
+max50vh         main  1238, 1238, 1238   list 619
+max50vh         prev  1238, 1238, 1238   list 619
+max50vh         new   1238, 1238, 1238   list 619
+max60vh         main  1238, 1238, 1238   list 743
+max60vh         prev  1238, 1238, 1238   list 743
+max60vh         new   1238, 1238, 1238   list 743
+max70vh         main  1238, 1238, 1238   list 867
+max70vh         prev  1238, 1238, 1238   list 867
+max70vh         new   1238, 1238, 1238   list 867
+short60vh       main  338, 338   list 203
+short60vh       prev  338, 338   list 203
+short60vh       new   338, 338   list 203
+h50vh           main  1238, 1238, 1238   list 619
+h50vh           prev  1238, 1238, 1238   list 619
+h50vh           new   1238, 1238, 1238   list 619
+calc20head40    main  1238, 1258, 1278, 1298   list 1278
+calc20head40    prev  1238, 1258, 1278, 1298   list 1278
+calc20head40    new   1238, 1258, 1278, 1298   list 1278
+calc40head40    main  1238, 1238, 1238, 1238   list 1198
+calc40head40    prev  1238, 1238, 1238, 1238   list 1198
+calc40head40    new   1238, 1238, 1238, 1238   list 1198
+calc60head40    main  1238, 1238, 1238, 1238   list 1178
+calc60head40    prev  1238, 1238, 1238, 1238   list 1178
+calc60head40    new   1238, 1238, 1238, 1238   list 1178
+calc100head40   main  1238, 1238, 1238, 1238   list 1138
+calc100head40   prev  1238, 1238, 1238, 1238   list 1138
+calc100head40   new   1238, 1238, 1238, 1238   list 1138
+modal           main  1314, 1314, 1314   list 1051
+modal           prev  1314, 1314, 1314   list 1051
+modal           new   1314, 1314, 1314   list 1051
+log300append    main  1218, 1238, 1258   list 300
+log300append    prev  300, 300, 300   list 300
+log300append    new   300, 300, 300   list 300
+log300margin    main  1234, 1254, 1274   list 300
+log300margin    prev  316, 316, 316   list 300
+log300margin    new   316, 316, 316   list 300
+pctChain        main  1238, 1238, 1238   list 400
+pctChain        prev  40(20 msgs), 40(20 msgs), 40(20 msgs)   list 0
+pctChain        new   1238, 1238, 1238   list 400
+height0idiom    main  1238, 1238, 1238   list 950
+height0idiom    prev  41, 41, 41   list 0
+height0idiom    new   1238, 1238, 1238   list 950
+modalFixed      main  1253, 1253, 1253   list 400
+modalFixed      prev  292, 292, 292   list 223
+modalFixed      new   292, 292, 292   list 223
+itemWithLog     main  1252, 1300, 1348   list 200
+itemWithLog     prev  340, 340, 340   list 200
+itemWithLog     new   340, 340, 340   list 200
+sideBySide      main  1198, 1198, 1198   list 500
+sideBySide      prev  33, 33, 33   list 26
+sideBySide      new   1198, 1198, 1198   list 500
+short80         main  278, 278, 278   list 182
+short80         prev  41, 41, 41   list 0
+short80         new   278, 278, 278   list 182
+chat100max400   main  1238, 1238, 1238, 1238, 1238   list 400
+chat100max400   prev  292, 292, 292, 292, 292   list 212
+chat100max400   new   292, 292, 292, 292, 292   list 212
+chat100pad      main  1254, 1254, 1254, 1254, 1254   list 400
+chat100pad      prev  292, 292, 292, 292, 292   list 180
+chat100pad      new   292, 292, 292, 292, 292   list 180
+chat80max300    main  1238, 1238, 1238, 1238, 1238   list 300
+chat80max300    prev  80, 80, 80, 80, 80   list 0
+chat80max300    new   1238, 1238, 1238, 1238, 1238   list 300
+chatMax90       main  1238, 1238, 1238, 1238, 1238   list 400
+chatMax90       prev  80(13 msgs), 80(13 msgs), 80(13 msgs), 80(13 msgs), 80(13 msgs)   list 0
+chatMax90       new   1238, 1238, 1238, 1238, 1238   list 400
+chatMax90h      main  1238, 1238, 1238, 1238, 1238   list 300
+chatMax90h      prev  80(13 msgs), 80(13 msgs), 80(13 msgs), 80(13 msgs), 80(13 msgs)   list 0
+chatMax90h      new   1238, 1238, 1238, 1238, 1238   list 300
+chatCalc        main  1238, 1238, 1238, 1238, 1238   list 400
+chatCalc        prev  80, 80, 80, 80, 80   list 0
+chatCalc        new   1238, 1238, 1238, 1238, 1238   list 400
+chatCalcBody    main  1270, 1270, 1270, 1270, 1270   list 400
+chatCalcBody    prev  292, 292, 292, 292, 292   list 180
+chatCalcBody    new   292, 292, 292, 292, 292   list 180
+chat100noOwn    main  1238, 1238, 1238, 1238, 1238   list 1158
+chat100noOwn    prev  1238, 1238, 1238, 1238, 1238   list 1158
+chat100noOwn    new   1238, 1238, 1238, 1238, 1238   list 1158
+chatMin0        main  1238, 1238, 1238, 1238, 1238   list 910
+chatMin0        prev  1238, 1238, 1238, 1238, 1238   list 910
+chatMin0        new   1238, 1238, 1238, 1238, 1238   list 910
+gridShell       main  1238, 1238, 1238, 1238   list 300
+gridShell       prev  340, 340, 340, 340   list 300
+gridShell       new   340, 340, 340, 340   list 300
+jsVh            main  1238, 1238, 1238   list 743
+jsVh            prev  104, 104, 104   list 62
+jsVh            new   1238, 1238, 1238   list 743
+minmax          main  1238, 1238, 1238   list 400
+minmax          prev  1238, 1238, 1238   list 400
+minmax          new   1238, 1238, 1238   list 400
+hoverVh         main  1238, 1238, 1238   list 200
+hoverVh         prev  240, 240, 240   list 200
+hoverVh         new   240, 240, 240   list 200
+toggleBig       main  1238, 1238, 1238, 1238, 1238   list 200
+toggleBig       prev  240, 1238, 240, 1238, 240   list 200
+toggleBig       new   240, 1238, 1238, 1238, 1238   list 200
+keyframesVh     main  1238, 1238   list 120
+keyframesVh     prev  1238, 1238   list 120
+keyframesVh     new   1238, 1238   list 120
+preCode         main  1651, 1651, 1651 
+preCode         prev  327, 327, 327 
+preCode         new   327, 327, 327 
+table           main  1437, 1437, 1437 
+table           prev  234, 234, 234 
+table           new   234, 234, 234 
+textarea        main  120, 120, 120 
+textarea        prev  120, 120, 120 
+textarea        new   120, 120, 120 
+absMenu         main  198, 198, 198 
+absMenu         prev  198, 198, 198 
+absMenu         new   198, 198, 198 
+heroPad         main  340, 340, 340, 340 
+heroPad         prev  340, 340, 340, 340 
+heroPad         new   340, 340, 340, 340 
+maxInMin        main  1252, 1300, 1348, 1396   list 698
+maxInMin        prev  1252, 1252, 1252, 1252   list 626
+maxInMin        new   1252, 1252, 1252, 1252   list 626
+acc             main  228, 230, 228, 230, 228 
+acc             prev  32, 230, 32, 230, 32 
+acc             new   32, 230, 32, 230, 32 
+accVh           main  228, 230, 228, 230, 228 
+accVh           prev  32, 230, 32, 230, 32 
+accVh           new   32, 230, 32, 230, 32 
+accVhScroll     main  228, 228, 228, 228, 228 
+accVhScroll     prev  32, 228, 32, 228, 32(17 msgs) 
+accVhScroll     new   32, 228, 228, 228, 228 
+details         main  228, 230, 228, 230 
+details         prev  32, 230, 32, 230 
+details         new   32, 230, 32, 230 

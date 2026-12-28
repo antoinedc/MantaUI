@@ -91,7 +91,7 @@ type ButtonProps = {
  * The bar's one button, whose words say what pressing it does: "Add a note" (nothing to read: the crosshair at once), "Notes 3" (your notes), "Notes" with a hollow number (only the agent's questions wait) or
  * without one (only earlier or unplaced notes), and "Done" while adding. With something to read it opens the list under it: the page's own popover, with "Add a note" first, your notes in order, "Asked for feedback"
  * (marked spots nobody has written on), "Not placed" (a note whose spot is not in this version) and "Earlier notes" (answered by a newer version; can be hidden). `popRef` lets the panel open it by itself after
- * Send and on a new version.
+ * Send.
  */
 export function NotesButton({ props, trigger, popRef, adding, listOpen, focusAdd, onListOpen, onAdd, onDone }: ButtonProps) {
   const id = useId();

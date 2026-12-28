@@ -290,3 +290,17 @@ test("limit: a sub-agent's auth failure marks its ROOT conversation", async () =
   await call("POST", "/api/accounts/limit", { body: { provider: "claude", sessionID: "kid", reason: "auth" } });
   assert.deepEqual(marked, [["claude", "root"]]);
 });
+
+test("the box knows whether the running Claude plugin keeps a task on its own account", async () => {
+  const { handle, call } = (() => {
+    const handle = createAccountsRouteHandler({ seatAssigner: { resolve: async () => ({ seatId: null, live: true }) }, readJson: async () => ({}), respondJson: () => {} });
+    return { handle, call: (query) => handle({ method: "GET", socket: { remoteAddress: "127.0.0.1" }, headers: {} }, {}, new URL(`http://x/api/accounts/resolve?${query}`)) };
+  })();
+  assert.equal(handle.keepsTaskAccounts(), false, "nothing asked yet");
+  await call("provider=claude&sessionID=ses_1&own=1");
+  assert.equal(handle.keepsTaskAccounts(), true);
+  await call("provider=codex&sessionID=ses_2");
+  assert.equal(handle.keepsTaskAccounts(), true, "the other plugin says nothing about it");
+  await call("provider=claude&sessionID=ses_1");
+  assert.equal(handle.keepsTaskAccounts(), false, "an older plugin is running");
+});

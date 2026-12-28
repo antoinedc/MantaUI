@@ -988,15 +988,15 @@ describe("last-active session restore (refresh / relaunch)", () => {
         tmuxSession: "alpha",
         defaultCwd: "~/alpha",
         windows: [
-          { index: 0, name: "w0", active: true, paneCurrentPath: "/alpha/0", opencodeSessionId: null },
-          { index: 1, name: "w1", active: false, paneCurrentPath: "/alpha/1", opencodeSessionId: null },
+          { index: 0, name: "w0", active: true, paneCurrentPath: "/alpha/0", opencodeSessionId: "ses_a0" },
+          { index: 1, name: "w1", active: false, paneCurrentPath: "/alpha/1", opencodeSessionId: "ses_a1" },
         ],
       }),
       proj({
         tmuxSession: "beta",
         defaultCwd: "~/beta",
         windows: [
-          { index: 0, name: "w0", active: true, paneCurrentPath: "/beta/0", opencodeSessionId: null },
+          { index: 0, name: "w0", active: true, paneCurrentPath: "/beta/0", opencodeSessionId: "ses_b0" },
         ],
       }),
     ];
@@ -1384,5 +1384,62 @@ describe("navSeq", () => {
     expect(useStore.getState().navSeq).toBe(n0 + 3);
     useStore.getState().setActiveDraft(id);
     expect(useStore.getState().navSeq).toBe(n0 + 4);
+  });
+});
+
+// Terminal mode is hidden (spec 2026-12-23, US-2): a window with no conversation is never selected by the app.
+describe("windows with no conversation are never selected by the app", () => {
+  const w = (index: number, sid: string | null, active = false) => ({ index, name: `w${index}`, active, paneCurrentPath: "/x", opencodeSessionId: sid });
+  const only = (windows: ReturnType<typeof w>[]) => [proj({ tmuxSession: "alpha", defaultCwd: "~/alpha", windows })];
+  const selected = () => useStore.getState().activeWindowByProject.alpha;
+
+  beforeEach(() => {
+    localStorage.clear();
+    useStore.setState({ projects: [], activeProjectName: null, activeWindowByProject: {}, recentWindows: [] });
+  });
+
+  it("at start, a tmux-active terminal gives way to a chat of the same workspace", () => {
+    useStore.getState().applyProjects(only([w(0, null, true), w(1, "ses_1"), w(2, "ses_2")]));
+    expect(selected()).toBe(1);
+  });
+
+  it("at start, a last-used window that is a terminal gives way to a chat of the same workspace", () => {
+    writeSavedActiveSession({ project: "beta", window: 0 });
+    useStore.getState().applyProjects([
+      ...only([w(0, "ses_1")]),
+      proj({ tmuxSession: "beta", defaultCwd: "~/beta", windows: [w(0, null, true), w(1, "ses_b")] }),
+    ]);
+    expect(useStore.getState().activeProjectName).toBe("beta");
+    expect(useStore.getState().activeWindowByProject.beta).toBe(1);
+  });
+
+  it("when the open chat is closed, the app selects another chat, not the tmux-active terminal", () => {
+    useStore.getState().applyProjects(only([w(0, "ses_0"), w(1, null), w(2, "ses_2")]));
+    useStore.getState().setActive("alpha", 2);
+    useStore.getState().applyProjects(only([w(0, "ses_0"), w(1, null, true)]));
+    expect(selected()).toBe(0);
+  });
+
+  it("with no chat left in the workspace, nothing is selected", () => {
+    useStore.getState().applyProjects(only([w(0, "ses_0"), w(1, null)]));
+    useStore.getState().applyProjects(only([w(1, null, true)]));
+    expect(selected()).toBeUndefined();
+    expect(useStore.getState().activeSession()).toBeNull();
+    useStore.getState().setActive("alpha");
+    expect(selected()).toBeUndefined();
+  });
+
+  it("a terminal that takes the closed chat's window number (tmux renumbering) is not left selected", () => {
+    useStore.getState().applyProjects(only([w(0, "ses_0"), w(1, null), w(2, "ses_2")]));
+    useStore.getState().setActive("alpha", 0);
+    useStore.getState().applyProjects(only([w(0, null), w(1, "ses_2")]));
+    expect(selected()).toBe(1);
+  });
+
+  it("a window the user was taken to on purpose stays selected", () => {
+    useStore.getState().applyProjects(only([w(0, "ses_0"), w(1, null)]));
+    useStore.getState().setActive("alpha", 1);
+    useStore.getState().applyProjects(only([w(0, "ses_0"), w(1, null)]));
+    expect(selected()).toBe(1);
   });
 });
