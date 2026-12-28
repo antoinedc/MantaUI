@@ -24,4 +24,5 @@ Spec `docs/superpowers/specs/2026-12-27-voice-mode-v1.md`; code `src/server/voic
 - Paid scripts, key by `META_API_KEY_FILE` only: `scripts/voice/probe.mjs` (held replies and timings), `drive.mjs` (a call against a fake
   window), `chooser-eval.mjs` (the chooser test; run it after changing the chooser's rules or a command's description).
 - `scripts/voice/answer-eval.mjs` (paid: one writer call per question; run on the box): the real lookup over questions from a file outside the
-  repo, printing each answer and its times. Its header says how.
+  repo, printing each answer and its times; `--sandbox` writes through a throwaway OpenCode on this checkout's Claude plugin and prints the effort
+  really sent. Its header says how.
