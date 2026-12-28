@@ -136,3 +136,21 @@ for (const accepted of [true, false]) {
     assert.equal(core.linkState("w1"), "revoked");
   });
 }
+
+test("a worker is offered only the new file places it says it knows", () => {
+  const pack = [".agents/skills/s/SKILL.md", ".local/bin/tool", "bin/x", ".claude/skills/c/SKILL.md"].map((path) => ({ path, sha256: "a", bytes: 1 }));
+  for (const [knows, want] of [[undefined, 1], [["commands"], 3], [["commands", "paths"], 4]]) {
+    const store = memStore();
+    const sent = [];
+    let n = 0;
+    const id = () => String(++n).padStart(26, "0");
+    const core = createCoordinatorCore({ store, ulid: id, setTimer() {}, clearTimer() {}, now: () => 1, accept: { min: "1.0.0", max: "1.0.0" }, kinds: ["local"], desired: { build: "1.0.0", sha256: "", url: "" }, transmit: (w, f) => sent.push(f), close() {}, host: { pick: () => [], onResult() {}, callTool() {} } });
+    core.addWorker({ id: "w1", kind: "local" });
+    const key = core.submit({ jobId: "j", attempt: 1, params: { ...OFFER_PARAMS, convId: "c", pack } });
+    const conn = core.connected("w1");
+    core.onFrame(conn, { v: 1, type: "hello", id: id(), body: { protocol: 1, build: "1.0.0", workerId: "w1", kind: "local", credMode: "local", os: "", arch: "", ...(knows ? { knows } : {}), capacity: { slots: 1, ptys: 0 }, opencode: { version: "2", records: "r" }, lastAck: 0, runs: [], convs: [], ptys: [] } });
+    core.offer(key, "w1");
+    assert.equal(sent.find((f) => f.type === "offer").body.params.pack.length, want, String(knows));
+    assert.equal(store.getRun(key).params.pack.length, 4, "the run keeps them all for a later worker");
+  }
+});

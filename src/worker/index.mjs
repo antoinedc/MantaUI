@@ -25,6 +25,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { describeBuild } from "../cli/manta.mjs";
 import { createJournal, createUlid, createWorkerCore, FRAME_TYPES, HTTP, jobKey, nodeFs, PROTOCOL } from "../shared/workerProtocol/index.mjs";
+import { KNOWS } from "../shared/workerProtocol/knows.mjs";
 import { createAttachments } from "./attachments.mjs";
 import { createToolFiles } from "./files.mjs";
 import { createGit, runPath } from "./git.mjs";
@@ -306,6 +307,7 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
         build: (await describeBuild()).version,
         workerId,
         kind: cred.kind,
+        knows: KNOWS,
         credMode: cred.kind === "local" ? "local" : "edge",
         os: process.platform,
         arch: process.arch,

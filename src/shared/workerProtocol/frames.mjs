@@ -135,7 +135,7 @@ const DEFS = {
       convs: arrOf(shape({ convId: str, sessionId: str, state: str })),
       ptys: arrOf(shape({ ptyId: str, offset: int })),
     },
-    { vmId: str, repos: arrOf(shape({}, { url: str, fetchable: bool })) },
+    { vmId: str, knows: arrOf(str), repos: arrOf(shape({}, { url: str, fetchable: bool })) },
   ),
   welcome: def("C2W", "", {
     ack: int,

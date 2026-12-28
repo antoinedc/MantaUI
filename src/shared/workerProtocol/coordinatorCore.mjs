@@ -22,6 +22,7 @@ import { BadPart } from "./records.mjs";
 import { createUlid } from "./ids.mjs";
 import { initialRun, reconcileAction, reduceRun } from "./runReducer.mjs";
 import { checkHello } from "./version.mjs";
+import { sentTo } from "./knows.mjs";
 import { initialWorker, reduceWorker } from "./workerLinkReducer.mjs";
 
 export const runKey = ({ jobId, attempt }) => `${jobId}:${attempt}`;
@@ -252,7 +253,7 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
         log("error", `worker ${workerId}: the store is behind (${l.tracker.ack()} < ${b.lastAck}), reading its conversations again`);
         l.tracker = createAckTracker(b.lastAck);
       }
-      store.putWorker({ ...store.getWorker(workerId), applied: l.tracker.ack(), records: b.opencode.records, build: b.build });
+      store.putWorker({ ...store.getWorker(workerId), applied: l.tracker.ack(), records: b.opencode.records, build: b.build, knows: b.knows ?? [] });
       const mine = (r) => {
         const row = store.getRun(runKey(r));
         return row && row.run.holders[r.epoch] === workerId ? row : null;
@@ -421,13 +422,13 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
   function offerRun(key, workerId) {
     return unit((t) => {
       const row = store.getRun(key);
-      const { jobId } = store.getWorker(workerId) ?? {};
+      const { jobId, knows } = store.getWorker(workerId) ?? {};
       if (!["queued", "waking"].includes(row?.run.status)) return false;
       if (jobId && jobId !== row.run.jobId) {
         log("warn", `run ${key} is not offered to ${workerId}, which was made for ${jobId}`);
         return false;
       }
-      onRun(t, key, { kind: "cmd", name: "offer", workerId, params: row.params });
+      onRun(t, key, { kind: "cmd", name: "offer", workerId, params: sentTo(row.params, knows) });
       return true;
     });
   }
