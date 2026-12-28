@@ -64,6 +64,7 @@ import { createProjectsHandler } from "./projectsRoute.mjs";
 import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
 import { createAgentPublisher } from "./agentPublish.mjs";
 import { createWorkers } from "./workers.mjs";
+import { OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { createOwnFreestyleKey } from "./ownFreestyleKey.mjs";
 import { isPrivateServerUrl } from "../shared/transport.mjs";
 import { checkKey } from "../coordinator/machines/freestyle.mjs";
@@ -3338,6 +3339,7 @@ startFolderNotice(
 );
 // The user's own Freestyle key (ownFreestyleKey.mjs): the secret `MANTA_FREESTYLE_KEY` turns task machines on, and Manta says in its
 // own chat what became of it. No key: no file and no timer.
+const WORKERS_FILE = statePath("workers.json");
 const ownFreestyleKey = createOwnFreestyleKey({
   loadSecrets: loadSecretsStrict,
   keyFile: workers.keyCopy,
@@ -3347,7 +3349,7 @@ const ownFreestyleKey = createOwnFreestyleKey({
   publicUrl: machineAddress,
   checkKey,
   records: () => loadDelegateJobsShared(),
-  limitsNote: `\n\nFor later, not for this reply: if the user asks to change the limits (5 machines at once, $5 a day), tell them to change them in Settings → Servers. Only they can: don't edit a settings file for it.`,
+  limitsNote: `\n\nFor later, not for this reply: if the user asks to change the limits (5 machines at once, $5 a day), you may do it in ${WORKERS_FILE}. If that file exists, change only maxMachines or dailyUsd in it and never replace the file. If it doesn't, write it as ${JSON.stringify(OWN_ACCOUNT)} with that value changed. They can also set both in Settings → Servers.`,
   post: async (text, id) => {
     const sid = (await agentsEngine.leadConversation())?.sessionId;
     if (!sid) return false;
