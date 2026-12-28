@@ -296,6 +296,80 @@ final class ChatInboxStoreTests: XCTestCase {
         XCTAssertTrue(promptCalls().isEmpty)
     }
 
+    // MARK: - During a handoff, on a box that queues (`handoff-queue-1`)
+
+    /// A chat whose box is handing it off and holds what is sent; `opencode:prompt` answers `held`.
+    private func makeHandingOffHarness() async -> Harness {
+        InboxRPCStub.handler = { channel, _ in
+            switch channel {
+            case "thread:get":
+                return .result(#"{"threadId":"t","liveSessionId":"ses","parts":[{"sessionId":"ses"}],"handoff":{"id":"h","state":"running","paused":true}}"#)
+            case "opencode:prompt":
+                return .result(#"{"held":true,"messageId":"m","deliveredTo":"ses"}"#)
+            default:
+                return .result("null")
+            }
+        }
+        let h = makeHarness()
+        h.store.capabilities.apply(["chat-cards-1", "handoff-thread-1", "handoff-run-1", "handoff-queue-1"])
+        h.store.refreshThread()
+        await waitUntil { h.store.handingOff }
+        XCTAssertTrue(h.store.handingOff, "fixture: a handoff is under way")
+        return h
+    }
+
+    func testASendDuringAHandoffIsPostedAtOnceWithItsAttachmentAndStartsNoTurn() async {
+        let h = await makeHandingOffHarness()
+        let file = SendPromptInput.Attachment(remotePath: "/tmp/a.txt", mime: "text/plain", filename: "a.txt")
+
+        await h.store.sendOrSteer(text: "while you hand off", attachments: [file], model: nil)
+
+        let call = promptCalls().first
+        XCTAssertEqual(call?["delivery"] as? String, "steer", "the send-while-running path")
+        XCTAssertTrue((call?["messageID"] as? String ?? "").hasPrefix("msg_"))
+        XCTAssertEqual((call?["attachments"] as? [[String: Any]])?.first?["remotePath"] as? String, "/tmp/a.txt")
+        XCTAssertFalse(h.store.running)
+        XCTAssertTrue(h.store.pendingPrompts.isEmpty)
+    }
+
+    func testAHeldRowStillShowsAfterTheChatMovesToTheNewSession() async {
+        let h = await makeHandingOffHarness()
+        h.stream.inject(inboxFrame(1, items: [("held", "steer")]))
+        await waitUntil { h.store.inboxItems.count == 1 }
+
+        // From here on the box answers for the new session.
+        InboxRPCStub.handler = { channel, _ in
+            channel == "thread:get"
+                ? .result(#"{"threadId":"t","liveSessionId":"ses_new","parts":[{"sessionId":"ses"},{"sessionId":"ses_new"}]}"#)
+                : .result("null")
+        }
+        h.store.move(to: "ses_new", from: "ses")
+        h.stream.inject(inboxFrame(2, sessionId: "ses_new", items: [("held", "steer")]))
+
+        await waitUntil { h.store.inboxItems.count == 1 }
+        XCTAssertEqual(h.store.inboxItems.map(\.id), ["held"])
+    }
+
+    /// The handoff began before the app heard of it: the idle send is answered `held`.
+    func testALateHeldAnswerToAnIdleSendDoesNotLeaveTheChatRunning() async {
+        InboxRPCStub.handler = { channel, _ in
+            channel == "opencode:prompt" ? .result(#"{"held":true,"messageId":"m","deliveredTo":"ses"}"#) : .result("null")
+        }
+        let h = makeHarness()
+
+        await h.store.sendOrSteer(text: "hello", attachments: [], model: nil)
+
+        XCTAssertEqual(promptCalls().count, 1)
+        XCTAssertFalse(h.store.running)
+        XCTAssertTrue(h.store.pendingPrompts.isEmpty, "the pending card shows it from here on")
+    }
+
+    func testCompactDuringAHandoffSaysWhyAndSendsNothing() async {
+        let h = await makeHandingOffHarness()
+        h.store.compact()
+        XCTAssertEqual(h.store.actionHint, "A handoff is starting — try again in a moment.")
+    }
+
     // MARK: - The pending list from frames (K3)
 
     func testInboxFrameFillsTheList() async {

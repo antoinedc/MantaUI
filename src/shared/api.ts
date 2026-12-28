@@ -1122,7 +1122,9 @@ export interface Api {
     // `appGenerated`: the text was composed by the app/agent, not typed by the user (e.g. "Build here"
     // re-sending the plan). The box then never records it as user-authored; a client can only lower this.
     opts?: { delivery?: OpencodeDelivery; messageID?: string; appGenerated?: boolean },
-  ): Promise<void>;
+    // `held`: a handoff is under way and the box keeps the message for after it (`handoff-queue-1`): it is listed in the
+    // pending list, not yet in a transcript. An older box answers without it.
+  ): Promise<void | { held?: boolean; messageId?: string; deliveredTo?: string }>;
   // The user's Stop: ends the turn; pending steered input then runs (K5).
   opencodeAbort(sessionId: string): Promise<void>;
   // K4: the session's pending user messages — the box interpreter's snapshot.

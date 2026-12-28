@@ -2,10 +2,14 @@
 // request is refused with nothing changed.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
-import { buildHandlers } from "./rpc.mjs";
+import { buildHandlers, handleRpcRequest } from "./rpc.mjs";
 import { createPromptDelivery } from "./promptDelivery.mjs";
 import { createScheduler } from "./schedule.mjs";
+import { createSpokenNotes } from "./spokenNotes.mjs";
 import { deliverWebhook } from "./webhooks.mjs";
 import { FULL_BODY, settle, standardWorld } from "./handoff/testWorld.mjs";
 
@@ -142,28 +146,28 @@ const delivery = (w) => createPromptDelivery({
   resolveTarget: (sid) => w.engine.resolveAdmissionTarget(sid),
 });
 
-/** Sent during the writing: in the old chat at once, once; then the run writes again and switches, without it. */
-async function assertRunsInOldChat(w, finish, needle) {
+/** Sent during the writing: it waits, then runs once in the new chat; the handoff is written once. */
+async function assertRunsInNewChat(w, finish, needle) {
+  const sent = () => w.posts.filter((p) => String(p.text).includes(needle));
   await settle(30);
-  const sent = w.posts.filter((p) => String(p.text).includes(needle));
-  assert.deepEqual(sent.map((p) => p.target), ["ses_p"]);
-  await finish(); // the now stale text
+  assert.deepEqual(sent(), []);
   await finish();
   assert.equal(record(w).state, "committed");
-  assert.equal(w.posts.filter((p) => String(p.text).includes(needle)).length, 1);
+  assert.equal(w.generateCalls.length, 1);
+  assert.deepEqual(sent().map((p) => p.target), [record(w).successorId]);
 }
 
-test("a due schedule during the writing is delivered once, to the old chat", async () => {
+test("a due schedule during the writing is delivered once, to the new chat", async () => {
   const { w, finish } = await writing();
   let jobs = [{ id: "sch_1", sessionID: "ses_p", cron: "* * * * *", prompt: "SCHEDULED", recurring: false }];
   const bus = delivery(w);
   const scheduler = createScheduler({ load: async () => jobs, save: async (next) => void (jobs = next), sendPrompt: (a) => bus.deliver(a), isSwitching: (sid) => w.engine.isSwitching(sid), directoryExists: () => true });
   await scheduler.tick();
   assert.deepEqual(jobs, []);
-  await assertRunsInOldChat(w, finish, "SCHEDULED");
+  await assertRunsInNewChat(w, finish, "SCHEDULED");
 });
 
-test("a webhook during the writing is delivered once, to the old chat", async () => {
+test("a webhook during the writing is delivered once, to the new chat", async () => {
   const { w, finish } = await writing();
   const token = "a".repeat(32);
   let hooks = [{ id: "whk_1", token, sessionID: "ses_p", label: "ci", provider: "manta", unsigned: true }];
@@ -173,25 +177,136 @@ test("a webhook during the writing is delivered once, to the old chat", async ()
     { load: async () => hooks, save: async (next) => void (hooks = next), enqueue: (sessionId, text, o) => bus.deliver({ sessionId, text, ...o }) },
   );
   assert.equal(res.ok, true);
-  await assertRunsInOldChat(w, finish, "WEBHOOKED");
+  await assertRunsInNewChat(w, finish, "WEBHOOKED");
 });
 
-test("another app's send during the writing goes to the old chat once", async () => {
+test("another app's send during the writing goes to the new chat once", async () => {
   const { w, finish } = await writing();
   const { handlers } = rig(w);
   const res = await handlers["opencode:prompt"]({ sessionId: "ses_p", text: "FROM-PHONE", messageID: "msg_phone" });
-  assert.equal(res.deliveredTo, "ses_p");
-  await assertRunsInOldChat(w, finish, "FROM-PHONE");
+  assert.equal(res.held, true);
+  await assertRunsInNewChat(w, finish, "FROM-PHONE");
 });
 
-test("a chat that keeps getting work makes the run give way, leaving a suggestion", async () => {
-  const { w, finish } = await writing();
-  const { handlers } = rig(w);
-  await handlers["opencode:prompt"]({ sessionId: "ses_p", text: "one", messageID: "msg_one" });
+// ---- messages sent during a handoff wait on the box ---------------------------------
+
+/** The real handlers over the real engine, with a fake OpenCode inbox and spoken notes. */
+async function queueRig(t, parked = writing) {
+  const { w, finish } = await parked();
+  const inbox = [];
+  const spokenPath = join(mkdtempSync(join(tmpdir(), "spoken-")), "spoken.json");
+  t.after(() => rmSync(dirname(spokenPath), { recursive: true, force: true }));
+  const handlers = buildHandlers({
+    ...stubRpcDeps(),
+    oc: { sendPrompt: async () => inbox.push("raw"), runCommand: async () => inbox.push("command"), cancelInboxItem: async () => {}, setInboxDelivery: async () => {}, getMessage: async () => null },
+    streamInterp: {
+      getInbox: async () => ({ epoch: "e", rev: 1, items: [] }),
+      cancelInbox: async (sid) => (inbox.push(["cancel", sid]), { outcome: "unknown" }),
+      setInboxDelivery: async (sid) => (inbox.push(["set", sid]), { outcome: "changed" }),
+    },
+    spokenNotes: createSpokenNotes({ path: spokenPath }),
+    handoff: w.engine,
+  });
+  return { w, finish, handlers, inbox };
+}
+
+const prompt = (handlers, over) => handlers["opencode:prompt"]({ sessionId: "ses_p", text: "hello", messageID: "msg_u", ...over });
+
+test("opencode:prompt during a handoff answers held; × and Send now act on the waiting row", async (t) => {
+  const { w, finish, handlers, inbox } = await queueRig(t);
+  assert.deepEqual(await prompt(handlers), { deliveredTo: "ses_p", held: true, messageId: "msg_u" });
+  await prompt(handlers, { messageID: "msg_v", text: "second" });
+  assert.deepEqual(await handlers["opencode:inbox-set-delivery"]({ sessionId: "ses_p", id: "msg_u", delivery: "queue" }), { outcome: "changed", notice: null, error: null });
+  const gone = await handlers["opencode:inbox-cancel"]({ sessionId: "ses_p", id: "msg_v", restore: true });
+  assert.equal(gone.outcome, "cancelled");
+  assert.equal(gone.restoreText, "second");
+  assert.equal(gone.item.id, "msg_v");
+  assert.deepEqual(inbox, [], "OpenCode was not asked");
   await finish();
-  await handlers["opencode:prompt"]({ sessionId: "ses_p", text: "two", messageID: "msg_two" });
+  const succ = record(w).successorId;
+  assert.deepEqual(w.acceptedIds(succ), [record(w).messageId, "msg_u"]);
+  // once it has gone out, OpenCode answers, asked on the live session
+  await handlers["opencode:inbox-cancel"]({ sessionId: "ses_p", id: "msg_u" });
+  await handlers["opencode:inbox-set-delivery"]({ sessionId: "ses_p", id: "msg_u", delivery: "steer" });
+  assert.deepEqual(inbox, [["cancel", succ], ["set", succ]]);
+});
+
+test("a spoken message during a handoff queues the note, then the message", async (t) => {
+  const { w, finish, handlers } = await queueRig(t);
+  const out = await prompt(handlers, { spoken: { noteId: "note-1", recordedAt: 1_700_000_000_000 } });
+  assert.equal(out.held, true);
   await finish();
-  assert.equal(record(w).state, "ready");
-  assert.equal(w.engine.thread("ses_p").handoff.state, "suggested");
-  assert.equal(w.created.length, 0);
+  const sent = w.accepted(record(w).successorId);
+  assert.equal(sent.length, 3);
+  assert.match(sent[1].text, /was spoken, not typed/);
+  assert.equal(sent[2].id, "msg_u");
+});
+
+/** A handoff parked in the switch: the successor exists and its first message is being posted. */
+async function switching() {
+  const w = standardWorld();
+  let land;
+  w.failures.send.push({ land: true, park: new Promise((r) => (land = r)) });
+  await press(w);
+  await settle(30);
+  assert.equal(record(w).state, "starting");
+  return { w, finish: async () => (land(), await settle(40)) };
+}
+
+test("a spoken message during the switch is not refused: note and message wait", async (t) => {
+  const { w, finish, handlers } = await queueRig(t, switching);
+  const out = await prompt(handlers, { spoken: { noteId: "note-2", recordedAt: 1_700_000_000_000 } });
+  assert.equal(out.held, true);
+  await finish();
+  const sent = w.accepted(record(w).successorId);
+  assert.match(sent[1].text, /was spoken, not typed/);
+  assert.equal(sent[2].id, "msg_u");
+});
+
+test("a slash command during a handoff is refused with the existing message; a background run is not", async (t) => {
+  const { finish, handlers } = await queueRig(t);
+  await assert.rejects(handlers["opencode:run-command"]({ sessionId: "ses_p", command: "init" }), { message: "A handoff is starting — try again in a moment." });
+  await assert.doesNotReject(async () => {
+    try {
+      await handlers["opencode:run-command"]({ sessionId: "ses_p", command: "init", background: true });
+    } catch (e) {
+      if (/handoff/.test(e.message)) throw e; // (no background runner is wired in this rig)
+    }
+  });
+  await finish();
+});
+
+/** One `/rpc` call as an app makes it: the status and body it gets back. */
+async function overHttp(handlers, channel, ...args) {
+  const listeners = {};
+  const req = { headers: {}, on: (ev, fn) => ((listeners[ev] = fn), req) };
+  const res = { status: null, body: null, writeHead(status) { this.status = status; }, end(body) { this.body = body; } };
+  handleRpcRequest(handlers, channel, req, res);
+  listeners.data(JSON.stringify({ args }));
+  await listeners.end();
+  return { status: res.status, body: JSON.parse(res.body) };
+}
+
+test("over HTTP a slash command refused during a handoff tells the user why", async (t) => {
+  const { finish, handlers } = await queueRig(t);
+  const res = await overHttp(handlers, "opencode:run-command", { sessionId: "ses_p", command: "init" });
+  assert.deepEqual(res, { status: 409, body: { error: "A handoff is starting — try again in a moment.", code: "busy" } });
+  await finish();
+});
+
+test("a removed spoken message takes its note with it; the other waiting notes still reach the agent", async (t) => {
+  const { w, finish, handlers } = await queueRig(t);
+  const speak = (n, text) => prompt(handlers, { messageID: `msg_${n}`, text, spoken: { noteId: `note-${n}`, recordedAt: 1_700_000_000_000 } });
+  await speak("x", "removed with the cross");
+  await speak("kept", "keep this one");
+  await speak("e", "taken back to edit");
+  await handlers["opencode:inbox-cancel"]({ sessionId: "ses_p", id: "msg_x" });
+  await handlers["opencode:inbox-cancel"]({ sessionId: "ses_p", id: "msg_e", restore: true });
+  await finish();
+  const sent = w.accepted(record(w).successorId).slice(1); // after the handoff message
+  assert.equal(sent.length, 2);
+  assert.match(sent[0].text, /keep this one/);
+  assert.match(sent[0].text, /was spoken, not typed/);
+  assert.equal(sent[1].id, "msg_kept");
+  assert.doesNotMatch(JSON.stringify(w.posts), /removed with the cross|taken back to edit/);
 });

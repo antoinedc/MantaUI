@@ -23,7 +23,22 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function make({ listInbox, epoch = "epoch-1" } = {}) {
+/** An inbox action with no evidence settles as `unknown`, and only when the 3 s window closes. */
+async function assertUnknownAfter3s(action, advance) {
+  let done = null;
+  const p = action.then((r) => (done = r));
+  await tick();
+  await tick();
+  assert.equal(done, null, "still waiting for the 3 s window");
+  advance(2999);
+  await tick();
+  assert.equal(done, null);
+  advance(1);
+  await p;
+  assert.deepEqual(done, { outcome: "unknown" });
+}
+
+function make({ listInbox, epoch = "epoch-1", heldItems } = {}) {
   const events = [];
   const calls = [];
   let clock = 1_000_000;
@@ -32,6 +47,7 @@ function make({ listInbox, epoch = "epoch-1" } = {}) {
     publish: (e) => events.push(e),
     now: () => clock,
     epoch,
+    ...(heldItems ? { heldItems } : {}),
     listInbox: listInbox
       ? (sid) => {
           calls.push(sid);
@@ -287,17 +303,7 @@ test("cancel → `delivered` when the message already exists (the DELETE was a 2
 
 test("cancel → `unknown` after 3 s with no evidence (absence in the list proves nothing)", async () => {
   const { interp, advance } = make({ listInbox: async () => [rawItem("msg_1")] });
-  let done = null;
-  const p = interp.cancelInbox(SID, "msg_1", { deleteItem: async () => {}, getMessage: async () => null }).then((r) => (done = r));
-  await tick();
-  await tick();
-  assert.equal(done, null, "still waiting for the 3 s window");
-  advance(2999);
-  await tick();
-  assert.equal(done, null);
-  advance(1);
-  await p;
-  assert.deepEqual(done, { outcome: "unknown" });
+  await assertUnknownAfter3s(interp.cancelInbox(SID, "msg_1", { deleteItem: async () => {}, getMessage: async () => null }), advance);
 });
 
 test("cancel: a failing DELETE rejects (no fake outcome) and a throwing getMessage is not proof of anything", async () => {
@@ -376,17 +382,7 @@ test("N1 → `delivered` when the message already exists (the PATCH was refused:
 
 test("N1 → `unknown` after 3 s with no evidence (injected timer)", async () => {
   const { interp, advance } = make({ listInbox: async () => [rawItem("msg_1", "x", "queue")] });
-  let done = null;
-  const p = setDeliv(interp, "msg_1", "steer").then((r) => (done = r));
-  await tick();
-  await tick();
-  assert.equal(done, null, "still waiting for the 3 s window");
-  advance(2999);
-  await tick();
-  assert.equal(done, null);
-  advance(1);
-  await p;
-  assert.deepEqual(done, { outcome: "unknown" });
+  await assertUnknownAfter3s(setDeliv(interp, "msg_1", "steer"), advance);
 });
 
 test("N1: a refused PATCH (4xx) is never `changed` and does not wait; no message → `unknown` at once", async () => {
@@ -451,4 +447,32 @@ test("emitCommandExecuted publishes the commandExecuted frame (K6)", () => {
   const { interp, events } = make();
   interp.emitCommandExecuted(SID, { messageID: "msg_c", name: "review", arguments: "HEAD~1" });
   assert.deepEqual(events, [{ kind: "stream", sub: "commandExecuted", sessionId: SID, payload: { messageID: "msg_c", name: "review", arguments: "HEAD~1" } }]);
+});
+
+// ---- messages waiting for a handoff (held on the box) -------------------------------
+
+const waiting = (id, delivery = "steer") => ({ id, text: id, delivery, createdAt: 200, attachmentCount: 0 });
+
+test("waiting messages are listed after OpenCode's own, one row per id, with a higher rev on every change", async () => {
+  let held = [];
+  const { interp, frames } = make({ listInbox: async () => [rawItem("msg_1")], heldItems: () => held });
+  await interp.getInbox(SID);
+  held = [waiting("msg_1"), waiting("msg_2", "queue")];
+  interp.heldChanged(SID);
+  held = [waiting("msg_2", "steer")];
+  interp.heldChanged(SID);
+  const [, a, b] = frames();
+  assert.deepEqual(a.items.map((i) => i.id), ["msg_1", "msg_2"]);
+  assert.equal(a.items[0].createdAt, 100, "OpenCode's row wins");
+  assert.equal(b.items[1].delivery, "steer");
+  assert.ok(b.rev > a.rev && a.rev > frames()[0].rev);
+  assert.deepEqual((await interp.getInbox(SID)).items.map((i) => i.id), ["msg_1", "msg_2"]);
+});
+
+test("a change to the waiting messages of a session not yet listed reads its inbox first", async () => {
+  const { interp, frames, calls } = make({ listInbox: async () => [], heldItems: () => [waiting("msg_2")] });
+  interp.heldChanged(SID);
+  await tick();
+  assert.deepEqual(calls, [SID]);
+  assert.deepEqual(frames().at(-1).items.map((i) => i.id), ["msg_2"]);
 });

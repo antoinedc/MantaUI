@@ -245,6 +245,21 @@ final class VoiceOutboxTests: XCTestCase {
         XCTAssertEqual(box.prompts.map(\.text), ["send me"])
     }
 
+    func testRetryDuringAHandoffTheBoxQueuesPostsTheMessage() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        box.answers = [.success("send me")]
+        let sender = makeSender(outbox, box)
+        let recording = try record(outbox)
+        sender.take(recording.id, model: nil, agent: nil, attachments: [])
+        let row = HandoffThreadState(id: "h", state: .running, paused: true).pausing(boxQueues: true)
+
+        await sender.retry(recording.id, paused: row.paused)
+
+        XCTAssertEqual(box.prompts.map(\.text), ["send me"])
+        XCTAssertNil(outbox.recording(recording.id))
+    }
+
     func testATakeSubmittedBeforeThePauseIsPostedOnceAcrossTheSwitch() async throws {
         let outbox = makeOutbox()
         let box = FakeVoiceBox()

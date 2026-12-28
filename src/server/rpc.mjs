@@ -1910,9 +1910,9 @@ export function buildHandlers({
         if (userInput?.topicId) topics?.live?.validateSend(userInput);
         if (userInput && requests) Object.assign(userInput, requests.reserveSend(userInput));
         // Auto-handoff §6.1: the admission resolver runs before anything else — a
-        // replaced conversation's message goes to its successor; during a switch it
-        // is refused so the sender keeps it. The result carries `deliveredTo`.
-        const result = handoff && userInput ? await handoff.admitPrompt(userInput) : await oc.sendPrompt(userInput);
+        // replaced conversation's message goes to its successor; during a handoff it
+        // waits on the box (`held`). The result carries `deliveredTo`.
+        const result = handoff && userInput ? await handoff.admitUserPrompt(userInput) : await oc.sendPrompt(userInput);
         // Shared knowledge §3.1: a session is pinned to its project at its first user prompt, from the directory it
         // has NOW (a background job was created under its parent and moved into its worktree), for the session the
         // message reached. Fire-and-forget: it can never delay or fail the send.
@@ -1923,7 +1923,8 @@ export function buildHandlers({
       // A spoken message (iPhone app spec C3): one prompt per noteId, and the model is told when it was said.
       if (!spokenNotes) throw new Error("This box can't take spoken messages");
       return spokenNotes.send(userInput, {
-        postNote: (sessionId, note) => (handoff ? handoff.admitSynthetic(sessionId, note) : oc.postSynthetic(sessionId, note)),
+        // The note is the box's own: during a handoff it waits with its message rather than being refused.
+        postNote: (sessionId, note) => (handoff ? handoff.admitOwnedSynthetic(sessionId, note) : oc.postSynthetic(sessionId, note)),
         postPrompt: send,
       });
     },
@@ -1955,10 +1956,15 @@ export function buildHandlers({
       await delegateView?.assertWritable(sessionId);
       await requireInbox(sessionId);
       if (typeof id !== "string" || !id) throw new Error("id is required");
-      const r = await streamInterp.cancelInbox(sessionId, id, {
-        deleteItem: () => oc.cancelInboxItem(sessionId, id),
-        getMessage: () => oc.getMessage(sessionId, id),
-      });
+      // A message still waiting for a handoff is the box's own; past that, OpenCode answers, on the live session.
+      const waiting = await handoff?.cancelHeld?.(id);
+      const live = handoff?.resolveAdmissionTarget?.(sessionId).target ?? sessionId;
+      const r = waiting
+        ? { outcome: "cancelled", item: waiting }
+        : await streamInterp.cancelInbox(live, id, {
+            deleteItem: () => oc.cancelInboxItem(live, id),
+            getMessage: () => oc.getMessage(live, id),
+          });
       requests?.cancel({ sessionId, id, outcome: r.outcome });
       // WS02 (SF-5): the box writes the outcome sentence and decides what may be restored.
       return { ...r, ...describeInboxCancel(r, { restore: input?.restore === true }) };
@@ -1975,10 +1981,13 @@ export function buildHandlers({
       await requireInbox(sessionId);
       if (typeof id !== "string" || !id) throw new Error("id is required");
       if (delivery !== "steer" && delivery !== "queue") throw new Error('delivery must be "steer" or "queue"');
-      const r = await streamInterp.setInboxDelivery(sessionId, id, delivery, {
-        patchItem: () => oc.setInboxDelivery(sessionId, id, delivery),
-        getMessage: () => oc.getMessage(sessionId, id),
-      });
+      const live = handoff?.resolveAdmissionTarget?.(sessionId).target ?? sessionId;
+      const r =
+        (await handoff?.setHeldDelivery?.(id, delivery)) ??
+        (await streamInterp.setInboxDelivery(live, id, delivery, {
+          patchItem: () => oc.setInboxDelivery(live, id, delivery),
+          getMessage: () => oc.getMessage(live, id),
+        }));
       return { ...r, ...describeInboxSetDelivery(r) };
     },
 
@@ -2677,7 +2686,7 @@ export function buildHandlers({
       await keepViewWindowsOpen(input?.sessionId);
       // Auto-handoff §6.1: a command is never held — refused while a handoff owns
       // the session, otherwise sent to the live end of the replacement chain.
-      if (handoff && input) input = { ...input, sessionId: handoff.guardCommand(input.sessionId).target };
+      if (handoff && input) input = { ...input, sessionId: handoff.guardCommand(input.sessionId, { background: input.background === true }).target };
       // N2: resolves { jobId } (a Manta-wrapped run) or void (always-background).
       if (input?.background === true) return runBackgroundCommand(input);
       // What this handler runs, the user typed (Ask, chatCommandRules.mjs): set after the spread, so the client's own value never counts.

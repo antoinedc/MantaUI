@@ -177,6 +177,15 @@ final class InboxDecodingTests: XCTestCase {
 
 // MARK: - K3 acceptance rule
 
+final class PendingCardHandoffTests: XCTestCase {
+
+    func testNoAgentStoppedFooterWhileAHandoffHoldsTheMessages() {
+        let items = [InboxItem(id: "a", text: "a", delivery: .queue, createdAt: 1, attachmentCount: 0)]
+        XCTAssertTrue(PendingCardLogic.showsStoppedFooter(items: items, running: false))
+        XCTAssertFalse(PendingCardLogic.showsStoppedFooter(items: items, running: false, handingOff: true))
+    }
+}
+
 final class InboxAcceptanceTests: XCTestCase {
 
     func testFirstPayloadIsShown() {

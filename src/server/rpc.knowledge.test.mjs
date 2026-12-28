@@ -121,7 +121,7 @@ test("knowledge:undo hands the engine's warning to the caller untouched", async 
 });
 
 test("opencode:prompt pins the session the message was DELIVERED to (after handoff admission), once per session", async () => {
-  const handoff = { admitPrompt: async (i) => ({ deliveredTo: i.sessionId === "ses_old" ? "ses_new" : i.sessionId }), guardCommand: (s) => ({ target: s }), chainOf: () => [] };
+  const handoff = { admitUserPrompt: async (i) => ({ deliveredTo: i.sessionId === "ses_old" ? "ses_new" : i.sessionId }), guardCommand: (s) => ({ target: s }), chainOf: () => [] };
   const { handlers, pins } = promptRig({ handoff });
   await dispatch(handlers, "opencode:prompt", [{ sessionId: "ses_old", text: "hi" }]);
   await tick();

@@ -76,6 +76,6 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   recommended option (only alone in its call; never a card the box put up).
 - `changes.mjs`: a turn of a working conversation, a task's new status or a card of a line publishes `asks.changed`; it watches the bus. The
   app also reads the list again after a reconnect. It also asks `ties.mjs` to tie.
-- `notes.mjs`: what the user writes in a line's conversation is noted in the main one (`askNote`, one quiet line, no turn). It goes through
-  `work.mjs`'s outbox; messages in a row about one ask replace the still-waiting note with one that counts them. `asks:list` has them
-  (`notes`) from the moment they are saved, so the screen draws the line before a turn takes the note.
+- `notes.mjs`: what the user writes in a line's conversation is noted in the main one (`askNote`, no turn). The note is for its agent only:
+  clients are given no message and no list of notes for it, since a row there read as the message being in the main conversation too. It
+  goes through `work.mjs`'s outbox; messages in a row about one ask replace the still-waiting note with one that holds them all.
