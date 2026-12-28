@@ -1,16 +1,24 @@
 // Ties for lines led by a main conversation (spec 2026-12-28-lines-sort-themselves §2.1, §2.2). A task, card, delivery or merge made there
-// names no line, so it is tied by the facts around it. Only rows that hold no line are filled: an existing tie is never changed, and two
-// possible lines mean no tie. No model call.
+// names no line, so it is tied by the facts around it. Only rows that hold no line are filled and an existing tie is never changed. A
+// missing tie is better than a wrong one: unless exactly one line is certain, there is none. No model call.
 import { replyInputs } from "../chatCommandRules.mjs";
 import { replyMessages } from "./engine.mjs";
 
 const TIMELINE_PAGES = 5;
+const PAGE = 200; // records in one page of the timeline
 
-/** The reply that was being made at `at`: the user messages it answers and the posted messages that started it. Null: none was. */
+const endsReply = (r) => r.type === "idle" || (r.type === "assistant" && r.finish && r.finish !== "tool-calls");
+
+/**
+ * The reply that was being made at `at`: the user messages it answers and the posted messages that started it. Null: none was, or its
+ * start can't be seen, so what it answers isn't all here.
+ */
 function replyAt(records, at) {
   const index = records.findLastIndex((r) => r.type === "assistant" && r.time?.created <= at);
   if (index < 0 || records.slice(index + 1).some((r) => r.type === "idle" && r.time?.created <= at)) return null;
   const upTo = records.slice(0, index + 1);
+  // More than a page may be only the newest part of the conversation: then the end of the reply before this one must be in it.
+  if (records.length >= PAGE && !upTo.slice(0, -1).some(endsReply)) return null;
   const firstId = replyMessages(upTo).at(-1);
   const started = [];
   for (let i = upTo.findIndex((r) => r.id === firstId) - 1; i >= 0; i--) {
@@ -32,22 +40,39 @@ export function createTies({ store, lineProjects, timeline, publish }) {
   const lines = (ids, on) => [...new Set(ids.map((id) => (id ? store.survivor(id) : null)).filter((a) => a && on.includes(a.project_slug)).map((a) => a.id))];
   const ofRuns = (jobIds, on) => lines(jobIds.map((id) => store.link("run", id)?.ask_id), on);
 
-  /** A merge's own facts: the tasks that left its commit, else those on its branch. */
+  /** A merge's own facts: the tasks that left its commit, else those on its branch. Null: the box knows no task for it. */
   function byMergedWork(row, on) {
     const { project, branch } = JSON.parse(row.wanted);
+    // Without its project, whether a task is known for it can't be told.
+    if (!project) return { found: [] };
     const sha = row.ref.slice(row.ref.lastIndexOf("@") + 1);
-    const committed = ofRuns(store.runsOfCommit(sha, project), on);
-    if (committed.length) return { found: committed, how: "commit" };
-    return { found: branch ? ofRuns(store.runsOfBranch(project, branch), on) : [], how: "branch" };
+    const committed = store.runsOfCommit(sha, project);
+    if (committed.length) return { found: ofRuns(committed, on), how: "commit" };
+    const onBranch = branch ? store.runsOfBranch(project, branch) : [];
+    return onBranch.length ? { found: ofRuns(onBranch, on), how: "branch" } : null;
   }
 
+  /** A message still being read, or whose reading failed and nobody has filed or closed, may yet be about a second line. */
+  function unsettled(messageId) {
+    const state = store.reading(messageId)?.state;
+    return state === "pending" || (state === "failed" && !store.decisions(messageId).length);
+  }
+
+  /** The lines of the messages a reply answers and of the task results that started it, counted together. */
   function byReply(reply, on) {
     const ids = reply.inputs.map((m) => m.id);
-    // A message still being read may yet open a second line.
-    if (ids.some((id) => store.reading(id)?.state === "pending")) return { found: [] };
+    if (ids.some(unsettled)) return { found: [] };
     const answered = lines(ids.flatMap((id) => store.tiedTo(id)), on);
-    if (answered.length) return { found: answered, how: "message" };
-    return { found: ofRuns(reply.started.map((r) => r.metadata?.manta?.jobId).filter(Boolean), on), how: "result" };
+    const started = ofRuns(reply.started.map((r) => r.metadata?.manta?.jobId).filter(Boolean), on);
+    return { found: [...new Set([...answered, ...started])], how: answered.length ? "message" : "result" };
+  }
+
+  /** May this row take this line? Only of its own project; and a run or item never takes an ask that has ended. */
+  function takes(row, askId) {
+    const a = store.ask(askId);
+    const project = row.kind === "merge" ? JSON.parse(row.wanted).project : row.kind === "run" ? store.runProject(row.ref) : null;
+    if (project && a.project_slug !== project) return false;
+    return a.state === "open" || (row.kind !== "run" && row.kind !== "item");
   }
 
   /** Ties what this conversation made and no line holds yet. Safe to repeat. Answers `[{kind, ref, ask, how}]`. */
@@ -57,17 +82,18 @@ export function createTies({ store, lineProjects, timeline, publish }) {
     if (!loose().length) return [];
     const on = await lineProjects();
     if (!on.length) return [];
-    const records = await timeline(sessionID, { maxPages: TIMELINE_PAGES });
+    const records = await timeline(sessionID, { maxPages: TIMELINE_PAGES, limit: PAGE });
     const tied = [];
     store.tx(() => {
       // tasks first: a merge is tied through them
       for (const row of loose().sort((x, y) => (x.kind === "merge") - (y.kind === "merge") || x.at - y.at)) {
-        let hit = row.kind === "merge" ? byMergedWork(row, on) : { found: [] };
-        if (!hit.found.length) {
+        // a merge of a known task goes by that task or not at all
+        let hit = row.kind === "merge" ? byMergedWork(row, on) : null;
+        if (!hit) {
           const reply = replyAt(records, row.at);
           if (reply) hit = byReply(reply, on);
         }
-        if (hit.found.length !== 1) continue;
+        if (hit?.found.length !== 1 || !takes(row, hit.found[0])) continue;
         store.fill(row.kind, row.ref, hit.found[0], hit.how);
         tied.push({ kind: row.kind, ref: row.ref, ask: hit.found[0], how: hit.how });
       }

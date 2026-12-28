@@ -26,14 +26,14 @@
 ## 2. Decisions
 
 ### 2.1 Ties for lines led by a main conversation
-A new function `tieLoose(session)` fills `ask_link` rows that hold no line. It runs when an untied task is announced and at each turn end, so a reading that finishes late is still used. First match wins:
-1. **`message`**: the reply that made the record answers user messages (`replyInputs`) tied to exactly one line.
-2. **`result`**: the reply was started by the result of a task already tied to one line (the posted message carries `metadata.manta.jobId`).
+A new function `tieLoose(session)` fills `ask_link` rows that hold no line. It runs when an untied task is announced and at each turn end, so a reading that finishes late is still used. A missing tie is better than a wrong one. The lines of these are counted together, and only exactly one ties:
+1. **`message`**: the user messages the reply that made the record answers (`replyInputs`).
+2. **`result`**: the tasks whose results started that reply (the posted message carries `metadata.manta.jobId`).
 
-Two or more lines: no tie. An existing tie is never changed. The launch refusal stays. The same function ties older rows of the open lines at the first pass.
+No tie either while one of those messages is being read, or its reading failed and it is neither filed nor closed; when the start of the reply isn't in the records read; to a line of another project than the task's or merge's; or from a task or item to an ended line. An existing tie is never changed. The launch refusal stays. The same function ties older rows of the open lines at the first pass.
 
 ### 2.2 Merges are recorded
-`createAgentMerger` gets `onMerged({project, repo, number, sha, base})`, called once when it learns the pull request is merged, whoever merged it. It writes `ask_link` kind `merge`, ref `<repo>#<number>@<sha>`, tied through the task that left that commit (`item_run.code_version`), else its branch, else 2.1. Merges made elsewhere are found by the landed check over the line's task commits, in the safety pass. A failure here is logged and never affects the merge.
+`createAgentMerger` gets `onMerged({project, repo, number, sha, base})`, called once when it learns the pull request is merged, whoever merged it. It writes `ask_link` kind `merge`, ref `<repo>#<number>@<sha>`, tied through the task that left that commit (`item_run.code_version`), else its branch. When such a task is known, the merge is tied through it or not at all; only with no known task does 2.1 apply. Merges made elsewhere are found by the landed check over the line's task commits, in the safety pass. A failure here is logged and never affects the merge.
 
 ### 2.3 "Affected" = the facts changed
 `factsOf(line)` is plain data: title, opening words, tied messages, `now`, `wait`, `needs`, tasks (title, status, result line, commit, landed), cards, merges, items, deliveries. Its hash is stored with the verdict in `ask:check:<line>`.
@@ -128,7 +128,7 @@ A failed bar changes the prompt or rules, then the whole replay runs again. Tuni
 **Switch.** One constant, `CHECKER_ON = false` in `asks/checker/index.mjs`. While false there are no calls and no writes. PR 4 sets it to true with the counts in its description, and an ordinary update turns it on. No config key. It applies where `asks.lineProjects` is on.
 
 ## 6. Contracts
-- `tieLoose(session) -> [{kind, ref, ask, how: "message"|"result"}]`, idempotent.
+- `tieLoose(session) -> [{kind, ref, ask, how: "message"|"result"|"commit"|"branch"}]`, idempotent.
 - `onMerged({project, repo, number, sha, base})`, at least once; the link key makes a repeat harmless.
 - `factsOf(askId) -> {facts, hash}`, no model, no write.
 - `checker.note(askIds, reason)` returns at once; `reason` is only logged and lifts the 10-minute wait for `merge`, `answer`, `date`.

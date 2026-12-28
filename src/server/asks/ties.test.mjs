@@ -9,18 +9,19 @@ import { createTies } from "./ties.mjs";
 
 const PROJECT = "acme-shop";
 const MAIN = "ses_main";
+const BLOG = "acme-blog";
 
 function box(t) {
   const { store: requests } = askStores(t, "asks-ties-");
   const handle = requests.trackerHandle();
   const w = { clock: 1000, records: [], jobs: [], events: [] };
   const store = createAskStore({ handle, now: () => w.clock });
-  const config = { asks: { lineProjects: [PROJECT] } };
+  const config = { asks: { lineProjects: [PROJECT, BLOG] } };
   const engine = createAsksEngine({
     handle, configGet: async () => config, facts: async () => ({ led: true, project: PROJECT, own: false }), thread: () => ({ parts: [] }),
     timeline: async () => w.records, runs: async () => w.jobs, card: async () => null, userStarted: () => true, commandOf: () => null,
   });
-  const ties = createTies({ store, lineProjects: engine.lineProjects, timeline: async () => w.records, publish: (e) => w.events.push(e) });
+  const ties = createTies({ store, lineProjects: engine.lineProjects, timeline: async (_sid, o) => w.records.slice(-o.maxPages * (o.limit ?? 200)), publish: (e) => w.events.push(e) });
   w.ties = ties;
   w.store = store;
   const record = (r) => (w.records.push({ time: { created: ++w.clock }, ...r }), r.id);
@@ -40,12 +41,12 @@ function box(t) {
     record({ id: `idle_${n}`, type: "idle", outcome: "succeeded" });
   };
   /** A task launched from the main conversation by the reply being made, as the job engine records it. */
-  w.launch = async (jobId, { commit = null, branch = null } = {}) => {
+  w.launch = async (jobId, { commit = null, branch = null, project = PROJECT } = {}) => {
     w.jobs.push({ id: jobId, status: "running" });
     await engine.link({ kind: "run", ref: jobId, fromSession: MAIN, at: ++w.clock });
     handle.run(
       "INSERT INTO item_run(job_id,project_slug,kind,how,title,status,created_at,code_version,branch) VALUES (?,?,'task','launch','Task','done',?,?,?)",
-      jobId, PROJECT, w.clock, commit, branch,
+      jobId, project, w.clock, commit, branch,
     );
   };
   w.lineOf = (kind, ref) => store.link(kind, ref).ask_id;
@@ -172,4 +173,102 @@ test("a merge in a project without side chats is not recorded", async (t) => {
   const w = box(t);
   await w.ties.onMerged(merge(w, { project: "other-shop" }));
   assert.equal(w.store.link("merge", REF), null);
+});
+
+/** A reply that answers lines A and B, its messages 30 records apart, with a task launched at its end. */
+async function twoLineReply(t) {
+  const w = box(t);
+  const [a, b] = [w.line("Gift cards"), w.line("Order emails")];
+  w.user(a.message);
+  for (let i = 0; i < 30; i++) w.reply();
+  w.user(b.message);
+  w.reply();
+  await w.launch("job_1");
+  w.ends();
+  return w;
+}
+
+test("a tie refused for two lines is not made once the older message is out of what is read", async (t) => {
+  const w = await twoLineReply(t);
+  for (let turn = 0; turn < 40; turn++) {
+    assert.deepEqual(await w.ties.tieLoose(MAIN), [], `turn ${turn}`);
+    for (let i = 0; i < 36; i++) w.reply();
+    w.ends();
+  }
+});
+
+for (const [when, during] of [["during it", true], ["before it starts", false]]) {
+  test(`a task's result starts a reply and the user writes about another line ${when}: no tie`, async (t) => {
+    const w = box(t);
+    const cards = w.line("Gift cards");
+    const emails = w.line("Order emails");
+    w.user(cards.message);
+    w.reply();
+    await w.launch("job_1");
+    await w.ties.tieLoose(MAIN);
+    w.ends();
+    w.result("job_1");
+    if (during) w.reply();
+    w.user(emails.message);
+    w.reply();
+    await w.launch("job_2");
+    assert.deepEqual(await w.ties.tieLoose(MAIN), []);
+    assert.equal(w.lineOf("run", "job_2"), "");
+  });
+}
+
+for (const [what, task] of [["commit", { commit: SHA }], ["branch", { branch: "gift-cards" }]]) {
+  test(`a merge of a task with no line, known by its ${what}, is not tied to what is being answered`, async (t) => {
+    const w = box(t);
+    const emails = w.line("Order emails");
+    w.reply();
+    await w.launch("job_1", task);
+    w.ends();
+    w.user(emails.message);
+    w.reply();
+    await w.ties.onMerged(merge(w));
+    assert.equal(w.lineOf("merge", REF), "");
+  });
+}
+
+test("a task or a merge of one project is not tied to a line of another", async (t) => {
+  const w = box(t);
+  const cards = w.line("Gift cards");
+  w.user(cards.message);
+  w.reply();
+  await w.launch("job_1", { project: BLOG });
+  await w.ties.onMerged(merge(w, { project: BLOG, branch: "other" }));
+  await w.ties.tieLoose(MAIN);
+  assert.deepEqual([w.lineOf("run", "job_1"), w.lineOf("merge", REF)], ["", ""]);
+});
+
+for (const [end, close] of [["filed", (w, line) => w.store.decide("msg_failed", line, MAIN, "added")], ["closed", (w) => w.store.decide("msg_failed", "", MAIN, "none")]]) {
+  test(`a message whose reading failed holds the tie until it is ${end}`, async (t) => {
+    const w = box(t);
+    const cards = w.line("Gift cards");
+    w.user(cards.message);
+    w.user("msg_failed");
+    w.store.addReading({ messageId: "msg_failed", sessionId: MAIN, project: PROJECT, state: "failed" });
+    w.reply();
+    await w.launch("job_1");
+    assert.deepEqual(await w.ties.tieLoose(MAIN), []);
+    close(w, cards.ask);
+    assert.equal((await w.ties.tieLoose(MAIN)).length, 1);
+  });
+}
+
+test("new work started from a finished line's result is not tied to it", async (t) => {
+  const w = box(t);
+  const cards = w.line("Gift cards");
+  w.user(cards.message);
+  w.reply();
+  await w.launch("job_1");
+  await w.ties.tieLoose(MAIN);
+  w.store.update(cards.ask, { state: "done" });
+  w.ends();
+  w.result("job_1");
+  w.reply();
+  await w.launch("job_2");
+  assert.deepEqual(await w.ties.tieLoose(MAIN), []);
+  assert.equal(w.lineOf("run", "job_2"), "");
 });

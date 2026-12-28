@@ -62,10 +62,13 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   conversation isn't in the ask's project (Manta's own chat), in the project's registered folder, and with none it is refused.
 - `read.mjs`: the list's data.
 - `ties.mjs`: what a main conversation makes names no line. `tieLoose(session)` fills the rows that hold none, when an untied task is
-  announced and at each turn end: by the user messages that reply answers (`message`; it waits while one is still being read), else by the
-  task results that started it (`result`). Two or more possible lines: no tie. An existing tie never changes.
+  announced and at each turn end, from the user messages that reply answers (`message`) and the task results that started it (`result`),
+  counted together. A missing tie is better than a wrong one, so there is none unless exactly one line is certain: none for two lines; none
+  while a message is being read, or its reading failed and nobody has filed or closed it; none when the reply's start is past what is read;
+  none to a line of another project than the task's or merge's; and a run or item never takes an ended line. An existing tie never changes.
   `onMerged`, called by `agentMerge.mjs` each time it learns a pull request merged, writes an `ask_link` of kind `merge`
-  (`<repo>#<number>@<sha>`), tied through the task that left that commit (`commit`), else its branch (`branch`), else as above. A failure
+  (`<repo>#<number>@<sha>`). When the box knows a task for that commit (`commit`), else for its branch (`branch`), the merge is tied
+  through such a task or not at all; only with no known task is it tied as above. With its project unknown it isn't tied. A failure
   is logged and never affects the merge. A merge made elsewhere while Manta isn't waiting on it is not recorded.
 - `questions.mjs`: an ask's question is one stored card, listed in its main conversation too. `ask_line` `answer` settles it with the
   recommended option (only alone in its call; never a card the box put up).
