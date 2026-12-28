@@ -277,8 +277,10 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
 
   async function planAdd(o, { caller, adds }) {
     const a = askIn(caller, o.ask);
+    const side = caller.role === "work";
+    if (side && runs(caller, a)) refuse("invalid_input", `${a.id} is this conversation's line: the message is already in this conversation`, 409);
     const alsoNamed = adds.filter((x) => x.ask !== o.ask && x.messages.some((m) => o.messages.includes(m))).map((x) => store.survivor(x.ask)?.id);
-    return planned("add", await work.plans.tell({ ...o, ask: a.id, sessionID: caller.sessionID, alsoNamed }), { sends: true });
+    return planned("add", await work.plans.tell({ ...o, ask: a.id, sessionID: caller.sessionID, alsoNamed, side }), { sends: true });
   }
 
   async function planNow(o, { caller }) {
@@ -389,7 +391,7 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
   const OPS = {
     lines: { fields: { messages: {} }, required: [], who: BOTH, plan: planLines },
     start: { fields: { ask, brief: str(20000), now: str(500) }, required: ["ask", "brief"], who: BOTH, plan: planStart },
-    add: { fields: { ask, messages, context: str(4000), now: str(500) }, required: ["ask", "messages"], who: MAIN, plan: planAdd },
+    add: { fields: { ask, messages, context: str(4000), now: str(500) }, required: ["ask", "messages"], who: BOTH, plan: planAdd },
     now: { fields: { ask, now: str(500), title: str(500) }, required: ["ask", "now"], who: BOTH, plan: planNow },
     finish: { fields: { ask, result: str(1000), link: str(500), messages }, required: ["ask", "result"], who: BOTH, plan: planFinish },
     drop: { fields: { ask, reason: str(500), messages }, required: ["ask", "reason"], who: BOTH, plan: planDrop },

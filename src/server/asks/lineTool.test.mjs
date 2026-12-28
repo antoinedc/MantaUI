@@ -13,7 +13,7 @@ const PROJECT = "harbor";
 /** A box with the real request store; the conversations, runs and the reader are made up. */
 function box(t, { lines = [PROJECT], reader = true } = {}) {
   const { store } = askStores(t, "asks-line-");
-  const w = { lines, clock: 1_000_000, sessions: {}, links: {}, jobs: [], events: [], warnings: [], running: new Set(), facts: {}, readings: {}, waits: [], cards: {} };
+  const w = { lines, clock: 1_000_000, sessions: {}, links: {}, jobs: [], events: [], warnings: [], running: new Set(), sends: [], loseAnswer: false, facts: {}, readings: {}, waits: [], cards: {} };
   const asks = createAskStore({ handle: store.trackerHandle(), now: () => ++w.clock });
   const session = (id) => (w.sessions[id] ??= { id, records: [], inbox: [], directory: "/home/sam/harbor", time: { updated: w.clock } });
   const thread = (sid) => createThreadResolver({ records: {}, links: w.links })(sid);
@@ -30,7 +30,14 @@ function box(t, { lines = [PROJECT], reader = true } = {}) {
       return s ? { state: "found", session: { directory: s.directory, time: s.time, model: { providerID: "acme", id: "large" } } } : { state: "missing" };
     },
     createSession: async (args) => void Object.assign(session(args.id), { created: args }),
-    send: async (args) => void session(args.sessionId).records.push({ id: args.messageID, type: "user", text: args.text, time: { created: ++w.clock }, metadata: args.metadata }),
+    send: async (args) => {
+      w.sends.push(args);
+      session(args.sessionId).records.push({ id: args.messageID, type: "user", text: args.text, time: { created: ++w.clock }, metadata: args.metadata });
+      if (w.loseAnswer) {
+        w.loseAnswer = false;
+        throw new Error("answer lost");
+      }
+    },
     postSynthetic: async (sid, body) => void session(sid).inbox.push({ type: "synthetic", ...body }),
     isRunning: async (sid) => w.running.has(sid),
     runs: async () => w.jobs,
@@ -304,7 +311,8 @@ test("each operation is refused to the caller that may not do it", async (t) => 
   const [a, b] = [await w.started("Slow calendar"), await w.started("Gift cards")];
   const message = w.says("hello", a.sid);
   for (const [op, sid, why] of [
-    [{ op: "add", ask: b.ask, messages: [message] }, a.sid, /Only the main conversation can use add/],
+    [{ op: "add", ask: a.ask, messages: [message] }, a.sid, /already in this conversation/],
+    [{ op: "answer", ask: b.ask, messages: [message] }, a.sid, /Only the main conversation can use answer/],
     [{ op: "none" }, a.sid, /Only the main conversation can use none/],
     [{ op: "now", ask: b.ask, now: "Mine now" }, a.sid, /handled in another conversation/],
     [{ op: "finish", ask: b.ask, result: "Done." }, a.sid, /handled in another conversation/],
@@ -317,6 +325,75 @@ test("each operation is refused to the caller that may not do it", async (t) => 
   const c = w.line("Third", "a third thing");
   await assert.rejects(w.call([{ op: "add", ask: c.ask, messages: [c.message] }]), /no conversation yet: use start/);
   await assert.rejects(w.call([{ op: "merge", ask: c.ask, into: c.ask, messages: [c.message] }]), /already one ask/);
+});
+
+test("a side chat passes a message to another line's own conversation, once", async (t) => {
+  const w = box(t);
+  const [a, b] = [await w.started("Slow calendar"), await w.started("Gift cards")];
+  const message = w.says("yes, sell them", a.sid);
+  const op = { op: "add", ask: b.ask, messages: [message], context: "asked while on the calendar", now: "Going ahead" };
+  w.loseAnswer = true;
+  const out = await w.one(op, a.sid);
+  assert.deepEqual([out.passedTo, out.delivered], ["the line's own conversation", false]);
+  w.clock += 60_000;
+  await w.work.pump();
+  assert.deepEqual((await w.one(op, a.sid)).already, [message]);
+  assert.deepEqual(w.got(b.sid).slice(-2), ["From Manta, not the user's words: asked while on the calendar", "yes, sell them"]);
+  assert.equal(w.got(b.sid).filter((t) => t === "yes, sell them").length, 1);
+  assert.deepEqual(w.sessions[b.sid].records.at(-1).metadata, { askFrom: { sessionId: a.sid, messageId: message } });
+  assert.equal(w.row(b.ask).now_text, "Going ahead");
+});
+
+test("a side chat's message about a line without a conversation reaches the main conversation, once", async (t) => {
+  const w = box(t);
+  const a = await w.started("Slow calendar");
+  const b = w.line("Gift cards");
+  const before = w.got("ses_main").length;
+  const message = w.says("yes, sell them", a.sid);
+  const op = { op: "add", ask: b.ask, messages: [message], context: "asked while on the calendar", now: "Going ahead" };
+  w.sends.length = 0;
+  w.loseAnswer = true;
+  const out = await w.one(op, a.sid);
+  assert.deepEqual([out.passedTo, out.delivered, out.sent], ["the main conversation", false, [message]]);
+  w.clock += 60_000;
+  await w.work.pump();
+  assert.deepEqual((await w.one(op, a.sid)).already, [message]);
+  const [head, copy, ...rest] = w.sessions.ses_main.records.filter((r) => r.type === "user").slice(before);
+  assert.deepEqual(rest, []);
+  assert.match(head.text, /^From Manta\..*"Slow calendar".*"Gift cards" \(ask_\w+\)/);
+  assert.match(head.text, /From Manta, not the user's words: asked while on the calendar/);
+  assert.deepEqual(head.metadata, { askManta: { ask: b.ask } });
+  assert.deepEqual([copy.text, copy.metadata], ["yes, sell them", { askFrom: { sessionId: a.sid, messageId: message } }]);
+  // only a `user` origin is read onto the list (opencode.mjs): the copy is not filed into another line
+  assert.deepEqual(w.sends.map((s) => s.origin), [undefined, undefined]);
+  assert.deepEqual([w.row(b.ask).now_text, w.row(b.ask).work_session], ["Going ahead", null]);
+});
+
+test("a side chat takes an ended line up again, and the message follows a handoff of the main conversation", async (t) => {
+  const w = box(t);
+  const a = await w.started("Slow calendar");
+  const b = w.line("Gift cards");
+  await w.call([{ op: "finish", ask: b.ask, result: "On sale." }]);
+  w.answered();
+  w.links.ses_main = { replacedBy: "ses_main2" };
+  w.links.ses_main2 = { replaces: "ses_main" };
+  const message = w.says("sell blue ones too", a.sid);
+  const out = await w.one({ op: "add", ask: b.ask, messages: [message] }, a.sid);
+  assert.deepEqual([out.state, out.delivered], ["open", true]);
+  assert.equal(w.got("ses_main2").at(-1), "sell blue ones too");
+});
+
+test("a side chat passes on only what the user wrote in it, to lines of its own project", async (t) => {
+  const w = box(t, { lines: [PROJECT, "orchard"] });
+  const a = await w.started("Slow calendar");
+  const b = w.line("Gift cards");
+  const elsewhere = w.asks.create({ project: "orchard", title: "Apples", session: "ses_other" });
+  const message = w.says("yes", a.sid);
+  await assert.rejects(w.call([{ op: "add", ask: elsewhere.id, messages: [message] }], a.sid), /There is no ask/);
+  // a message of the main conversation, even one the line already holds
+  await assert.rejects(w.call([{ op: "add", ask: b.ask, messages: [b.message] }], a.sid), /Couldn't read the user's message/);
+  w.sessions[a.sid].records.push({ id: "msg_box", type: "user", text: "from the box", time: { created: ++w.clock } });
+  await assert.rejects(w.call([{ op: "add", ask: b.ask, messages: ["msg_box"] }], a.sid), /isn't a message the user wrote/);
 });
 
 test("a caller from another project, a task and a box with side chats off are refused", async (t) => {
