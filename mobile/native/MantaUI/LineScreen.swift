@@ -90,7 +90,7 @@ struct LineHeader: View {
 struct LineUnavailable: View {
     let text: String
     /// nil: trying again would change nothing.
-    var retry: (() -> Void)? = nil
+    var retry: (@MainActor () -> Void)? = nil
     let tokens: Tokens
 
     var body: some View {
