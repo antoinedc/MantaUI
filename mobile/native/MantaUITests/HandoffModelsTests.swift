@@ -226,6 +226,18 @@ final class HandoffModelsTests: XCTestCase {
         XCTAssertNil(voice.announce(nil, sessionId: "ses_a", draft: ""))
     }
 
+    /// The box still says `paused` for older apps; on one that queues nothing was paused.
+    func testOnABoxThatQueuesNothingSaysYouCanWriteAgain() {
+        var voice = HandoffAnnouncer()
+        XCTAssertNil(voice.announce(nil, sessionId: "ses_a", draft: ""))
+        XCTAssertEqual(voice.announce(running().pausing(boxQueues: true), sessionId: "ses_a", draft: "d"), "Handing off.")
+        XCTAssertEqual(voice.announce(nil, sessionId: "ses_b", draft: "d"), "Handoff done.")
+    }
+
+    func testAnOlderBoxsPauseIsKept() {
+        XCTAssertTrue(running().pausing(boxQueues: false).paused)
+    }
+
     // MARK: - The read-only text box
 
     func testAnEditWhilePausedPutsTheCaretBackWhereItWasMade() {

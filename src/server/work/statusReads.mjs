@@ -72,7 +72,7 @@ export const createProjectNames = (projects) => async (slugs) => {
  * @param {{ box: () => number, of?: (project: string) => number }} deps.versions
  * @param {{ get: () => Promise<{ stamp: number, counts: { byProject: Record<string, number>, total: number } }> }} deps.needs
  * @param {() => { byProject: Record<string, number>, total: number }} deps.readyCounts
- * @param {(() => Promise<Array<{ slug: string, name: string, real?: boolean }>>) & { openKey?: () => Promise<string> }} deps.projects the registry's projects, in its order; `real: false` leaves one out (unless it needs you, has an unread Ready artifact or an open failure). `openKey` moves when the list must be read again
+ * @param {(() => Promise<Array<{ slug: string, name: string, real?: boolean, why?: string }>>) & { openKey?: () => Promise<string> }} deps.projects the registry's projects, in its order; `real: false` leaves one out (unless it needs you, has an unread Ready artifact or an open failure; `why: "temporary"` always). `openKey` moves when the list must be read again
  * @param {{ counts: () => Map<string, number> }|null} [deps.recovery]  failure recovery, when it is on (recovery/view.mjs): no project is then failed
  * @param {() => number} [deps.now]
  */
@@ -93,8 +93,11 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
     const ready = readyCounts();
     // a project the registry marks not real (`real: false`, realProjects.mjs) is left out of the rail and Home, unless something waits on the person in it:
     // a decision (needs), an unread Ready artifact, or a failure nobody picked up
+    // A temporary folder's project (`why: "temporary"`) is never listed, whatever waits in it (its questions and artifacts reach Home by their own reads), but its
+    // figures stay in the box's totals: it is built like the others and left out of the answers at the end
     // The Box pseudo-project (Manta's own conversation; it has no folder) is never listed, whatever waits in it: its decisions and Ready artifacts stay in the box's totals below
-    const list = (await projects()).filter((p) => p.slug !== BOX_SLUG).filter((p) => p.real !== false || (needsNow.counts.byProject[p.slug] ?? 0) > 0 || (ready.byProject[p.slug] ?? 0) > 0 || (failed.get(p.slug)?.length ?? 0) > 0);
+    const list = (await projects()).filter((p) => p.slug !== BOX_SLUG).filter((p) => p.why === "temporary" || p.real !== false || (needsNow.counts.byProject[p.slug] ?? 0) > 0 || (ready.byProject[p.slug] ?? 0) > 0 || (failed.get(p.slug)?.length ?? 0) > 0);
+    const unlisted = new Set(list.filter((p) => p.why === "temporary").map((p) => p.slug));
     const doneSince = new Map(handle.all(SQL.doneSince, t - SINCE_LOOK_CAP_MS, t - DAY_MS, JSON.stringify(list.map((p) => p.slug))).map((r) => [r.project_slug, r.n]));
     const limits = by(handle.all(SQL.limits));
     const gates = by(handle.all(SQL.waits));
@@ -136,12 +139,13 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
       needs: needsNow.counts.total, ready: ready.total,
       facts: { ...(recovery ? { recovering: sum((p) => p.facts.recovering) } : {}), running: sum((p) => p.running), queued: sum((p) => p.facts.queued), launchable: sum((p) => p.facts.launchable), finishedSinceLook: sum((p) => p.facts.finishedSinceLook), needs: needsNow.counts.total, ready: ready.total, failedOpen: sum((p) => p.facts.failedOpen), waits: [...waits.values()] },
     };
+    const listed = out.filter((p) => !unlisted.has(p.slug));
     return {
       version, stripStart,
       expiresAt: Math.min(t + MAX_AGE_MS, hourEnd, oldestFailed + FAILED_WINDOW_MS),
-      counts: { box: { needs: box.needs, ready: box.ready }, projects: Object.fromEntries(out.map((p) => [p.slug, { status: p.status.state, needs: p.needs, ready: p.ready, running: p.running }])) },
-      home: { box, projects: out.map((p) => ({ slug: p.slug, name: p.name, status: p.status.state, facts: p.facts })) },
-      rule: Object.fromEntries(out.map((p) => [p.slug, p.status])),
+      counts: { box: { needs: box.needs, ready: box.ready }, projects: Object.fromEntries(listed.map((p) => [p.slug, { status: p.status.state, needs: p.needs, ready: p.ready, running: p.running }])) },
+      home: { box, projects: listed.map((p) => ({ slug: p.slug, name: p.name, status: p.status.state, facts: p.facts })) },
+      rule: Object.fromEntries(listed.map((p) => [p.slug, p.status])),
     };
   }
 

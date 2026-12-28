@@ -90,6 +90,23 @@ export function applyPreamble(kind, args, preamble) {
   return { ...shiftOffsets(args, prefix.length), text: `${prefix}${text}` };
 }
 
+/** The handoff texts delivered around a conversation, from the stored records. PURE. */
+export function summariesOf(records, sessionId) {
+  const delivered = (r) => {
+    if (r?.state !== "committed") return "";
+    const t = r.internal?.textOverride ?? r.text;
+    return typeof t === "string" && t.trim() ? t : "";
+  };
+  const all = Object.values(records);
+  const asPredecessor = all
+    .filter((r) => r.fromSessionId === sessionId && delivered(r))
+    .sort((a, b) => a.createdAt - b.createdAt)
+    .map((r) => ({ recordId: r.id, createdAt: r.createdAt, text: delivered(r), successorId: r.successorId, disposition: r.disposition, messageId: r.messageId }));
+  const succ = all.filter((r) => r.successorId === sessionId && delivered(r)).sort((a, b) => b.createdAt - a.createdAt)[0];
+  const asSuccessor = succ ? { recordId: succ.id, fromSessionId: succ.fromSessionId, createdAt: succ.createdAt, text: delivered(succ), disposition: succ.disposition, messageId: succ.messageId } : null;
+  return { asPredecessor, asSuccessor };
+}
+
 /**
  * @param {object} deps  see the field comments below
  */
@@ -144,6 +161,8 @@ export function createHandoffEngine(deps = {}) {
     ownership = { repoint: async () => {} },
     onPendingSendCleared = () => {},
     onHeldFailure = () => {},
+    // the waiting messages of `sid` changed: the pending card is re-listed
+    onHeldChanged = () => {},
     gather = {},
     openAsks = async () => [], // (sessionId) → the project's open asks as lines, at most 30; [] outside the trial projects
     openQuestions = async () => [], // (sessionId) → the conversation's waiting question cards; throws when they can't be read
@@ -279,7 +298,7 @@ export function createHandoffEngine(deps = {}) {
   // deadline, or by a clear / delete: nothing waits for it any more, and its late answers change nothing.
   const runs = new Map();
   const awaitedTurns = new Map(); // record id -> {quiet}: its chat's running turn may end without this process hearing of it
-  const writing = new Map(); // session -> id of the automatic handoff being written for it: results that arrive meanwhile are held
+  const writing = new Map(); // session -> id of the handoff being written for it: what arrives meanwhile is held
   const stepCtx = new Map(); // session -> { tokens, providerID, modelID, at }
   const turns = new Map(); // session -> { busy, errored }
   const chains = new Map();
@@ -415,6 +434,18 @@ export function createHandoffEngine(deps = {}) {
   }
 
   // ---- admissions ---------------------------------------------------------------
+  /** A handoff is under way on `target`: its text is being written, or it is switching the chat away. Everything waits. */
+  const handingOff = (target) => writing.has(target) || Object.values(state.records).some((r) => r.state === "starting" && r.how === "clear" && r.fromSessionId === target);
+
+  /** Call after every change to `held` / `returned`. */
+  function heldChanged(sid) {
+    try {
+      onHeldChanged(sid);
+    } catch (e) {
+      warn("[handoff] announcing the waiting messages failed:", e?.message ?? e);
+    }
+  }
+
   const rawPost = (kind, target, args) =>
     kind === "synthetic" ? oc.postSynthetic(target, args) : oc.sendPrompt({ ...args, sessionId: target });
 
@@ -434,9 +465,11 @@ export function createHandoffEngine(deps = {}) {
     return done;
   }
 
-  async function enqueue(target, kind, args, id) {
-    (state.held[target] ??= []).push({ id, kind, args, at: now() });
+  /** `fromApp`: a person sent it, so a refusal keeps it (`state.returned`). */
+  async function enqueue(target, kind, args, id, { fromApp = false } = {}) {
+    (state.held[target] ??= []).push({ id, kind, args, at: now(), ...(fromApp ? { fromApp } : {}) });
     await persist();
+    if (kind === "prompt") heldChanged(target);
   }
 
   /**
@@ -568,15 +601,20 @@ export function createHandoffEngine(deps = {}) {
       }
       // Sync with the claim clearing above: one persist covers both. (Re-read the
       // queue: a commit may have replaced the array while the post was in flight.)
-      if (state.held[target]?.[0] === item) state.held[target].shift();
+      if (state.held[target]?.[0] === item) {
+        state.held[target].shift();
+        // what a person sent is never dropped: a refused one waits for them, out of the queue
+        if (res.outcome === "refused" && item.fromApp) (state.returned[target] ??= []).push(item);
+      }
       await hook("release-post");
       await persist();
+      if (item.kind === "prompt") heldChanged(target);
       const w = waiters.get(item.id);
       if (w) {
         waiters.delete(item.id);
         if (res.outcome === "accepted") w.resolve({ deliveredTo: target });
         else w.reject(res.error);
-      } else if (res.outcome === "refused") {
+      } else if (res.outcome === "refused" && !item.fromApp) {
         try {
           await onHeldFailure({ target, item, error: res.error });
         } catch (e) {
@@ -643,6 +681,135 @@ export function createHandoffEngine(deps = {}) {
     return parts;
   }
 
+  /** A message for `target` goes behind the journal rather than straight out. */
+  const mustQueue = (target) => handingOff(target) || queueLen(target) > 0 || releasing.has(target) || Boolean(state.continuations[target]?.claim);
+
+  /** The waiting app message with this id, wherever it moved to: `{target, list, item, returned}`, or null. */
+  function findWaiting(id) {
+    for (const section of [state.held, state.returned]) {
+      for (const [target, list] of Object.entries(section)) {
+        const item = list.find((i) => i.id === id && i.kind === "prompt");
+        if (item) return { target, list, item, returned: section === state.returned };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * The door of the apps' own prompt (`opencode:prompt`): never refused as busy. While a handoff is under way the message is
+   * kept on disk and runs after it. The same `messageID` again gets the same answer and adds nothing.
+   * @param {object} rawArgs sendPrompt args, `sessionId` included
+   * @returns {Promise<{ deliveredTo: string, held?: boolean, messageId?: string }>}
+   */
+  async function admitUserPrompt(rawArgs) {
+    const { sessionId, ...args } = rawArgs ?? {};
+    const messageId = args.messageID;
+    const asked = new Set();
+    // A handoff can start or finish while a part is being asked: go round until nothing new needs asking, and await
+    // nothing between that look and the queueing below.
+    let target, fenced, hold;
+    for (;;) {
+      const waiting = messageId ? findWaiting(messageId) : null;
+      if (waiting) return { deliveredTo: state.fences[waiting.target]?.successorId ?? waiting.target, held: true, messageId };
+      ({ target, fenced } = resolveAdmissionTarget(sessionId));
+      hold = fenced || mustQueue(target);
+      if (!messageId || (!hold && args.resend !== true)) break;
+      // about to be queued: the first try may already be in the session it went to, the target itself included
+      const parts = [...forwardedPast(sessionId), ...(hold ? [target] : [])].filter((part) => !asked.has(part));
+      if (parts.length === 0) break;
+      const holder = await partHolding(parts, messageId);
+      if (holder) return { deliveredTo: holder };
+      parts.forEach((part) => asked.add(part));
+    }
+    if (!hold) return admit("prompt", sessionId, args);
+    const stamped = stampId("prompt", { ...args, delivery: args.delivery ?? "steer" });
+    const deliveredTo = fenced ? state.fences[target].successorId : target;
+    await enqueue(target, "prompt", stamped.args, stamped.id, { fromApp: true });
+    return { deliveredTo, held: true, messageId: stamped.id };
+  }
+
+  /** The waiting prompts of `sid`, in the shape of the pending list. A refused one reads as `queue`: it waits for the person. */
+  function heldItems(sid) {
+    const item = (i, delivery) => ({
+      id: i.id,
+      text: typeof i.args?.text === "string" ? i.args.text : "",
+      delivery,
+      createdAt: i.at,
+      attachmentCount: i.args?.attachments?.length ?? 0,
+    });
+    const prompts = (section) => (section[sid] ?? []).filter((i) => i.kind === "prompt");
+    return [...prompts(state.returned).map((i) => item(i, "queue")), ...prompts(state.held).map((i) => item(i, i.args?.delivery === "queue" ? "queue" : "steer"))];
+  }
+
+  /** Its post has begun: from here OpenCode's own list answers for it. */
+  const posting = (found) => !found.returned && (found.item.attempted === true || state.continuations[found.target]?.claim?.messageId === found.item.id);
+
+  /** Take `item` out of `list` in place (a drain may hold the array). The caller persists. */
+  function removeWaiting({ target, list, item, returned }) {
+    list.splice(list.indexOf(item), 1);
+    if (list.length > 0) return;
+    if (returned) delete state.returned[target];
+    else if (state.fences[target]) delete state.held[target]; // the fence's own commit / rollback finds nothing to release
+    else if (!draining.has(target)) detach(`drain:${target}`, () => drainHeld(target)); // sees the empty queue: ends the hold
+  }
+
+  /** × / edit last on a waiting message. @returns the removed row, or null when it isn't waiting here */
+  async function cancelHeld(id) {
+    const found = findWaiting(id);
+    if (!found || posting(found)) return null;
+    const row = heldItems(found.target).find((i) => i.id === id);
+    // a spoken message's waiting note quotes it: it goes too
+    const noteId = found.item.args?.spoken?.noteId;
+    const note = noteId ? found.list.find((i) => i.kind === "synthetic" && i.args?.metadata?.noteId === noteId) : null;
+    if (note && !posting({ ...found, item: note })) found.list.splice(found.list.indexOf(note), 1);
+    removeWaiting(found);
+    const w = waiters.get(id);
+    if (w) {
+      waiters.delete(id);
+      w.resolve({ deliveredTo: found.target, dropped: true });
+    }
+    await persist();
+    heldChanged(found.target);
+    return row;
+  }
+
+  /**
+   * Wait / Send now on a waiting message. It never bypasses a handoff. Send now on a refused one posts it again and waits:
+   * a second refusal rejects and the row stays.
+   * @returns {Promise<{ outcome: "changed" } | null>} null when it isn't waiting here
+   */
+  async function setHeldDelivery(id, delivery) {
+    const found = findWaiting(id);
+    if (!found || posting(found)) return null;
+    const { target, item, returned } = found;
+    if (returned && delivery === "queue") return { outcome: "changed" };
+    item.args = { ...item.args, delivery };
+    if (!returned) {
+      await persist();
+      heldChanged(target);
+      return { outcome: "changed" };
+    }
+    // back into the queue, as a message not yet tried
+    removeWaiting(found);
+    delete item.attempted;
+    const now = !state.fences[target] && !handingOff(target);
+    (state.held[target] ??= []).push(item);
+    const sent = now ? awaitDelivery(id) : null;
+    if (now) releasing.add(target);
+    await persist();
+    heldChanged(target);
+    if (sent) {
+      detach(`drain:${target}`, () => drainHeld(target));
+      try {
+        await sent;
+      } catch (e) {
+        if (e?.uncertain) throw e;
+        throw new Error(`OpenCode refused this message: ${e?.message ?? e}`);
+      }
+    }
+    return { outcome: "changed" };
+  }
+
   /**
    * A message to a session — the one entry point every prompt/synthetic writer
    * goes through (promptDelivery's send, the rpc send handler, delegate's result
@@ -655,11 +822,7 @@ export function createHandoffEngine(deps = {}) {
   async function admit(kind, sessionId, rawArgs) {
     const { target, fenced } = resolveAdmissionTarget(sessionId); // sync, before any await
     const cont = state.continuations[target];
-    // An automatic handoff is being written: a result waits for the successor instead of starting a turn that throws the
-    // paid text away. A prompt is never kept waiting: it ends the hold, and whatever was held goes out in front of it.
-    const holdResult = kind === "synthetic" && writing.has(target);
-    const endsHold = kind === "prompt" && writing.delete(target);
-    const queued = holdResult || queueLen(target) > 0 || releasing.has(target) || Boolean(cont?.claim);
+    const queued = mustQueue(target);
     if (!fenced && !queued && !cont?.preamble) {
       // The ordinary case: nothing is in the way. Reserve, post, bump the revision.
       reservations.set(target, (reservations.get(target) ?? 0) + 1);
@@ -673,21 +836,10 @@ export function createHandoffEngine(deps = {}) {
     }
     // Held / claiming: the message needs a stable id before it is persisted.
     const { id, args } = stampId(kind, rawArgs ?? {});
-    if (fenced) {
-      const deliveredTo = state.fences[target].successorId;
+    if (fenced || queued) {
+      const deliveredTo = fenced ? state.fences[target].successorId : target;
       await enqueue(target, kind, args, id);
       return { deliveredTo, held: true, messageId: id };
-    }
-    if (queued) {
-      if (!endsHold) {
-        await enqueue(target, kind, args, id);
-        return { deliveredTo: target, held: true, messageId: id };
-      }
-      releasing.add(target); // the start must see it before the save below finishes
-      const sent = awaitDelivery(id); // its sender is told if opencode refuses it, as when nothing is held
-      await enqueue(target, kind, args, id);
-      detach(`drain:${target}`, () => drainHeld(target));
-      return { ...(await sent), messageId: id };
     }
     // First admission to an armed successor: it claims the preamble. Its own
     // queue entry makes the claim durable and orders everything behind it.
@@ -695,6 +847,7 @@ export function createHandoffEngine(deps = {}) {
     releasing.add(target);
     const done = awaitDelivery(id);
     await persist();
+    if (kind === "prompt") heldChanged(target);
     detach(`drain:${target}`, () => drainHeld(target));
     return { ...(await done), messageId: id };
   }
@@ -765,19 +918,25 @@ export function createHandoffEngine(deps = {}) {
       if (queue.length === 0) emptied.push(target);
     }
     if (!changed) return 0;
+    const touched = Object.keys(state.held);
     for (const target of emptied) {
       if (state.fences[target]) delete state.held[target]; // the fence's own commit / rollback finds nothing to release
       else if (!draining.has(target)) detach(`drain:${target}`, () => drainHeld(target)); // sees the empty queue: ends the hold
     }
     await persist();
+    touched.forEach(heldChanged);
     return dropped;
   }
 
-  /** A slash command is never held: while a handoff owns the session it is refused with a reason the user can act on. */
-  function guardCommand(sessionId) {
+  /**
+   * A slash command is never held: while a handoff is under way on the session it is refused with a reason the user can act
+   * on. A background run works beside the chat, so only the switch refuses it.
+   */
+  function guardCommand(sessionId, { background = false } = {}) {
     const { target } = resolveAdmissionTarget(sessionId);
-    if (writing.has(target) && !state.fences[target] && !releasing.has(target)) return { target }; // only results are held: the command runs as it would without them
-    if (holdActive(target)) throw new HandoffError("busy", "A handoff is starting — try again in a moment.");
+    const busy = background ? holdActive(target) && !(writing.has(target) && !state.fences[target] && !releasing.has(target)) : holdActive(target) || handingOff(target);
+    // (`rpcStatus`: the app shows the sentence, not the code)
+    if (busy) throw Object.assign(new HandoffError("busy", "A handoff is starting — try again in a moment."), { rpcStatus: ERROR_STATUS.busy });
     return { target };
   }
 
@@ -1323,6 +1482,7 @@ export function createHandoffEngine(deps = {}) {
       // turn to end (fresh facts for a send, a regeneration for a thin body).
       if (complete && !rec.internal.plan) await produceText(rec);
       else {
+        awaitedTurns.set(rec.id, {}); // the turn may have begun before this process did
         touch(rec);
         await persist();
       }
@@ -1636,7 +1796,7 @@ export function createHandoffEngine(deps = {}) {
       // Only a deletion that changes something is written: every session of every kind passes through here, and most
       // (hidden one-shots, titles, routine runs) are none of the engine's business.
       let changed = false;
-      for (const section of [state.dismissedSessions, state.sessionModes, state.successors, state.arrivals]) {
+      for (const section of [state.dismissedSessions, state.sessionModes, state.successors, state.arrivals, state.returned]) {
         if (Object.hasOwn(section, sid)) {
           delete section[sid];
           changed = true;
@@ -1893,7 +2053,7 @@ export function createHandoffEngine(deps = {}) {
     let changed = false;
     const sid = followReplacement(sessionId);
     const endsHold = writing.delete(sid);
-    let moves = false; // a replacement past its first message commits, and takes the held results with it
+    let moves = false; // a replacement past its first message commits, and takes what is held with it
     const stopped = []; // records whose writing is no longer waited for
     for (const r of recordsFor(followReplacement(sessionId))) {
       if (!isSendRecord(r)) continue;
@@ -2139,6 +2299,10 @@ export function createHandoffEngine(deps = {}) {
         delete state.held[pred];
         releasing.add(succ);
       }
+      if (state.returned[pred]) {
+        state.returned[succ] = [...state.returned[pred], ...(state.returned[succ] ?? [])];
+        delete state.returned[pred];
+      }
     } else {
       ls.branchedFrom = pred;
       lp.branches ??= [];
@@ -2237,6 +2401,8 @@ export function createHandoffEngine(deps = {}) {
         c.linkWritten = true;
         await hook("link");
         await persist();
+        heldChanged(pred);
+        heldChanged(succ);
       }
       if (rec.how === "clear") onReplaced(pred); // again after a recovery: retiring a mark twice is nothing
       if (!c.ownership) {
@@ -2500,21 +2666,7 @@ export function createHandoffEngine(deps = {}) {
    * @returns {{ asPredecessor: {recordId:string, createdAt:number, text:string, successorId:string, disposition:string|undefined, messageId:string|undefined}[],
    *             asSuccessor: {recordId:string, fromSessionId:string, createdAt:number, text:string, disposition:string|undefined, messageId:string|undefined} | null }}
    */
-  function summariesFor(sessionId) {
-    const delivered = (r) => {
-      if (r?.state !== "committed") return "";
-      const t = r.internal?.textOverride ?? r.text;
-      return typeof t === "string" && t.trim() ? t : "";
-    };
-    const all = Object.values(state.records);
-    const asPredecessor = all
-      .filter((r) => r.fromSessionId === sessionId && delivered(r))
-      .sort((a, b) => a.createdAt - b.createdAt)
-      .map((r) => ({ recordId: r.id, createdAt: r.createdAt, text: delivered(r), successorId: r.successorId, disposition: r.disposition, messageId: r.messageId }));
-    const succ = all.filter((r) => r.successorId === sessionId && delivered(r)).sort((a, b) => b.createdAt - a.createdAt)[0];
-    const asSuccessor = succ ? { recordId: succ.id, fromSessionId: succ.fromSessionId, createdAt: succ.createdAt, text: delivered(succ), disposition: succ.disposition, messageId: succ.messageId } : null;
-    return { asPredecessor, asSuccessor };
-  }
+  const summariesFor = (sessionId) => summariesOf(state.records, sessionId);
 
   /** §15: the plugin's budget policy. Authoritative per session only — null when this session has no measurement. */
   async function policyFor(sessionId) {
@@ -3243,7 +3395,7 @@ export function createHandoffEngine(deps = {}) {
     paused = Boolean(value);
     if (was && !paused) {
       // held messages first: they are somebody's words waiting for opencode (a fenced target is drained by its own commit)
-      for (const target of Object.keys(state.held)) if (state.held[target]?.length > 0 && !state.fences[target]) detach(`resume: drain ${target}`, () => drainHeld(target));
+      for (const target of Object.keys(state.held)) if (state.held[target]?.length > 0 && !state.fences[target] && !writing.has(target)) detach(`resume: drain ${target}`, () => drainHeld(target));
       detach("resume: repair", () => repairTaskChildLinks());
       detach("resume: maintenance", () => maintain());
       detach("resume: missed shell results", () => relayMissedShellResults());
@@ -3462,6 +3614,10 @@ export function createHandoffEngine(deps = {}) {
     admitSynthetic: (sessionId, body) => admitFromSender("synthetic", sessionId, body),
     admitOwnedPrompt: (args) => admit("prompt", args?.sessionId, stripSession(args)),
     admitOwnedSynthetic: (sessionId, body) => admit("synthetic", sessionId, body),
+    admitUserPrompt,
+    heldItems,
+    cancelHeld,
+    setHeldDelivery,
     isSwitching,
     dropHeldForSchedule,
     guardCommand,

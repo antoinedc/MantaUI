@@ -50,7 +50,7 @@ function rig({ cancelResult = { outcome: "cancelled" } } = {}) {
     cancelInbox: async (sid, id) => (log.push(["cancelInbox", sid, id]), cancelResult),
     setInboxDelivery: async (sid, id, d) => (log.push(["setInboxDelivery", sid, id, d]), { outcome: "changed" }),
   };
-  const handoff = { admitPrompt: async (i) => (log.push(["admitPrompt", i]), { ok: true }), guardCommand: (sid) => ({ target: sid }) };
+  const handoff = { admitUserPrompt: async (i) => (log.push(["admitUserPrompt", i]), { ok: true }), guardCommand: (sid) => ({ target: sid }) };
   const delegateView = createDelegateView({
     loadJobs: async () => jobs,
     listProjects: async () => [],
@@ -90,7 +90,7 @@ function call(handlers, channel, args) {
 }
 
 const GUARDED = [
-  ["opencode:prompt", (sid) => [{ sessionId: sid, text: "hi" }], ["admitPrompt"]],
+  ["opencode:prompt", (sid) => [{ sessionId: sid, text: "hi" }], ["admitUserPrompt"]],
   ["opencode:inbox-cancel", (sid) => [{ sessionId: sid, id: "m1" }], ["cancelInbox"]],
   ["opencode:inbox-set-delivery", (sid) => [{ sessionId: sid, id: "m1", delivery: "steer" }], ["setInboxDelivery"]],
   ["opencode:compact-session", (sid) => [sid], ["compactSession"]],

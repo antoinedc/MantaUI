@@ -134,10 +134,12 @@ function refusedBy(done, passed) {
  * @param {() => Promise<string[]>} deps.projectRepositories  the repositories (`host/owner/repo`) of the projects on this box
  * @param {(project: string|null, sha: string) => ({text: string, itemId: string, number: number}|null)} [deps.resultOf]  what the run that
  *   left this commit says changes for the user (runItem.mjs); shown on the card, never part of its identity
+ * @param {(merge: {project: string|null, repo: string, number: number, sha: string, base: string, branch: string, sessionID: string, at: number}) => unknown} [deps.onMerged]
+ *   told each time Manta learns a pull request merged, maybe more than once; `sessionID` and `at`: who asked for the merge, and when
  * @param {(sessionID: string, text: string, messageID: string) => Promise<void>} deps.post  one message into the chat (the same id when
  *   it is tried again); throws (`status` 404: the chat is gone)
  */
-export function createAgentMerger({ store, reach, projectFolder, projectRepositories, repository, policy, forge, questions, resultOf = () => null, post, schedule = (fn) => setImmediate(fn), now = Date.now, log = console }) {
+export function createAgentMerger({ store, reach, projectFolder, projectRepositories, repository, policy, forge, questions, resultOf = () => null, onMerged = () => {}, post, schedule = (fn) => setImmediate(fn), now = Date.now, log = console }) {
   const storeLock = createMutex();
   const locks = new Map(); // one thing at a time per pull request
   const serial = (key, fn) => {
@@ -166,6 +168,17 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
       log.warn?.(`[agent-merge] couldn't read the autonomy settings: ${errorText(e)}`);
       return null;
     }
+  }
+
+  /** Record that it merged, beside the merge: a failure is logged and changes nothing here. */
+  function learned(e, gate) {
+    const merge = {
+      project: e.project, repo: e.repo, number: e.number, sha: gate?.pr.headSha ?? e.sha, base: e.base,
+      branch: gate?.pr.headRef ?? e.branch, sessionID: e.calledBy ?? e.waiters[0], at: e.calledAt ?? e.createdAt,
+    };
+    void Promise.resolve()
+      .then(() => onMerged(merge))
+      .catch((error) => log.warn?.(`[agent-merge] couldn't record that ${e.key} merged: ${errorText(error)}`));
   }
 
   const nameOf = (e) => `pull request #${e.number}${e.title ? ` “${e.title}”` : ""} of ${e.repo}`;
@@ -344,6 +357,9 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
       title: gate.pr.title,
       base: gate.pr.baseRef,
       sha: gate.pr.headSha,
+      branch: gate.pr.headRef,
+      calledBy: sessionID,
+      calledAt: now(),
       method,
       basis: basisOf(gate),
       optionalFailed: gate.optionalFailed,
@@ -355,6 +371,7 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
     };
 
     if (state.verdict === "merged") {
+      learned(entry ?? fresh, gate);
       if (entry) await finish(entry, `${nameOf(entry)} is already merged.`, sessionID);
       return { ok: true, status: "merged", message: `${nameOf(fresh)} is already merged.` };
     }
@@ -409,6 +426,7 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
     const done = await forge.merge(remoteUrl, { number, sha: next.sha, method });
     if (!done.ok) return refuse(done.error, lostAnswer(done) ? unknownMerge(next, done) : notMerged(next, refusedBy(done, passed)));
     const merged = { ...next, passed };
+    learned(merged);
     if (entry) {
       await withdraw(entry, "It was merged.");
       await finish(merged, mergedText(merged, again), sessionID);
@@ -456,7 +474,10 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
     const current = state.verdict === "merged" ? entry : { ...entry, basis: basisOf(read.gate), optionalFailed: read.gate.optionalFailed };
     // the setting is read just before anything is merged
     const lvl = await level();
-    if (state.verdict === "merged") return finish(current, current.merging ? mergedText(current, lvl) : `${nameOf(current)} is already merged.`);
+    if (state.verdict === "merged") {
+      learned(current, read.gate);
+      return finish(current, current.merging ? mergedText(current, lvl) : `${nameOf(current)} is already merged.`);
+    }
     if (lvl === "never") return finish(current, notMerged(current, "merging was turned off in the autonomy settings"));
     if (state.otherRule) {
       // only two passes in a row end it: just after the checks pass, the forge can still say blocked
@@ -484,7 +505,10 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
     const merging = { ...current, passed, merging: true };
     await save(merging);
     const done = await forge.merge(current.remoteUrl, { number: current.number, sha: current.sha, method: current.method });
-    if (done.ok) return finish(merging, mergedText(merging, lvl));
+    if (done.ok) {
+      learned(merging);
+      return finish(merging, mergedText(merging, lvl));
+    }
     if (!lostAnswer(done)) return finish(merging, notMerged(merging, refusedBy(done, passed)));
     // the next pass reads the pull request again: merged, or merged now
   }

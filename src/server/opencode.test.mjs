@@ -2550,6 +2550,24 @@ test("generateTextStrict on an Anthropic model runs through a hidden tool-less s
   assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), ["POST /api/session", "POST /api/session/ses_one/generate", "DELETE /api/session/ses_one"], "the hidden session is deleted");
 });
 
+test("generateTextStrict passes a chosen variant to the hidden session, and none otherwise", async () => {
+  const calls = await withV2(
+    {
+      "POST /api/session": () => ({ data: SESSION({ id: "ses_v" }) }),
+      "POST /api/session/ses_v/generate": () => ({ data: { text: "pong" } }),
+      "DELETE /api/session/ses_v": null,
+    },
+    async () => {
+      await generateTextStrict({ instruction: "x", model: { providerID: "anthropic", modelID: "claude-haiku-5-5", variant: "low" } });
+      await generateTextStrict({ instruction: "x", model: { providerID: "anthropic", modelID: "claude-haiku-5-5" } });
+    },
+  );
+  assert.deepEqual(only(calls, "POST", "/api/session").map((c) => c.body.model), [
+    { providerID: "anthropic", id: "claude-haiku-5-5", variant: "low" },
+    { providerID: "anthropic", id: "claude-haiku-5-5" },
+  ]);
+});
+
 test("generateTextStrict on an OpenAI model goes through the hidden session too — the Claude plugin hooks openai as well, so no session-less call", async () => {
   const calls = await withV2(
     {

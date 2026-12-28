@@ -349,8 +349,16 @@ final class ChatSessionStore: ObservableObject {
     /// without `handoff-run-1`). Never worked out or timed here; it stays until the box answers again.
     @Published private(set) var handoffReading: HandoffReading?
     private var recordsReading: HandoffReading?
-    var handoffRow: HandoffThreadState? { handoffReading?.row }
+    var handoffRow: HandoffThreadState? { handoffReading?.row?.pausing(boxQueues: boxQueuesHandoff) }
     var handoffPaused: Bool { handoffRow?.paused == true }
+    /// What VoiceOver is told: the box's answer with `handoffRow`, never the raw row.
+    var announcedHandoff: HandoffReading? {
+        handoffReading.map { HandoffReading(sessionId: $0.sessionId, row: handoffRow) }
+    }
+    /// False until the box has said so: an unknown box pauses, as an older one does.
+    private var boxQueuesHandoff: Bool { capabilities.has(.handoffQueue) == true }
+    /// A handoff is under way and the box holds what is sent until it ends.
+    var handingOff: Bool { boxQueuesHandoff && handoffRow?.state == .running }
 
     /// A command or a retry while the composer is paused does nothing and says so.
     func refusedWhilePaused() -> Bool {
@@ -1745,7 +1753,7 @@ final class ChatSessionStore: ObservableObject {
         case .run:
             break
         }
-        if running {
+        if running || handingOff {
             await sendWhileRunning(text: text, attachments: attachments, model: model,
                                    mentions: mentions, agent: agent, delivery: delivery)
         } else {
@@ -1824,7 +1832,7 @@ final class ChatSessionStore: ObservableObject {
     private func postWhileRunning(_ prompt: PendingPrompt) async {
         update(prompt.id) { $0.state = .sending; $0.failureReason = nil }
         do {
-            try await withBackgroundAssertion("send-prompt") {
+            _ = try await withBackgroundAssertion("send-prompt") {
                 try await api.sendPrompt(SendPromptInput(
                     sessionId: prompt.postSessionId(current: sessionId),
                     text: prompt.text,
@@ -2006,7 +2014,7 @@ final class ChatSessionStore: ObservableObject {
             }
         }
         do {
-            try await withBackgroundAssertion("send-prompt") {
+            let held = try await withBackgroundAssertion("send-prompt") {
                 try await api.sendPrompt(SendPromptInput(
                     sessionId: sid,
                     text: prompt.text,
@@ -2022,6 +2030,16 @@ final class ChatSessionStore: ObservableObject {
             // the canonical refetch already carries the real user message.
             remove(prompt.id)
             if !ownsTurn { scheduleRefetch() }
+            // Held for after a handoff: no turn started. The pending card shows it from here on.
+            if held {
+                if ownsTurn, sid == sessionId, optimisticRunning {
+                    rollBackOptimisticTurn()
+                    runningSince = nil
+                }
+                rebuildBlocks()
+                refreshInbox()
+                drainPendingPromptIfIdle()
+            }
             // A dictated note's user message now exists on the box; refetch the
             // notes so its player bubble attaches under it (BET-1029).
             Task { await refreshVoiceNotes() }
@@ -2035,17 +2053,7 @@ final class ChatSessionStore: ObservableObject {
             // separate `actionHint` for this flow.
             // The turn state below belongs to the session it was sent to.
             if ownsTurn, sid == sessionId {
-                optimisticRunning = false
-                let rolledBack = ChatStreamMerge.afterSendFailure(to: ChatStreamTurnState(
-                    running: running,
-                    turnComplete: turnComplete,
-                    streamingTailID: streamingTailID,
-                    locallyAnsweredQuestionIDs: locallyAnsweredQuestionIDs,
-                    questions: questions
-                ))
-                running = rolledBack.running
-                turnComplete = rolledBack.turnComplete
-                streamingTailID = rolledBack.streamingTailID
+                rollBackOptimisticTurn()
             }
             switch BusySendClassifier.classify(error) {
             case .delivered:
@@ -2060,6 +2068,21 @@ final class ChatSessionStore: ObservableObject {
             }
             rebuildBlocks()
         }
+    }
+
+    /// Undo the running state `deliver` assumed for a send that started no turn.
+    private func rollBackOptimisticTurn() {
+        optimisticRunning = false
+        let rolledBack = ChatStreamMerge.afterSendFailure(to: ChatStreamTurnState(
+            running: running,
+            turnComplete: turnComplete,
+            streamingTailID: streamingTailID,
+            locallyAnsweredQuestionIDs: locallyAnsweredQuestionIDs,
+            questions: questions
+        ))
+        running = rolledBack.running
+        turnComplete = rolledBack.turnComplete
+        streamingTailID = rolledBack.streamingTailID
     }
 
     /// Drain ONE pending prompt now that the session is idle. One per idle
@@ -2111,7 +2134,7 @@ final class ChatSessionStore: ObservableObject {
         case .run:
             break
         }
-        if pendingPrompts[index].isBusySend, running {
+        if pendingPrompts[index].isBusySend, running || handingOff {
             let busyRow = pendingPrompts[index]
             Task { @MainActor in await postWhileRunning(busyRow) }
             return
@@ -2193,6 +2216,10 @@ final class ChatSessionStore: ObservableObject {
     /// - failure surfaces "Compact failed — check the connection".
     func compact() {
         if refusedWhilePaused() { return }
+        if handingOff {
+            actionHint = HandoffWords.starting
+            return
+        }
         guard requireMutation() else { return }
         Task {
             do {
