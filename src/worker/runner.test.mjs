@@ -182,7 +182,8 @@ describe("the machine's health", () => {
     machine.kills = 1;
     shell("toolEnded", "call_1");
     await stack.until(() => stack.healths.length === 2, 10_000, "the kill");
-    expect(stack.healths[1].health.kills).toEqual({ count: 1, calls: [{ callIds: ["call_1"], at: expect.any(Number) }] });
+    expect(stack.healths[1].kills.count).toBe(1);
+    expect(stack.healths[1].kills.calls.map((c) => c.callIds)).toEqual([["call_1"]]);
     stack.advance(61_000);
     await stack.until(() => stack.healths.length === 3, 10_000, "the minute");
     machine.memoryBytes = 20;

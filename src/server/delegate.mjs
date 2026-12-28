@@ -649,7 +649,6 @@ function failedItemLine(job) {
 }
 
 function liveMachineLine(job) {
-  if (!offBox(job)) return BOX_LINE;
   const m = job.machine?.key === job.place.key ? job.machine : null;
   return runningLine(m, { commands: m?.commands, ageMs: Date.now() - (m?.receivedAt ?? 0) });
 }
@@ -1197,7 +1196,8 @@ export async function listJobs({ sessionID, sessionIDs } = {}, { load = loadJobs
       progress: j.childSessionID && !isQueued(j) ? (reports[j.childSessionID] ?? null) : null,
       ...(isQueued(j) ? queueFieldsOf(j, line) : {}),
       ...(jobViews ? { view: jobViews.viewFor(j) } : {}),
-      ...(j.status === "running" && j.childSessionID && !isQueued(j) ? { machineLine: liveMachineLine(j) } : {}),
+      // (only a machine has current figures to give)
+      ...(j.status === "running" && offBox(j) ? { machineLine: liveMachineLine(j) } : {}),
     };
   });
 }

@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   _resetLostRuns,
+  buildCompletionText,
   buildJobPrompt,
   countsTowardCap,
   createDelegateEngine,
@@ -2477,4 +2478,75 @@ test("a follow-up the lead keeps on the box does not move to a machine, and stay
   const round = await w.engine.continueJob(first.id, { prompt: "also the lexer", sessionID: PARENT, onBox: true });
   assert.equal(round.ok, true, JSON.stringify(round));
   assert.deepEqual([w.job(round.job.id).onBox, w.job(round.job.id).place, w.remote.calls.length - before], [true, undefined, 0]);
+});
+
+// ---- what the task's machine had and used (spec §12) ----
+
+const GB = 1024 ** 3;
+const machineHealth = (over = {}) => ({
+  v: 1,
+  at: 1,
+  size: { cpus: 2, memoryBytes: 4 * GB, diskBytes: 32 * GB },
+  shared: false,
+  now: { memoryBytes: GB, cpuPercent: 10, diskBytes: 8 * GB },
+  peak: { memoryBytes: 2 * GB, cpuPercent: 88, diskBytes: 9 * GB },
+  kills: { count: 0, calls: [] },
+  ...over,
+});
+const ALL_WELL = "Machine: 2 CPU, 4 GB memory, 32 GB disk. Highest reading: memory 2 GB, processor 88%, disk 9 GB. No memory kills.";
+const machineLines = (text) => text.split("\n").filter((l) => l.startsWith("Machine"));
+
+test("a done, a failed and a stopped task each carry the machine's line once, also read again after a restart", async () => {
+  for (const over of [{}, { outcome: "failed", endCode: "agent-failed", endReason: "boom" }, { outcome: "stopped", endCode: "stopped" }]) {
+    const w = world();
+    const job = await start(w);
+    if (over.outcome === "stopped") await w.engine.stopJob(job.id);
+    const ended = await report(w, job, { ...over, machine: machineHealth() });
+    assert.deepEqual(machineLines(texts(w)[0]), [ALL_WELL], ended.status);
+    w.engine = w.newEngine(); // a restarted server reads the line from the record alone
+    assert.deepEqual(machineLines(buildCompletionText(JSON.parse(JSON.stringify(w.job(job.id))))), [ALL_WELL]);
+  }
+});
+
+test("a kill names the first line of the command it happened under, and nothing after it", async () => {
+  const w = world();
+  const job = await start(w);
+  w.deps.listMessages = async () => [{ info: { role: "assistant" }, parts: [{ type: "tool", callID: "call_1", state: { input: { command: `npm test ${"x".repeat(100)}\nMARKER-second-line` } } }] }];
+  w.engine = w.newEngine();
+  await report(w, job, { machine: machineHealth({ kills: { count: 1, calls: [{ callIds: ["call_1"], at: 1 }] } }) });
+  const [line] = machineLines(texts(w)[0]);
+  assert.match(line, /1 process killed for lack of memory, while running: npm test x+…?$/);
+  assert.ok(line.split("while running: ")[1].length <= 80);
+  assert.ok(!JSON.stringify([texts(w), w.job(job.id).machine]).includes("MARKER"));
+  assert.ok(JSON.stringify(w.job(job.id).machine).length < 1024);
+});
+
+test("a machine lost mid-task leaves its last figures with their age; a high reading wakes nobody", async () => {
+  const w = world();
+  const job = await start(w);
+  const full = machineHealth({ now: { memoryBytes: 4 * GB, cpuPercent: 100, diskBytes: 32 * GB } });
+  await w.engine.remoteHealth(job.place.key, full);
+  await w.engine.remoteHealth(`${job.id}:9`, machineHealth({ peak: { memoryBytes: 1, cpuPercent: 1, diskBytes: 1 } })); // another round's
+  await settled();
+  assert.equal(w.calls.synth.length, 0);
+  assert.equal(w.job(job.id).status, "running");
+  const [row] = await w.engine.listJobs({ sessionID: PARENT });
+  assert.match(row.machineLine, /^Machine \(read \d+ s ago\): 2 CPU, .* Now: memory 4 GB, processor 100%, disk 32 GB\./);
+  w.state.now += 3 * 60_000;
+  await report(w, job, { outcome: "failed", endCode: "machine-lost", git: null });
+  assert.match(machineLines(texts(w)[0])[0], /^Machine \(last heard 3 min before the end\): 2 CPU, .*memory 2 GB/);
+});
+
+test("an older worker says nothing: the line says there are no readings", async () => {
+  const w = world();
+  const job = await start(w);
+  const [row] = await w.engine.listJobs({ sessionID: PARENT });
+  assert.equal(row.machineLine, "Machine: no readings.");
+  await report(w, job);
+  assert.deepEqual(machineLines(texts(w)[0]), ["Machine: no readings."]);
+});
+
+test("a task on the box says its use isn't measured", () => {
+  const text = buildCompletionText({ name: "n", status: "done", result: "ok", childSessionID: "ses_x" });
+  assert.deepEqual(machineLines(text), ["Machine: the box. Use per task isn't measured there."]);
 });
