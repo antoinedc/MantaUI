@@ -422,6 +422,7 @@ export function canvasFrame(window, document, parent) {
     }
     var css = { position: "fixed", inset: "0px", width: "100%", height: "100%", "max-width": "none", "max-height": "none", "min-height": "0px", margin: "0px", padding: "0px", border: "0px", "touch-action": "none", "background-color": color, color: ink };
     for (var k in css) led.style(cv, k, css[k]);
+    led.style(document.documentElement, "overflow", "hidden"); // no scrollbar beside a canvas that fills the window
     led.attr(cv, "popover", "manual");
     cv.showPopover();
     moved = false;
