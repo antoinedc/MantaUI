@@ -2,9 +2,9 @@
 // `setHistoryArchive`: every request to OpenCode passes `request`, next to the remote-machine check.
 //
 // A conversation ONLY the archive holds: the reads listed in `answer` come from the archive, in OpenCode's shape; a DELETE removes the
-// archived copy, and everything that would bring the conversation back waits until it has finished; anything else brings its whole tree (and handoff chain) back through OpenCode's import, then is forwarded. A
-// conversation in both files is the live one. Which ids the archive holds is kept in memory: a request for a live conversation costs no
-// disk read.
+// archived copy, and everything that would bring the conversation back waits until it has finished; anything else brings its whole tree
+// (and handoff chain) back through OpenCode's import, then is forwarded. A conversation in both files is the live one. Which ids the
+// archive holds is kept in memory: a request for a live conversation costs no disk read.
 
 import { resolveDbPath } from "./opencodeDb.mjs";
 import { runDbTask } from "./dbOffload.mjs";
