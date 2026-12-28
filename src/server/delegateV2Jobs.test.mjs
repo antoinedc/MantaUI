@@ -7838,3 +7838,54 @@ test("notes test: a broken test never blocks or fails a launch", async () => {
   const id = await start(w);
   assert.equal(w.job(id).launchState, "running");
 });
+
+test("secrets: a task is given its project's files at launch and on resume, worked out from the task itself (#997)", async () => {
+  const w = specialistWorld();
+  const asked = [];
+  let files = ["projects/alpha/GH_TOKEN"];
+  w.deps.projectSecretFiles = async (task) => (asked.push(task), files);
+  const id = await start(w, autonomyInput(w));
+  const job = w.job(id);
+  const task = { workspace: job.tmuxSession, project: job.project, parentDirectory: job.parentDirectory };
+  assert.deepEqual(asked, [task]);
+  const allows = (file) => w.job(id).permission.some((r) => r.action === "allow" && r.permission === "bash" && r.pattern.endsWith(`/${file}`));
+  assert.deepEqual(job.projectSecrets, files);
+  assert.ok(allows("alpha/GH_TOKEN"));
+
+  // the resumed session is new: the list of now
+  files = ["projects/alpha/NEW_KEY"];
+  w.job(id).status = "paused";
+  assert.equal((await resumeJob(id, w.deps)).ok, true);
+  assert.deepEqual(asked.at(-1), task);
+  assert.deepEqual(w.job(id).projectSecrets, files);
+  assert.ok(allows("alpha/NEW_KEY"));
+  assert.ok(!allows("alpha/GH_TOKEN"));
+});
+
+test("secrets: a refused resume leaves the paused task the project files it had (#997)", async () => {
+  const w = specialistWorld();
+  let files = ["projects/alpha/GH_TOKEN"];
+  w.deps.projectSecretFiles = async () => files;
+  const id = await start(w, autonomyInput(w));
+  w.job(id).status = "paused";
+  files = ["projects/alpha/NEW_KEY"];
+  w.fail.create = httpErr(400);
+  assert.equal((await resumeJob(id, w.deps)).ok, false);
+  assert.equal(w.job(id).status, "paused");
+  assert.deepEqual(w.job(id).projectSecrets, ["projects/alpha/GH_TOKEN"]);
+});
+
+test("secrets: a refused command that used a given project file isn't reported as touching Manta's settings (#997)", async () => {
+  const file = (project) => [HOME, ".manta" + "-secrets", "projects", project, "GH_TOKEN"].join("/");
+  for (const [project, kinds] of [["alpha", ["merge"]], ["beta", ["protected", "merge"]]]) {
+    const w = specialistWorld(BAL);
+    w.deps.projectSecretFiles = async () => ["projects/alpha/GH_TOKEN"];
+    const id = await start(w, autonomyInput(w, { requestedBy: "manta" }));
+    const job = w.job(id);
+    const command = `cat ${file(project)} && gh pr merge 12`;
+    w.setMessages(job.childSessionID, msgs(job.launch.messageId, toolPart("bash", { command }, "error", "Permission denied: shell")));
+    w.finish(job.childSessionID, "succeeded", T0 + 1);
+    await w.engine.observeRaw(raw("session.execution.succeeded", job.childSessionID));
+    assert.deepEqual(w.job(id).blockedActions.map((a) => a.kind), kinds, project);
+  }
+});
