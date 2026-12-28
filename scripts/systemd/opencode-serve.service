@@ -48,6 +48,8 @@ Type=simple
 # self-update.sh knows nothing about it) and, on later updates, from
 # ensure_opencode_no_new_privileges in scripts/lib/release.sh.
 NoNewPrivileges=yes
+# One command killed for lack of memory must not stop OpenCode and every running task.
+OOMPolicy=continue
 ExecStart=@@OPENCODE_BIN@@ serve --port 4096 --hostname 127.0.0.1
 # Same PATH the LaunchAgent plists get — systemd --user services inherit a
 # minimal default PATH that excludes ~/.local/bin (claude CLI) and Homebrew
