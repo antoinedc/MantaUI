@@ -8876,8 +8876,15 @@ const placeFor = (job, sessionId) =>
 const NOT_CONNECTED = "machines are not connected on this server";
 
 // A tracked task on a machine has no folder here to read what it left, so its request receipts read a throwaway checkout of the
-// commit in question, in Manta's own state folder.
+// commit in question, in Manta's own state folder. The rounds of one task share it, so it is used under one lock per task.
 const evidenceDirectory = (rootJobId) => statePath("request-checkouts", rootJobId);
+const evidenceLocks = createKeyedMutex();
+
+/** For the worktree GC: `fn` runs while nothing records in the task's checkout, after any launch that was making one has stored its record. */
+export async function withRequestCheckout(rootJobId, fn) {
+  await jobsLock.runExclusive(() => {});
+  return evidenceLocks.runExclusive(rootJobId, fn);
+}
 
 async function evidenceCheckout(job, sha, deps) {
   const directory = evidenceDirectory(rootJobOf(job));
@@ -8885,11 +8892,15 @@ async function evidenceCheckout(job, sha, deps) {
   else await deps.gitRun(["-C", job.parentDirectory, "worktree", "add", "-q", "--force", "--detach", directory, sha]);
 }
 
-async function removeEvidenceCheckout(job, deps) {
+/** `force` false (the evidence isn't recorded): a checkout with uncommitted changes, or on a commit nothing else holds, stays. */
+async function removeEvidenceCheckout(job, deps, { force = true } = {}) {
   const directory = evidenceDirectory(rootJobOf(job));
   if (!(await pathExistsVia(deps, directory))) return;
+  // another round of this task still works from it; its own end removes it
+  if (((await peekJobs(deps)) ?? []).some((j) => j.id !== job.id && rootJobOf(j) === rootJobOf(job) && !isTerminal(j))) return;
   try {
-    await deps.gitRun(["-C", job.parentDirectory, "worktree", "remove", "--force", directory]);
+    if (!force && !(await headIsReferenced((args) => deps.gitRun(["-C", directory, ...args])))) return;
+    await deps.gitRun(["-C", job.parentDirectory, "worktree", "remove", ...(force ? ["--force"] : []), directory]);
   } catch (e) {
     console.warn(`[delegate] removing the request checkout of ${job.id} failed:`, e?.message ?? e);
   }
@@ -8898,9 +8909,17 @@ async function removeEvidenceCheckout(job, deps) {
 /** `requestDelivery.afterJobEnded`, with a task that ran on a machine shown where its commits end. */
 async function endEvidence(job, deps) {
   if (job.executionDirectory !== evidenceDirectory(rootJobOf(job))) return deps.requestDelivery.afterJobEnded(job);
-  await evidenceCheckout(job, job.endHead ?? job.baseSha, deps);
-  await deps.requestDelivery.afterJobEnded({ ...job, childSessionID: job.place?.bound ?? job.childSessionID });
-  await removeEvidenceCheckout(job, deps);
+  await evidenceLocks.runExclusive(rootJobOf(job), async () => {
+    let recorded = false;
+    try {
+      await evidenceCheckout(job, job.endHead ?? job.baseSha, deps);
+      await deps.requestDelivery.afterJobEnded({ ...job, childSessionID: job.place?.bound ?? job.childSessionID });
+      recorded = true;
+    } finally {
+      // the next try makes it again
+      await removeEvidenceCheckout(job, deps, { force: recorded });
+    }
+  });
 }
 
 /** Where a task on a machine would start: the commit a local worktree would start from, or null (the box's own path says why). */
@@ -9182,8 +9201,10 @@ async function startRemoteRound(job, deps, { reconciled = false } = {}) {
   // a tracked round's receipt: it starts where the last round's commits end
   if (job.requestTracking && job.launch.continuation && !reconciled) {
     try {
-      await evidenceCheckout(job, job.endHead ?? job.baseSha, deps);
-      await deps.requestDelivery.jobPrepared({ ...job, childSessionID: trackedSessionOf(job) });
+      await evidenceLocks.runExclusive(rootJobOf(job), async () => {
+        await evidenceCheckout(job, job.endHead ?? job.baseSha, deps);
+        await deps.requestDelivery.jobPrepared({ ...job, childSessionID: trackedSessionOf(job) });
+      });
     } catch (e) {
       console.warn(`[delegate] the round ${job.id} couldn't be recorded on its request; it runs untracked:`, e?.message ?? e);
       deps.requestDelivery?.releaseRound?.(job.requestTracking.operationId);
@@ -10992,6 +11013,7 @@ export function createDelegateEngine(baseDeps) {
     compactStore: () => compactJobsStore(deps),
     /** Worktree GC (worktreeGc.mjs): give back the kept worktree of a job that finished long ago. */
     reclaimStaleWorktree: (id, steps) => reclaimStaleWorktree(id, deps, steps),
+    withRequestCheckout,
     // Boot / (re)connect: the authoritative re-check of every unfinished V2 job
     // and the retry of every result not yet posted to its parent.
     reconcileV2: async () => {
