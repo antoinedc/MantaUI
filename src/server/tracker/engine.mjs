@@ -2245,8 +2245,7 @@ export function createTrackerEngine({
    * (the setup says which: "ready to ship" is one) doesn't count as open here: it asks someone to act on the landing, so it can't also keep the
    * landed check from seeing that it happened. An item the box filed for a task is not one of these: the stricter rule of `finished.mjs` is its own.
    */
-  const shipCandidates = (id = null) => {
-    const mantaOnly = mantaOnlyLabels();
+  const shipCandidates = (id = null, mantaOnly = mantaOnlyLabels()) => {
     const open = mantaOnly.length ? `il.label_id NOT IN (${mantaOnly.map(() => "?").join(",")})` : "1";
     return all(`SELECT i.* FROM item i WHERE (? IS NULL OR i.id=?) AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=i.id AND e.kind='code-version' AND COALESCE(json_extract(e.data,'$.commitSha'),'')<>'')
     AND NOT EXISTS (SELECT 1 FROM item_label il WHERE il.item_id=i.id AND il.removed_at IS NULL AND ${open}) AND NOT EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=i.id AND d.state IN ('waiting','claimed','launched'))
@@ -2262,14 +2261,14 @@ export function createTrackerEngine({
     return [...seen.values()];
   };
   /** What would close this item now, but for the landed check: `{ task, versions }` (`task`: a launch item); null when it stays open. */
-  function closable(id, cards) {
+  function closable(id, cards, mantaOnly = mantaOnlyLabels()) {
     const i = itemRow(id);
     if (i && isLaunchItem(i) && !finished.isRoutine(i)) {
       if (i.state_category !== "open" && i.state_category !== "active") return null;
-      const out = finished.judge(i, { cards, mantaOnly: mantaOnlyLabels() });
+      const out = finished.judge(i, { cards, mantaOnly });
       return out.why ? null : { task: true, versions: out.versions };
     }
-    return shipCandidates(id).length ? { task: false, versions: eventVersions(id) } : null;
+    return shipCandidates(id, mantaOnly).length ? { task: false, versions: eventVersions(id) } : null;
   }
 
   /** The open question cards; null when they can't be read (no launch item is closed then). */
@@ -2281,6 +2280,9 @@ export function createTrackerEngine({
     try { return (await landed(i.project_slug, versions, pass)) === true; } catch (e) { log.warn?.(`[tracker] couldn't check whether #${i.number} landed: ${e?.message ?? e}`); return false; }
   }
 
+  /** How many items the closing pass decides on before it lets the rest of the server run: it reads the store for each, on the main thread. */
+  const ITEMS_PER_TURN = 10;
+  const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
   const checkedAt = new Map(); // item id → when the landed check last answered for it: a pass with more items than it may ask git about starts at the oldest
 
   /**
@@ -2291,10 +2293,13 @@ export function createTrackerEngine({
     const cards = await readCards();
     const pass = { tips: new Map(), uncached: 0, skipped: false }; // the landed check reads each repository's default-branch tip once per pass, and asks git about a bounded number of items
     let n = 0;
-    const shippable = new Set(shipCandidates().map((i) => i.id));
+    // one query per label, so read once for the first decision on every item; the closing transaction reads them again
+    const mantaOnly = mantaOnlyLabels();
+    const shippable = new Set(shipCandidates(null, mantaOnly).map((i) => i.id));
     const ids = new Set([...shippable, ...launchItems().map((i) => i.id)]);
-    for (const id of [...ids].sort((a, b) => (checkedAt.get(a) ?? 0) - (checkedAt.get(b) ?? 0))) {
-      const first = shippable.has(id) ? { task: false, versions: eventVersions(id) } : closable(id, cards); // (the list already decided for the first kind: it is not read again per item)
+    for (const [turn, id] of [...ids].sort((a, b) => (checkedAt.get(a) ?? 0) - (checkedAt.get(b) ?? 0)).entries()) {
+      if (turn && turn % ITEMS_PER_TURN === 0) await nextTurn();
+      const first = shippable.has(id) ? { task: false, versions: eventVersions(id) } : closable(id, cards, mantaOnly); // (the list already decided for the first kind: it is not read again per item)
       if (!first) continue;
       const i = withSeq(itemRow(id));
       if (first.versions.length) {

@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { createLandedCheck } from "../agents.mjs";
 import { planProblems } from "../work/queryPlan.mjs";
 import { P, runWorld, you } from "../work/runItemWorld.mjs";
@@ -336,4 +337,42 @@ test("one pass asks git about at most 20 items it has no answer for; the rest fo
 test("every statement of the closing rule starts from an index", (t) => {
   const h = runWorld(t).store.trackerHandle();
   assert.deepEqual(planProblems(h, FINISHED_SQL, { forbid: ["item_run", "item_event", "item", "dispatch", "item_label", "evidence"] }), []);
+});
+
+test("a closing pass looks up the labels only Manta handles as often for twelve items as for two", async (t) => {
+  const lookUps = async (items) => {
+    let closing = false, seen = 0;
+    const w = world(t, { openQuestions: async () => { closing = true; return []; } }); // (the closing pass starts by reading the question cards)
+    for (let n = 0; n < items; n++) await w.task({ commit: sha("a"), facts: ["code-version", "work-ended"] });
+    const prepare = DatabaseSync.prototype.prepare;
+    const mock = t.mock.method(DatabaseSync.prototype, "prepare", function (sql) {
+      if (closing && (sql === "SELECT * FROM label" || /FROM duty WHERE .* label_id=\?/.test(sql))) seen += 1;
+      return prepare.call(this, sql);
+    });
+    await w.pass();
+    mock.mock.restore();
+    return seen;
+  };
+  const two = await lookUps(2);
+  assert.ok(two > 0, "the pass no longer issues the look-ups this test counts");
+  assert.equal(await lookUps(12), two);
+});
+
+test("a long closing pass lets other work run between items, and a second pass asked meanwhile is the same one", async (t) => {
+  const ITEMS = 25;
+  let asked = 0, askedWhenOtherRan = null, again = null;
+  const w = world(t, {
+    openQuestions: async () => {
+      setImmediate(() => { askedWhenOtherRan = asked; again = w.engine.tick(); });
+      return [];
+    },
+    landed: async () => { asked += 1; return false; },
+  });
+  for (let n = 0; n < ITEMS; n++) await w.task({ commit: sha("a"), facts: ["code-version", "work-ended"] });
+  w.now += 1000;
+  const pass = w.engine.tick();
+  await pass;
+  assert.ok(askedWhenOtherRan !== null && askedWhenOtherRan < ITEMS, `other work ran after ${askedWhenOtherRan} of ${ITEMS} items`);
+  assert.equal(again, pass);
+  assert.equal(asked, ITEMS, "every item was still looked at, once");
 });
