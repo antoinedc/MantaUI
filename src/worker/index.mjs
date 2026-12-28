@@ -57,6 +57,18 @@ async function readJson(path) {
   }
 }
 
+/**
+ * The task's shell finds the user's own commands before the system's, as on the box. The daemon's own programs (git, tar) must not:
+ * a personal script named `git` would take their place. So the folders leave `env.PATH`, which every call of the daemon's reads.
+ * → the PATH the task's shell gets.
+ */
+export function ownPath(env, home) {
+  const task = env.PATH ?? "";
+  const personal = [".local/bin", "bin"].map((folder) => join(home, folder));
+  env.PATH = task.split(":").filter((dir) => !personal.includes(dir)).join(":");
+  return task;
+}
+
 /** The loopback listener's token: made once, then the same for as long as the profile folder lives. */
 async function loopbackToken(path) {
   try {
@@ -186,6 +198,9 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
     state.worker = { id: workerId, kind: cred.kind };
     const attached = cred.kind === "local"; // its engine already runs
     const colocated = cred.kind === "local"; // on the same server as Manta
+    // (beside Manta there is one PATH, the box's own)
+    const taskPath = colocated ? env.PATH : ownPath(env, home);
+    if (!colocated) env.MANTA_WORKER_TASK_PATH = taskPath;
 
     journal = createJournal({ fs: nodeFs(), dir: file(`journal-${workerId}`) });
     await journal.load();
@@ -242,7 +257,7 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
     // (an engine that already runs has its own environment)
     if (attached) engine = createAttached({ env: { ...env, HOME: home }, log: (m) => say("warn", m) });
     else {
-      const engineEnv = { ...env, HOME: home, ...(address ? { MANTA_SERVER_URL: address } : {}) };
+      const engineEnv = { ...env, PATH: taskPath, HOME: home, ...(address ? { MANTA_SERVER_URL: address } : {}) };
       delete engineEnv.MANTA_BOX_TOKEN;
       for (const name of ["LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"]) delete engineEnv[name];
       if (token) engineEnv.MANTA_BOX_TOKEN = token;

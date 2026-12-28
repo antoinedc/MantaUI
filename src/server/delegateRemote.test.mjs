@@ -286,6 +286,15 @@ test("uncommitted files: one line for the lead with the files and until when the
   assert.ok(texts(w2)[0].includes("2 files are in no commit (notes.txt, x.js); the task's machine is kept until 2027-01-02."));
 });
 
+test("what was not sent to the machine is in the task's result", async () => {
+  const w = world();
+  const job = await start(w);
+  const notSent = "Not sent to the machine: `deploy.sh` (it looks like it holds a secret).";
+  await report(w, job, { notSent });
+  assert.equal(texts(w).length, 1);
+  assert.ok(texts(w)[0].split("\n").includes(notSent), texts(w)[0]);
+});
+
 test("a reviewer that only read, with no commits, ends right", async () => {
   const w = world();
   w.deps.gitRun = async (args) => ({ stdout: args.includes("--show-toplevel") ? `${REPO}\n` : "" });

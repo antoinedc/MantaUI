@@ -595,7 +595,8 @@ export function createRunner({
     // a setup that goes on after a failed install says so by making this file (a user's own server's does)
     const failedFile = join(dir, `setup-${t.jobId}.${t.attempt}.failed`);
     rmSync(failedFile, { force: true });
-    const env = { ...process.env, ...t.params.env };
+    // the project's setup is a shell of the task's, so it has the task's PATH (`ownPath`, index.mjs)
+    const env = { ...process.env, PATH: process.env.MANTA_WORKER_TASK_PATH ?? process.env.PATH, ...t.params.env };
     // its own process group: a stop ends the install and everything it started
     const child = spawn("bash", ["-lc", command], { cwd: t.path, env: { ...env, MANTA_WORKER_PATH: env.PATH, MANTA_SETUP_FAILED: failedFile }, stdio: ["ignore", out, out], detached: true });
     closeSync(out);

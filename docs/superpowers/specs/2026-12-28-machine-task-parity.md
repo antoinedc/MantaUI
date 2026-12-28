@@ -114,6 +114,8 @@ A path that already exists is never replaced: with a box that runs as `root`, `~
 - Attached files are sent only from the uploads folder; another listed file is named in the note. Until step 4, `boxFiles` still keeps such a task on the box.
 - A package marked `private` is not installed from the registry: what has its name there is someone else's.
 - On an own server the box's home is bound only when it is directly under `/home`.
+- A task on a machine may also open its own checkout through the project's path: the rules sent to the machine allow that path.
+- The task's shell finds a personal script before a system tool of the same name, as on the box. The worker's own calls (git, tar) don't.
 
 **Docker and `sudo`.** A sandbox holds one task and is deleted. If the box's user has the docker group or passwordless `sudo`, the worker's user gets the same when the image is built. Never on an own server.
 
