@@ -155,8 +155,33 @@ for (const [name, what] of [["an earlier round the merged version contains", "ea
     await w.tick();
     assert.equal(w.row(line).state, "done");
     assert.equal(ids(w.asked()[0].instruction, /the change of/).length, 1);
+    assert.equal(ids(w.asked()[0].instruction, /document that is not merged/).length, what === "document" ? 1 : 0, "the model is told");
   });
 }
+
+test("a merge into another branch leaves the change unmerged, also beside an earlier round and a document", async (t) => {
+  const w = checked(t);
+  const line = w.line();
+  w.task(line, { commit: SHA });
+  w.earlier = "c".repeat(40);
+  w.document = "d".repeat(40);
+  w.task(line, { commit: w.earlier });
+  w.task(line, { commit: w.document });
+  w.tie("delivery", "rcpt_1", line);
+  w.answer = done(/file delivered/);
+  await w.side.onMerged({ project: PROJECT, repo: "acme/shop", number: 7, sha: SHA, base: "release", branch: "gift-cards", sessionID: "ses_main", at: Date.now() });
+  await w.tick();
+  assertAsked(w, line);
+});
+
+test("a report newer than the user's last message doesn't hide that message", async (t) => {
+  const { w, line } = await merged(t, parts(/it reported|merged into/));
+  w.asks.decide(w.says("And in blue please", "ses_main", { tell: false }), line, "ses_main", "added");
+  w.task(line, { result: "Looked at blue." });
+  await w.tick();
+  assert.match(w.asked()[0].instruction, /Looked at blue/);
+  assertAsked(w, line);
+});
 
 /** One part per entry, each named by all the facts matching it. */
 const parts = (...what) => ({ instruction }) => answer("done", {

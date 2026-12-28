@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -325,10 +325,21 @@ test("git says whether a version contains an earlier one, and whether a branch o
   assert.deepEqual([await landed.holds(r.dir, two, one), await landed.holds(r.dir, one, two)], [true, false]);
   assert.equal(await landed.onlyDocuments(r.dir, two), false);
   r.git("checkout", "-q", "main");
-  r.git("checkout", "-qb", "mockup");
-  const page = r.commit("mockup.md");
-  assert.equal(await landed.onlyDocuments(r.dir, page), true);
+  const branch = (name, ...files) => {
+    r.git("checkout", "-q", "main");
+    r.git("checkout", "-qb", name);
+    mkdirSync(join(r.dir, "docs"), { recursive: true });
+    return files.map((f) => r.commit(f)).at(-1);
+  };
+  const page = branch("mockup", "docs/mockup.html", "docs/review.md");
+  const tips = new Map();
+  assert.equal(await landed.onlyDocuments(r.dir, page, tips), true);
+  for (const [name, ...files] of [["mixed", "docs/guide.md", "shop.js"], ["docs-code", "docs/tool.ts"], ["prompt", "prompt.md"]]) {
+    assert.equal(await landed.onlyDocuments(r.dir, branch(name, ...files)), false, name);
+  }
   assert.equal(await landed.onlyDocuments(r.dir, "f".repeat(40)), false, "a commit git doesn't have proves nothing");
+  rmSync(r.dir, { recursive: true, force: true });
+  assert.deepEqual([await landed.holds(r.dir, two, one), await landed.onlyDocuments(r.dir, page, tips)], [true, true], "answers about commits are remembered");
 });
 
 test("one pass asks git about at most 20 items it has no answer for; the rest follow in later passes", async (t) => {
