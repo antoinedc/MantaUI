@@ -27,6 +27,10 @@ consumes the bus envelopes in the renderer.
   `peers.mjs` does, via the shared `resolveWorkspace` (sessionID first, then a
   `paneCurrentPath === directory` fallback). No second resolver. Pure logic,
   injected I/O, no durable store — a live claim, computed per call.
+  A directory match gives the **workspace only** (side chat, voice line,
+  subagent): compact and switch-model act on the caller's own sessionID,
+  rename is refused (no window to rename), and list-sessions marks nobody
+  as the caller.
 - **The four actions:**
   - `compactSession` — calls the existing `oc.compactSession`. `{ok:true}`;
     no bus event (opencode already emits `session.compacted` and the renderer
