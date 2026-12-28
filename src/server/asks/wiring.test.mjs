@@ -374,3 +374,33 @@ test("a task announced without a line is tied, and a merge reaches the record", 
   await w.side.onMerged({ project: PROJECT, repo: "acme/shop", number: 7, sha, base: "main", branch: "gift-cards", sessionID: "ses_main", at: ++w.clock });
   assert.equal(w.asks.link("merge", `acme/shop#7@${sha}`).ask_id, ask);
 });
+
+/** A message the reader files in part: one line opened, and a part of `kind` left over. A task is launched while it is answered. */
+async function leftOver(t, kind) {
+  const w = box(t);
+  w.answer = JSON.stringify({ parts: [part([1], "request", "Sell gift cards", { title: "Gift cards" }), part([2], kind, "How long they last", { owed: false })] });
+  const message = w.says("Sell gift cards. How long do they last?");
+  const { results: [{ asks: [{ ask }] }] } = await w.call("ses_main", [{ op: "lines" }]);
+  w.jobs.push({ id: "job_1", status: "running" });
+  await w.engine.link({ kind: "run", ref: "job_1", fromSession: "ses_main", at: ++w.clock });
+  const turnEnds = async (running) => {
+    w.bus.publish({ kind: "stream", sub: "running", sessionId: "ses_main", payload: { running } });
+    await flush();
+  };
+  await turnEnds(false);
+  return { w, ask, message, turnEnds };
+}
+
+test("a part the reader left unfiled holds the tie until it is closed", async (t) => {
+  const { w, ask, message, turnEnds } = await leftOver(t, "question");
+  assert.equal(w.asks.link("run", "job_1").ask_id, "");
+  await w.call("ses_main", [{ op: "none", messages: [message] }]);
+  await turnEnds(true);
+  await turnEnds(false);
+  assert.equal(w.asks.link("run", "job_1").ask_id, ask);
+});
+
+test("a remark left over doesn't delay the tie", async (t) => {
+  const { w, ask } = await leftOver(t, "remark");
+  assert.equal(w.asks.link("run", "job_1").ask_id, ask);
+});

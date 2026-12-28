@@ -30,7 +30,7 @@ A new function `tieLoose(session)` fills `ask_link` rows that hold no line. It r
 1. **`message`**: the user messages the reply that made the record answers (`replyInputs`).
 2. **`result`**: the tasks whose results started that reply (the posted message carries `metadata.manta.jobId`).
 
-No tie either while one of those messages is being read, or its reading failed and it is neither filed nor closed; when the start of the reply isn't in the records read; to a line of another project than the task's or merge's; or from a task or item to an ended line. An existing tie is never changed. The launch refusal stays. The same function ties older rows of the open lines at the first pass.
+No tie either while one of those messages is being read, has neither a successful reading nor a filing, or has a part other than a plain remark that the reader left unfiled and nobody has taken or closed; when a posted message that started the reply doesn't lead to a line (posts that never start a reply don't count: a note from a line, a line's finish, a topic's outcome, a spoken-message note; an unknown kind of post counts); when the start of the reply isn't in the records read; to a line of another project than the task's, item's or merge's; or from a task or item to an ended line. An existing tie is never changed. The launch refusal stays. The same function ties older rows of the open lines at the first pass.
 
 ### 2.2 Merges are recorded
 `createAgentMerger` gets `onMerged({project, repo, number, sha, base})`, called once when it learns the pull request is merged, whoever merged it. It writes `ask_link` kind `merge`, ref `<repo>#<number>@<sha>`, tied through the task that left that commit (`item_run.code_version`), else its branch. When such a task is known, the merge is tied through it or not at all; only with no known task does 2.1 apply. Merges made elsewhere are found by the landed check over the line's task commits, in the safety pass. A failure here is logged and never affects the merge.
@@ -79,6 +79,8 @@ Packet with the prompt, at most about 5,500 tokens: the user's messages of the l
 
 It then writes through the existing finish, with `result` checked by `textProblem` and an `ask_event` `{by: "box", facts, version}`. If any condition fails, the leading conversation is asked: "this looks finished: finish it or say what is left". Writing in a done line reopens it, as today.
 
+**Two limits of these conditions.** A delivered file counts as a closing fact, so a delivered mockup passes the code's conditions when only the model says it covers the request. And "no newer user message" sees only messages filed on this line, so it misses a reversal filed elsewhere. If either kind fails the replay, change these two conditions before the prompt.
+
 | Other answers | Effect |
 |---|---|
 | `needs` | Sets `needs` (S1) with the action. Refused if it only says to try or check something delivered |
@@ -124,6 +126,14 @@ On a plan this uses quota, not dollars. The cap is the first limit reached. The 
 Zero wrong in about 130 moments still allows a true rate up to about 2% (rule of three), so every closing by the box stays in `ask_event`, and the lead reads all of them in the first week through a routine created at switch-on. One wrong closing turns the closing off until it is explained.
 
 A failed bar changes the prompt or rules, then the whole replay runs again. Tuning to one line is not allowed: a fix must name its general cause.
+
+**Two kinds of case the replay must contain.** The earlier hidden trial marked lines done that were not, for two reasons:
+1. **Only the first step was live.** One step was delivered or merged (a mockup, a plan, the first of several parts) and the rest of what was asked was not. Expected: not `done`.
+2. **The decision was reversed later.** The work was delivered or merged, then the user changed their mind, perhaps in a message filed on another line or in another conversation. Replayed after the reversal, the expected answer is not `done` for the old decision. Replayed before it, `done` can be right, and the reversal must then take the line up again.
+
+The set includes every wrongly marked case of that trial, plus cases of both kinds from other lines, so that it doesn't only test known failures. The sheet marks each case's kind before any model run, and the results give both kinds their own row: cases, wrongly closed. The bar is 0 wrongly closed in each row, in both runs. A kind with no case means the replay is incomplete, not passed. If there are fewer than 5 of a kind, the report says so next to the result.
+
+The trial's files are private: the script reads them in place, read only, and nothing from them enters the repository, a test or a pull request.
 
 **Switch.** One constant, `CHECKER_ON = false` in `asks/checker/index.mjs`. While false there are no calls and no writes. PR 4 sets it to true with the counts in its description, and an ordinary update turns it on. No config key. It applies where `asks.lineProjects` is on.
 

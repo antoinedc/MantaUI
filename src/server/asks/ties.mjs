@@ -3,9 +3,13 @@
 // missing tie is better than a wrong one: unless exactly one line is certain, there is none. No model call.
 import { replyInputs } from "../chatCommandRules.mjs";
 import { replyMessages } from "./engine.mjs";
+import { partLeft, readingOf } from "./work.mjs";
 
 const TIMELINE_PAGES = 5;
 const PAGE = 200; // records in one page of the timeline
+
+/** The box's posts that never start a reply: a note from a line, a line's finish, a topic's outcome, a spoken-message note. */
+const quiet = ({ metadata: m }) => !!(m?.askNote || m?.askDone || m?.manta?.kind === "topic-outcome" || m?.source === "spoken");
 
 const endsReply = (r) => r.type === "idle" || (r.type === "assistant" && r.finish && r.finish !== "tool-calls");
 
@@ -23,7 +27,7 @@ function replyAt(records, at) {
   const started = [];
   for (let i = upTo.findIndex((r) => r.id === firstId) - 1; i >= 0; i--) {
     if (upTo[i].type === "idle" || upTo[i].type === "assistant") break;
-    if (upTo[i].type === "synthetic") started.push(upTo[i]);
+    if (upTo[i].type === "synthetic" && !quiet(upTo[i])) started.push(upTo[i]);
   }
   return { inputs: replyInputs(upTo), started };
 }
@@ -52,25 +56,35 @@ export function createTies({ store, lineProjects, timeline, publish }) {
     return onBranch.length ? { found: ofRuns(onBranch, on), how: "branch" } : null;
   }
 
-  /** A message still being read, or whose reading failed and nobody has filed or closed, may yet be about a second line. */
+  /**
+   * May this message still be about a second line? It is being read; its reading failed, or it was never read, and nobody has filed or
+   * closed it; or the reader left a part of it, other than a plain remark, that nobody has taken or closed.
+   */
   function unsettled(messageId) {
-    const state = store.reading(messageId)?.state;
-    return state === "pending" || (state === "failed" && !store.decisions(messageId).length);
+    const { state, decided } = readingOf(store, messageId);
+    if (state === "pending") return true;
+    if (state === "failed" || state === "none") return !store.decisions(messageId).length;
+    return state === "done" && partLeft(store, messageId, decided, (p) => p.kind !== "remark");
   }
 
-  /** The lines of the messages a reply answers and of the task results that started it, counted together. */
+  /**
+   * The lines of the messages a reply answers and of the task results that started it, counted together. Every post that started it must
+   * lead to a line: what one without a known line set off may be about any.
+   */
   function byReply(reply, on) {
     const ids = reply.inputs.map((m) => m.id);
     if (ids.some(unsettled)) return { found: [] };
     const answered = lines(ids.flatMap((id) => store.tiedTo(id)), on);
-    const started = ofRuns(reply.started.map((r) => r.metadata?.manta?.jobId).filter(Boolean), on);
-    return { found: [...new Set([...answered, ...started])], how: answered.length ? "message" : "result" };
+    const started = reply.started.map((r) => ofRuns([r.metadata?.manta?.jobId].filter(Boolean), on));
+    if (started.some((found) => !found.length)) return { found: [] };
+    return { found: [...new Set([...answered, ...started.flat()])], how: answered.length ? "message" : "result" };
   }
 
   /** May this row take this line? Only of its own project; and a run or item never takes an ask that has ended. */
   function takes(row, askId) {
     const a = store.ask(askId);
-    const project = row.kind === "merge" ? JSON.parse(row.wanted).project : row.kind === "run" ? store.runProject(row.ref) : null;
+    const projectOf = { merge: () => JSON.parse(row.wanted).project, run: () => store.runProject(row.ref), item: () => store.itemProject(row.ref) };
+    const project = projectOf[row.kind]?.();
     if (project && a.project_slug !== project) return false;
     return a.state === "open" || (row.kind !== "run" && row.kind !== "item");
   }

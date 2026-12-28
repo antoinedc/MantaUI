@@ -64,8 +64,10 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
 - `ties.mjs`: what a main conversation makes names no line. `tieLoose(session)` fills the rows that hold none, when an untied task is
   announced and at each turn end, from the user messages that reply answers (`message`) and the task results that started it (`result`),
   counted together. A missing tie is better than a wrong one, so there is none unless exactly one line is certain: none for two lines; none
-  while a message is being read, or its reading failed and nobody has filed or closed it; none when the reply's start is past what is read;
-  none to a line of another project than the task's or merge's; and a run or item never takes an ended line. An existing tie never changes.
+  while a message is being read, has neither a filing nor a successful reading, or has a part other than a plain remark that the reader left
+  and nobody has taken or closed; none when a post that started the reply leads to no line (a task with no line, a merge post, any unknown
+  post; the box's quiet notes don't count); none when the reply's start is past what is read; none to a line of another project than the
+  task's, item's or merge's; and a run or item never takes an ended line. An existing tie never changes.
   `onMerged`, called by `agentMerge.mjs` each time it learns a pull request merged, writes an `ask_link` of kind `merge`
   (`<repo>#<number>@<sha>`). When the box knows a task for that commit (`commit`), else for its branch (`branch`), the merge is tied
   through such a task or not at all; only with no known task is it tied as above. With its project unknown it isn't tied. A failure

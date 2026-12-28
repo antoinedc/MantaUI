@@ -23,6 +23,8 @@ function box(t) {
   });
   const ties = createTies({ store, lineProjects: engine.lineProjects, timeline: async (_sid, o) => w.records.slice(-o.maxPages * (o.limit ?? 200)), publish: (e) => w.events.push(e) });
   w.ties = ties;
+  w.engine = engine;
+  w.handle = handle;
   w.store = store;
   const record = (r) => (w.records.push({ time: { created: ++w.clock }, ...r }), r.id);
   let n = 0;
@@ -35,6 +37,8 @@ function box(t) {
   };
   w.user = (id) => record({ id, type: "user", text: "Invented words" });
   w.result = (jobId) => record({ id: `msg_result${++n}`, type: "synthetic", metadata: { source: "subagent", manta: { jobId } } });
+  /** A message the box posts into the conversation. */
+  w.post = (metadata) => record({ id: `msg_post${++n}`, type: "synthetic", metadata });
   w.reply = () => record({ id: `msg_reply${++n}`, type: "assistant", finish: "tool-calls" });
   w.ends = () => {
     record({ id: `msg_end${++n}`, type: "assistant", finish: "stop" });
@@ -271,4 +275,80 @@ test("new work started from a finished line's result is not tied to it", async (
   await w.launch("job_2");
   assert.deepEqual(await w.ties.tieLoose(MAIN), []);
   assert.equal(w.lineOf("run", "job_2"), "");
+});
+
+/** The reply that `starts` sets off, during which the user writes about line A and Manta launches `job_next`. */
+async function steered(t, before) {
+  const w = box(t);
+  const a = w.line("Gift cards");
+  await before(w);
+  w.reply();
+  w.user(a.message);
+  w.reply();
+  await w.launch("job_next");
+  await w.ties.tieLoose(MAIN);
+  return { w, a };
+}
+
+for (const [what, starts] of [
+  ["the result of a task with no line", async (w) => {
+    w.reply();
+    await w.launch("job_loose");
+    w.ends();
+    w.result("job_loose");
+  }],
+  ["the result of a task the list has no record of", async (w) => w.result("job_unknown")],
+  ["a merged pull request post", async (w) => w.post({ source: "merge" })],
+]) {
+  test(`a reply started by ${what} ties nothing to the line the user then writes about`, async (t) => {
+    const { w } = await steered(t, starts);
+    assert.equal(w.lineOf("run", "job_next"), "");
+  });
+}
+
+for (const [what, metadata] of [
+  ["a note from a line", { source: "manta", askNote: { ask: "ask_1", title: "Order emails", count: 1 } }],
+  ["a line's finish", { source: "manta", askDone: { ask: "ask_1", title: "Order emails" } }],
+  ["a topic's outcome", { source: "manta", manta: { kind: "topic-outcome", topicId: "top_1" } }],
+  ["a spoken-message note", { source: "spoken", noteId: "note_1" }],
+]) {
+  test(`${what} before the user's message doesn't stop a tie`, async (t) => {
+    const { w, a } = await steered(t, async (w) => w.post(metadata));
+    assert.equal(w.lineOf("run", "job_next"), a.ask);
+  });
+}
+
+test("a task of another project, its item and a later task on that item all stay untied", async (t) => {
+  const w = box(t);
+  const cards = w.line("Gift cards");
+  w.handle.run(
+    "INSERT INTO item(id,project_slug,number,title,why,filer_kind,filer_id,state_category,suggested,dedupe_key,created_at,updated_at) VALUES ('itm_1',?,1,'Post','Why','chat','x','open','{}','k',1,1)",
+    BLOG,
+  );
+  w.user(cards.message);
+  w.reply();
+  await w.launch("job_1", { project: BLOG });
+  await w.engine.link({ kind: "item", ref: "itm_1", fromSession: MAIN, at: ++w.clock });
+  await w.ties.tieLoose(MAIN);
+  assert.deepEqual([w.lineOf("run", "job_1"), w.lineOf("item", "itm_1")], ["", ""]);
+  w.ends();
+  w.user(cards.message);
+  w.reply();
+  w.jobs.push({ id: "job_2", status: "running" });
+  await w.engine.link({ kind: "run", ref: "job_2", fromSession: MAIN, item: "itm_1", at: ++w.clock });
+  w.handle.run("INSERT INTO item_run(job_id,project_slug,kind,how,title,status,created_at) VALUES ('job_2',?,'task','launch','Task','running',?)", BLOG, w.clock);
+  await w.ties.tieLoose(MAIN);
+  assert.equal(w.lineOf("run", "job_2"), "");
+});
+
+test("a message with neither a reading nor a filing holds the tie until it is filed", async (t) => {
+  const w = box(t);
+  const cards = w.line("Gift cards");
+  w.user(cards.message);
+  w.user("msg_unfiled");
+  w.reply();
+  await w.launch("job_1");
+  assert.deepEqual(await w.ties.tieLoose(MAIN), []);
+  w.store.decide("msg_unfiled", "", MAIN, "none");
+  assert.equal((await w.ties.tieLoose(MAIN)).length, 1);
 });

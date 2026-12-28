@@ -32,6 +32,7 @@ export const ASK_SQL = Object.freeze({
   unfilled: "SELECT * FROM ask_link WHERE from_session=? AND ask_id=''",
   fill: "UPDATE ask_link SET ask_id=?,how=? WHERE kind=? AND ref=? AND ask_id=''",
   linksOfAsk: "SELECT * FROM ask_link WHERE ask_id=?",
+  itemProject: "SELECT project_slug FROM item WHERE id=?",
   runProject: "SELECT project_slug FROM item_run WHERE job_id=?",
   runsOfCommit: "SELECT job_id FROM item_run WHERE code_version=? AND project_slug=?",
   runsOfBranch: "SELECT job_id FROM item_run WHERE project_slug=? AND branch=?",
@@ -148,6 +149,8 @@ export function createAskStore({ handle, now = Date.now }) {
     fill: (kind, ref, askId, how) => run(ASK_SQL.fill, askId, how, kind, ref),
     linksOfAsk: (askId) => all(ASK_SQL.linksOfAsk, askId),
     recentCards: () => all(ASK_SQL.recentCards),
+    /** The project of a tracker item, or null when it has none or isn't there. */
+    itemProject: (itemId) => get(ASK_SQL.itemProject, itemId)?.project_slug ?? null,
     /** The project a task ran in, or null when the box has no row for it. */
     runProject: (jobId) => get(ASK_SQL.runProject, jobId)?.project_slug ?? null,
     /** The tasks of a project that left this commit, or worked on this branch. */
