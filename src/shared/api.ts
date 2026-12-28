@@ -18,7 +18,8 @@ import type {
   SendToChatResult,
 } from "./routines.js";
 import type { AsksChangedHint, AsksList } from "./askTypes.js";
-import type { ServersAddCommand, ServersError, ServersList, ServersRemoved } from "./servers.js";
+import type { ServersAddCommand, ServersError, ServersList, ServersRemoved, ServersSaved } from "./servers.js";
+import type { LimitKey } from "./limits.mjs";
 import type {
   AccountsRowStates,
   SessionClosePreview,
@@ -1357,6 +1358,8 @@ export interface Api {
   serversAddCommand(): Promise<ServersAddCommand | ServersError>;
   /** Answers as soon as the removal has begun; the end arrives through the list. */
   serversRemove(id: string): Promise<ServersRemoved | ServersError>;
+  /** Saves one limit the user set on the page. */
+  serversSetLimit(key: LimitKey, value: number): Promise<ServersSaved | ServersError>;
   /** The box published `{kind:"servers.changed"}`: read the list again. */
   onServersChanged(cb: () => void): () => void;
 

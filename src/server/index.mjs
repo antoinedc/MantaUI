@@ -64,12 +64,12 @@ import { createProjectsHandler } from "./projectsRoute.mjs";
 import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
 import { createAgentPublisher } from "./agentPublish.mjs";
 import { createWorkers } from "./workers.mjs";
+import { OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { createOwnFreestyleKey } from "./ownFreestyleKey.mjs";
 import { isPrivateServerUrl } from "../shared/transport.mjs";
 import { checkKey } from "../coordinator/machines/freestyle.mjs";
 import { createOwnServers } from "./ownServers.mjs";
 import { createServersApi, readBox } from "./serversApi.mjs";
-import { OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
@@ -926,7 +926,7 @@ const workers = await createWorkers({
   ownServers,
 });
 // The app's calls about them. Its address is the one the box really has, Tailscale included: a server, unlike a machine, can use that.
-const serversApi = createServersApi({ ownServers, views: () => workers.servers(), sandboxes: () => workers.sandboxes(), box: () => readBox({ runningTasks: () => delegateEngine.runningJobCount(), places: maxRunningJobs() }), address: () => publicBaseUrl(), publish: () => bus.publish({ kind: "servers.changed" }) });
+const serversApi = createServersApi({ ownServers, views: () => workers.servers(), sandboxes: () => workers.sandboxes(), setFreestyleLimit: (key, value) => workers.setFreestyleLimit(key, value), setTaskLimit: (value) => local.setTaskLimit(value), box: () => readBox({ runningTasks: () => delegateEngine.runningJobCount(), places: maxRunningJobs(), limits: local.taskLimitState }), address: () => publicBaseUrl(), publish: () => bus.publish({ kind: "servers.changed" }) });
 const boxTimeZone = createBoxTimeZone({
   loadStored: async () => (await local.configGet())?.boxTimeZone ?? null,
   saveStored: async (tz) => void (await local.configUpdate({ boxTimeZone: tz })),
@@ -3335,7 +3335,7 @@ const ownFreestyleKey = createOwnFreestyleKey({
   publicUrl: machineAddress,
   checkKey,
   records: () => loadDelegateJobsShared(),
-  limitsNote: `\n\nFor later, not for this reply: if the user asks to change the limits (5 machines at once, $5 a day), write ${WORKERS_FILE} as ${JSON.stringify(OWN_ACCOUNT)} with maxMachines or dailyUsd changed, and change nothing else in it.`,
+  limitsNote: `\n\nFor later, not for this reply: if the user asks to change the limits (5 machines at once, $5 a day), you may do it in ${WORKERS_FILE}. If that file exists, change only maxMachines or dailyUsd in it and never replace the file. If it doesn't, write it as ${JSON.stringify(OWN_ACCOUNT)} with that value changed. They can also set both in Settings → Servers.`,
   post: async (text, id) => {
     const sid = (await agentsEngine.leadConversation())?.sessionId;
     if (!sid) return false;

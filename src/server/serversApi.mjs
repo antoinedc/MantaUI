@@ -1,4 +1,4 @@
-// The app's calls about the user's own servers (#486): `servers:list`, `servers:addCommand`, `servers:remove` and the
+// The app's calls about the user's own servers (#486): `servers:list`, `servers:addCommand`, `servers:remove`, `servers:setLimit` and the
 // `servers.changed` hint. Types: `src/shared/servers.ts`.
 import { statfs as fsStatfs } from "node:fs/promises";
 import nodeOs, { homedir } from "node:os";
@@ -44,9 +44,9 @@ const tasksFolder = () => worktreeRootFromEnv(process.env) ?? homedir();
 
 /**
  * The box itself, as the list shows it: read at each call, never stored. `runningTasks()`: the tasks counted against the box's own
- * limit, `places`. A reading of the machine that fails is null.
+ * limit, `places`; `limits()`: whether the user can set it. A reading of the machine that fails is null.
  */
-export async function readBox({ runningTasks, places, platform = process.platform, os = nodeOs, statfs = fsStatfs, folder = tasksFolder, log = (line) => console.warn(`[servers] ${line}`) }) {
+export async function readBox({ runningTasks, places, limits, platform = process.platform, os = nodeOs, statfs = fsStatfs, folder = tasksFolder, log = (line) => console.warn(`[servers] ${line}`) }) {
   const reading = async (what, read) => {
     try {
       const value = await read();
@@ -60,6 +60,7 @@ export async function readBox({ runningTasks, places, platform = process.platfor
     name: os.hostname(),
     running: await runningTasks(),
     places,
+    ...(limits ? { limits: limits() } : {}),
     cpuPct: await reading("processor load", () => percent(os.loadavg()[0] / os.availableParallelism())),
     // (a Mac's free memory leaves out its file cache: the number would mislead)
     memUsedPct: platform === "darwin" ? null : await reading("memory", () => percent(1 - os.freemem() / os.totalmem())),
@@ -72,9 +73,9 @@ export async function readBox({ runningTasks, places, platform = process.platfor
 
 /**
  * `views()`: `workers.servers()`. `box()`: `readBox`. `address()`: where a server would reach this box, "" without one. `publish()`: sends
- * `servers.changed`.
+ * `servers.changed`. `setFreestyleLimit(key, value)`: `workers.setFreestyleLimit`. `setTaskLimit(value)`: `local.setTaskLimit`.
  */
-export function createServersApi({ ownServers, views, box, sandboxes, address, publish, platform = process.platform, log = (line) => console.warn(`[servers] ${line}`) }) {
+export function createServersApi({ ownServers, views, box, sandboxes, setFreestyleLimit, setTaskLimit, address, publish, platform = process.platform, log = (line) => console.warn(`[servers] ${line}`) }) {
   let told;
   let checking = false;
   let again = false;
@@ -138,6 +139,14 @@ export function createServersApi({ ownServers, views, box, sandboxes, address, p
         return await ownServers.remove(id);
       } catch (e) {
         return failed("remove", "Manta could not remove the server. Try again.")(e);
+      }
+    },
+    /** A limit the user set on the page. The app's call only: no tool, and no task on a machine, reaches it. */
+    setLimit: async ({ key, value } = {}) => {
+      try {
+        return await (key === "maxRunningJobs" ? setTaskLimit(value) : setFreestyleLimit(key, value));
+      } catch (e) {
+        return failed("setLimit", "Manta could not save this limit. Try again.")(e);
       }
     },
     /** Something of a server may have changed: `servers.changed` goes out if the list did. Never throws. */

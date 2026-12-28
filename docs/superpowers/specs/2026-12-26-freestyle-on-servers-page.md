@@ -3,6 +3,9 @@
 Status: design v4, approved by the user on 27 Dec ("Build it as shown"). Desktop only.
 Mockup: `docs/screens/servers/freestyle-mockup.html` (wins on looks and wording). Add and Remove stay as in `docs/screens/servers/`.
 
+Since 28 Dec (asked for and approved by the user) the page also sets three limits: tasks at once on the box's row, and dollars a day and machines at
+once on Freestyle's panel (`settings/LimitField.tsx`, `server/freestyleLimits.mjs`). That replaces "nothing to press" for these three only.
+
 **Problem.** Someone who pays for cloud machines can't see in the app whether they are used, what they cost or how much agent work that
 bought. It worked when they can answer that at a glance on this page, without asking Manta.
 
