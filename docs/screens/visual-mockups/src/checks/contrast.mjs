@@ -1,5 +1,5 @@
-// Lowest text contrast on the page: using it, with the tools on and a note box open, and on the next version; light and dark.
-import { launch, open, E, centre, drag } from './lib.mjs'
+// Lowest text contrast on the page: using it, with a selection, a drawing's bubble and the list of changes open, and on the next version; light and dark.
+import { launch, open, E, centre, drag, tool, pickEl, sizeKeys, words } from './lib.mjs'
 const b = await launch(); let worst = 99
 const audit = (p, label) => p.evaluate(label => {
   const cv = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
@@ -22,10 +22,11 @@ for (const scheme of ['light', 'dark']) {
   const { p } = await open(b, { colorScheme: scheme })
   const say = r => { worst = Math.min(worst, r[1][0]); console.log(JSON.stringify(r)) }
   say(await audit(p, scheme + ' using'))
-  await p.click('#notesbtn'); await p.click(E('a', 'capacity-ready', 'Row web-preview')); await p.click('#w-less'); await p.click(E('a', 'capacity-ready', 'Meter')); await p.click('#m-prev'); await p.click('#m-prev')
-  await p.click('[data-tool="arrow"]'); const s = await centre(p, E('c', 'top', 'Count')), e = await centre(p, E('c', 'capacity-ready', 'Meter')); await drag(p, s[0], s[1], e[0], e[1])
-  say(await audit(p, scheme + ' tools on, drawing note open')); await p.click(E('b', 'capacity-ready', 'Footnote')); await p.click('#c-del'); say(await audit(p, scheme + ' element note open'))
-  await p.keyboard.press('Escape'); await p.keyboard.press('Escape'); await p.click('#n-send'); await p.waitForTimeout(1500); say(await audit(p, scheme + ' next version'))
+  await tool(p, 'move'); await pickEl(p, E('a', 'capacity-ready', 'Row web-preview')); await sizeKeys(p, -16, 0); say(await audit(p, scheme + ' selected, the size label says what the layout gives'))
+  await pickEl(p, E('a', 'capacity-ready', 'Meter')); await p.keyboard.press('ArrowDown')
+  await tool(p, 'arrow'); const s = await centre(p, E('c', 'top', 'Count')), e = await centre(p, E('c', 'capacity-ready', 'Meter')); await drag(p, s[0], s[1], e[0], e[1])
+  say(await audit(p, scheme + ' drawing, its bubble open')); await words(p, 'Look here'); await p.click('#chg'); await p.waitForTimeout(100); say(await audit(p, scheme + ' list of changes open')); await p.keyboard.press('Escape')
+  await p.click('#n-send'); await p.waitForTimeout(1600); say(await audit(p, scheme + ' next version, answers open'))
 }
 console.log((worst >= 4.5 ? 'PASS ' : 'FAIL ') + 'lowest text contrast is ' + worst + ':1 (4.5 needed)')
 await b.close()

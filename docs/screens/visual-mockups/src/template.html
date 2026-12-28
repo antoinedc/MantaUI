@@ -88,7 +88,7 @@ h2 { font-size: 18px; font-weight: 600; line-height: 1.3; }
 /* a finger on a drawing moves the drawing; anywhere else it still scrolls the page (the layer itself takes no touches) */
 .selecting .ink { touch-action: none; }
 .selecting .ink .hit { pointer-events: stroke; cursor: move; touch-action: none; } .selecting .ink .hit.fill { pointer-events: all; }
-.lifted { position: relative; z-index: 3; opacity: .9; box-shadow: 0 8px 24px rgba(0, 0, 0, .25); } .lifted, .lifted * { pointer-events: none !important; }
+[data-lifted] { position: relative; z-index: 3; opacity: .65; box-shadow: 0 8px 24px rgba(0, 0, 0, .25); } [data-lifted], [data-lifted] * { pointer-events: none !important; }
 .bname { display: inline-flex; align-items: center; min-height: 28px; padding: 2px 4px; margin-bottom: 4px; border: 0; border-radius: 4px; background: none; font: 600 12px/1.2 var(--sans); color: var(--tx2); cursor: zoom-in; }
 .bname:hover { color: var(--accent); }
 /* zoomed out, the name keeps a 24 px target: the extra reaches into the empty space above and to the right of it */
@@ -222,7 +222,7 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
 .ib.sm { min-width: 28px; min-height: 28px; }
 .mbar { padding: 6px 14px; border-bottom: 1px solid var(--border-subtle); gap: 6px 16px; font-size: 12px; }
 .opts button { min-height: 26px; padding: 2px 9px; font-size: 12px; }
-.surface { height: clamp(420px, 68vh, 640px); }
+@media (min-width: 760px) { .surface { height: clamp(420px, 68vh, 640px); } }
 .glass { position: absolute; inset: 0; pointer-events: none !important; }
 .adding .glass { pointer-events: auto !important; cursor: default; }
 .viewer[data-tool="hand"] .glass, .viewer.space .glass { cursor: grab; touch-action: none; }
@@ -231,7 +231,7 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
 .viewer[data-tool="comment"] .glass { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M4 4h16v12h-9l-5 4v-4H4z' fill='%231764D8' stroke='white' stroke-width='1.5' stroke-linejoin='round'/%3E%3C/svg%3E") 5 20, crosshair; }
 .drawing .glass { cursor: crosshair; touch-action: none; }
 .editing .glass { pointer-events: none !important; }
-.moving .glass, .moving .selbox { cursor: grabbing !important; }
+.moving .glass, .moving .selbox { cursor: grabbing !important; } .moving .ssize, .moving .sname, .moving [data-h] { visibility: hidden; }
 .plane [contenteditable] { outline: none; cursor: text; -webkit-user-select: text; user-select: text; }
 .hov { position: absolute; border: 1.5px solid var(--accent); pointer-events: none !important; }
 .selbox { border: 1.5px solid var(--accent); border-radius: 0; pointer-events: auto !important; touch-action: none; }
@@ -290,7 +290,7 @@ html.full { overflow: hidden; }
 <header class="wrap top">
   <p class="kicker">Proposal · nothing here is built yet</p>
   <h1>Mockups you can lay out, edit by hand and talk to</h1>
-  <p class="lede">Mockups stay real, working pages, and would gain three things: boards side by side, a small set of editing tools inside Add a note, and controls that your click, your note and your voice all press the same way.</p>
+  <p class="lede">Mockups stay real, working pages, and would gain three things: boards on a canvas, a toolbar to move, reword and resize things by hand, and controls that your click, your change and your voice all press the same way.</p>
 </header>
 
 <section class="wrap ex" aria-labelledby="ex-h">
@@ -383,9 +383,18 @@ html.full { overflow: hidden; }
 { "v": 1, "actions": { "retry": { "label": "Try again", "when": { "state": "error" } } } }
 </script>
 
+<section class="wrap" aria-labelledby="tl-h">
+  <h2 id="tl-h">What the tools do</h2>
+  <div class="plain">
+    <p><b>Three things, done directly on the page:</b> move an element to a new place in the layout, change a text where it stands, resize by the corners and edges. Around them: select and go deeper, undo and redo, pan and zoom, comment. Drawing is one quiet entry. Delete is only the Delete key.</p>
+    <p><b>Proposed, not asked for:</b> changing text, Delete, undo and redo. <b>Left out:</b> placing things freely, colours and spacing, adding or copying elements, selecting several at once.</p>
+    <p><b>Checked for you on the next version:</b> a size, a place, a text, a deletion. A comment or a drawing is answered by the agent and left for you to judge; a drawing always means “look here” and is never built as drawn.</p>
+    <p><b>On a phone:</b> Use, Move, Text and Comment, by finger. Left out there: drawing, the hand, zoom and the full-size view, because the boards stack and the page scrolls.</p>
+  </div>
+</section>
+
 <section class="wrap" aria-labelledby="dg-h">
-  <h2 id="dg-h">How click, voice, note and agent connect</h2>
-  <p class="sub">A click and a spoken request press the same control, and “done” is said only when the named result is showing. A note or an edit goes to the agent, and the next version is checked. Each box is a real element: Add a note can be pinned on one box.</p>
+  <h2 id="dg-h">How click, voice, change and agent connect</h2>
   <div class="diagram">
     <div class="d-wide"><!--WIDE--></div>
     <div class="d-phone">
@@ -395,116 +404,81 @@ html.full { overflow: hidden; }
   </div>
 </section>
 
-<section class="wrap" aria-labelledby="tl-h">
-  <h2 id="tl-h">The editing tools</h2>
-  <p class="sub">You asked for a fuller set than resize. This is the smallest one that covers it: one short toolbar, shown when you press Add a note. Every edit is a numbered note in the one Send, shows at once as yours, can be undone, and is checked on the next version.</p>
-  <div class="inout">
-    <div class="card"><b>In</b>
-      <ul>
-        <li><b>Resize</b> any element <span class="who you">you asked</span></li>
-        <li><b>Move</b> an element or a whole board to a new place in the order <span class="who you">you asked</span></li>
-        <li><b>Draw</b> on top: pen, arrow, box <span class="who you">you asked</span></li>
-        <li><b>Change the text</b> of an element <span class="who">proposed</span></li>
-        <li><b>Delete</b> an element <span class="who">proposed</span></li>
-        <li><b>Undo and redo</b>, one step at a time <span class="who">proposed</span></li>
-      </ul></div>
-    <div class="card"><b>Left out, and why</b>
-      <ul>
-        <li><b>Placing things freely.</b> A web page’s layout decides positions; a free position would only hold at one width.</li>
-        <li><b>Duplicate, and adding new boxes or text to the design.</b> Draw where and say what: the agent builds it.</li>
-        <li><b>Colours and spacing.</b> Free values leave the product’s own palette. Say it in words.</li>
-        <li><b>Selecting several at once, and alignment guides.</b> Select what they sit in; the layout aligns.</li>
-        <li><b>A text tool for drawings.</b> Every mark already carries your words.</li>
-      </ul></div>
-  </div>
-  <div class="plain">
-    <p><b>Two kinds of mark.</b> A change to the design (size, place, text, delete) acts on the real element and is built as asked, or stays open with the reason. A drawing sits on top in its own colour and always means “look here”: it is never built as drawn, your words say what to do, and its answer can’t be checked for you.</p>
-    <p><b>What can be checked for you:</b> a size (measured), a place (same container, same neighbours), a text (read back) and a deletion (no longer found). Drawings and notes in words are answered by the agent and left for you to judge.</p>
-    <p><b>On a phone:</b> everything works by finger except dragging to move, which becomes two Move buttons. A draw tool makes one mark and switches itself off, so the page scrolls again. The note box takes about half the screen there.</p>
-    <p><b>By keyboard:</b> Tab reaches every element and Enter selects it; arrow keys on a handle resize or move; Esc steps back out. Drawing needs a pointer: a note on the element says the same thing.</p>
-  </div>
-</section>
-
-<section class="wrap" aria-labelledby="sh-h">
-  <h2 id="sh-h">Which shape when</h2>
-  <p class="sub">The agent picks the shape from what you need. You never choose a format, and all three are the same kind of page, with versions and notes as today.</p>
-  <div class="cards">
-    <div class="card">
-      <svg viewBox="0 0 96 60" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="22" y="4" width="52" height="52" rx="5"/><path d="M30 16h24M30 26h36M30 34h30"/><rect x="30" y="42" width="20" height="7" rx="3" fill="currentColor"/></svg>
-      <b>One working page</b><p>To try one flow: click through it, switch its states.</p></div>
-    <div class="card">
-      <svg viewBox="0 0 96 60" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="8" width="26" height="44" rx="4"/><rect x="35" y="8" width="26" height="44" rx="4"/><rect x="66" y="8" width="26" height="44" rx="4"/><path d="M10 18h14M41 18h14M72 18h14"/></svg>
-      <b>Boards side by side</b><p>To compare designs, or to see a whole flow at once.</p></div>
-    <div class="card">
-      <svg viewBox="0 0 96 60" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="22" width="24" height="16" rx="3"/><rect x="68" y="6" width="24" height="16" rx="3"/><rect x="68" y="38" width="24" height="16" rx="3"/><path d="M28 30h18M46 30V14h22M46 30v16h22"/></svg>
-      <b>A diagram</b><p>To see how the parts of a system or a workflow connect.</p></div>
-  </div>
-</section>
-
-<section class="wrap" aria-labelledby="st-h">
-  <h2 id="st-h">The four steps</h2>
-  <p class="sub">Each one is useful without the next. You said the order doesn’t matter, so this is only the order that needs the least rework.</p>
-  <ol class="steps">
-    <li><span><b>Notes remember their screen.</b> A note reopens the screen it was written on; new mockups say what each of their controls shows; systems and workflows come with a diagram. No new control.</span></li>
-    <li><span><b>Boards.</b> Several designs, or a whole flow, on one surface you can move, zoom and fit. A phone stacks them.</span></li>
-    <li><span><b>Editing tools.</b> Inside Add a note: resize, move, draw, change text, delete, undo. Each shows at once as yours; Send asks the agent to build it, and the next version is checked.</span></li>
-    <li><span><b>Voice.</b> Say which screen you want. You hear “done” only when it is showing.</span></li>
-  </ol>
-  <p class="small" style="margin-top:10px">iPhone: pages open there today, with their versions, but without notes of any kind. Boards would stack there from step 2; notes, the editing tools and voice on a page need notes built for iPhone first, which is not in these four steps.</p>
-</section>
-
-<section class="wrap" aria-labelledby="ds-h">
-  <h2 id="ds-h">Where the two models disagreed</h2>
-  <p class="sub">Two models wrote a proposal each without seeing the other’s, then criticised both.</p>
-  <div class="tblwrap" tabindex="0" role="region" aria-labelledby="ds-h">
+<section class="wrap" aria-labelledby="ho-h">
+  <h2 id="ho-h">How other tools do it</h2>
+  <div class="tblwrap how" tabindex="0" role="region" aria-labelledby="ho-h">
   <table role="table">
-    <caption class="vh">Where the two proposals differed, what was chosen and why</caption>
-    <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Point</th><th scope="col" role="columnheader">Astra 6.3</th><th scope="col" role="columnheader">Fable 5.2</th><th scope="col" role="columnheader">Chosen</th><th scope="col" role="columnheader">Why</th></tr></thead>
+    <caption class="vh">How six tools let you select, move, resize and change text, and what this proposal takes from each</caption>
+    <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Tool</th><th scope="col" role="columnheader">Select and go deeper</th><th scope="col" role="columnheader">Move</th><th scope="col" role="columnheader">Resize</th><th scope="col" role="columnheader">Change text</th><th scope="col" role="columnheader">What we take</th></tr></thead>
     <tbody role="rowgroup">
-      <tr role="row"><td role="cell">How a mockup says what it can do</td><td role="cell" data-th="Astra 6.3">A separate written list of screens and moves, with every control tied to it</td><td role="cell" data-th="Fable 5.2">Mark the page’s ordinary controls, nothing more</td><td role="cell" class="pick" data-th="Chosen">Mark the controls and name what each must show; a short list only for what a control can’t say</td><td role="cell" data-th="Why">Least work for whoever writes the mockup, and “done” is checked against what is visible</td></tr>
-      <tr role="row"><td role="cell">A canvas</td><td role="cell" data-th="Astra 6.3">Keep one: boards on a surface</td><td role="cell" data-th="Fable 5.2">Drop it; notes on the page are enough</td><td role="cell" class="pick" data-th="Chosen">Boards on a surface that moves and zooms</td><td role="cell" data-th="Why">It is what you asked for: several designs laid out</td></tr>
-      <tr role="row"><td role="cell">What can be resized</td><td role="cell" data-th="Astra 6.3">Only what the mockup’s author allowed</td><td role="cell" data-th="Fable 5.2">Any element</td><td role="cell" class="pick" data-th="Chosen">Any element, saying so when the layout decides the size</td><td role="cell" data-th="Why">No recent mockup marks anything as resizable, so nothing would have had handles</td></tr>
-      <tr role="row"><td role="cell">Diagrams</td><td role="cell" data-th="Astra 6.3">The official drawing tool, drawn when the page is written</td><td role="cell" data-th="Fable 5.2">A lighter third-party one, drawn by the box on delivery</td><td role="cell" class="pick" data-th="Chosen">The official tool, drawn when the page is written</td><td role="cell" data-th="Why">It now draws without a browser; the other has had no update since May, and a part it depends on has stricter licence terms (EPL or GPL)</td></tr>
-      <tr role="row"><td role="cell">Understanding what you say</td><td role="cell" data-th="Astra 6.3">Exact label words, matched in the window</td><td role="cell" data-th="Fable 5.2">Labels given to the general voice chooser</td><td role="cell" class="pick" data-th="Chosen">A second, separate choice that sees only the mockup’s stored labels and can only return one of them</td><td role="cell" data-th="Why">You can phrase it naturally, and text written by a page never reaches the part that can message projects</td></tr>
+      <tr role="row"><td role="cell">Figma</td><td role="cell" data-th="Select and go deeper">A click selects the outer layer; double-click or Enter goes one level in; Ctrl or ⌘ + click goes to the deepest</td><td role="cell" data-th="Move">Drag to a place shown by a line; arrow keys reorder</td><td role="cell" data-th="Resize">Handles on corners and edges; the size shows under the selection</td><td role="cell" data-th="Change text">Double-click, or Enter</td><td role="cell" data-th="What we take" class="pick">The whole model: it is the one you know</td></tr>
+      <tr role="row"><td role="cell">Webflow</td><td role="cell" data-th="Select and go deeper">A click selects the element under the pointer; a label or ↑ reaches its parent</td><td role="cell" data-th="Move">Drag; a line shows the place</td><td role="cell" data-th="Resize">In a side panel</td><td role="cell" data-th="Change text">Double-click</td><td role="cell" data-th="What we take" class="pick">The name on the selection; a move is a place in the layout, never a free position</td></tr>
+      <tr role="row"><td role="cell">Lovable</td><td role="cell" data-th="Select and go deeper">A toolbar inside the preview, bottom centre; each tool changes what a click does</td><td role="cell" data-th="Move">Described in words</td><td role="cell" data-th="Resize">Described in words</td><td role="cell" data-th="Change text">A text tool: click any text and type</td><td role="cell" data-th="What we take" class="pick">Where the toolbar sits; the Text tool; one Send for everything</td></tr>
+      <tr role="row"><td role="cell">v0</td><td role="cell" data-th="Select and go deeper">Hover outlines, a click selects; a switch goes back to using the app</td><td role="cell" data-th="Move">—</td><td role="cell" data-th="Resize">In a side panel</td><td role="cell" data-th="Change text">In a side panel</td><td role="cell" data-th="What we take" class="pick">Edits wait, with undo, until you send them; a clear way back to using the mockup</td></tr>
+      <tr role="row"><td role="cell">Cursor</td><td role="cell" data-th="Select and go deeper">Click to select</td><td role="cell" data-th="Move">Drag and drop in the running page; the agent then writes it</td><td role="cell" data-th="Resize">Sliders in a sidebar</td><td role="cell" data-th="Change text">—</td><td role="cell" data-th="What we take" class="pick">You move it by hand, the agent builds it</td></tr>
+      <tr role="row"><td role="cell">Canva</td><td role="cell" data-th="Select and go deeper">A click selects the group, a second click the item inside</td><td role="cell" data-th="Move">Drag from the middle</td><td role="cell" data-th="Resize">Corner handles</td><td role="cell" data-th="Change text">Double-click</td><td role="cell" data-th="What we take" class="pick">By finger, a second tap goes one level in</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="small" style="margin-top:8px">Read on each tool’s own pages on 28 Dec 2026; Webflow and Canva from excerpts of their help pages. Most editors of live pages select the element under the pointer and resize in a panel; the canvas tools select the outer thing first and resize by handles. You asked for the canvas way, so that is the one here, with three shortcuts for real pages: the outline on hover, Ctrl or ⌘ + click, and the Text tool.</p>
+</section>
+
+<section class="wrap" aria-labelledby="li-h">
+  <h2 id="li-h">What we could build on</h2>
+  <div class="tblwrap" tabindex="0" role="region" aria-labelledby="li-h">
+  <table role="table">
+    <caption class="vh">Free libraries looked at for this, what each would do, and the verdict</caption>
+    <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Library</th><th scope="col" role="columnheader">What it would do for us</th><th scope="col" role="columnheader">Free</th><th scope="col" role="columnheader">Verdict</th></tr></thead>
+    <tbody role="rowgroup">
+      <tr role="row"><td role="cell">perfect-freehand</td><td role="cell" data-th="What it would do for us">Turns pen strokes into smooth marks</td><td role="cell" data-th="Free">Yes</td><td role="cell" data-th="Verdict" class="pick"><b>In use</b> here</td></tr>
+      <tr role="row"><td role="cell">Panzoom</td><td role="cell" data-th="What it would do for us">Pan, wheel zoom and two-finger pinch</td><td role="cell" data-th="Free">Yes</td><td role="cell" data-th="Verdict" class="pick"><b>Use it when the boards are built.</b> Ran in the locked page; exact with its own zoom centre. Not swapped into this example</td></tr>
+      <tr role="row"><td role="cell">Moveable</td><td role="cell" data-th="What it would do for us">A selection box with resize handles</td><td role="cell" data-th="Free">Yes</td><td role="cell" data-th="Verdict" class="pick">No. Exact under zoom, but no release since 2023 and seven times the size of everything here</td></tr>
+      <tr role="row"><td role="cell">interact.js</td><td role="cell" data-th="What it would do for us">Drag and resize gestures</td><td role="cell" data-th="Free">Yes</td><td role="cell" data-th="Verdict" class="pick">No. It still needs our handles and our places; reports screen sizes under zoom</td></tr>
+      <tr role="row"><td role="cell">dnd-kit, SortableJS</td><td role="cell" data-th="What it would do for us">Drag to reorder</td><td role="cell" data-th="Free">Yes</td><td role="cell" data-th="Verdict" class="pick">No. Both reorder the real page while you drag (dnd-kit also adds a copy), so undo could not give back the delivered page</td></tr>
+      <tr role="row"><td role="cell">Pragmatic drag and drop</td><td role="cell" data-th="What it would do for us">Drag to reorder, with the browser’s own drag</td><td role="cell" data-th="Free">Yes</td><td role="cell" data-th="Verdict" class="pick">No. It only says which element is under the pointer, and did not start from a finger in our test</td></tr>
+      <tr role="row"><td role="cell">GrapesJS, Craft.js, Puck</td><td role="cell" data-th="What it would do for us">A whole page editor</td><td role="cell" data-th="Free">Yes</td><td role="cell" data-th="Verdict" class="pick">No. They edit pages made of their own blocks, not a page the agent wrote</td></tr>
+      <tr role="row"><td role="cell">Onlook</td><td role="cell" data-th="What it would do for us">A whole design tool on live code</td><td role="cell" data-th="Free">Yes</td><td role="cell" data-th="Verdict" class="pick">Not a library: a desktop app where the agent makes each edit. Worth learning from</td></tr>
     </tbody>
   </table>
   </div>
 </section>
 
+<section class="wrap" aria-labelledby="st-h">
+  <h2 id="st-h">The four steps</h2>
+  <ol class="steps">
+    <li><span><b>Changes remember their screen.</b> A comment reopens the screen it was written on; new mockups say what each control shows; systems come with a diagram.</span></li>
+    <li><span><b>Boards.</b> Several designs, or a whole flow, on one canvas that pans and zooms. A phone stacks them.</span></li>
+    <li><span><b>The toolbar.</b> Move, change text, resize, comment, draw. Each change shows at once as yours; Send asks the agent to build it, and the next version is checked.</span></li>
+    <li><span><b>Voice.</b> Say which screen you want. You hear “done” only when it is showing.</span></li>
+  </ol>
+  <p class="small" style="margin-top:10px">The agent picks the shape: one working page, boards side by side, or a diagram. iPhone: pages open there today without notes; the toolbar there needs notes built for iPhone first, which is not in these steps.</p>
+</section>
+
 <section class="wrap" aria-labelledby="dc-h">
   <h2 id="dc-h">Still open</h2>
-  <p class="sub">Settled by your answers: boards on a surface, yes; diagrams without being asked, yes; the order of the steps doesn’t matter. Three things are open, all about the editing tools. You can answer on each card with Add a note.</p>
   <div class="decide">
-    <div class="dcard" data-feedback="decide-resize" data-feedback-ask="Besides resize, move and draw, should the tools also change an element’s text, delete an element, and undo and redo?">
-      <h3>a. The tools you did not name</h3>
-      <p class="rec"><b>Recommended: add three.</b> Changing an element’s text and deleting an element are things you would otherwise type as a note, and both can be checked exactly on the next version. Undo and redo make trying things safe.</p>
-      <p><b>Otherwise:</b> only resize, move and draw; you ask for new words or a removal in a note, as today.</p></div>
-    <div class="dcard" data-feedback="decide-move" data-feedback-ask="Should moving mean a new place in the order (the layout follows), with nothing placed freely?">
-      <h3>b. Moving means a new place in the order</h3>
-      <p class="rec"><b>Recommended: yes.</b> You drop an element between two others, or into another container of the same board; a line shows where, and the rest of the layout follows. The request is exact and the result can be checked.</p>
-      <p><b>Otherwise:</b> free placement, as on a drawing canvas. Things can overlap or be nudged by a few pixels, but the position only holds at one width and the agent has to guess the layout behind it.</p></div>
-    <div class="dcard" data-feedback="decide-mode" data-feedback-ask="Should the editing tools appear inside Add a note, or behind a separate Edit button?">
-      <h3>c. The tools live inside Add a note</h3>
-      <p class="rec"><b>Recommended: yes, one mode.</b> Pressing Add a note shows the toolbar with Select on, which works as today. Using the mockup stays one press away (Done, or Esc). An edit often needs words, and both go in the same Send.</p>
-      <p><b>Otherwise:</b> a separate Edit button next to Add a note. Easier to find if you are looking for “resize”, and always one press away: today, once you have notes, the button reads “Notes 3” and Add a note sits one press further. But it makes two modes that both take over your clicks.</p></div>
+    <div class="dcard" data-feedback="decide-first-tool" data-feedback-ask="Which tool should be on when a mockup opens: Use (the mockup works at once) or Move (every click selects, as in a design tool)?">
+      <h3>a. The tool that is on when a mockup opens</h3>
+      <p class="rec"><b>Recommended: Use.</b> The mockup works the moment it opens, as today, and one press (or V) starts editing.</p>
+      <p><b>Otherwise:</b> Move, as in a design tool. Every click selects, and you press Use to try the mockup.</p></div>
+    <div class="dcard" data-feedback="decide-plain-pages" data-feedback-ask="On pages that are not mockups (reports, proposals like this one), should the same toolbar replace the Add a note button, with only Use and Comment?">
+      <h3>b. Pages that are not mockups</h3>
+      <p class="rec"><b>Recommended: the same toolbar, with only Use and Comment.</b> Then a note is left the same way everywhere, and Add a note goes away.</p>
+      <p><b>Otherwise:</b> mockups get the toolbar and every other page keeps Add a note: two ways to do one thing.</p></div>
   </div>
 </section>
 
 <section class="wrap" aria-labelledby="lo-h">
-  <h2 id="lo-h" class="vh">Left out, and how others work</h2>
-  <div class="plain">
-    <p><b>Left out:</b> layers, placing things freely, a second file format, and guessing the controls of old mockups for voice (they open and take notes exactly as today). The editing tools left out are listed above with their reasons.</p>
-    <p><b>Others today:</b> Claude Design and Figma are canvases of their own layers that you drag and resize; Figma’s agent takes dictated prompts and can place running code on its canvas; Claude opens plain web pages but only lets you edit them by hand after converting them into its own boards; Canva’s apps edit its own shapes and text. What you described, editing inside a live mockup and saying which screen to show, is described in none of their pages read for this proposal.</p>
-  </div>
+  <h2 id="lo-h" class="vh">Names and numbers</h2>
   <details>
     <summary>Names and numbers, for the curious</summary>
     <ul>
       <li>A mockup marks its own control with <code>data-manta-control</code> and names what must be visible afterwards with <code>data-manta-shows</code>; the screen carries the same name in <code>data-result</code>. An optional <code>manta-views</code> list covers only what a control cannot say. The example on this page is written that way.</li>
       <li>Ordinary controls already cover most switching in recent mockups. Two counts on the same nine files: 132 enabled options, 130 of them changing the page visibly (each started from another option); and a run in sequence, 135 options: 107 changed, 21 were already selected, 7 failed because an earlier choice had removed the control.</li>
       <li>The diagram was drawn with Mermaid 13.0.0 (MIT, released 16 Dec 2026) when this page was written: one wide drawing and two narrow ones for a phone, about 21 kB together, with no script. Its boxes carry no note ids in this file: today each id would be listed as a question to you.</li>
-      <li>Moving and zooming the boards is about 60 lines written for this example, with no library. In the product it would live in the viewer or the box’s own script, never in each mockup.</li>
-      <li>The pen uses perfect-freehand 1.2.3 (MIT, 5 kB, inlined here). Resize, move, the line that shows where a move lands, and undo are written for this example with no library. Every tool together, notes included, is about 30 kB here (today’s in-page note script is 17 kB). The free libraries tried each do one of these jobs and weigh more than that alone: SortableJS 37 kB, interact.js 100 kB, Moveable 249 kB with no release since December 2023. All were run inside a locked frame like this one.</li>
-      <li>Not checked: the app’s own window, a real iPhone, and how long the second voice choice takes.</li>
+      <li>The whole example (the mockup, the toolbar and its tools, the canvas, the simulated agent and voice) is about 44 kB of script, 16 kB compressed, written for this page, plus perfect-freehand 1.2.3 (MIT, 5 kB) for the pen. Today’s in-page note script is 17 kB. In the product they would live in the viewer or the box’s own script, never in each mockup.</li>
+      <li>Shortcut letters follow Figma where its help pages confirm them (V, T, C, Shift + 1, Enter, Tab). H for the hand and P for drawing are the usual ones but were not confirmed on a page read.</li>
+      <li>Not checked: the app’s own window, a real iPhone or iPad, Safari, Firefox, a screen reader, a stylus, and how long the second voice choice takes.</li>
     </ul>
   </details>
 </section>
@@ -640,7 +614,7 @@ document.addEventListener('click', e => {
 /* ================= 3. THE CANVAS: boards that pan and zoom (stacked on a phone) ================= */
 const wide = matchMedia('(min-width: 760px)');
 const zoomNow = () => S.canvas ? S.z.s : 1;
-function applyView() { plane.style.transform = `translate(${S.z.x}px, ${S.z.y}px) scale(${S.z.s})`; plane.style.setProperty('--z', S.z.s); $('#zfit').textContent = Math.round(S.z.s * 100) + '%'; placeOverlay(); }
+function applyView() { plane.style.transform = `translate(${S.z.x}px, ${S.z.y}px) scale(${S.z.s})`; plane.style.setProperty('--z', S.z.s); $('#zfit').textContent = Math.round(S.z.s * 100) + '%'; hov.hidden = true; placeOverlay(); }
 function fit() {
   if (!S.canvas) { S.z = { x: 0, y: 0, s: 1 }; return placeOverlay(); }
   const W = surface.clientWidth, H = surface.clientHeight, w = plane.offsetWidth, h = plane.offsetHeight;
@@ -776,7 +750,7 @@ function tidy() {
 /* ---- deriving the page from the notes */
 function sized(el, size) { el.style.boxSizing = 'border-box'; if (size.w != null) el.style.width = size.w + 'px'; if (size.h != null) el.style.height = size.h + 'px'; }
 const AXES = [['w', 'width', 'wide'], ['h', 'height', 'tall']];
-const changed = r => AXES.filter(([a]) => Math.abs(r.to[a] - r.from[a]) > 1);
+const changed = r => AXES.filter(([a]) => Math.abs(r.to[a] - r.from[a]) >= 1);
 const asSize = r => Object.fromEntries(changed(r).map(([a]) => [a, r.to[a]]));
 const sizeWords = r => changed(r).map(([a, word]) => `${word} ${r.from[a]} → ${r.to[a]} px`).join(', ');
 /** Order: first exactly as delivered, then your moves, oldest first. */
@@ -897,7 +871,7 @@ function placeOverlay() {
   selbox.hidden = !on; for (const h of HD) h.hidden = !on || S.tool !== 'move' || !!S.edit || !!mv?.on;
   if (on) {
     const b = rel(el), r = noteOn(el.dataset.k)?.size, now = { w: el.offsetWidth, h: el.offsetHeight };
-    selbox.style.cssText = boxCss(b); selbox.classList.toggle('typing', !!S.edit);
+    selbox.style.cssText = boxCss(b); selbox.classList.toggle('typing', !!S.edit); selbox.dataset.key = el.dataset.k;
     $('#sname').textContent = nameOf(el);
     /* the size is what the layout really gives; when that is not what you asked for, the label says both */
     const off = r ? changed(r).filter(([a]) => Math.abs(now[a] - r.to[a]) > 1) : [], size = $('#ssize');
@@ -956,7 +930,7 @@ document.addEventListener('click', e => {
   select(el);
 }, true);
 surface.addEventListener('dblclick', e => {
-  if (S.tool !== 'move' || S.edit || e.target.closest(CHROME)) return;
+  if (S.tool !== 'move' || S.edit || e.target.closest(CHROME) || lastType === 'touch') return;   // by finger each tap is already one step
   e.preventDefault(); const g = inkAt(e.clientX, e.clientY); if (g) return openBubble(noteN(+g.dataset.draw));
   goIn(e.clientX, e.clientY);
 });
@@ -991,12 +965,14 @@ function axisOf(p) {
   if (c.length > 1) { const a = c[0].getBoundingClientRect(), b = c[1].getBoundingClientRect(); return b.left >= a.right - 1 ? 'x' : 'y'; }
   const cs = getComputedStyle(p); return cs.display.includes('flex') && cs.flexDirection.startsWith('row') ? 'x' : 'y';
 }
+/* a part does not go inside another part of its own kind: a row never lands in a row, it lands beside it */
+const peer = (a, b) => a !== b && a.localName === b.localName && a.className === b.className;
 const shownFrom = s => { while (s && (s.dataset?.k == null || !shown(s))) s = s.nextElementSibling; return s; };
 const noMove = (el, slot) => slot.p === el.parentElement && shownFrom(slot.b === el ? el.nextElementSibling : slot.b) === shownFrom(el.nextElementSibling);
 /** The next place before or after, walking in and out of containers and skipping what is not showing. */
 function stepSlot(el, dir) {
   const P = el.parentElement, sib = kids(P).filter(k => k === el || shown(k)), i = sib.indexOf(el);
-  const into = c => !isBoard(el) && holds(c), out = !isBoard(el) && !isBoard(P.parentElement) ? P : null;
+  const into = c => !isBoard(el) && holds(c) && !peer(c, el), out = !isBoard(el) && !isBoard(P.parentElement) ? P : null;
   if (dir < 0) { const prev = sib[i - 1]; if (prev) return into(prev) ? { p: prev, b: null } : { p: P, b: prev }; return out ? { p: out.parentElement, b: out } : null; }
   const next = sib[i + 1]; if (next) return into(next) ? { p: next, b: kids(next)[0] } : { p: P, b: nextNamed(next) };
   return out ? { p: out.parentElement, b: nextNamed(out) } : null;
@@ -1007,11 +983,12 @@ function slotAt(x, y, el) {
   let P;
   if (isBoard(el)) P = plane;
   else {
-    if (t === plane || isBoard(t) || boardOf(t) !== boardOf(el)) return null; P = holds(t) ? t : t.parentElement; if (isBoard(P)) return null;
-    /* near the edge of a container the place is beside it, not inside it: otherwise the gap between two containers is too thin to hit */
-    if (P.parentElement.dataset.k && !isBoard(P.parentElement)) {
-      const r = P.getBoundingClientRect(), a = axisOf(P.parentElement) === 'x' ? [x, r.left, r.right] : [y, r.top, r.bottom], zone = Math.min(8, (a[2] - a[1]) / 4);
-      if (a[0] - a[1] < zone || a[2] - a[0] < zone) P = P.parentElement;
+    if (t === plane || isBoard(t) || boardOf(t) !== boardOf(el)) return null; P = holds(t) ? t : t.parentElement; if (peer(P, el)) P = P.parentElement; if (isBoard(P)) return null;
+    /* near the edge of a container the place is beside it, not inside it: otherwise the gap between two containers is too thin to hit.
+       Where several edges lie on each other, each further step out needs the pointer twice as close to the edge (8, 4, 2 px). */
+    for (let zone = 8; P.parentElement.dataset.k && !isBoard(P.parentElement); zone /= 2) {
+      const r = P.getBoundingClientRect(), a = axisOf(P.parentElement) === 'x' ? [x, r.left, r.right] : [y, r.top, r.bottom], z = Math.min(zone, (a[2] - a[1]) / 4);
+      if (a[0] - a[1] < z || a[2] - a[0] < z) P = P.parentElement; else break;
     }
     if (el.contains(P)) return null;
   }
@@ -1042,20 +1019,22 @@ function moveTo(slot) {
 /* dragging the selected element moves it: a line shows the place, and nothing in the page changes until you let go */
 function dragMove(e) {
   const dx = e.clientX - mv.x, dy = e.clientY - mv.y, k = zoomNow(), el = mv.el;
-  if (!mv.on) { if (Math.hypot(dx, dy) < 4) return; mv.on = true; surface.setPointerCapture(e.pointerId); el.classList.add('lifted'); viewer.classList.add('moving'); hov.hidden = true; }
+  if (!mv.on) { if (Math.hypot(dx, dy) < 4) return; mv.on = true; surface.setPointerCapture(e.pointerId); el.dataset.lifted = '';   /* an attribute, not a class: removing a class leaves class="" behind on an element that had none */
+    viewer.classList.add('moving'); hov.hidden = true; }
   el.style.translate = `${dx / k}px ${dy / k}px`;
   const s = mv.slot = slotAt(e.clientX, e.clientY, el), sr = surface.getBoundingClientRect();
-  drop.hidden = !s || noMove(el, s);
-  if (!drop.hidden) {                                        // a line in the gap where it will land
+  drop.hidden = hov.hidden = !s || noMove(el, s);
+  if (!drop.hidden) {                                        // a line in the gap where it will land, and an outline on the container it lands in
     const p = s.p.getBoundingClientRect(), a = s.prev?.getBoundingClientRect(), b = s.next?.getBoundingClientRect();
-    if (s.ax === 'y') { const y = a && b ? (a.bottom + b.top) / 2 : a ? a.bottom + 4 * k : b ? b.top - 4 * k : p.top + p.height / 2; drop.style.cssText = `left:${p.left - sr.left + 4}px;top:${y - sr.top - 1}px;width:${p.width - 8}px;height:2px`; }
-    else { const x = a && b ? (a.right + b.left) / 2 : a ? a.right + 4 * k : b ? b.left - 4 * k : p.left + p.width / 2; drop.style.cssText = `left:${x - sr.left - 1}px;top:${p.top - sr.top + 4}px;width:2px;height:${p.height - 8}px`; }
+    if (s.p !== plane) hov.style.cssText = boxCss(rel(s.p)); else hov.hidden = true;
+    if (s.ax === 'y') { const y = a && b ? (a.bottom + b.top) / 2 : a ? Math.min(a.bottom + 4 * k, p.bottom - 2) : b ? Math.max(b.top - 4 * k, p.top + 2) : p.top + p.height / 2; drop.style.cssText = `left:${p.left - sr.left + 4}px;top:${y - sr.top - 1}px;width:${p.width - 8}px;height:2px`; }
+    else { const x = a && b ? (a.right + b.left) / 2 : a ? Math.min(a.right + 4 * k, p.right - 2) : b ? Math.max(b.left - 4 * k, p.left + 2) : p.left + p.width / 2; drop.style.cssText = `left:${x - sr.left - 1}px;top:${p.top - sr.top + 4}px;width:2px;height:${p.height - 8}px`; }
   }
   placeOverlay();
 }
 function endMove(commit) {
   if (!mv) return; const { el, slot, on } = mv; mv = null; if (!on) return;
-  swallowClick(); el.classList.remove('lifted'); viewer.classList.remove('moving'); el.style.removeProperty('translate'); tidyStyle(el); drop.hidden = true;
+  swallowClick(); delete el.dataset.lifted; viewer.classList.remove('moving'); el.style.removeProperty('translate'); tidyStyle(el); drop.hidden = hov.hidden = true;
   if (commit && slot) moveTo(slot); else { placeOverlay(); if (!commit) say('', 'Move', `${nameOf(el)} stays where it was.`, 'Cancelled'); }
 }
 
@@ -1098,14 +1077,14 @@ function closeBubble() { if (S.bub == null) return; S.bub = null; typing = false
 function placeBubble() {
   if (S.bub == null) return; const at = S.at.get(S.bub); if (!at) { S.bub = null; bubble.hidden = true; return; }
   const W = surface.clientWidth, H = surface.clientHeight, w = bubble.offsetWidth, h = bubble.offsetHeight;
-  let x = at[0] + 30, y = at[1]; if (x + w > W - 8) x = at[0] - w - 6; x = Math.max(8, x); if (S.canvas) y = Math.max(8, Math.min(y, H - h - 70));
+  let x = at[0] + 30, y = at[1]; if (x + w > W - 8) { x = at[0] - w - 6; if (x < 8) { x = Math.max(8, Math.min(at[0], W - w - 8)); y += 30; } } y = Math.max(8, Math.min(y, H - h - 70));
   bubble.style.left = x + 'px'; bubble.style.top = y + 'px';
 }
 $('#b-x').addEventListener('input', e => { const n = noteN(S.bub); if (!n || n.sent) return; startTyping(); n.text = e.target.value; drawChanges(); });
 $('#b-x').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); closeBubble(); surface.focus({ preventScroll: true }); } });
 $('#b-ok').onclick = () => { closeBubble(); surface.focus({ preventScroll: true }); };
 $('#b-rm').onclick = () => { const n = noteN(S.bub); if (!n) return; snap(); if (n.draw) S.notes = S.notes.filter(x => x !== n); else n.text = ''; if (S.sel?.n === n.n) S.sel = null; closeBubble(); surface.focus({ preventScroll: true }); };
-/* ---- the note box */
+/* ---- a change in words, for the list */
 function changeWords(n) {
   const el = elOf(n.key), out = [];
   if (n.del) return ['deleted'];
@@ -1130,7 +1109,8 @@ function setTool(t) {
   if (t !== 'move') { tidy(); S.sel = null; }
   S.tool = t; S.adding = t !== 'use'; hov.hidden = true; refresh();
 }
-$('#tbar').addEventListener('click', e => { const b = e.target.closest('[data-tool]'); if (b) setTool(b.dataset.tool); });
+$('#tbar').addEventListener('click', e => { const b = e.target.closest('[data-tool]'); if (!b) return; setTool(b.dataset.tool);
+  if (e.detail === 0 && b.dataset.tool === 'move' && S.tool === 'move') surface.focus({ preventScroll: true }); });   // chosen by keyboard: the keys now belong to the canvas
 $('#kinds').addEventListener('click', e => { const b = e.target.closest('[data-kind]'); if (b) setTool(b.dataset.kind); });
 $('#t-undo').onclick = undo; $('#t-redo').onclick = redo;
 /* one tab stop for the toolbar, arrow keys inside it: the browser does this where it knows focusgroup, this does it elsewhere */
@@ -1165,6 +1145,7 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (!onCanvas && !t.closest('.dock')) return;
+  if (key.toLowerCase() === 'c' && !e.shiftKey && onCanvas && el && S.tool === 'move') { e.preventDefault(); const n = ensure(el.dataset.k); refresh(); return openBubble(n); }   // C on a selection comments on it
   if (!e.shiftKey && TOOL_KEY[key.toLowerCase()]) { e.preventDefault(); return setTool(TOOL_KEY[key.toLowerCase()]); }
   if (!onCanvas) return;
   if (key === ' ') { e.preventDefault(); if (S.canvas && !e.repeat) { space = true; viewer.classList.add('space'); hov.hidden = true; } return; }
