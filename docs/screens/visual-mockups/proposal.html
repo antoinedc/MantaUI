@@ -85,6 +85,8 @@ h2 { font-size: 18px; font-weight: 600; line-height: 1.3; }
 .board { width: var(--w); flex: none; }
 .bname { display: inline-flex; align-items: center; min-height: 28px; padding: 2px 4px; margin-bottom: 4px; border: 0; border-radius: 4px; background: none; font: 600 12px/1.2 var(--sans); color: var(--tx2); cursor: zoom-in; }
 .bname:hover { color: var(--accent); }
+/* zoomed out, the name keeps a 24 px target: the extra reaches into the empty space above and to the right of it */
+.bname { position: relative; } .bname::after { content: ''; position: absolute; left: 0; bottom: 0; width: max(100%, calc(24px / var(--z, 1))); height: max(100%, calc(24px / var(--z, 1))); }
 .scr { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 1px 2px rgba(0, 0, 0, .06); }
 .scr * { max-width: 100%; }
 .scr-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 26px; }
@@ -168,7 +170,11 @@ h2 { font-size: 18px; font-weight: 600; line-height: 1.3; }
   --mermaid-background: var(--card); --mermaid-flowchartEdgeLabelColor: var(--tx2); --mermaid-dropShadow: none; --mermaid-strokeWidth: 1.5px; }
 .diagram svg { display: block; margin: 0 auto; height: auto; }
 .d-phone { display: none; }
-.d-phone figure + figure { margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--border); }
+/* the wide drawing only where its text stays about 12 px or more; below that, the two narrow ones (side by side when there is room) */
+@media (max-width: 999px) {
+  .d-wide { display: none; } .d-phone { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px 24px; }
+  .d-phone figure { max-width: 420px; }
+}
 .d-phone figcaption { font-size: 12px; font-weight: 600; color: var(--tx3); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 8px; }
 
 /* ---- the rest */
@@ -216,8 +222,13 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
   .saybar { order: 1; border-bottom: 0; border-top: 1px solid var(--border-subtle); } .composer { order: 1; } .notes { order: 2; }
   .status { position: sticky; top: 0; z-index: 4; }
   .handle { width: 44px; height: 44px; margin: -22px 0 0 -22px; } .handle::after { inset: 14px; }
-  .d-wide { display: none; } .d-phone { display: block; }
   .cards, .decide { grid-template-columns: 1fr; }
+  .tblwrap { overflow: visible; }
+  table { min-width: 0; } table, tbody, tr, td { display: block; } thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  tr { padding: 10px 12px; border-bottom: 1px solid var(--border-subtle); } tr:last-child { border-bottom: 0; }
+  td { padding: 0; border: 0; margin-top: 6px; } td:first-child { margin-top: 0; font-size: 14px; }
+  td[data-th]::before { content: attr(data-th); display: block; font-size: 11px; font-weight: 600; color: var(--tx3); }
+  td.pick { margin: 8px -6px 0; padding: 6px; border-radius: var(--r-sm); }
 }
 </style>
 </head>
@@ -357,15 +368,15 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
   <h2 id="ds-h">Where the two models disagreed</h2>
   <p class="sub">Two models wrote a proposal each without seeing the other’s, then criticised both.</p>
   <div class="tblwrap" tabindex="0" role="region" aria-labelledby="ds-h">
-  <table>
+  <table role="table">
     <caption class="vh">Where the two proposals differed, what was chosen and why</caption>
-    <thead><tr><th scope="col">Point</th><th scope="col">Astra 6.3</th><th scope="col">Fable 5.2</th><th scope="col">Chosen</th><th scope="col">Why</th></tr></thead>
-    <tbody>
-      <tr><td>How a mockup says what it can do</td><td>A separate written list of screens and moves, with every control tied to it</td><td>Mark the page’s ordinary controls, nothing more</td><td class="pick">Mark the controls and name what each must show; a short list only for what a control can’t say</td><td>Least work for whoever writes the mockup, and “done” is checked against what is visible</td></tr>
-      <tr><td>A canvas</td><td>Keep one: boards on a surface</td><td>Drop it; notes on the page are enough</td><td class="pick">Boards on a surface that moves and zooms</td><td>It is what you asked for: several designs laid out</td></tr>
-      <tr><td>What can be resized</td><td>Only what the mockup’s author allowed</td><td>Any element</td><td class="pick">Any element, saying so when the layout decides the size</td><td>No recent mockup marks anything as resizable, so nothing would have had handles</td></tr>
-      <tr><td>Diagrams</td><td>The official drawing tool, drawn when the page is written</td><td>A lighter third-party one, drawn by the box on delivery</td><td class="pick">The official tool, drawn when the page is written</td><td>It now draws without a browser; the other has been quiet since May and carries a restrictive licence</td></tr>
-      <tr><td>Understanding what you say</td><td>Exact label words, matched in the window</td><td>Labels given to the general voice chooser</td><td class="pick">A second, separate choice that sees only the mockup’s stored labels and can only return one of them</td><td>You can phrase it naturally, and text written by a page never reaches the part that can message projects</td></tr>
+    <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Point</th><th scope="col" role="columnheader">Astra 6.3</th><th scope="col" role="columnheader">Fable 5.2</th><th scope="col" role="columnheader">Chosen</th><th scope="col" role="columnheader">Why</th></tr></thead>
+    <tbody role="rowgroup">
+      <tr role="row"><td role="cell">How a mockup says what it can do</td><td role="cell" data-th="Astra 6.3">A separate written list of screens and moves, with every control tied to it</td><td role="cell" data-th="Fable 5.2">Mark the page’s ordinary controls, nothing more</td><td role="cell" class="pick" data-th="Chosen">Mark the controls and name what each must show; a short list only for what a control can’t say</td><td role="cell" data-th="Why">Least work for whoever writes the mockup, and “done” is checked against what is visible</td></tr>
+      <tr role="row"><td role="cell">A canvas</td><td role="cell" data-th="Astra 6.3">Keep one: boards on a surface</td><td role="cell" data-th="Fable 5.2">Drop it; notes on the page are enough</td><td role="cell" class="pick" data-th="Chosen">Boards on a surface that moves and zooms</td><td role="cell" data-th="Why">It is what you asked for: several designs laid out</td></tr>
+      <tr role="row"><td role="cell">What can be resized</td><td role="cell" data-th="Astra 6.3">Only what the mockup’s author allowed</td><td role="cell" data-th="Fable 5.2">Any element</td><td role="cell" class="pick" data-th="Chosen">Any element, saying so when the layout decides the size</td><td role="cell" data-th="Why">No recent mockup marks anything as resizable, so nothing would have had handles</td></tr>
+      <tr role="row"><td role="cell">Diagrams</td><td role="cell" data-th="Astra 6.3">The official drawing tool, drawn when the page is written</td><td role="cell" data-th="Fable 5.2">A lighter third-party one, drawn by the box on delivery</td><td role="cell" class="pick" data-th="Chosen">The official tool, drawn when the page is written</td><td role="cell" data-th="Why">It now draws without a browser; the other has been quiet since May and carries a restrictive licence</td></tr>
+      <tr role="row"><td role="cell">Understanding what you say</td><td role="cell" data-th="Astra 6.3">Exact label words, matched in the window</td><td role="cell" data-th="Fable 5.2">Labels given to the general voice chooser</td><td role="cell" class="pick" data-th="Chosen">A second, separate choice that sees only the mockup’s stored labels and can only return one of them</td><td role="cell" data-th="Why">You can phrase it naturally, and text written by a page never reaches the part that can message projects</td></tr>
     </tbody>
   </table>
   </div>
@@ -521,7 +532,7 @@ document.addEventListener('click', e => {
 
 /* ================= 3. THE VIEWER: boards that move and zoom (stacked on a phone) ================= */
 const wide = matchMedia('(min-width: 760px)');
-function applyView() { plane.style.transform = `translate(${S.z.x}px, ${S.z.y}px) scale(${S.z.s})`; $('#zpct').textContent = Math.round(S.z.s * 100) + '%'; placeOverlay(); }
+function applyView() { plane.style.transform = `translate(${S.z.x}px, ${S.z.y}px) scale(${S.z.s})`; plane.style.setProperty('--z', S.z.s); $('#zpct').textContent = Math.round(S.z.s * 100) + '%'; placeOverlay(); }
 function fit() {
   if (!S.canvas) { S.z = { x: 0, y: 0, s: 1 }; return placeOverlay(); }
   const W = surface.clientWidth, H = surface.clientHeight, w = plane.offsetWidth, h = plane.offsetHeight;
