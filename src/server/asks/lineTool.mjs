@@ -10,7 +10,7 @@ import { RequestError, refuse, requireObject, requireString } from "../requests/
 import { ENDED_SHOWN_MS } from "./engine.mjs";
 import { createAskStore } from "./store.mjs";
 import { messageText } from "./reader/packet.mjs";
-import { NOW_MAX, TITLE_MAX, lineNoteText, textProblem } from "./text.mjs";
+import { NOW_MAX, TITLE_MAX, isExplained, lineNoteText, textProblem } from "./text.mjs";
 import { askOfSession, closedPart, partLeft, readerChoice, readingOf } from "./work.mjs";
 
 export const READ_WAIT_MS = 20_000;
@@ -18,8 +18,6 @@ const LIST_MAX = 100;
 const TIMELINE_PAGES = 5;
 const TEXT_SHOWN = 200;
 const NOTE_MAX = 5; // messages and lines nothing started on that the per-reply note names, newest first
-const STALE_MAX = 8; // lines it names as finished or out of date, least recently named first
-const READING_MS = 2 * 60 * 60 * 1000; // a reading pending for longer is stuck: it holds no line back
 const NOTE_SINCE_MS = 24 * 60 * 60 * 1000; // older unfiled messages are not brought up again
 const NOTE_READ_MS = 700; // for the words of the messages: the whole note has 1.5 s
 export const LAUNCH_IN_LINE =
@@ -141,28 +139,19 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
   }
 
   /**
-   * The per-reply note (§1). The main conversation: what is left to file, lines nothing has started on, and lines it handles itself that
-   * look finished or out of date. A working conversation: its own line, when it looks so. "" for every other conversation.
+   * The per-reply note (§1), for the main conversation only: what is left to file and lines nothing has started on. Lines that stand
+   * still without saying why are the sweep's to pick up (work.mjs). "" for every other conversation.
    */
   async function noteFor(sessionID) {
     const caller = await callerOf(sessionID);
-    if (!caller) return "";
-    if (caller.role === "work") {
-      const a = store.survivor(caller.mine);
-      const mine = a.state === "open" && runs(caller, a) ? [a] : [];
-      return lineNoteText({ own: await work.stale(mine, 1) });
-    }
+    if (caller?.role !== "main") return "";
     const unfiled = await Promise.all(leftUnfiled(caller.projects).map(async (m) => (m.part ? m : { ...m, text: await wordsOf(m.sessionId, m.id) })));
-    const open = caller.projects.flatMap((p) => store.openAsks(p, -1));
-    const idle = open
-      .filter((a) => !a.work_session && !a.now_text && !store.linksOfAsk(a.id).some((l) => l.kind === "run"))
+    const idle = caller.projects
+      .flatMap((p) => store.openAsks(p, -1))
+      .filter((a) => !a.work_session && !a.now_text && !isExplained(a, now()) && !store.linksOfAsk(a.id).some((l) => l.kind === "run"))
       .sort((a, b) => b.updated_at - a.updated_at)
       .slice(0, NOTE_MAX);
-    // The note is built before the reader has said which line a new message is about (it takes seconds, the note 1.5 s at most), so
-    // while one is being read no line of its project is called finished: it may be the one the user is writing about.
-    const unread = new Set(store.pendingReadings(now() - READING_MS).map((r) => r.project_slug));
-    const stale = await work.stale(open.filter((a) => !a.work_session && !idle.includes(a) && !unread.has(a.project_slug)), STALE_MAX);
-    return lineNoteText({ unfiled, idle, stale, withProject: caller.own });
+    return lineNoteText({ unfiled, idle, withProject: caller.own });
   }
 
   /** The user's messages an `open` or `none` is about: those named, else the one this reply answers. */
@@ -256,6 +245,8 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
         ...(a.state === "open" ? {} : { state: a.state }),
         ...(a.now_text ? { now: a.now_text } : {}),
         conversation: !!a.work_session,
+        ...(a.wait_text ? { waiting: a.wait_text, ...(a.wait_until ? { until: new Date(a.wait_until).toISOString() } : {}) } : {}),
+        ...(a.needs_text ? { needs: a.needs_text } : {}),
         ...(a.state !== "open" || a.work_session || store.linksOfAsk(a.id).some((l) => l.kind === "run") ? {} : { nothingStarted: true }),
         ...(a.id === caller.mine ? { thisOne: true } : {}),
       })),
@@ -284,6 +275,12 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
     const a = ownLine(caller, o.ask);
     return planned("now", await work.plans.now({ ...o, ask: a.id, sessionID: caller.sessionID }));
   }
+
+  /** `wait` and `needs`: the same callers as `now`. */
+  const planFact = async (o, { caller }) => {
+    const a = ownLine(caller, o.ask);
+    return planned(o.op, await work.plans[o.op]({ ...o, ask: a.id, sessionID: caller.sessionID }));
+  };
 
   async function planFinish(o, { caller }) {
     const a = ownLine(caller, o.ask);
@@ -390,6 +387,8 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
     start: { fields: { ask, brief: str(20000), now: str(500) }, required: ["ask", "brief"], who: BOTH, plan: planStart },
     add: { fields: { ask, messages, context: str(4000), now: str(500) }, required: ["ask", "messages"], who: BOTH, plan: planAdd },
     now: { fields: { ask, now: str(500), title: str(500) }, required: ["ask", "now"], who: BOTH, plan: planNow },
+    wait: { fields: { ask, what: str(500), until: str(40) }, required: ["ask", "what"], who: BOTH, plan: planFact },
+    needs: { fields: { ask, what: str(500) }, required: ["ask", "what"], who: BOTH, plan: planFact },
     finish: { fields: { ask, result: str(1000), link: str(500), messages }, required: ["ask", "result"], who: BOTH, plan: planFinish },
     drop: { fields: { ask, reason: str(500), messages }, required: ["ask", "reason"], who: BOTH, plan: planDrop },
     open: { fields: { title: str(500), project: str(63), now: str(500), messages }, required: ["title"], who: BOTH, plan: planOpen },

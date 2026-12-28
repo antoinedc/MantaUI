@@ -463,6 +463,7 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
       store.tx(() => {
         hit = hit.late?.() ?? hit; // the ask may have been saved while this was reading
         store.putLink({ kind, ref, askId: hit.askId, fromSession, how: hit.how, wanted: hit.askId ? null : (hit.wanted ?? null), nowText: said, at });
+        if (newRun && hit.askId) store.resetPicks(hit.askId);
         // A new run's sub-line replaces the last one. Without one, only a sub-line written in this reply describes it: older text goes.
         if (newRun && hit.askId && !(said === null && store.ask(hit.askId).now_at >= replyStart)) store.update(hit.askId, { now_text: said }, ref);
         // Work that starts in a finished line's own conversation reopens it.

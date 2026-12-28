@@ -6,7 +6,8 @@
 .wm-slist { margin-top: 14px; }
 .wm-slist section { margin: 0 0 22px; }
 .wm-slist h2 { margin: 0 0 8px; font: 600 13px/1.3 var(--font-sans); color: var(--tx2); }
-.wm-srow {
+/* its own class: `.wm-srow` is the plain row of wmTeam.css, shared by the Team, routine and Settings pages */
+.wm-ses-row {
   display: grid;
   grid-template-columns: 22px 1fr auto;
   gap: 12px;
@@ -21,15 +22,15 @@
   font: inherit;
   text-align: left;
 }
-.wm-card > .wm-srow:first-child, .wm-card > details:first-child > summary:first-child { border-top: 0; }
-button.wm-srow { cursor: pointer; }
-button.wm-srow:hover, .wm-fold-sum:hover { background: var(--hover); }
-button.wm-srow:focus-visible, .wm-fold-sum:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.wm-ses-row:first-child { border-top: 0; }
+button.wm-ses-row { cursor: pointer; }
+button.wm-ses-row:hover, .wm-fold-sum:hover { background: var(--hover); }
+button.wm-ses-row:focus-visible, .wm-fold-sum:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .wm-sr-t { min-width: 0; }
 .wm-sr-t b { font-weight: 550; overflow-wrap: anywhere; }
 .wm-sr-t small { display: block; color: var(--tx3); font-size: 12.5px; }
 .wm-sr-t .wm-id { margin-right: 6px; color: var(--tx3); font-weight: 450; }
-.wm-srow .wm-logo { justify-self: center; }
+.wm-ses-row .wm-logo { justify-self: center; }
 .wm-tag { padding: 1px 7px; border-radius: 99px; background: var(--sunk); color: var(--tx2); font: 550 11px var(--font-sans); }
 /* the fold: a native <details>; its summary is a row of the list (the browser's marker is replaced by the row's own words) */
 .wm-fold-sum { cursor: pointer; list-style: none; }
@@ -72,6 +73,6 @@ button.wm-srow:focus-visible, .wm-fold-sum:focus-visible { outline: 2px solid va
   .wm-top-session .wm-trail { max-width: 100%; }
   .wm-top-sub { display: none; }
   .wm-conv { padding: 14px 16px 24px; }
-  .wm-srow { padding: 12px 14px; }
+  .wm-ses-row { padding: 12px 14px; }
 }
-.wm-srow-still:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.wm-ses-still:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

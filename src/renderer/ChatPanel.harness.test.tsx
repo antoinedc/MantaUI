@@ -1830,7 +1830,7 @@ describe("ChatPanel plan question (box-decided)", () => {
     ...(plan ? { plan } : {}),
   });
 
-  async function open(q: ReturnType<typeof question>) {
+  async function open(q: ReturnType<typeof question>, api: Record<string, unknown> = {}, jobs: Record<string, unknown> = {}) {
     promptCalls = [];
     const { bus } = installMockApi({
       opencodeMessages: () => Promise.resolve(transcript),
@@ -1839,8 +1839,10 @@ describe("ChatPanel plan question (box-decided)", () => {
         return Promise.resolve();
       },
       opencodeQuestionReply: () => Promise.resolve(),
+      ...api,
     });
     resetStore();
+    useStore.setState({ jobs: jobs as never });
     h = mount(<ChatPanel {...PROPS} />);
     await h.flush();
     await emitStreamAndFlush(bus, h, { sub: "questions", sessionId: "ses_test", payload: { questions: [q] } });
@@ -1880,6 +1882,32 @@ describe("ChatPanel plan question (box-decided)", () => {
     await open(question({ title: "Ship login", text: "# Ship login\n- step", steps: 1, files: 0, path: null, pageUrl: "https://b.example/pages/plan-x" }));
     await clickBuildHere();
     expect(promptCalls.map((c) => [c[1], (c[6] as { appGenerated?: boolean }).appGenerated])).toEqual([["# Ship login\n- step", true]]);
+  });
+
+  // The box's own limit (7 here) decides when Delegate says it is full; a task on a machine takes none of its places.
+  const running = (n: number, over: Record<string, unknown> = {}) =>
+    Object.fromEntries(Array.from({ length: n }, (_, i) => [`ses_job${i}`, { id: `j${i}`, status: "running", childSessionID: `ses_job${i}`, ...over }]));
+  const delegateButton = () => Array.from(h!.container.querySelectorAll("button")).find((b) => (b.textContent ?? "").trim() === "Delegate") as HTMLButtonElement;
+  const planned = () => question({ title: "Ship login", text: "# Ship login", steps: 1, files: 0, path: null, pageUrl: null });
+
+  it("Delegate is disabled when the box runs as many jobs as its setting allows", async () => {
+    await open(planned(), { configGet: () => Promise.resolve({ maxRunningJobs: 7 }) }, running(7));
+    expect(delegateButton().disabled).toBe(true);
+    expect(delegateButton().title).toBe("Too many background jobs running");
+  });
+
+  it("jobs on a machine don't count toward the box's limit", async () => {
+    await open(planned(), { configGet: () => Promise.resolve({ maxRunningJobs: 7 }) }, { ...running(6), ses_far: { id: "far", status: "running", childSessionID: "ses_far", place: { on: "machine" } } });
+    expect(delegateButton().disabled).toBe(false);
+  });
+
+  it("a refused Delegate says why", async () => {
+    await open(planned(), { delegateStart: () => Promise.resolve({ ok: false, error: "too many background jobs running" }) });
+    await act(async () => {
+      delegateButton().click();
+    });
+    await h!.flush();
+    expect(h!.text()).toContain("too many background jobs running");
   });
 
   it("the same question WITHOUT `plan` is an ordinary question card (its options still answer it)", async () => {

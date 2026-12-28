@@ -819,7 +819,7 @@ export function PlanCard({
 
   // Actions, in order: [Build here] [Delegate ▾] [Open page].
   const splitTitle = atDelegateCap
-    ? "Too many background jobs running (10)"
+    ? "Too many background jobs running"
     : "Start a background job in its own worktree";
   const actions = (
     <>
