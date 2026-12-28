@@ -350,7 +350,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     const login = await currentLogin(job, model);
     const sources = await packFor(job, slug);
     const defined = sources?.definition ? { ...sources, definition: { name: agent, text: machineDefinition(sources.definition, home) } } : sources;
-    const packSources = defined && { ...defined, commands: true };
+    const packSources = defined && { ...defined, commands: true, attached: job.attachedFiles ?? [] };
     if (late()) return { accepted: false, why: "no machine in time" };
     track(job.place.key, job, model, login.token);
     let res;
