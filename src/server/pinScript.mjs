@@ -19,12 +19,12 @@
 // misleads its own feedback, it reaches nothing of Manta.
 //
 // It is written as one self-contained function so that it is linted, typechecked-by-reading and run by the tests as it is: `PIN_SCRIPT` is that function's source in a <script> tag. It touches no global
-// other than through its arguments (`window`, `document`, `parent`, and `viewsKit`'s answers).
+// other than through its arguments (`window`, `document`, `parent`, `viewsKit`'s answers, and the boards' `canvas` when the served script has one).
 
 import { viewsKit } from "./pageViewsScript.mjs";
 
 /* eslint-disable */
-export function pinFrame(window, document, parent, kit) {
+export function pinFrame(window, document, parent, kit, canvas) {
   if (parent === window) return;
   var DATA = "data-feedback";
   var MAXTEXT = 120;
@@ -41,13 +41,16 @@ export function pinFrame(window, document, parent, kit) {
   var timer = 0;
   var observed = false;
   var cache = null;
+  var raised = false;
+  var frame = 0;
 
   function collapse(s) { return String(s).replace(/\s+/g, " "); }
   function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
   function round(v) { return Math.round(v * 100) / 100; }
   function body() { return document.body || document.documentElement; }
   function say(m) { parent.postMessage(m, "*"); }
-  function ours(e) { return !!host && typeof e.composedPath === "function" && e.composedPath().indexOf(host) >= 0; }
+  // (the boards' names and zoom figure are the canvas script's own controls, `pageTools/canvas.mjs`)
+  function ours(e) { return (!!host && typeof e.composedPath === "function" && e.composedPath().indexOf(host) >= 0) || (!!canvas && canvas.ours(e)); }
 
   // ---- the document's text, as one string, and where each text node sits in it (the same function makes the quote of a pin and finds it again in a later version)
   function textIndex() {
@@ -206,6 +209,19 @@ export function pinFrame(window, document, parent, kit) {
       "div.box{position:absolute;pointer-events:none;border-radius:6px;outline:2px dashed rgba(23,100,216,.7);outline-offset:4px}";
     shadow.appendChild(st);
     document.documentElement.appendChild(host);
+    if (raised) raise(true);
+  }
+  // while the boards fill the window (they are in the top layer then), the markers must be above them
+  function raise(on) {
+    raised = on;
+    if (!host || !host.showPopover) return;
+    if (host.hasAttribute("popover")) {
+      host.hidePopover();
+      host.removeAttribute("popover");
+    }
+    if (!on) return;
+    host.setAttribute("popover", "manual");
+    host.showPopover();
   }
   function clear() {
     if (!host) return;
@@ -235,12 +251,16 @@ export function pinFrame(window, document, parent, kit) {
       var at = placeOf(m, hit);
       results.push({ key: m.key, how: hit.how, x: round(at.x + 12), y: round(at.y + 12) });
       if (!show || unseen) continue;
-      if (m.anchor.id || m.state === "ask") {
+      var view = canvas ? canvas.clip(hit.el) : null;
+      var seen = view ? inset(at.rect, view) : "";
+      if ((m.anchor.id || m.state === "ask") && seen !== null) {
         var box = document.createElement("div");
         box.className = "box";
         box.style.cssText = "left:" + (at.rect.left + sx) + "px;top:" + (at.rect.top + sy) + "px;width:" + at.rect.width + "px;height:" + at.rect.height + "px";
+        if (seen) box.style.clipPath = seen;
         shadow.appendChild(box);
       }
+      if (view && !(at.x + 12 >= view.left && at.x + 12 <= view.right && at.y + 12 >= view.top && at.y + 12 <= view.bottom)) continue;
       var c = Object.prototype.hasOwnProperty.call(COLORS, m.state) ? COLORS[m.state] : COLORS.draft;
       var b = document.createElement("button");
       b.type = "button";
@@ -253,6 +273,20 @@ export function pinFrame(window, document, parent, kit) {
     }
     cache = null;
     return results;
+  }
+
+  /** The part of a marked element's outline that `view` (the canvas) shows, as a clip: "" = all of it, null = none. The outline reaches 6 px past the element. */
+  function inset(r, view) {
+    if (r.left + r.width <= view.left || r.left >= view.right || r.top + r.height <= view.top || r.top >= view.bottom) return null;
+    var sides = [view.top - r.top, r.left + r.width - view.right, r.top + r.height - view.bottom, view.left - r.left];
+    if (sides.every(function (v) { return v <= -6; })) return "";
+    return "inset(" + sides.map(function (v) { return round(Math.max(-6, v)) + "px"; }).join(" ") + ")";
+  }
+  /** The boards moved under the markers: draw them again where their elements are now, once a frame. */
+  function redraw() {
+    if (!observed || frame) return;
+    var go = function () { frame = 0; render(); };
+    frame = window.requestAnimationFrame ? window.requestAnimationFrame(go) : window.setTimeout(go, 16);
   }
 
   /** A marked spot nobody has written on, pressed (or asked for): it is the pin a click in the middle of its element would be. */
@@ -286,6 +320,8 @@ export function pinFrame(window, document, parent, kit) {
     var turn = ++opening;
     function at(failed) {
       var hit = resolve(m);
+      // (a screen that could not be put back leaves the element hidden: there is nowhere to move the boards to)
+      if (hit.el && canvas && (!views.length || kit.showing(hit.el))) canvas.reveal(hit.el);
       if (hit.el && hit.el.scrollIntoView) hit.el.scrollIntoView({ block: "center" });
       if (failed) sayPlaced();
       else render();
@@ -449,6 +485,7 @@ export function pinFrame(window, document, parent, kit) {
       }
     }
   });
+  return { redraw: redraw, raise: raise };
 }
 /* eslint-enable */
 

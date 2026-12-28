@@ -223,6 +223,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     },
     usage: async (row) => engine().remoteUsage(`${row.jobId}:${row.attempt}`, row),
     progress: async ({ key, progress }) => engine().remoteProgress(runOf(key).jobId, progress),
+    health: async ({ key, health }) => engine().remoteHealth(key, health),
     waiting: async ({ key }) => engine().remoteWaiting(runOf(key).jobId),
     question: async (event) => question(event),
     conv: async (event) => {

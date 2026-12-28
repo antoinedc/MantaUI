@@ -11,9 +11,10 @@
  * @param {(event: {kind: string, payload: object}) => void} deps.publish
  * @param {(sessionID: string) => Promise<unknown>} deps.tieLoose
  * @param {ReturnType<import("./checker/queue.mjs").createChecker>} deps.checker  told what may have changed
+ * @param {(event: object) => string|null} [deps.commandOf]  the conversation whose background command this event starts or ends
  * @returns {(event: object) => Promise<void>}
  */
-export function createListChanges({ store, askOfSession, lineProjects, lineEnabled, publish, tieLoose, checker }) {
+export function createListChanges({ store, askOfSession, lineProjects, lineEnabled, publish, tieLoose, checker, commandOf = () => null }) {
   const last = new Map(); // what each conversation, task and card was last: these are said again and again
 
   const askOfLink = (kind, ref) => {
@@ -23,6 +24,8 @@ export function createListChanges({ store, askOfSession, lineProjects, lineEnabl
 
   function factOf(evt) {
     const p = evt?.payload;
+    const commanding = commandOf(evt);
+    if (commanding) return { key: `shell:${p.data.info?.id ?? p.data.id}`, value: p.type, ask: () => askOfSession(commanding) };
     if (evt?.kind === "stream" && (evt.sub === "running" || evt.sub === "turnComplete") && evt.sessionId) {
       const running = p?.running === true;
       return { key: `turn:${evt.sessionId}`, value: running, ask: () => askOfSession(evt.sessionId), loose: () => (running ? null : evt.sessionId) };
@@ -50,6 +53,6 @@ export function createListChanges({ store, askOfSession, lineProjects, lineEnabl
     checker.note((tied ?? []).map((t) => t.ask));
     if (evt.kind === "taskQuestion") checker.note([fact.ask()?.id], evt.payload.state === "open" ? "question" : "answer");
     else if (evt.kind === "delegate.updated") checker.note([fact.ask()?.id], "task");
-    else if (!evt.payload?.running) await checker.noteSession(evt.sessionId);
+    else if (evt.kind === "stream" && !evt.payload?.running) await checker.noteSession(evt.sessionId); // (a command's start or end names no turn)
   };
 }

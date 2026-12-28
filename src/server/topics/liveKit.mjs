@@ -80,6 +80,8 @@ export function makeLive(spec = {}) {
     writer: spec.writer === undefined ? null : spec.writer && (async (a) => (rec.writer.push(a), spec.writer(a))),
     liveCards: { running: (id) => state.liveCards.get(id)?.running === true, ids: (id) => state.liveCards.get(id)?.ids ?? [] },
     publish: (evt) => rec.hints.push(evt),
+    ...(spec.lineOf ? { lineOf: spec.lineOf } : {}),
+    ...(spec.projectOfMain ? { projectOfMain: spec.projectOfMain } : {}),
   };
   let engine = createTopicsLive(deps);
   const live = engine.live;

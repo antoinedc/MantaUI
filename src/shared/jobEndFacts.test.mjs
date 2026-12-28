@@ -78,6 +78,19 @@ test("a command that carries a credential is shown without its value: Authorizat
   assert.ok(!listed(`curl ${"x".repeat(75)} -H "Authorization: Bearer ${token}"`).includes("sk-"), "no half of the value after the cut");
 });
 
+test("a key header with a scheme word or := loses the value, not the word; sshpass -p and docker login -p lose the password", () => {
+  for (const cmd of [
+    "curl -H 'X-Auth-Token: Token fake-one' https://x.test",
+    "curl -H 'X-Api-Key: Basic fake-one' https://x.test",
+    "api-key := fake-one",
+    "sshpass -p fake-one ssh host",
+    "docker login -u bo -p fake-one r.example.org",
+  ]) {
+    const out = redactCommandSecrets(cmd);
+    assert.ok(!out.includes("fake-one") && out.includes("[REDACTED]"), `${cmd} → ${out}`);
+  }
+});
+
 test("quoted values are redacted too: single and double quotes (with spaces and escaped quotes), --flag=value, --flag value, KEY=\"...\", an unterminated quote, a value across lines", () => {
   const T = "veryPrivateToken123456789";
   const cmds = [

@@ -69,6 +69,7 @@ export async function run(config) {
       },
       onRun: (key, status) => (link.emit("run", { key, status }), sessions.run(key)),
       onProgress: (key, progress) => link.emit("progress", { key, progress }),
+      onHealth: (key, health) => link.emit("health", { key, health }),
       onEvent: (event) => folderConv(store.getConv(event.convId)) || link.emit("conv", { kind: "event", event }),
       onStatus: (status) => folderConv(store.getConv(status.convId)) || link.emit("conv", { kind: "status", status: sessions.status(status) }),
       onPart: (part) => folderConv(store.getConv(part.convId)) || link.emit("conv", { kind: "part", convId: part.convId, messageId: part.messageId }),

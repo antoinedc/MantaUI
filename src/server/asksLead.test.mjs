@@ -133,3 +133,10 @@ test("both side chat rule sets say what counts as finished", () => {
   const sentence = "Done follows how the project delivers, as its own instructions say: where merging into main is the delivery, merged is done and a later release doesn't keep the line open; where work must be live, it is done when live. The user wanting to try it doesn't keep it open. Work you do within the reply is finished in that same reply.";
   for (const rules of [ASK_LINE_RULES, ASK_WORK_RULES]) assert.ok(rules.includes(sentence));
 });
+
+test("a side chat passes on what isn't its line's and doesn't answer it", () => {
+  assert.match(ASK_WORK_RULES, /also when it arrives while you are working or is a short "ok" or "do that"/);
+  assert.match(ASK_WORK_RULES, /your whole reply to it is "Added to <title>" or "Following <title>", with no opinion, proposal, question, check or work on it/);
+  assert.match(ASK_WORK_RULES, /If the message also says something about this line, answer only that\./);
+  assert.match(ASK_WORK_RULES, /also one you just opened; feedback and questions on it too/);
+});
