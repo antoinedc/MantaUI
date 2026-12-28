@@ -668,3 +668,58 @@ test("the born allowance needs ONE execution in the child's own timeline; unread
   const undated = await run([{ type: "user", id: "u1" }, { type: "idle", id: "i1", time: {}, outcome: "failed" }]);
   assert.equal(undated.res.settled, false, "an idle with no time cannot prove anything");
 });
+
+// ---- a background helper a restart cut off: its chat is told ----
+
+const helper = (over) => world({ completionOwner: "opencode", origin: "subagent", sessionParentID: PARENT, runStartedAt: T0, submittedAt: null, launch: undefined, name: "Map the parser", ...over });
+
+test("a chat's background helper cut off by a restart: the chat is told once that it has no result", async () => {
+  const w = helper();
+  await lostSettle(w);
+  assert.equal(w.job().status, "failed");
+  assert.equal(w.calls.synth.length, 1);
+  assert.equal(w.calls.synth[0].sid, PARENT);
+  assert.match(w.calls.synth[0].body.text, /^\[background job "Map the parser" failed\]\n/);
+  assert.match(w.calls.synth[0].body.text, /opencode stopped before it finished/);
+  assert.match(w.calls.synth[0].body.text, /not restarted by itself\. Start it again if you still need it\./);
+  assert.equal(w.job().completionDelivery, "delivered");
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.calls.synth.length, 1);
+});
+
+test("a background helper that ended normally gets no extra message", async () => {
+  const w = helper();
+  Object.assign(w.child(), { outcome: "succeeded", time: { created: T0, updated: T0 + 100, idle: T0 + 100 } });
+  await settle(w);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job().status, "done");
+  assert.equal(w.calls.synth.length, 0);
+});
+
+test("a background task's own helper, and that helper's helper, are not reported", async () => {
+  const task = { childSessionID: PARENT, parentSessionID: "ses_lead", completionOwner: "manta", origin: "delegate" };
+  const own = helper();
+  own.jobs.push({ ...own.job(), ...task, id: "task0001", status: "done", completionDelivery: "delivered" });
+  await lostSettle(own);
+  assert.equal(own.job().status, "failed");
+  assert.equal(own.calls.synth.length, 0);
+
+  _resetLostRuns();
+  // the task has no window, so the row hangs under the task's chat; the session that launched it is still the task's
+  const windowless = helper({ parentSessionID: "ses_lead" });
+  windowless.jobs.push({ ...windowless.job(), ...task, id: "task0001", status: "done", completionDelivery: "delivered", sessionParentID: "ses_lead" });
+  await lostSettle(windowless);
+  assert.equal(windowless.calls.synth.length, 0);
+
+  _resetLostRuns();
+  const nested = helper();
+  nested.jobs.push({ ...nested.job(), id: "help0001", childSessionID: PARENT, parentSessionID: "ses_lead", sessionParentID: "ses_lead", status: "failed" });
+  await lostSettle(nested);
+  assert.equal(nested.calls.synth.length, 0, "a cut-off helper is never woken");
+});
+
+test("a helper the user stopped is not reported", async () => {
+  const w = helper({ stopRequested: true });
+  await lostSettle(w);
+  assert.equal(w.calls.synth.length, 0);
+});

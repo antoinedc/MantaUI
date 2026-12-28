@@ -13,7 +13,7 @@ export function FilterRow({ label, chips, onPick, children }: { label: string; c
       </span>
       <div className="wm-fchips" role="group" aria-labelledby={id}>
         {chips.map((c) => (
-          <button key={c.value} type="button" aria-pressed={c.on} onClick={() => onPick(c.value)}>
+          <button key={c.value} type="button" className="wm-tone-chip" aria-pressed={c.on} onClick={() => onPick(c.value)}>
             {c.label}
             {c.count != null && <span className="wm-fn">{c.count}</span>}
           </button>

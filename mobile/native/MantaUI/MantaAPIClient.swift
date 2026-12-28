@@ -67,7 +67,9 @@ final class MantaAPIClient: Sendable {
         try await call("opencode:context", args: [sessionId], as: StreamContextPayload.self)
     }
 
-    func sendPrompt(_ input: SendPromptInput) async throws {
+    /// True when the box is holding the message until a handoff ends (`{held: true}`): no turn has started.
+    @discardableResult
+    func sendPrompt(_ input: SendPromptInput) async throws -> Bool {
         var argsDict: [String: Any] = [
             "sessionId": input.sessionId,
             "text": input.text,
@@ -121,7 +123,8 @@ final class MantaAPIClient: Sendable {
                 ]
             }
         }
-        _ = try await callVoid("opencode:prompt", args: [argsDict])
+        let reply = try await call("opencode:prompt", args: [argsDict], as: JSONValue.self)
+        return ChatJSON.object(reply)?["held"] == .bool(true)
     }
 
     /// `agents:question-answer`. false: the box wants a tap first.

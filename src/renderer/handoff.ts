@@ -44,6 +44,8 @@ export function recordRow(records: readonly HandoffRecord[], sessionId: string):
 }
 
 export const PAUSED_WHY = "You can write again in a moment.";
+// The box's own refusal words, for what must still wait while the composer doesn't.
+export const HANDING_OFF_NOW = "A handoff is starting — try again in a moment.";
 export const PAUSED_WHY_DRAFT = "Your draft is kept. You can write again in a moment.";
 
 /** `: <reason>.` for "Couldn’t hand off…", with one full stop whatever the box's reason ends with. */
@@ -56,17 +58,19 @@ export const failedSentence = (reason: string | undefined) => `Couldn’t hand o
 
 /**
  * What a screen reader is told when the row changes: the start, the end and a failure. null: nothing new to say (the
- * same state, so a keystroke while paused repeats nothing).
+ * same state, so a keystroke while paused repeats nothing). `pauses`: false on a box that keeps what is sent meanwhile,
+ * so there is no "write again" to say.
  */
 export function handoffAnnouncement(
   was: HandoffRowState["state"] | null,
   row: HandoffRowState | null,
   hasDraft: boolean,
+  pauses = true,
 ): string | null {
   if ((row?.state ?? null) === was) return null;
   if (row?.state === "running") return row.paused ? `Handing off. ${hasDraft ? PAUSED_WHY_DRAFT : PAUSED_WHY}` : "Handing off.";
   if (row?.state === "failed") return failedSentence(row.reason);
-  if (was === "running" && !row) return "Handoff done. You can write again.";
+  if (was === "running" && !row) return pauses ? "Handoff done. You can write again." : "Handoff done.";
   return "";
 }
 

@@ -182,7 +182,7 @@ function turnsOf(messages: readonly OpencodeMessage[]): OpencodeMessage[][] {
   let cur: OpencodeMessage[] | null = null;
   for (const m of messages) {
     // Manta's finish sentence or quiet line after a reply is no part of it: it must not take the reply's "N steps" line.
-    if (m.info.askDone || m.info.askNote) continue;
+    if (m.info.askDone) continue;
     if (m.info.role === "user") {
       if (isRenderableMessage(m)) cur = null;
       continue;

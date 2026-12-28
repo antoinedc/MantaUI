@@ -52,7 +52,7 @@ export function createSideChats({
   });
 
   const notes = createAskNotes({
-    store: createAskStore({ handle }), work, thread, lineProjects, lineEnabled, publish, listInbox: (sid) => oc.listInbox(sid),
+    store: createAskStore({ handle }), work, thread, lineProjects, lineEnabled, listInbox: (sid) => oc.listInbox(sid),
     readMessageStrict: (sid, id) => oc.readMessageStrict(sid, id), cancelInbox: (sid, id) => oc.cancelInboxItem(sid, id), warn,
   });
 
@@ -83,7 +83,7 @@ export function createSideChats({
   const asksRead = createAsksRead({
     store: createAskStore({ handle }), lineEnabled, publish, runs, card,
     liveSession: (sid) => handoff.resolveAdmissionTarget(sid).target, readSession: (sid) => oc.readSession(sid),
-    runningSessions, finishes: (project) => work.finishes(project), notes: (project) => notes.list(project),
+    runningSessions, finishes: (project) => work.finishes(project),
   });
 
   const listChanged = createListChanges({ store: createAskStore({ handle }), askOfSession: work.askOfSession, lineProjects, lineEnabled, publish });

@@ -230,6 +230,8 @@ export function createStreamInterpreter({
   // Reads a session's raw V2 inbox (`oc.listInbox`); null disables the `inbox`
   // frame (no hydration is possible, so the list stays unknown).
   listInbox = null,
+  // `(sessionId) => item[]`: the messages waiting on the box for a handoff, listed after OpenCode's own.
+  heldItems = () => [],
   // Minted once per manta-server process: a restarted server is "newer" to a client.
   epoch = randomUUID(),
   // A session a handoff has replaced: it no longer asks for the user by itself. Its open cards are still sent and answerable.
@@ -743,9 +745,21 @@ export function createStreamInterpreter({
   // are logged in arrival order; when the GET returns, the log is replayed over
   // it (idempotently) and the result is emitted with rev+1. A disconnect
   // invalidates an in-flight hydration (the reconnect resync re-hydrates).
-  const inboxSnapshot = (st) => ({ epoch, rev: st.inbox.rev, items: st.inbox.items.map((i) => ({ ...i })) });
+  const inboxSnapshot = (sid, st) => {
+    const listed = new Set(st.inbox.items.map((i) => i.id));
+    const items = [...st.inbox.items, ...heldItems(sid).filter((i) => !listed.has(i.id))];
+    return { epoch, rev: st.inbox.rev, items: items.map((i) => ({ ...i })) };
+  };
   function emitInbox(sid, st) {
-    emit(sid, "inbox", inboxSnapshot(st));
+    emit(sid, "inbox", inboxSnapshot(sid, st));
+  }
+
+  // The waiting messages changed: a higher rev, so clients take the new list.
+  function heldChanged(sid) {
+    const st = state(sid);
+    st.inbox.rev++;
+    if (st.inbox.known) emitInbox(sid, st);
+    else hydrateInbox(sid).catch(() => {}); // the hydration emits; a failure leaves the list unknown, as for any inbox event
   }
 
   // Authoritative-evidence waiters for an inbox action's outcome (cancel, N1
@@ -828,7 +842,7 @@ export function createStreamInterpreter({
 
   async function getInbox(sid) {
     await hydrateInbox(sid);
-    return inboxSnapshot(state(sid));
+    return inboxSnapshot(sid, state(sid));
   }
 
   // Cancel one pending item and decide the outcome from authoritative evidence
@@ -1397,6 +1411,7 @@ export function createStreamInterpreter({
     // The K3 pending-user-message list.
     epoch,
     getInbox,
+    heldChanged,
     cancelInbox,
     setInboxDelivery,
     hydrateInbox,

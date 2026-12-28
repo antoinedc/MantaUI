@@ -17,6 +17,9 @@ export function Pill({ tone, label }: { tone: PillTone; label: string }) {
   );
 }
 
+/** The chip-border tone that matches each pill's own colour (`.wm-pill-*`); "you" is the accent, the default. */
+const CHIP_TONE: Record<PillTone, string | undefined> = { ok: "ok", you: undefined, wait: "wait", bad: "danger", idle: "quiet" };
+
 const hasPopover = (): boolean => typeof HTMLElement !== "undefined" && Object.prototype.hasOwnProperty.call(HTMLElement.prototype, "popover");
 
 export function StatusPill({ status, name }: { status: StatusBlock; name: string }) {
@@ -49,7 +52,8 @@ export function StatusPill({ status, name }: { status: StatusBlock; name: string
       <button
         ref={button}
         type="button"
-        className="wm-pillbtn"
+        className="wm-pillbtn wm-tone-chip-host"
+        data-tone={CHIP_TONE[tone]}
         aria-label="How this status is decided"
         aria-expanded={native ? undefined : open}
         onClick={native ? undefined : () => setOpen((o) => !o)}

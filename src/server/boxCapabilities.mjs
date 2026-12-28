@@ -78,6 +78,9 @@ export const BOX_CAPABILITIES = Object.freeze([
   "handoff-thread-1",
   // `handoff-run-1` (same spec, §3-4): `handoff:create` takes `start: true` and hands off by itself; `handoff.state` waiting / running, and `paused`.
   "handoff-run-1",
+  // `handoff-queue-1` (docs/superpowers/specs/2026-12-28-queue-messages-during-handoff.md): a message sent during a handoff is kept
+  // on the box and listed as waiting, so an app never pauses its composer.
+  "handoff-queue-1",
 ]);
 
 export const CAPABILITY_ID_PATTERN = /^[a-z0-9-]+-\d+$/;

@@ -83,19 +83,6 @@ const posted = (id: string, info: Partial<OpencodeMessage["info"]>, words: strin
   Object.assign(m.info, { background: true, ...info });
   return m;
 };
-const note = (id: string, count: number) => posted(id, { askNote: { ask: CALENDAR.id, title: "Old title", count } }, "Old title");
-
-describe("the quiet line", () => {
-  it("is one row with the line's title and what you did, and opens the line", () => {
-    show([note("n1", 1), note("n2", 3)], { asks: mainAsks() });
-    const lines = [...h!.container.querySelectorAll<HTMLButtonElement>(".asks-quiet button")];
-    expect(lines.map((b) => b.textContent)).toEqual([`${CALENDAR.title} · You added a message`, `${CALENDAR.title} · You added 3 messages`]);
-    expect(rows()).toEqual(["n1", "n2"]);
-    press(lines[0]);
-    expect(open).toHaveBeenCalledWith(CALENDAR);
-  });
-});
-
 describe("the finish sentence", () => {
   const PRICES = EXAMPLE_ASKS_LIST.asks[4];
   const finish = { ask: PRICES.id, title: PRICES.title, text: "The new prices went to every owner.", messageId: "done1", sessionId: "s1", at: T + 5000 };
@@ -195,39 +182,5 @@ describe("task pills and cards", () => {
     await h!.flush();
     expect(h!.container.querySelector('[data-testid="agent-change-list"]')!.textContent).toContain("Reviewer");
     expect(pills()).toHaveLength(0);
-  });
-});
-
-describe("the quiet line before the box has posted its note", () => {
-  const noted = (count: number, messageId: string) => ({ ask: CALENDAR.id, title: CALENDAR.title, count, messageId, sessionId: "s1", at: T + 5000 });
-  const convo = () => [user("u1", "the calendar is slow"), asst("a1", [text("a1", "Looking.")])];
-  const quiet = () => [...h!.container.querySelectorAll(".asks-quiet")].map((e) => e.textContent);
-
-  it("is drawn while the note waits, and the posted note takes the same row", () => {
-    const asks = mainAsks({ notes: [noted(1, "n1")] });
-    show(convo(), { asks });
-    expect(rows()).toEqual(["u1", "a1", "n1"]);
-    expect(quiet()).toEqual([`${CALENDAR.title} · You added a message`]);
-    const before = h!.container.querySelector('[data-message-id="n1"]');
-
-    const real = note("n1", 1);
-    real.info.time = { created: T + 9000, completed: T + 9000 };
-    h!.rerender(<Transcript {...props([...convo(), real], { asks })} />);
-    expect(rows()).toEqual(["u1", "a1", "n1"]);
-    expect(quiet()).toHaveLength(1);
-    expect(h!.container.querySelector('[data-message-id="n1"]')).toBe(before);
-  });
-
-  it("is one line with the count after writing twice", () => {
-    show(convo(), { asks: mainAsks({ notes: [noted(1, "n1")] }) });
-    h!.rerender(<Transcript {...props(convo(), { asks: mainAsks({ notes: [noted(2, "n2")] }) })} />);
-    expect(rows()).toEqual(["u1", "a1", "n2"]);
-    expect(quiet()).toEqual([`${CALENDAR.title} · You added 2 messages`]);
-  });
-
-  it("is left to the posted note with a box whose list has no notes", () => {
-    show([...convo(), note("n1", 1)], { asks: mainAsks({ notes: undefined }) });
-    expect(rows()).toEqual(["u1", "a1", "n1"]);
-    expect(quiet()).toHaveLength(1);
   });
 });
