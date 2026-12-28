@@ -748,6 +748,14 @@
    ]
   },
   {
+   "id": "p19",
+   "screen": "note1",
+   "words": "Send the note about the button.",
+   "expect": {
+    "kind": "unclear"
+   }
+  },
+  {
    "id": "p16",
    "words": "Send notes one and three.",
    "expect": {

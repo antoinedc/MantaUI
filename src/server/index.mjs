@@ -64,12 +64,12 @@ import { createProjectsHandler } from "./projectsRoute.mjs";
 import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
 import { createAgentPublisher } from "./agentPublish.mjs";
 import { createWorkers } from "./workers.mjs";
+import { OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { createOwnFreestyleKey } from "./ownFreestyleKey.mjs";
 import { isPrivateServerUrl } from "../shared/transport.mjs";
 import { checkKey } from "../coordinator/machines/freestyle.mjs";
 import { createOwnServers } from "./ownServers.mjs";
 import { createServersApi, readBox } from "./serversApi.mjs";
-import { OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
@@ -775,8 +775,10 @@ const handoffEngine = createProductionHandoff({
   openAsks: (sid) => asksForHandoff(sid), // (a function declared further down)
   // the automatic handoff budget: the window opencode reports, else the models.dev catalogue's window for the one entry the id matches
   contextLimitFor: (providerID, modelID) => contextLimitFor(providerID, modelID) ?? catalogContextLimit(modelID, catalogMatchModel),
+  loadContextLimits: () => refreshModelContextLimits(),
   onLinksChanged: () => sessionStatusRef.current?.linksChanged(),
   onReplaced: (sid) => streamInterp.retireAttention(sid),
+  isSideChat: (sid) => !!sideChatsRef?.work.askOfSession(sid), // (side chats are built further down)
   onHeldChanged: (sid) => streamInterp.heldChanged(sid),
   inheritChatOrigin: (pred, succ, directory) => knowledgeEngine.inheritChatOrigin(pred, succ, directory), // a successor keeps its chat's project
   inheritSeat: (pred, succ) => seatAssigner.inherit(pred, succ), // …and its account organisation
@@ -926,7 +928,7 @@ const workers = await createWorkers({
   ownServers,
 });
 // The app's calls about them. Its address is the one the box really has, Tailscale included: a server, unlike a machine, can use that.
-const serversApi = createServersApi({ ownServers, views: () => workers.servers(), sandboxes: () => workers.sandboxes(), box: () => readBox({ runningTasks: () => delegateEngine.runningJobCount(), places: maxRunningJobs() }), address: () => publicBaseUrl(), publish: () => bus.publish({ kind: "servers.changed" }) });
+const serversApi = createServersApi({ ownServers, views: () => workers.servers(), sandboxes: () => workers.sandboxes(), setFreestyleLimit: (key, value) => workers.setFreestyleLimit(key, value), setTaskLimit: (value) => local.setTaskLimit(value), box: () => readBox({ runningTasks: () => delegateEngine.runningJobCount(), places: maxRunningJobs(), limits: local.taskLimitState }), address: () => publicBaseUrl(), publish: () => bus.publish({ kind: "servers.changed" }) });
 const boxTimeZone = createBoxTimeZone({
   loadStored: async () => (await local.configGet())?.boxTimeZone ?? null,
   saveStored: async (tz) => void (await local.configUpdate({ boxTimeZone: tz })),
@@ -1209,7 +1211,8 @@ seatAssigner.start();
 // flushes. `httpDrain` is created where the listeners are (below); a signal before that has nothing to drain.
 let httpDrain = null;
 installShutdownFlush({
-  drain: () => httpDrain?.drain(),
+  // (a voice call's waiting notifications go out first: the call's end released them)
+  drain: () => push.drainAfterNews(() => httpDrain?.drain()),
   // Also waits for the store writes already started (jsonStore.mjs), so a background write queued just before the signal lands.
   flush: () => Promise.allSettled([(async () => seatAssigner.flush())(), (async () => backgroundBudget.flushEvidence())(), settleJsonWrites(), workers.close(), windowsTrial.flush()]),
 });
@@ -2239,13 +2242,12 @@ forgeRulesEngine = createRulesEngine({
       link,
     });
   },
-  notify: async ({ message, event }) =>
-    push.fireNotify({
-      source: "forge",
-      message: message ?? "Forge event",
-      title: event?.type ?? "Forge",
-      urgent: false,
-    }),
+  // not awaited: a forge gives its webhook 10 s, and a notification said in a voice call can take 30
+  notify: async ({ message, event }) => {
+    void push
+      .fireNotify({ source: "forge", message: message ?? "Forge event", title: event?.type ?? "Forge", urgent: false })
+      .catch((e) => console.warn(`[forge-rules] couldn't notify: ${e?.message ?? e}`));
+  },
   invalidateInbox: async ({ repoKey }) => {
     // The inbox cache is invalidated on the bus; the engine never logs or
     // wakes a session for an inbox verb.
@@ -3335,7 +3337,7 @@ const ownFreestyleKey = createOwnFreestyleKey({
   publicUrl: machineAddress,
   checkKey,
   records: () => loadDelegateJobsShared(),
-  limitsNote: `\n\nFor later, not for this reply: if the user asks to change the limits (5 machines at once, $5 a day), write ${WORKERS_FILE} as ${JSON.stringify(OWN_ACCOUNT)} with maxMachines or dailyUsd changed, and change nothing else in it.`,
+  limitsNote: `\n\nFor later, not for this reply: if the user asks to change the limits (5 machines at once, $5 a day), you may do it in ${WORKERS_FILE}. If that file exists, change only maxMachines or dailyUsd in it and never replace the file. If it doesn't, write it as ${JSON.stringify(OWN_ACCOUNT)} with that value changed. They can also set both in Settings → Servers.`,
   post: async (text, id) => {
     const sid = (await agentsEngine.leadConversation())?.sessionId;
     if (!sid) return false;
@@ -4138,6 +4140,8 @@ const voice = createVoice({
   },
 });
 voice.keepLog();
+// a notification about to go out during a call is said instead (voice/news.mjs)
+push.setNewsOffer(voice.offer);
 // before the drain closes the sockets: the window is told the call ended
 for (const signal of ["SIGTERM", "SIGINT"]) process.prependListener(signal, () => void voice.close());
 // Which project's secrets a conversation gets (the card's RPC channels, the agent's /api/secrets tools and secret_share).

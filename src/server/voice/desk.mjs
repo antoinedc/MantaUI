@@ -8,6 +8,7 @@ import { checkChoice } from "./chooser.mjs";
 import { SAY_MAX } from "./lookup.mjs";
 import { labelOf, projectIn } from "./names.mjs";
 import { followOpenNote, leftNoteOf, screenForChooser } from "./commands.mjs";
+import { createNews } from "./news.mjs";
 import { textsFor } from "./text.mjs";
 
 export const SILENCE_MS = 60_000;
@@ -17,6 +18,7 @@ const MISSED_PINGS = 2;
 const TICK_MS = 1000;
 const ACK_WAIT_MS = 400;
 const BYE_PLAYED_MS = 4000;
+const NEWS_REACT_MS = 15_000; // news doesn't restart the minute of silence: it only leaves him this long to react
 const SHOWN_MAX = 700; // the bar scrolls; what is spoken stays short
 export const realClock = {
   now: () => Date.now(),
@@ -52,9 +54,10 @@ const clip = (text, max = SAY_MAX) => {
  * @param {"en"|"fr"} [deps.language]  what Manta says (text.mjs)
  * @param {(text: string, names: string[]) => Promise<string>} [deps.translate]  English → French; throws when it can't
  * @param {object} [deps.clock]
+ * @param {() => Promise<object>} [deps.redactor]  checks news for secrets; without it no news is said
  * @param {() => void} [deps.onEnd]
  */
-export function createCall({ callId, socket, openService, choose, commands, rpc, summaryOf, lookup, projects, log, clock = realClock, onEnd = () => {}, language = "en", translate = null }) {
+export function createCall({ callId, socket, openService, choose, commands, rpc, summaryOf, lookup, projects, log, clock = realClock, onEnd = () => {}, language = "en", translate = null, redactor = null }) {
   const t = textsFor(language);
   const endMessage = (code) => (code === "service_refused" || code === "service_lost" ? t.serviceStopped : t.ends[code] ?? t.ends.user);
   let screen = { view: "other", project: null, page: null };
@@ -83,6 +86,8 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
   let ackNo = 0;
   let stops = 0; // times he told Manta to stop talking
   let ending = null; // { code, timer } : end once the goodbye has played
+  let reading = null; // the news sentence, until it was played or given up: { done, sounded, said }
+  let newsAudio = false; // the latest audio sent to the window was news
 
   // requests
   let request = null; // { id, segments: Map(turn → text), typed: [], state, seq, stash }
@@ -107,7 +112,50 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     if (!started || ended) return;
     const next = speaking || queue.length ? "speaking" : request?.state === "choosing" || running > 0 ? "thinking" : "listening";
     if (next !== state) send({ t: "state", state: (state = next) });
+    if (news) queueMicrotask(news.wake); // later: news must not start in the middle of what changed the state
   }
+
+  // ---------- news (news.mjs) ----------
+
+  const quiet = () => started && !ended && !ending && !userSpeaking && !speaking && !queue.length && !playing && !reading && !carry && running === 0 && request?.state !== "choosing";
+
+  const leaveTimeToReact = () => {
+    lastAddressed = Math.max(lastAddressed, clock.now() - (SILENCE_MS - NEWS_REACT_MS));
+  };
+
+  function heardNews(heard) {
+    const item = reading;
+    reading = null;
+    if (item) leaveTimeToReact();
+    item?.done(heard);
+  }
+
+  /** Says a line of news now (only asked when quiet). `done(true)`: said uncut and played. Returns how to take it back. */
+  function read(text, done) {
+    const item = (reading = { done, sounded: false, said: false });
+    queue.push({ id: `s${++saidNo}`, text, shown: text, end: null, news: item });
+    try {
+      pump();
+    } catch (e) {
+      speaking = null;
+      reading = null;
+      throw e;
+    }
+    return () => {
+      if (reading !== item) return;
+      reading = null;
+      leaveTimeToReact();
+      if (speaking?.news === item) service.hush();
+      // what the window still holds is dropped, unless another sentence is in it
+      if (playing && (!speaking || speaking.news === item)) {
+        send({ t: "flush", n: ++flushNo });
+        playing = false;
+      }
+      updateState();
+    };
+  }
+
+  const news = redactor ? createNews({ quiet, read, t, translate, redactor, clock, log }) : null;
 
   // ---------- speech ----------
 
@@ -128,6 +176,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
 
   /** Stops what is being said at once. What was still to be said stays on the bar. */
   function hush() {
+    heardNews(false);
     if (speaking) service.hush();
     if (speaking || playing) {
       send({ t: "flush", n: ++flushNo });
@@ -140,11 +189,16 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     updateState();
   }
 
-  function sayDone({ id }) {
+  function sayDone({ id, cut }) {
     if (speaking?.id !== id) return;
     const item = speaking;
     speaking = null;
-    lastAddressed = clock.now();
+    if (!item.news) lastAddressed = clock.now();
+    if (item.news && item.news === reading) {
+      reading.said = true;
+      if (cut || !reading.sounded) heardNews(false);
+      else if (!playing) heardNews(true);
+    }
     if (item.end) return endAfterPlayback(item.end);
     pump();
   }
@@ -250,7 +304,10 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       exchange.said = remember ?? text;
       log({ ...entry, said: detail ? `${text} ${detail}` : text, resultMs: clock.now() - r.endAt, billedSeconds: service.seconds() });
       // told to stop while this was on its way: it goes on the bar and isn't spoken
-      if (stops !== stopsBefore && !code) return send({ t: "said", id: `s${++saidNo}`, text: clip(detail ? `${clip(text)} ${detail}` : text, SHOWN_MAX) });
+      if (stops !== stopsBefore && !code) {
+        send({ t: "said", id: `s${++saidNo}`, text: clip(detail ? `${clip(text)} ${detail}` : text, SHOWN_MAX) });
+        return updateState();
+      }
       speak(text, { detail, end: code });
     };
 
@@ -291,6 +348,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       rpc, summaryOf, lookup, window: inWindow,
       hush: () => {
         stops++;
+        news?.giveUp();
         hush();
       },
     };
@@ -365,6 +423,8 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     audio(pcm) {
       if (ended || !speaking) return;
       playing = true;
+      newsAudio = !!speaking.news;
+      if (speaking.news) speaking.news.sounded = true;
       socket.sendAudio(pcm);
     },
     sayDone,
@@ -437,7 +497,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     }
     if (!started) return;
     if (now - startedAt >= LIMIT_MS) return end("limit");
-    const busy = userSpeaking || speaking || queue.length || running > 0 || request?.state === "choosing";
+    const busy = userSpeaking || speaking || queue.length || reading || running > 0 || request?.state === "choosing";
     if (!busy && now - lastAddressed >= SILENCE_MS) end("silence");
   }
 
@@ -446,6 +506,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     if (ended) return Promise.resolve();
     if (!silent) send({ t: "ended", code, message: endMessage(code) });
     ended = true;
+    news?.giveUp();
     talk.lookup?.abort();
     clock.clearTimeout(helloTimer);
     clock.clearInterval(ticker);
@@ -465,6 +526,8 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
 
   return {
     end,
+    /** News for this call (news.mjs `offer`); null when it can't be said here. */
+    offer: (payload, from) => (news && started && !ended && !ending ? news.offer(payload, from) : null),
     /** A text frame from the window. */
     text(raw) {
       if (ended) return;
@@ -495,8 +558,10 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
         case "played":
         case "flushed":
           playing = msg.t === "flushed" ? msg.playing : false;
-          if (msg.t === "played") lastAddressed = clock.now(); // the minute of silence starts when Manta has been heard out
-          if (ending) end(ending.code);
+          if (msg.t === "played" && !newsAudio) lastAddressed = clock.now(); // the minute of silence starts when Manta has been heard out
+          if (ending) return void end(ending.code);
+          if (!playing && reading?.said) heardNews(true);
+          updateState();
           return;
         case "did": {
           const resolve = pending.get(msg.id);
@@ -541,5 +606,7 @@ export function createDesk() {
       return current?.end("box_stopping") ?? Promise.resolve();
     },
     active: () => current !== null,
+    /** A notification about to go out: null with no live call, else whether it was heard. */
+    offer: (payload, from) => current?.offer(payload, from) ?? null,
   };
 }

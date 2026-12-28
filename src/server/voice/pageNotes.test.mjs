@@ -15,7 +15,7 @@ const send = (which) => command("send_notes", { which });
 
 /** A call on a page whose window answers each command with `did(name, args)`. */
 async function onPage(choices, { screen = page(), did = () => ({ ok: true, data: {} }), ...options } = {}) {
-  const c = fakeCall({ choices, autoDid: false, lookup, ...options });
+  const c = fakeCall({ choices, autoDid: false, lookup, redactor: async () => redactor, ...options });
   const answered = new Set();
   const settle = async () => {
     for (const msg of c.sent) {
@@ -271,4 +271,85 @@ test("the note just left is 'it' until he opens another one", async () => {
   back.window({ t: "screen", screen: page({ current: 1, notes }) });
   await back.say("send this note");
   assert.deepEqual(back.dos().at(-1).args.which, [1]);
+});
+
+// ---- a note named by what it says (round 3) ----
+
+test("a note described by what it says is asked about, never taken to be the open one", async () => {
+  const rows = [
+    ["send the note about the title", "this", "en"],
+    ["send the note about the title", "1", "en"],
+    ["send the title note", "this", "en"],
+    ["send the one where I mention the colours", "this", "en"],
+    ["envoie la note sur le titre", "this", "fr"],
+    ["envoie la note sur le titre", "1", "fr"],
+    ["envoie la note qui parle du bouton", "this", "fr"],
+  ];
+  for (const [words, which, language] of rows) {
+    const asked = language === "fr" ? "Quelle note ? Tu en as trois." : "Which note? You have three.";
+    assert.deepEqual(await sends(words, which, { current: 1, language }), { sent: null, said: asked }, `${words} → ${which}`);
+  }
+});
+
+test("plain ways of saying 'send it' send the open note without a question", async () => {
+  const rows = [
+    "send it", "send this note", "send that one", "send the note", "okay, can you send it now please", "send the note I just left",
+    "envoie-la", "envoie cette note", "envoie-le", "tu peux l'envoyer s'il te plaît", "vas-y, envoie la note que je viens d'ajouter",
+  ];
+  for (const words of rows) assert.deepEqual((await sends(words, "this", { current: 1 })).sent, [1], words);
+});
+
+test("after 'Which note?' for a described note, 'this one' sends the open note and another description asks again", async () => {
+  for (const [answer, expected] of [["this one", [1]], ["the one about the button", null]]) {
+    const c = await onPage({ "send the note about the title": send("this"), [answer]: send("this") }, { screen: page({ current: 1 }) });
+    await c.say("send the note about the title");
+    await c.say(answer);
+    assert.deepEqual(c.dos()[0]?.args.which ?? null, expected, answer);
+  }
+});
+
+// ---- with news during a call (brief F) ----
+
+const offer = (c, body) => c.call.offer({ title: "Manta needs you", body }, { signal: new AbortController().signal, project: async () => null, madeUpTitle: true });
+
+test("news waits while 'Which note?' is open, until he has answered and the send is reported", async () => {
+  const c = await onPage({ "send the note": send("this"), "the second one": send("2") }, { did: () => ({ ok: true, data: { count: 1 } }) });
+  await c.say("send the note");
+  offer(c, "The sign-in page is ready.");
+  await c.clock.advance(3000);
+  assert.deepEqual(c.spoken(), ["Which note? You have three."]);
+  await c.say("the second one");
+  await c.clock.advance(1000);
+  assert.deepEqual(c.spoken(), ["Which note? You have three.", "On it. Note sent.", "The sign-in page is ready."]);
+});
+
+test("he goes on talking while the notes are being cleared: one send, with all his words, and news waits", async () => {
+  const waiting = [];
+  let hold = true;
+  const slow = createLookup({ redactor: async () => (hold ? new Promise((ok) => waiting.push(() => ok(redactor))) : redactor) });
+  const c = await onPage({ "send note one": send("1"), "send note one and two": send("1, 2") }, { lookup: slow, did: () => ({ ok: true, data: { count: 2 } }) });
+  await c.say("send note one");
+  assert.equal(c.calls.choose.length, 0, "still being cleared");
+  offer(c, "The sign-in page is ready.");
+  await c.clock.flush();
+  assert.deepEqual(c.spoken(), []);
+  c.on().speechStart();
+  c.on().words({ turn: 2, text: "and two" });
+  hold = false;
+  for (const release of waiting.splice(0)) release();
+  await c.clock.flush();
+  c.on().turnEnd({ turn: 2 });
+  await c.clock.advance(1000);
+  assert.deepEqual(c.dos(), [{ name: "send_notes", args: { which: [1, 2] } }]);
+});
+
+test("a note and news remove the same private text", async () => {
+  const text = "Mail jo@cedar.example, call 06 12 34 56 78 or 07**98**76**54**32, account number 40817810, password hunter2-made-up";
+  const news = await onPage({});
+  offer(news, text);
+  await news.clock.advance(1000);
+  const c = await onPage({ "show me the first note": command("show_note", { which: "first" }) }, { did: () => ({ ok: true, data: { n: 1, text } }) });
+  await c.say("show me the first note");
+  assert.equal(c.spoken().at(-1), news.spoken().at(-1));
+  assert.doesNotMatch(c.spoken().at(-1), /cedar\.example|\d{2} ?\d{2}|40817810|hunter2/);
 });

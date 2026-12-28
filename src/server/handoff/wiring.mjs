@@ -26,6 +26,7 @@ import { parseGitStatus } from "../peers.mjs";
  * @param {() => void} [p.onLinksChanged]  a replacement link was cut by the repair: re-read the session graph
  * @param {(pred: string, succ: string) => Promise<unknown>} [p.onConversationReplaced]  a conversation continued in a successor session (an agent's chat record follows it)
  * @param {(sid: string) => void} [p.onHeldChanged]  the messages waiting on `sid` changed: re-list its pending card
+ * @param {(sid: string) => boolean} [p.isSideChat]  is `sid`, through handoffs, a side chat's conversation (which has no window)?
  * @param {(sid: string) => void} [p.onReplaced]  `sid` was replaced and the link is on disk: retire its "needs you" mark
  * @param {(pred: string, succ: string) => Promise<void>} [p.inheritSeat]  the successor starts on the predecessor's organisation
  * @param {() => any} p.loadState  synchronous read of the stored state
@@ -67,9 +68,11 @@ export function createProductionHandoff(p) {
     openQuestions: p.openQuestions,
     publish: p.publish,
     contextLimitFor: p.contextLimitFor,
+    loadContextLimits: p.loadContextLimits,
     inheritChatOrigin: p.inheritChatOrigin,
     inheritSeat: p.inheritSeat,
     onReplaced: p.onReplaced,
+    isSideChat: p.isSideChat,
     onHeldChanged: p.onHeldChanged,
     oc: {
       readSession: (sid) => oc.readSession(sid),
@@ -85,6 +88,7 @@ export function createProductionHandoff(p) {
       // the STRICT read (404 = missing; any failure = unknown) — what "is this id already there?" decisions use
       readMessage: (sid, mid) => oc.readMessageStrict(sid, mid),
       listActive: () => oc.listActiveSessionIds(),
+      readFirstTurnEndSince: (sid, since, opts) => oc.readFirstTurnEndSince(sid, since, opts),
       interrupt: (sid) => oc.abortSession(sid),
     },
     tmux: {
@@ -135,6 +139,14 @@ export function createProductionHandoff(p) {
         if (!found) return null;
         const t = found.tokens;
         return { tokens: (t.input ?? 0) + (t.cache?.read ?? 0) + (t.cache?.write ?? 0), providerID: found.providerID, modelID: found.modelID };
+      },
+      // the context of the session's first measured step
+      firstContext: async (sid) => {
+        for (const m of await oc.listMessages(sid, { slim: true })) {
+          const found = selectLatestTokenUsage([m]);
+          if (found) return (found.tokens.input ?? 0) + (found.tokens.cache?.read ?? 0) + (found.tokens.cache?.write ?? 0);
+        }
+        return null;
       },
       // The transcript, read once per produced text by the engine and handed to the condenser and to `facts`.
       messages: (sid, opts) => oc.listMessages(sid, opts),

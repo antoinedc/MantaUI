@@ -9,9 +9,10 @@ Spec `docs/superpowers/specs/2026-12-27-voice-mode-v1.md`; code `src/server/voic
 - Handlers run in-process through `dispatch`, so voice does what the buttons do.
 - **Notes on a page** (`show_note`, `leave_note`, `send_notes`): the page panel registers them in the window (`usePageVoice`, `setPageHost`) and its notes
   go to the box as `screen.page`. The box resolves "this": the note left last in this call on that page (until he opens another one), else the open
-  note, else the only draft. A send goes only when the numbers in his words (`chooser.mjs`) agree with the model's; else it asks which.
+  note, else the only draft. A send goes only when the numbers in his words (`chooser.mjs`) agree with the model's; else it asks which. With no
+  number, only plain words ("send it", "envoie cette note") send "this": a note described by what it says is asked about.
   `did` code `ambiguous` = a note being written isn't added yet. A send is `sendPageNotes`, the composer's own, without the typed text. Note texts
-  lose secrets, e-mails and numbers (`lookup.scrub`) before they are spoken or put in the chooser's request; the note and the message keep them.
+  lose secrets, e-mails and numbers (`lookup.scrub`, which is `withoutPrivate`) before they are spoken or put in the chooser's request; the note and the message keep them.
 - The turn log is `~/.manta/voice-log/<day>.jsonl` (0600, 14 days). The server log gets event names and codes only, never words.
 - **A question about a project** (`ask_project`, spec `2026-12-27-voice-project-questions.md`): `lookup.mjs` gets named read functions only
   (wired in `index.mjs`), never `rpc` or a sender; one tool-less model call writes the answer and code checks it (cited sources, numbers,
@@ -28,6 +29,10 @@ Spec `docs/superpowers/specs/2026-12-27-voice-mode-v1.md`; code `src/server/voic
   writer is told his other projects' names: a source may speak of them, and their news is not this project's.
   The writer is Claude Sonnet 5.5 at `low` effort when the box lists it under the Summary model's provider, else the Summary model
   (`answerWriter`); a call with an effort that fails, other than by abort or timeout, is asked once without it.
+- **News** (`news.mjs`, spec §7): push.mjs offers each notification before sending it (`setNewsOffer`); `desk.offer` answers null with no
+  live call, so nothing waits. Otherwise a send can take up to 30 s: don't await `fireNotify` where the caller has a shorter time limit.
+  push.mjs alone takes waiting news back (its own question answered or withdrawn, never a newer notification), through an abort signal. A
+  restart waits for released sends (`drainAfterNews`, 3 s) before the drain.
 - Meta's small model: only the default `tool_choice` works. It sometimes writes its call as plain text; rules that say "call a tool; write no
   text" reduce that, and a reply with no call is "What should I do?".
 - Paid scripts, key by `META_API_KEY_FILE` only: `scripts/voice/probe.mjs` (held replies and timings), `drive.mjs` (a call against a fake

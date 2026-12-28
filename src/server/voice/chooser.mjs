@@ -314,6 +314,15 @@ function readNumbers(text, answer) {
   return { named, counts, plain };
 }
 
+// The words of a plain "send it". Anything else may describe a note by what it says ("the note about the title"), and then "this" isn't
+// taken to be the open one.
+const PLAIN_SEND = new Set([
+  ...SENDING, ...YES_WORDS, ...NEGATIONS,
+  ..."a an one please can could would will you now yeah and then just for me my i have open current left wrote made added him her to hey alright right so um uh here there last".split(" "),
+  ..."un une celle ci celui c' cette ce l' s' stp svp tu peux pouvez pourrais veux voudrais je j' me moi lui leur donc alors maintenant d' accord daccord que qu' viens de ai ajouter ecrire ecrite ajoutee faite ouverte actuelle ici euh bon hein".split(" "),
+]);
+const isPlainSend = (text) => normalized(text).every((w) => PLAIN_SEND.has(w));
+
 /** `which` of `send_notes`: "this", "all", the numbers of a plain list, or null for anything else. */
 export function parseWhich(which) {
   const said = String(which).trim().toLowerCase();
@@ -332,7 +341,7 @@ export function thisNoteOf(screen, leftNote) {
  * Whether what would be sent is what he said. `latest`: his newest words, read first; `words`: with those behind the question they answer,
  * read when the newest name no note; `saidAll`: he said all of them.
  */
-function sendsWhatHeSaid(which, { latest, words, screen, leftNote, saidAll }) {
+function sendsWhatHeSaid(which, { latest, words, screen, leftNote, saidAll, plainIn }) {
   if (which === null) return false;
   const newest = readNumbers(latest, true);
   const said = newest.named.length || !newest.plain ? newest : readNumbers(words, false);
@@ -344,7 +353,7 @@ function sendsWhatHeSaid(which, { latest, words, screen, leftNote, saidAll }) {
   const going = which === "all" ? drafts : which === "this" ? [current] : which;
   const same = (list) => list.length === going.length && list.every((n) => going.includes(n));
   if (said.counts.some((count) => count !== going.length)) return false;
-  if (!said.named.length) return which === "all" || same([current]) || (saidAll && same(drafts));
+  if (!said.named.length) return which === "all" || (isPlainSend(plainIn) && same([current])) || (saidAll && same(drafts));
   // the screen holds the newest notes only: with that many, a place counted from the first can't be told
   if (notes.length >= NOTES_MAX && said.named.some((x) => x.place > 0)) return false;
   const named = said.named.map((x) => x.number ?? notes.at(x.place > 0 ? x.place - 1 : -1)?.n);
@@ -395,7 +404,10 @@ export function checkChoice(choice, { words, latest = words, question = null, pr
     const which = parseWhich(args.which);
     const saidAll = said.some((w) => ALL_WORDS.has(w)) || ALL_PHRASES.test(said.join(" "));
     if (which === "all" && !saidAll) return unclear(t.allOrOne);
-    if (!sendsWhatHeSaid(which, { latest, words: alone ? latest : words, screen, leftNote, saidAll })) return unclear(t.whichNote(drafts));
+    const heard = alone ? latest : words;
+    // asked which note, his answer stands alone: the description that made Manta ask doesn't hold against "this one"
+    const plainIn = question === t.whichNote(drafts) ? latest : heard;
+    if (!sendsWhatHeSaid(which, { latest, words: heard, screen, leftNote, saidAll, plainIn })) return unclear(t.whichNote(drafts));
   }
 
   if (command.sends) {

@@ -55,9 +55,15 @@ export function entryPlan({ mode, trigger, action, unattended = false, start = f
 // ---- §4.3 budget -------------------------------------------------------------
 
 export const WINDOW_FRACTION = 0.6;
+/** From this much of the budget the plugin's note asks for a handoff, so it is told whether this session may (its 70% threshold). */
+export const NOTE_FROM_FRACTION = 0.7;
 /** How long a handoff may pause the composer, from its first pause: two writes of 120 s and 60 s to start. */
 export const PAUSE_MAX_MS = 5 * 60_000;
 export const COOLDOWN_MS = 30 * 60_000;
+/** A new session is handed off inside its cooldown once it grew by this much of the budget since its first step. */
+export const NEW_SESSION_GROWTH_FRACTION = 1 / 2;
+/** A failed attempt is tried again inside its cooldown once the context grew by this much of the budget. */
+export const RETRY_GROWTH_FRACTION = 1 / 6;
 
 /**
  * PURE. A known window → 60% of it, whatever the model is called (it comes from opencode's own model list, else the
@@ -71,21 +77,34 @@ export function handoffBudget({ contextLimit } = {}) {
   return win === null ? null : Math.floor(win * WINDOW_FRACTION);
 }
 
+// ---- a new session's cooldown ----------------------------------------------
+
+/**
+ * PURE. Is a session made by a handoff still too new to be replaced? Within the cooldown it is, unless it has grown by half
+ * the budget since its first step (`startTokens`; null when not read: it holds).
+ * @param {{ contextTokens: number, budget: number, now: number, successorCreatedAt?: number|null, cooldownMs?: number, startTokens?: number|null }} a
+ */
+export function heldByNewSessionCooldown({ contextTokens, budget, now, successorCreatedAt = null, cooldownMs = COOLDOWN_MS, startTokens = null }) {
+  if (typeof successorCreatedAt !== "number" || now - successorCreatedAt >= cooldownMs) return false;
+  return !(typeof startTokens === "number" && contextTokens - startTokens >= budget * NEW_SESSION_GROWTH_FRACTION);
+}
+
 // ---- §4.2 automatic trigger --------------------------------------------------
 
 /**
  * PURE. Should a turn that just ended start an automatic handoff?
  * `reason` names the first failing condition (it is what the log line reads).
- * @param {{ mode: string, turnSucceeded: boolean, contextTokens: number|null, budget: number|null, now: number, successorCreatedAt?: number|null, cooldownMs?: number }} a
+ * @param {{ mode: string, turnSucceeded: boolean, contextTokens: number|null, budget: number|null, now: number, successorCreatedAt?: number|null, cooldownMs?: number, startTokens?: number|null }} a
+ *   `startTokens`: the context of a new session's first step (null when not read: its cooldown holds).
  * @returns {{ fire: boolean, reason: string }}
  */
-export function decideAutoTrigger({ mode, turnSucceeded, contextTokens, budget, now, successorCreatedAt = null, cooldownMs = COOLDOWN_MS } = {}) {
+export function decideAutoTrigger({ mode, turnSucceeded, contextTokens, budget, now, successorCreatedAt = null, cooldownMs = COOLDOWN_MS, startTokens = null } = {}) {
   if (normalizeMode(mode) === "off") return { fire: false, reason: "mode-off" };
   if (turnSucceeded !== true) return { fire: false, reason: "turn-not-successful" };
   if (typeof budget !== "number" || !(budget > 0)) return { fire: false, reason: "no-budget" };
   if (typeof contextTokens !== "number" || !Number.isFinite(contextTokens)) return { fire: false, reason: "no-measurement" };
   if (!(contextTokens > budget)) return { fire: false, reason: "under-budget" };
-  if (typeof successorCreatedAt === "number" && now - successorCreatedAt < cooldownMs) return { fire: false, reason: "cooldown" };
+  if (heldByNewSessionCooldown({ contextTokens, budget, now, successorCreatedAt, cooldownMs, startTokens })) return { fire: false, reason: "cooldown" };
   return { fire: true, reason: "over-budget" };
 }
 

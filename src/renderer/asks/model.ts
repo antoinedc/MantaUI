@@ -16,11 +16,11 @@ export const STATE_MARK: Record<AskState, LogoState> = { needs: "you", stopped: 
 
 /** `folded`: closed until pressed, and left out of the narrow bar's counts. */
 const GROUPS: Array<{ state: AskState; heading: string; count: string; folded?: boolean }> = [
+  { state: "done", heading: "Done since you last looked", count: "done" },
   { state: "needs", heading: "Needs you", count: "needs you" },
   { state: "stopped", heading: "Didn’t finish", count: "didn’t finish" },
   { state: "running", heading: "Running", count: "running" },
   { state: "waiting", heading: "Waiting", count: "waiting", folded: true },
-  { state: "done", heading: "Done since you last looked", count: "done" },
 ];
 
 /**

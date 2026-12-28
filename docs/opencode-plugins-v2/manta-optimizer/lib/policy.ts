@@ -25,7 +25,7 @@ export interface ServerDeps {
 
 export function createPolicyClient(deps: ServerDeps) {
   const now = deps.now ?? (() => Date.now());
-  const policies = new Map<string, { policy: Policy; at: number }>();
+  const policies = new Map<string, { policy: Policy; at: number; asked: number }>();
   const policyInflight = new Set<string>();
   let lastAny: Policy | null = null;
   let constraintCache: { constraints: string[]; at: number; sessionID: string } | null = null;
@@ -40,12 +40,13 @@ export function createPolicyClient(deps: ServerDeps) {
   function refreshPolicy(sessionID: string): void {
     if (policyInflight.has(sessionID)) return;
     policyInflight.add(sessionID);
+    const asked = now();
     void getJson(`/api/optimizer/policy?sessionID=${encodeURIComponent(sessionID)}`)
       .then((p) => {
         if (p && typeof p === "object") {
           const policy = { ...DEFAULT_POLICY, ...p } as Policy;
           policies.delete(sessionID);
-          policies.set(sessionID, { policy, at: now() });
+          policies.set(sessionID, { policy, at: now(), asked });
           while (policies.size > MAX_POLICY_SESSIONS) {
             const oldest = policies.keys().next().value;
             if (oldest === undefined) break;
@@ -73,6 +74,12 @@ export function createPolicyClient(deps: ServerDeps) {
       }
       refreshPolicy(sessionID);
       return { policy: lastAny ?? DEFAULT_POLICY, authoritative: false };
+    },
+
+    /** Ask again (in the background) when what is cached was asked for before `time`. */
+    refreshIfAskedBefore(sessionID: string, time: number): void {
+      const cached = policies.get(sessionID);
+      if (cached && cached.asked < time) refreshPolicy(sessionID);
     },
 
     resolveConstraints(sessionID: string): string[] {
