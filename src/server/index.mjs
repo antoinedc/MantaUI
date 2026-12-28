@@ -1918,7 +1918,7 @@ const questionProjectOf = createQuestionProjectOf(() => knowledgeLayer);
 const taskQuestions = createTaskQuestions({
   linkAsk,
   // side chats are built further down
-  askQuestions: { shownIn: async (sid) => sideChatsRef?.questions.shownIn(sid), mainFor: async (id) => sideChatsRef?.questions.mainFor(id) },
+  askQuestions: { shownIn: async (sid) => sideChatsRef?.questions.shownIn(sid), shownBy: async (id) => sideChatsRef?.questions.shownBy(id) },
   delegate: delegateEngine,
   oc,
   publish: (payload) => {
