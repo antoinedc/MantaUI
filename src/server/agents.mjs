@@ -1603,6 +1603,10 @@ export function createLandedCheck({ recheckMs = 60_000 } = {}) {
     const locals = ["refs/heads/main", "refs/heads/master"].filter((r) => refs.has(r));
     return locals.length === 1 ? { ref: locals[0], tip: refs.get(locals[0]).oid, id: `${locals[0]}@${refs.get(locals[0]).oid}` } : null;
   }
+  /** The name of a repository's default branch, or null when it can't be told. */
+  trackerLanded.defaultBranch = async (directory) => (await defaultTargetTip(directory, new Map()))?.ref.replace(/^refs\/(remotes\/origin|heads)\//, "") ?? null;
+  /** Is this commit in, or squash-merged into, the commit `tip`? (The line replay asks about the default branch as it was.) */
+  trackerLanded.on = async (directory, commitSha, tip) => (await landedOn({ directory, commitSha }, tip)) === true;
   return trackerLanded;
 }
 

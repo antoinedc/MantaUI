@@ -1,0 +1,1291 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Mockups you can lay out, edit by hand and talk to (proposal)</title>
+<style>
+/* Colours, type and radii are MantaUI's own (src/renderer/tokens.css), light and dark. */
+:root {
+  color-scheme: light dark;
+  --canvas: light-dark(#F3F6FA, #0D1118); --panel: light-dark(#EBF0F6, #111620); --card: light-dark(#FFFFFF, #151A23); --raised: light-dark(#F0F4F9, #1B212C);
+  --border-subtle: light-dark(#E2E8F0, #252C38); --border: light-dark(#CFD8E3, #323B49); --border-strong: light-dark(#76849A, #627086);
+  --tx1: light-dark(#141B26, #E7ECF3); --tx2: light-dark(#475366, #AAB4C3); --tx3: light-dark(#5F6D80, #8590A1);
+  --accent: light-dark(#1764D8, #5AA2FF); --on-accent: light-dark(#FFFFFF, #0D1118); --accent-soft: light-dark(#E8F1FE, #14243F);
+  --ok: light-dark(#127A52, #4FCB91); --warn: light-dark(#8A5800, #E5B85C); --danger: light-dark(#C0352B, #F17D72);
+  --ok-bg: light-dark(#E7F6EF, #132A20); --warn-bg: light-dark(#FBF2DF, #2B2414); --danger-bg: light-dark(#FCECEA, #2E1715);
+  --fill: light-dark(rgba(20, 27, 38, .035), rgba(255, 255, 255, .04)); --fill-hover: light-dark(rgba(20, 27, 38, .07), rgba(255, 255, 255, .08));
+  --sans: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: "JetBrains Mono Variable", "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+  --r-sm: 6px; --r-md: 8px; --r-lg: 12px;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--canvas); color: var(--tx1); font: 15px/1.5 var(--sans); padding-bottom: 56px; }
+h1, h2, h3, p, ul, ol, figure, table { margin: 0; }
+ul, ol { padding: 0; list-style: none; }
+button, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[hidden] { display: none !important; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.top { padding: 26px 20px 0; }
+.kicker { font-size: 12px; color: var(--tx3); letter-spacing: .04em; text-transform: uppercase; }
+h1 { font-size: 26px; line-height: 1.2; font-weight: 600; letter-spacing: -.01em; margin-top: 4px; }
+.lede { color: var(--tx2); max-width: 74ch; margin-top: 8px; }
+section.wrap { padding-top: 34px; }
+section.ex { padding-top: 8px; }
+h2 { font-size: 18px; font-weight: 600; line-height: 1.3; }
+.sub { color: var(--tx2); margin-top: 4px; max-width: 74ch; }
+.xs { font-size: 12px; color: var(--tx3); }
+.small { font-size: 13px; color: var(--tx2); }
+.tag { display: inline-block; font-size: 11px; font-weight: 600; line-height: 1; padding: 4px 6px; border-radius: 4px; background: var(--warn-bg); color: var(--warn); white-space: nowrap; vertical-align: middle; }
+.btn { min-height: 32px; padding: 5px 12px; border-radius: var(--r-sm); border: 1px solid var(--border); background: var(--card); cursor: pointer; font-size: 13px; line-height: 1.3; white-space: nowrap; }
+.btn:hover { background: var(--raised); }
+.btn:disabled { opacity: .55; cursor: not-allowed; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.btn.quiet { border-color: transparent; background: none; color: var(--tx2); }
+.btn.quiet:hover { background: var(--fill-hover); }
+
+/* ---- the example: a stand-in for the page viewer */
+.sim { margin-top: 14px; font-size: 13px; color: var(--tx2); max-width: 90ch; }
+.sim b { color: var(--tx1); }
+.viewer { margin-top: 10px; background: var(--card); border: 1px solid var(--border); border-radius: var(--r-lg); display: flex; flex-direction: column; }
+.vhead { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 46px; padding: 6px 10px 6px 14px; border-bottom: 1px solid var(--border-subtle); }
+.vhead .t { font-weight: 600; font-size: 14px; }
+.ver { font: 12px var(--mono); color: var(--tx2); padding: 3px 6px; border: 1px solid var(--border-subtle); border-radius: 4px; }
+.vhead .grow { flex: 1; }
+.mbar { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; padding: 8px 14px; border-bottom: 1px dashed var(--border); font-size: 13px; color: var(--tx2); }
+.mbar .ctl { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.opts { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.opts button { min-height: 30px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--card); cursor: pointer; font-size: 13px; }
+.opts button:hover { background: var(--raised); }
+.opts button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.opts button:disabled { opacity: .55; cursor: not-allowed; }
+
+.surface { position: relative; height: 470px; overflow: hidden; background: var(--panel); background-image: radial-gradient(var(--border) 1px, transparent 1px); background-size: 20px 20px; touch-action: pan-y; cursor: grab; -webkit-user-select: none; user-select: none; }
+.surface.panning { cursor: grabbing; }
+.surface:focus-visible { outline-offset: -2px; }
+.plane { position: absolute; left: 0; top: 0; transform-origin: 0 0; display: flex; gap: 36px; padding: 20px 24px 24px; width: max-content; align-items: flex-start; }
+.ov { position: absolute; inset: 0; pointer-events: none; }
+.ov > * { pointer-events: auto; }
+.drawing .board { touch-action: none; }
+.status { padding: 8px 14px; font-size: 13px; background: var(--card); border-bottom: 1px solid var(--border-subtle); min-height: 37px; }
+.status b { font-weight: 600; }
+.k-done b { color: var(--ok); } .k-failed b { color: var(--danger); } .k-changed b, .k-unclear b { color: var(--warn); }
+
+/* the mockup inside: three boards of one screen. Its look is its own. */
+.board { width: var(--w); flex: none; position: relative; }
+/* drawings sit on top of a board, in one marker colour that the design never uses */
+.ink { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; --ink: light-dark(#B4136F, #FF7AC3); }
+.ink * { pointer-events: none; }
+.ink .line { fill: none; stroke: var(--ink); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.ink .fillink { fill: var(--ink); }
+.ink .hit { fill: none; stroke: transparent; stroke-width: 16; }
+.ink .on .line { stroke-width: 4.5; } .ink .on .fillink { stroke: var(--ink); stroke-width: 1.5; }
+.ink .ghost { opacity: .7; }
+/* a finger on a drawing moves the drawing; anywhere else it still scrolls the page (the layer itself takes no touches) */
+.selecting .ink { touch-action: none; }
+.selecting .ink .hit { pointer-events: stroke; cursor: move; touch-action: none; } .selecting .ink .hit.fill { pointer-events: all; }
+[data-lifted] { position: relative; z-index: 3; opacity: .65; box-shadow: 0 8px 24px rgba(0, 0, 0, .25); } [data-lifted], [data-lifted] * { pointer-events: none !important; }
+.bname { display: inline-flex; align-items: center; min-height: 28px; padding: 2px 4px; margin-bottom: 4px; border: 0; border-radius: 4px; background: none; font: 600 12px/1.2 var(--sans); color: var(--tx2); cursor: zoom-in; }
+.bname:hover { color: var(--accent); }
+/* zoomed out, the name keeps a 24 px target: the extra reaches into the empty space above and to the right of it */
+.bname { position: relative; } .bname::after { content: ''; position: absolute; left: 0; bottom: 0; width: max(100%, calc(24px / var(--z, 1))); height: max(100%, calc(24px / var(--z, 1))); }
+.scr { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 1px 2px rgba(0, 0, 0, .06); }
+.scr * { max-width: 100%; }
+.scr-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 26px; }
+.scr-top b { font-size: 15px; }
+.pill { display: inline-flex; align-items: center; justify-content: center; font-size: 12px; padding: 3px 8px; border-radius: 999px; background: var(--fill-hover); color: var(--tx2); white-space: nowrap; overflow: hidden; }
+.region { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+.region > * { align-self: stretch; }
+.meter { position: relative; height: 8px; border-radius: 4px; background: var(--fill-hover); overflow: hidden; }
+.meter i { position: absolute; inset: 0 auto 0 0; width: var(--f, 50%); background: var(--accent); }
+.meter.full i { background: var(--danger); }
+.meter.big { height: 46px; border-radius: 8px; }
+.meter.big i { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+.meter.big.full i { background: color-mix(in srgb, var(--danger) 30%, transparent); }
+.meter.big span { position: relative; display: grid; place-items: center; height: 100%; font-weight: 600; font-size: 14px; }
+.rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.rows li { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; font-size: 13px; overflow: hidden; }
+.rows li b { font-weight: 600; }
+.rows .st { font-size: 12px; color: var(--ok); }
+.rows .st.idle { color: var(--tx3); }
+.rows .age { margin-left: auto; font-size: 12px; color: var(--tx3); }
+.rows .more { border-style: dashed; color: var(--tx3); font-size: 12px; }
+.compact .rows { gap: 3px; }
+.compact .rows li { padding: 3px 10px; }
+.pbtn { min-height: 36px; padding: 6px 12px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent); color: var(--on-accent); font-weight: 600; font-size: 13px; cursor: pointer; overflow: hidden; }
+.pbtn:disabled { background: var(--fill-hover); border-color: var(--border); color: var(--tx3); cursor: not-allowed; }
+.foot { font-size: 12px; color: var(--tx3); }
+.banner, .err { font-size: 13px; padding: 8px 10px; border-radius: 8px; }
+.banner { background: var(--warn-bg); } .banner b { color: var(--warn); }
+.err { background: var(--danger-bg); } .err b { color: var(--danger); }
+
+/* notes: markers, the selected element and its handles are drawn in the page, like today's markers */
+.mark { position: absolute; display: grid; place-items: center; min-width: 24px; height: 24px; padding: 0 6px; border: 2px solid var(--card); border-radius: 12px; background: var(--accent); color: var(--on-accent); font: 600 12px/1 var(--sans); cursor: pointer; }
+.mark.inkm { background: light-dark(#B4136F, #FF7AC3); }
+.mark.sent { background: light-dark(#5B6779, #8E9BB0); } .mark.built { background: var(--ok); } .mark.open { background: var(--warn); }
+.selbox { position: absolute; border: 2px solid var(--accent); border-radius: 4px; pointer-events: none !important; }
+.dropline { position: absolute; border-radius: 2px; background: var(--accent); box-shadow: 0 0 0 2px var(--card); pointer-events: none !important; }
+
+.nlist li { margin-top: 6px; }
+.ni { display: flex; gap: 8px; width: 100%; text-align: left; padding: 7px 9px; border: 1px solid var(--border-subtle); border-radius: var(--r-sm); background: var(--card); cursor: pointer; font-size: 13px; }
+.ni:hover { border-color: var(--border-strong); }
+.ni .mark { position: static; flex: none; border: 0; }
+.ni .b { min-width: 0; }
+.ni .w { display: block; color: var(--tx2); font-size: 12px; }
+.ni .tx { display: block; overflow-wrap: anywhere; }
+.ni .o { display: block; font-size: 12px; margin-top: 2px; }
+.ni .o.built { color: var(--ok); } .ni .o.open { color: var(--warn); } .ni .o.yours { color: var(--accent); } .ni .o.unchecked, .ni .o.inkw { color: var(--tx2); }
+.say { display: flex; flex-wrap: wrap; gap: 6px; }
+.say button { min-height: 30px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 15px; background: var(--card); cursor: pointer; font-size: 13px; text-align: left; }
+.say button:hover { background: var(--raised); }
+.say button:disabled { opacity: .55; cursor: not-allowed; }
+.say small { color: var(--tx3); font-size: 11px; margin-left: 6px; }
+
+/* ---- diagram (drawn with the official tool when this page was written; two drawings, wide and phone) */
+.diagram { margin-top: 14px; padding: 16px; background: var(--card); border: 1px solid var(--border-subtle); border-radius: var(--r-lg);
+  --mermaid-mainBkg: var(--accent-soft); --mermaid-nodeBorder: var(--accent); --mermaid-lineColor: var(--tx2); --mermaid-nodeTextColor: var(--tx1);
+  --mermaid-background: var(--card); --mermaid-flowchartEdgeLabelColor: var(--tx2); --mermaid-dropShadow: none; --mermaid-strokeWidth: 1.5px; }
+.diagram svg { display: block; margin: 0 auto; height: auto; }
+.d-phone { display: none; }
+/* the wide drawing only where its text stays about 12 px or more; below that, the two narrow ones (side by side when there is room) */
+@media (max-width: 999px) {
+  .d-wide { display: none; } .d-phone { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px 24px; }
+  .d-phone figure { max-width: 420px; }
+}
+.d-phone figcaption { font-size: 12px; font-weight: 600; color: var(--tx3); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 8px; }
+
+/* ---- the rest */
+.cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 14px; }
+.card { background: var(--card); border: 1px solid var(--border-subtle); border-radius: var(--r-lg); padding: 14px 16px; }
+.card svg { display: block; width: 96px; height: 60px; color: var(--accent); margin-bottom: 8px; }
+.card b { display: block; }
+.card p { color: var(--tx2); font-size: 13px; margin-top: 2px; }
+.steps { margin-top: 12px; counter-reset: s; display: grid; gap: 8px; }
+.steps li { counter-increment: s; display: grid; grid-template-columns: 28px 1fr; gap: 10px; align-items: start; }
+.steps li::before { content: counter(s); display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-weight: 600; font-size: 13px; }
+.steps b { font-weight: 600; }
+.steps span { color: var(--tx2); }
+.tblwrap { margin-top: 12px; overflow-x: auto; border: 1px solid var(--border-subtle); border-radius: var(--r-lg); background: var(--card); }
+table { border-collapse: collapse; width: 100%; min-width: 760px; font-size: 13px; }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--border-subtle); }
+th { font-size: 12px; color: var(--tx3); font-weight: 600; white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td:first-child { font-weight: 600; }
+td.pick { background: var(--accent-soft); }
+.decide { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px 28px; margin-top: 16px; }
+.dcard { background: var(--card); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 14px 16px; }
+.dcard h3 { font-size: 15px; font-weight: 600; line-height: 1.35; }
+.dcard p { font-size: 13px; margin-top: 6px; color: var(--tx2); }
+.dcard p b { color: var(--tx1); }
+.dcard .rec b { color: var(--ok); }
+.inout { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-top: 14px; }
+.inout ul { display: grid; gap: 6px; margin-top: 8px; font-size: 13px; color: var(--tx2); }
+.inout li b { display: inline; color: var(--tx1); }
+.who { display: inline-block; font-size: 11px; font-weight: 600; line-height: 1; padding: 3px 5px; border-radius: 4px; background: var(--fill-hover); color: var(--tx2); margin-left: 4px; white-space: nowrap; }
+.who.you { background: var(--ok-bg); color: var(--ok); }
+.plain { margin-top: 10px; display: grid; gap: 8px; max-width: 92ch; }
+.plain p { color: var(--tx2); }
+.plain b { color: var(--tx1); }
+details { margin-top: 16px; background: var(--card); border: 1px solid var(--border-subtle); border-radius: var(--r-lg); padding: 10px 14px; font-size: 13px; }
+summary { cursor: pointer; font-weight: 600; min-height: 24px; }
+details ul { list-style: disc; padding-left: 18px; margin-top: 8px; color: var(--tx2); display: grid; gap: 6px; }
+code { font-family: var(--mono); font-size: .88em; background: var(--fill); padding: 1px 5px; border-radius: 4px; }
+
+@media (max-width: 759px) {
+  h1 { font-size: 22px; }
+  .wrap { padding: 0 12px; } .top { padding: 18px 12px 0; }
+  /* on a phone the boards stack and the page scrolls as usual: no pan, no zoom */
+  .surface { height: auto; overflow: visible; touch-action: auto; cursor: auto; }
+  .plane { position: static; transform: none !important; flex-direction: column; align-items: center; width: auto; gap: 18px; padding: 14px 12px 18px; }
+  .board { width: min(var(--w), 100%); }
+  .bname { cursor: default; }
+  .cards, .decide, .inout { grid-template-columns: 1fr; }
+  .tblwrap { overflow: visible; }
+  table { min-width: 0; } table, tbody, tr, td { display: block; } thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  tr { padding: 10px 12px; border-bottom: 1px solid var(--border-subtle); } tr:last-child { border-bottom: 0; }
+  td { padding: 0; border: 0; margin-top: 6px; } td:first-child { margin-top: 0; font-size: 14px; }
+  td[data-th]::before { content: attr(data-th); display: block; font-size: 11px; font-weight: 600; color: var(--tx3); }
+  td.pick { margin: 8px -6px 0; padding: 6px; border-radius: var(--r-sm); }
+}
+
+/* ---- v3: the canvas. One floating toolbar; selection, handles and comments are drawn over the page, never beside it. */
+.viewer { overflow: clip; }
+.vhead { gap: 6px; }
+.ib { display: inline-grid; place-items: center; min-width: 32px; min-height: 32px; padding: 0; border: 1px solid transparent; border-radius: var(--r-sm); background: none; color: var(--tx2); cursor: pointer; }
+.ib svg, .tb svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+@media (hover: hover) { .ib:hover { background: var(--fill-hover); color: var(--tx1); } }
+.ib[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.ib.sm { min-width: 28px; min-height: 28px; }
+.mbar { padding: 6px 14px; border-bottom: 1px solid var(--border-subtle); gap: 6px 16px; font-size: 12px; }
+.opts button { min-height: 26px; padding: 2px 9px; font-size: 12px; }
+@media (min-width: 760px) { .surface { height: clamp(420px, 68vh, 640px); } }
+.glass { position: absolute; inset: 0; pointer-events: none !important; }
+.adding .glass { pointer-events: auto !important; cursor: default; }
+.viewer[data-tool="hand"] .glass, .viewer.space .glass { cursor: grab; touch-action: none; }
+.viewer .panning .glass { cursor: grabbing; }
+.viewer[data-tool="text"] .glass { cursor: text; }
+.viewer[data-tool="comment"] .glass { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M4 4h16v12h-9l-5 4v-4H4z' fill='%231764D8' stroke='white' stroke-width='1.5' stroke-linejoin='round'/%3E%3C/svg%3E") 5 20, crosshair; }
+.drawing .glass { cursor: crosshair; touch-action: none; }
+.editing .glass { pointer-events: none !important; }
+.moving .glass, .moving .selbox { cursor: grabbing !important; } .moving .ssize, .moving .sname, .moving [data-h] { visibility: hidden; }
+.plane [contenteditable] { outline: none; cursor: text; -webkit-user-select: text; user-select: text; }
+.hov { position: absolute; border: 1.5px solid var(--accent); pointer-events: none !important; }
+.selbox { border: 1.5px solid var(--accent); border-radius: 0; pointer-events: auto !important; touch-action: none; }
+.viewer:not([data-tool="move"]) .selbox, .selbox.typing { pointer-events: none !important; }
+.sname { position: absolute; left: -1.5px; bottom: 100%; margin-bottom: 3px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; font: 500 11px/1.2 var(--sans); color: var(--accent); white-space: nowrap; pointer-events: none; }
+.ssize { position: absolute; left: 50%; top: 100%; translate: -50% 6px; padding: 3px 5px; border-radius: 3px; background: var(--accent); color: var(--on-accent); font: 500 11px/1 var(--sans); white-space: nowrap; pointer-events: none; }
+.ssize.warn { background: var(--warn); }
+.hd { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; background: var(--card); border: 1.5px solid var(--accent); touch-action: none; }
+.hd::after { content: ''; position: absolute; inset: -9.5px; }                 /* a 24 px target around an 8 px square */
+.hd.nw, .hd.se { cursor: nwse-resize; } .hd.ne, .hd.sw { cursor: nesw-resize; }
+.ed { position: absolute; touch-action: none; }
+.ed.n, .ed.s { cursor: ns-resize; } .ed.e, .ed.w { cursor: ew-resize; }
+@media (pointer: coarse) { .hd::after { inset: -19.5px; } }
+.mark { box-shadow: 0 1px 4px rgba(13, 17, 24, .25); }
+.dock { position: absolute; left: 50%; bottom: 14px; translate: -50% 0; z-index: 5; display: flex; flex-direction: column; align-items: center; gap: 6px; cursor: auto; }
+.tb { display: flex; align-items: center; gap: 2px; padding: 4px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); box-shadow: 0 6px 20px rgba(13, 17, 24, .16), 0 1px 3px rgba(13, 17, 24, .1); }
+.tb button { position: relative; display: grid; place-items: center; min-width: 36px; min-height: 36px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--tx1); cursor: pointer; }
+@media (hover: hover) { .tb button:hover { background: var(--fill-hover); } }
+.tb button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.tb button[aria-disabled="true"] { opacity: .4; cursor: default; }
+.tb [role="separator"] { width: 0; height: 20px; margin: 0 4px; border-left: 1px solid var(--border); }
+@media (pointer: coarse) { .tb button { min-width: 44px; min-height: 44px; } }
+/* the tool's name and letter, above the bar so it never covers the next tool; the product's window has no native hint popover yet */
+.tb button::after { content: attr(data-tip); position: absolute; left: 50%; bottom: calc(100% + 10px); translate: -50% 0; padding: 5px 8px; border: 1px solid transparent; border-radius: 6px; background: var(--tx1); color: var(--card); font: 500 12px/1 var(--sans); white-space: nowrap; pointer-events: none; opacity: 0; }
+@media (hover: hover) { .tb button:hover::after { opacity: 1; } }
+.tb button:focus-visible::after { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) { .tb button:hover::after { transition: opacity .1s .4s; } }
+.zbtn { position: absolute; right: 12px; bottom: 14px; z-index: 5; min-height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--tx2); font: 500 12px/1 var(--sans); cursor: pointer; }
+.status { width: max-content; max-width: min(560px, calc(100vw - 48px)); min-height: 0; padding: 7px 12px; border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 6px 20px rgba(13, 17, 24, .14); cursor: auto; -webkit-user-select: text; user-select: text; }
+.status:empty { display: none; }
+.bubble { position: absolute; z-index: 7; width: 252px; padding: 10px; border: 1px solid var(--border); border-radius: 2px 12px 12px 12px; background: var(--card); box-shadow: 0 8px 24px rgba(13, 17, 24, .2); cursor: auto; -webkit-user-select: text; user-select: text; }
+.b-h { margin-bottom: 6px; font-size: 12px; color: var(--tx2); overflow-wrap: anywhere; } .b-h b { color: var(--tx1); }
+.bubble textarea { display: block; width: 100%; min-height: 56px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); font-size: 13px; resize: none; }
+@media (pointer: coarse) { .bubble textarea { font-size: 16px; } }
+.b-o { margin-top: 6px; font-size: 12px; } .b-o.built { color: var(--ok); } .b-o.open { color: var(--warn); }
+.b-a { display: flex; justify-content: space-between; gap: 6px; margin-top: 8px; }
+.pop { position: fixed; inset: auto; margin: 0; width: min(380px, calc(100vw - 24px)); max-height: min(60vh, 480px); overflow: auto; overscroll-behavior: contain; padding: 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); color: var(--tx1); box-shadow: 0 12px 32px rgba(13, 17, 24, .2); }
+.pop h3 { font-size: 13px; font-weight: 600; }
+.pop .nlist li { display: flex; gap: 2px; align-items: flex-start; margin-top: 6px; } .pop .ni { flex: 1; min-width: 0; }
+.pop .say { flex-direction: column; margin-top: 8px; } .pop .say button { width: 100%; border-radius: 8px; }
+.pop .pf { display: flex; justify-content: flex-end; margin-top: 10px; }
+#full { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: var(--canvas); color: var(--tx1); overflow: hidden; overscroll-behavior: contain; }
+#full .viewer { height: 100%; margin: 0; border: 0; border-radius: 0; }
+#full .surface { flex: 1; height: auto; }
+html.full { overflow: hidden; }
+.how td:first-child, .how th:first-child { white-space: nowrap; }
+@media (max-width: 759px) {
+  .dock { position: sticky; left: auto; bottom: 10px; translate: none; width: max-content; margin: 8px auto 10px; }
+  .tb [data-tool="hand"], .tb [data-tool="draw"], .tb .d, #kinds, .zbtn, #fullbtn { display: none; }
+  .how td:first-child { white-space: normal; }
+}
+</style>
+</head>
+<body>
+<main>
+<header class="wrap top">
+  <p class="kicker">Proposal · nothing here is built yet</p>
+  <h1>Mockups you can lay out, edit by hand and talk to</h1>
+  <p class="lede">Mockups stay real, working pages, and would gain three things: boards on a canvas, a toolbar to move, reword and resize things by hand, and controls that your click, your change and your voice all press the same way.</p>
+</header>
+
+<section class="wrap ex" aria-labelledby="ex-h">
+  <h2 id="ex-h" class="vh">Working example</h2>
+  <p class="sim"><b>Try it.</b> The toolbar in the canvas is the <span class="tag">Proposal</span>. Simulated: voice, Send and the next version.</p>
+
+  <div id="vslot">
+  <div class="viewer" id="viewer" data-tool="use">
+    <div class="vhead">
+      <span class="t">Servers: sandbox limit</span><span class="ver" id="ver">v3</span>
+      <span class="grow"></span>
+      <button type="button" class="ib" id="t-undo" hidden aria-label="Undo" title="Undo (Ctrl or ⌘ + Z)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6 4 11l5 5M4 11h10a5 5 0 0 1 0 10h-3"/></svg></button>
+      <button type="button" class="ib" id="t-redo" hidden aria-label="Redo" title="Redo (Ctrl or ⌘ + Shift + Z)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6 5 5-5 5M20 11H10a5 5 0 0 0 0 10h3"/></svg></button>
+      <button type="button" class="btn" id="chg" popovertarget="chg-pop" hidden></button>
+      <button type="button" class="btn primary" id="n-send" hidden>Send</button>
+      <button type="button" class="ib" id="mic" popovertarget="say-pop" aria-label="Say it (simulated voice)" title="Say it (simulated voice)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V7a3 3 0 0 0-3-3ZM6 11.5a6 6 0 0 0 12 0M12 17.5V21"/></svg></button>
+      <button type="button" class="ib" id="fullbtn" aria-pressed="false" aria-label="Full size" title="Full size"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9V5h4M19 9V5h-4M5 15v4h4M19 15v4h-4"/></svg></button>
+    </div>
+
+    <!-- The mockup's own controls. Each option says which choice it sets, to what, and (for "Show") what must be showing afterwards. -->
+    <div class="mbar" id="mbar">
+      <div class="ctl"><span id="l-state">Show</span>
+        <div class="opts" role="group" aria-labelledby="l-state" id="m-state">
+          <button type="button" data-manta-control="state" data-manta-value="ready" data-manta-shows="capacity-ready" aria-pressed="true">Usual case</button>
+          <button type="button" data-manta-control="state" data-manta-value="full" data-manta-shows="capacity-full" aria-pressed="false">Sandbox limit reached</button>
+          <button type="button" data-manta-control="state" data-manta-value="error" data-manta-shows="load-error" aria-pressed="false">Couldn’t load</button>
+          <button type="button" data-manta-control="state" data-manta-value="paused" data-manta-shows="capacity-paused" aria-pressed="false">Paused</button>
+        </div></div>
+      <div class="ctl"><span id="l-rows">Rows</span>
+        <div class="opts" role="group" aria-labelledby="l-rows" id="m-rows">
+          <button type="button" data-manta-control="rows" data-manta-value="comfortable" aria-pressed="true">Comfortable</button>
+          <button type="button" data-manta-control="rows" data-manta-value="compact" aria-pressed="false">Compact</button>
+        </div></div>
+    </div>
+
+    <div class="surface" id="surface" tabindex="0" role="group" aria-label="Canvas with three boards">
+      <div class="plane" id="plane"></div>
+      <div class="ov" id="ov">
+        <div class="glass" id="glass"></div>
+        <div class="hov" id="hov" hidden></div>
+        <div id="marks"></div>
+        <div class="selbox" id="selbox" hidden><span class="sname" id="sname"></span><span class="ssize" id="ssize"></span></div>
+        <i class="ed n" data-h="n" hidden></i><i class="ed s" data-h="s" hidden></i><i class="ed e" data-h="e" hidden></i><i class="ed w" data-h="w" hidden></i>
+        <i class="hd nw" data-h="nw" hidden></i><i class="hd ne" data-h="ne" hidden></i><i class="hd sw" data-h="sw" hidden></i><i class="hd se" data-h="se" hidden></i>
+        <div class="dropline" id="drop" hidden></div>
+        <div class="bubble" id="bubble" hidden role="group" aria-labelledby="b-t">
+          <p class="b-h"><b id="b-t">Comment</b> <span id="b-w"></span></p>
+          <textarea id="b-x" rows="2" aria-label="Your comment" placeholder="Say what should change"></textarea>
+          <p class="b-o" id="b-o" hidden></p>
+          <div class="b-a"><button type="button" class="btn quiet" id="b-rm">Remove</button><button type="button" class="btn primary" id="b-ok">Done</button></div>
+        </div>
+      </div>
+      <div class="dock" id="dock">
+        <p class="status" id="status" role="status"></p>
+        <div class="tb" id="kinds" role="group" aria-label="Kind of mark" hidden>
+          <button type="button" data-kind="pen" aria-pressed="true" aria-label="Pen" data-tip="Pen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16c3-9 5 6 8-2s5 3 8-5"/></svg></button>
+          <button type="button" data-kind="arrow" aria-pressed="false" aria-label="Arrow" data-tip="Arrow"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M11 5h8v8"/></svg></button>
+          <button type="button" data-kind="box" aria-pressed="false" aria-label="Box" data-tip="Box"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="6.5" width="15" height="11" rx="1.5"/></svg></button>
+        </div>
+        <div class="tb" id="tbar" role="toolbar" aria-label="Tools" focusgroup="toolbar wrap">
+          <button type="button" data-tool="use" aria-pressed="true" aria-label="Use the mockup" data-tip="Use the mockup"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10-6.5Z"/></svg></button>
+          <span role="separator" aria-orientation="vertical"></span>
+          <button type="button" data-tool="move" aria-pressed="false" aria-label="Move" aria-keyshortcuts="V" data-tip="Move · V"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 4 12.5 6.5-5.3 1.7L11 18Z"/></svg></button>
+          <button type="button" data-tool="hand" aria-pressed="false" aria-label="Hand" aria-keyshortcuts="H" data-tip="Hand · H or hold Space"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 12V6.5a1.5 1.5 0 0 1 3 0V11m0-5.5a1.5 1.5 0 0 1 3 0V11m0-3.5a1.5 1.5 0 0 1 3 0V14a6 6 0 0 1-6 6h-.5a6 6 0 0 1-5-2.7L4.7 14a1.5 1.5 0 0 1 2.5-1.7l1.3 1.7"/></svg></button>
+          <button type="button" data-tool="text" aria-pressed="false" aria-label="Text" aria-keyshortcuts="T" data-tip="Text · T"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7V5.5h12V7M12 5.5v13M9.5 18.5h5"/></svg></button>
+          <button type="button" data-tool="comment" aria-pressed="false" aria-label="Comment" aria-keyshortcuts="C" data-tip="Comment · C"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5.5h14v10.5h-8l-4 3.5V16H5Z"/></svg></button>
+          <span role="separator" aria-orientation="vertical" class="d"></span>
+          <button type="button" data-tool="draw" aria-pressed="false" aria-label="Draw" aria-keyshortcuts="P" data-tip="Draw · P"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 19 1-4.5L15.5 5l3.5 3.5L9.5 18ZM13.5 7l3.5 3.5"/></svg></button>
+        </div>
+      </div>
+      <button type="button" class="zbtn" id="zfit" aria-label="Zoom to fit" title="Zoom to fit (Shift + 1)">100%</button>
+    </div>
+
+    <div popover id="chg-pop" class="pop" aria-labelledby="chg-h">
+      <h3 id="chg-h">Changes</h3>
+      <div id="n-body"></div>
+      <div class="pf"><button type="button" class="btn" id="n-reset" hidden>Start over at v3</button></div>
+    </div>
+    <div popover id="say-pop" class="pop" aria-labelledby="say-h">
+      <h3 id="say-h">Say it <span class="tag">Simulated voice</span></h3>
+      <ul class="say" id="say"></ul>
+    </div>
+    <p class="vh" id="sr" role="status"></p>
+  </div>
+  </div>
+</section>
+
+<!-- What a control cannot say for itself: a move that needs another screen first. Inert data, read by the example below. -->
+<script type="application/json" id="manta-views">
+{ "v": 1, "actions": { "retry": { "label": "Try again", "when": { "state": "error" } } } }
+</script>
+
+<section class="wrap" aria-labelledby="tl-h">
+  <h2 id="tl-h">What the tools do</h2>
+  <div class="plain">
+    <p><b>Three things, done directly on the page:</b> move an element to a new place in the layout, change a text where it stands, resize by the corners and edges. Around them: select and go deeper, undo and redo, pan and zoom, comment. Drawing is one quiet entry. Delete is only the Delete key.</p>
+    <p><b>Proposed, not asked for:</b> the Delete key, undo and redo, the full-size view. <b>Left out:</b> placing things freely, colours and spacing, adding or copying elements, selecting several at once.</p>
+    <p><b>Checked for you on the next version:</b> a size, a place, a text, a deletion. A comment or a drawing is answered by the agent and left for you to judge; a drawing always means “look here” and is never built as drawn.</p>
+    <p><b>On a phone:</b> Use, Move, Text and Comment, by finger. Left out there: drawing, the hand, zoom and the full-size view, because the boards stack and the page scrolls.</p>
+  </div>
+</section>
+
+<section class="wrap" aria-labelledby="dg-h">
+  <h2 id="dg-h">How click, voice, change and agent connect</h2>
+  <div class="diagram">
+    <div class="d-wide"><svg xmlns="http://www.w3.org/2000/svg" class="mermaid mermaid-flowchart" viewBox="0 0 1161 359" width="100%" role="img" aria-label="You click, or you say it and the box picks one listed option. Either way the mockup's own control is pressed, then the named result is checked: done, or not done and why. Separately: you add a note or resize, the agent builds the next version, it is measured: the note is closed, or stays open with the reason." aria-roledescription="flowchart" data-mermaid-version="13.0.0" style="max-width:1161px;--_ff:var(--mermaid-fontFamily,Arimo, Arial, &quot;Liberation Sans&quot;, Helvetica, sans-serif);--_fs:var(--mermaid-fontSize,14px);--_mb:var(--mermaid-mainBkg,#f0f1fe);--_nb:var(--mermaid-nodeBorder,var(--_pb));--_pb:var(--mermaid-primaryBorderColor,#6a6fdc);--_nt:var(--mermaid-nodeTextColor,color(from color(from var(--_mb) srgb-linear clamp(0,((0.2126*r + 0.7152*g + 0.0722*b) - 0.217316)*1e9,1) 0 0 / 1) srgb calc(1 + -0.878431*r) calc(1 + -0.866667*r) calc(1 + -0.74902*r)));--_sw:var(--mermaid-strokeWidth,2px);--_l:var(--mermaid-lineColor,#1f2240);--_ah:var(--mermaid-arrowheadColor,var(--_l));--_ds:var(--mermaid-dropShadow,drop-shadow(4px 4px 0 rgb(0 0 0 / 0.06)));--_feb:var(--mermaid-flowchartEdgeLabelBackground,var(--_el));--_el:var(--mermaid-edgeLabelBackground,var(--_bg));--_bg:var(--mermaid-background,#ffffff);--_fel:var(--mermaid-flowchartEdgeLabelColor,color(from color(from var(--_feb) srgb-linear clamp(0,((0.2126*r + 0.7152*g + 0.0722*b) - 0.175)*1e9,1) clamp(0,((0.2126*r + 0.7152*g + 0.0722*b) - 0.256249)*1e9,1) 0 / 1) srgb calc(1 + -1*r + 0.121569*g) calc(1 + -1*r + 0.133333*g) calc(1 + -1*r + 0.25098*g)))" font-family="var(--_ff)" font-size="var(--_fs)"><g class="edgePaths" fill="none" stroke="var(--_l)" stroke-width="var(--_sw)" stroke-linecap="round"><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_click_ctl_0" data-ast="e:click&gt;ctl"><path d="M402.08,134.25L422.08,134.25A5,5 0 0,0 427.08,129.25L427.08,98.18A5,5 0 0,1 432.08,93.18L438.58,93.18" fill="none"/><path class="marker" d="M448.08,93.18L437.58,99.57L437.58,86.79Z" fill="var(--_ah)" stroke="none"/></g><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_say_pick_0" data-ast="e:say&gt;pick"><path d="M182.05,36.1L227.56,36.1" fill="none"/><path class="marker" d="M237.06,36.1L226.56,42.49L226.56,29.71Z" fill="var(--_ah)" stroke="none"/></g><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_pick_ctl_0" data-ast="e:pick&gt;ctl"><path d="M393.06,36.1L422.08,36.1A5,5 0 0,1 427.08,41.1L427.08,72.18A5,5 0 0,0 432.08,77.18L438.58,77.18" fill="none"/><path class="marker" d="M448.08,77.18L437.58,83.57L437.58,70.79Z" fill="var(--_ah)" stroke="none"/></g><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_ctl_chk_0" data-ast="e:ctl&gt;chk"><path d="M604.08,85.18L703.88,85.18" fill="none"/><path class="marker" d="M713.38,85.18L702.88,91.57L702.88,78.79Z" fill="var(--_ah)" stroke="none"/></g><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_chk_done_0" data-ast="e:chk&gt;done"><path d="M869.38,77.18L893.41,77.18A5,5 0 0,0 898.41,72.18L898.41,45.13A5,5 0 0,1 903.41,40.13L969.19,40.13" fill="none"/><path class="marker" d="M978.69,40.13L968.19,46.52L968.19,33.74Z" fill="var(--_ah)" stroke="none"/></g><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_chk_fail_0" data-ast="e:chk&gt;fail"><path d="M869.38,93.18L893.41,93.18A5,5 0 0,1 898.41,98.18L898.41,125.23A5,5 0 0,0 903.41,130.23L969.19,130.23" fill="none"/><path class="marker" d="M978.69,130.23L968.19,136.62L968.19,123.84Z" fill="var(--_ah)" stroke="none"/></g><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_note_agent_0" data-ast="e:note&gt;agent"><path d="M182.05,273.48L227.56,273.48" fill="none"/><path class="marker" d="M237.06,273.48L226.56,279.87L226.56,267.09Z" fill="var(--_ah)" stroke="none"/></g><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_agent_meas_0" data-ast="e:agent&gt;meas"><path d="M393.06,273.48L438.58,273.48" fill="none"/><path class="marker" d="M448.08,273.48L437.58,279.87L437.58,267.09Z" fill="var(--_ah)" stroke="none"/></g><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_meas_closed_0" data-ast="e:meas&gt;closed"><path d="M604.08,265.48L617.08,265.48A5,5 0 0,0 622.08,260.48L622.08,229.4A5,5 0 0,1 627.08,224.4L694.87,224.4" fill="none"/><path class="marker" d="M704.37,224.4L693.87,230.79L693.87,218.01Z" fill="var(--_ah)" stroke="none"/></g><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_meas_open_0" data-ast="e:meas&gt;open"><path d="M604.08,281.48L617.08,281.48A5,5 0 0,1 622.08,286.48L622.08,317.55A5,5 0 0,0 627.08,322.55L692.86,322.55" fill="none"/><path class="marker" d="M702.36,322.55L691.86,328.94L691.86,316.16Z" fill="var(--_ah)" stroke="none"/></g></g><g class="edgeLabels"><g class="edgeLabel" data-id="L_chk_done_0"><rect x="916.41" y="28.08" width="37.78" height="24.1" rx="6" fill="var(--_feb)" stroke="var(--_l)" stroke-width="1"/><text fill="var(--_fel)" x="935.3" y="44.75" text-anchor="middle">yes</text></g><g class="edgeLabel" data-id="L_chk_fail_0"><rect x="919.52" y="118.18" width="31.57" height="24.1" rx="6" fill="var(--_feb)" stroke="var(--_l)" stroke-width="1"/><text fill="var(--_fel)" x="935.3" y="134.85" text-anchor="middle">no</text></g><g class="edgeLabel" data-id="L_meas_closed_0"><rect x="640.08" y="212.35" width="37.78" height="24.1" rx="6" fill="var(--_feb)" stroke="var(--_l)" stroke-width="1"/><text fill="var(--_fel)" x="658.97" y="229.02" text-anchor="middle">yes</text></g><g class="edgeLabel" data-id="L_meas_open_0"><rect x="643.18" y="310.5" width="31.57" height="24.1" rx="6" fill="var(--_feb)" stroke="var(--_l)" stroke-width="1"/><text fill="var(--_fel)" x="658.97" y="327.17" text-anchor="middle">no</text></g></g><g class="nodes" fill="var(--_nt)"><g class="node default" data-id="click" data-ast="n:click" transform="translate(317.06,134.25)"><rect x="-85.01" y="-20.05" width="170.03" height="40.1" rx="20.05" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text x="0" y="4.62" text-anchor="middle">You click</text></g><g class="node default" data-id="ctl" data-ast="n:ctl" transform="translate(528.08,85.18)"><rect x="-76" y="-28.1" width="152" height="56.2" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text text-anchor="middle" xml:space="preserve"><tspan x="0" y="-3.43">The mockup's own</tspan><tspan x="0" y="12.67">control</tspan></text></g><g class="node default" data-id="say" data-ast="n:say" transform="translate(97.04,36.1)"><rect x="-85.01" y="-20.05" width="170.03" height="40.1" rx="20.05" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text x="0" y="4.62" text-anchor="middle">You say it</text></g><g class="node default" data-id="pick" data-ast="n:pick" transform="translate(317.06,36.1)"><rect x="-76" y="-28.1" width="152" height="56.2" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text text-anchor="middle" xml:space="preserve"><tspan x="0" y="-3.43">Box picks one</tspan><tspan x="0" y="12.67">listed option</tspan></text></g><g class="node default" data-id="chk" data-ast="n:chk" transform="translate(793.38,85.18)"><rect x="-76" y="-28.1" width="152" height="56.2" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text text-anchor="middle" xml:space="preserve"><tspan x="0" y="-3.43">Named result</tspan><tspan x="0" y="12.67">showing?</tspan></text></g><g class="node default" data-id="done" data-ast="n:done" transform="translate(1067.71,40.13)"><rect x="-85.01" y="-20.05" width="170.03" height="40.1" rx="20.05" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text x="0" y="4.62" text-anchor="middle">Done</text></g><g class="node default" data-id="fail" data-ast="n:fail" transform="translate(1067.71,130.23)"><rect x="-85.01" y="-20.05" width="170.03" height="40.1" rx="20.05" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text x="0" y="4.62" text-anchor="middle">Not done, and why</text></g><g class="node default" data-id="note" data-ast="n:note" transform="translate(95.03,273.48)"><rect x="-87.02" y="-28.1" width="174.05" height="56.2" rx="28.1" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text text-anchor="middle" xml:space="preserve"><tspan x="0" y="-3.43">You add a note or</tspan><tspan x="0" y="12.67">edit</tspan></text></g><g class="node default" data-id="agent" data-ast="n:agent" transform="translate(317.06,273.48)"><rect x="-76" y="-28.1" width="152" height="56.2" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text text-anchor="middle" xml:space="preserve"><tspan x="0" y="-3.43">Agent builds the</tspan><tspan x="0" y="12.67">next version</tspan></text></g><g class="node default" data-id="meas" data-ast="n:meas" transform="translate(528.08,273.48)"><rect x="-76" y="-28.1" width="152" height="56.2" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text text-anchor="middle" xml:space="preserve"><tspan x="0" y="-3.43">Checked: as</tspan><tspan x="0" y="12.67">asked?</tspan></text></g><g class="node default" data-id="closed" data-ast="n:closed" transform="translate(793.38,224.4)"><rect x="-85.01" y="-20.05" width="170.03" height="40.1" rx="20.05" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text x="0" y="4.62" text-anchor="middle">Note closed</text></g><g class="node default" data-id="open" data-ast="n:open" transform="translate(793.38,322.55)"><rect x="-87.02" y="-28.1" width="174.05" height="56.2" rx="28.1" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text text-anchor="middle" xml:space="preserve"><tspan x="0" y="-3.43">Note stays open,</tspan><tspan x="0" y="12.67">with why</tspan></text></g></g></svg></div>
+    <div class="d-phone">
+      <figure><figcaption>Trying it</figcaption><svg xmlns="http://www.w3.org/2000/svg" class="mermaid mermaid-flowchart" viewBox="0 0 407 504" width="100%" role="img" aria-label="You click, or you say it and the box picks one listed option. The mockup's own control is pressed, then the named result is checked: done, or not done and why." aria-roledescription="flowchart" data-mermaid-version="13.0.0" style="max-width:407px;--_ff:var(--mermaid-fontFamily,Arimo, Arial, &quot;Liberation Sans&quot;, Helvetica, sans-serif);--_fs:var(--mermaid-fontSize,14px);--_mb:var(--mermaid-mainBkg,#f0f1fe);--_nb:var(--mermaid-nodeBorder,var(--_pb));--_pb:var(--mermaid-primaryBorderColor,#6a6fdc);--_nt:var(--mermaid-nodeTextColor,color(from color(from var(--_mb) srgb-linear clamp(0,((0.2126*r + 0.7152*g + 0.0722*b) - 0.217316)*1e9,1) 0 0 / 1) srgb calc(1 + -0.878431*r) calc(1 + -0.866667*r) calc(1 + -0.74902*r)));--_sw:var(--mermaid-strokeWidth,2px);--_l:var(--mermaid-lineColor,#1f2240);--_ah:var(--mermaid-arrowheadColor,var(--_l));--_ds:var(--mermaid-dropShadow,drop-shadow(4px 4px 0 rgb(0 0 0 / 0.06)));--_feb:var(--mermaid-flowchartEdgeLabelBackground,var(--_el));--_el:var(--mermaid-edgeLabelBackground,var(--_bg));--_bg:var(--mermaid-background,#ffffff);--_fel:var(--mermaid-flowchartEdgeLabelColor,color(from color(from var(--_feb) srgb-linear clamp(0,((0.2126*r + 0.7152*g + 0.0722*b) - 0.175)*1e9,1) clamp(0,((0.2126*r + 0.7152*g + 0.0722*b) - 0.256249)*1e9,1) 0 / 1) srgb calc(1 + -1*r + 0.121569*g) calc(1 + -1*r + 0.133333*g) calc(1 + -1*r + 0.25098*g)))" font-family="var(--_ff)" font-size="var(--_fs)"><g class="edgePaths" fill="none" stroke="var(--_l)" stroke-width="var(--_sw)" stroke-linecap="round"><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_click_ctl_0" data-ast="e:click&gt;ctl"><path d="M308.53,146.25L308.53,174.3A5,5 0 0,1 303.53,179.3L232.03,179.3A5,5 0 0,0 227.03,184.3L227.03,190.8" fill="none"/><path class="marker" d="M227.03,200.3L220.64,189.8L233.42,189.8Z" fill="var(--_ah)" stroke="none"/></g><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_say_pick_0" data-ast="e:say&gt;pick"><path d="M97.52,48.1L97.52,84.6" fill="none"/><path class="marker" d="M97.52,94.1L91.13,83.6L103.91,83.6Z" fill="var(--_ah)" stroke="none"/></g><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_pick_ctl_0" data-ast="e:pick&gt;ctl"><path d="M97.52,154.3L97.52,174.3A5,5 0 0,0 102.52,179.3L174.03,179.3A5,5 0 0,1 179.03,184.3L179.03,190.8" fill="none"/><path class="marker" d="M179.03,200.3L172.64,189.8L185.42,189.8Z" fill="var(--_ah)" stroke="none"/></g><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_ctl_chk_0" data-ast="e:ctl&gt;chk"><path d="M203.03,260.5L203.03,297" fill="none"/><path class="marker" d="M203.03,306.5L196.64,296L209.42,296Z" fill="var(--_ah)" stroke="none"/></g><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_chk_done_0" data-ast="e:chk&gt;done"><path d="M179.03,366.7L179.03,379.7A5,5 0 0,1 174.03,384.7L98.01,384.7A5,5 0 0,0 93.01,389.7L93.01,441.8" fill="none"/><path class="marker" d="M93.01,451.3L86.62,440.8L99.4,440.8Z" fill="var(--_ah)" stroke="none"/></g><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_chk_fail_0" data-ast="e:chk&gt;fail"><path d="M227.03,366.7L227.03,379.7A5,5 0 0,0 232.03,384.7L308.04,384.7A5,5 0 0,1 313.04,389.7L313.04,441.8" fill="none"/><path class="marker" d="M313.04,451.3L306.65,440.8L319.43,440.8Z" fill="var(--_ah)" stroke="none"/></g></g><g class="edgeLabels"><g class="edgeLabel" data-id="L_chk_done_0"><rect x="74.12" y="402.7" width="37.78" height="24.1" rx="6" fill="var(--_feb)" stroke="var(--_l)" stroke-width="1"/><text fill="var(--_fel)" x="93.01" y="419.37" text-anchor="middle">yes</text></g><g class="edgeLabel" data-id="L_chk_fail_0"><rect x="297.25" y="402.7" width="31.57" height="24.1" rx="6" fill="var(--_feb)" stroke="var(--_l)" stroke-width="1"/><text fill="var(--_fel)" x="313.04" y="419.37" text-anchor="middle">no</text></g></g><g class="nodes" fill="var(--_nt)"><g class="node default" data-id="click" data-ast="n:click" transform="translate(308.53,126.2)"><rect x="-85.01" y="-20.05" width="170.03" height="40.1" rx="20.05" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text x="0" y="4.62" text-anchor="middle">You click</text></g><g class="node default" data-id="ctl" data-ast="n:ctl" transform="translate(203.03,232.4)"><rect x="-76" y="-28.1" width="152" height="56.2" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text text-anchor="middle" xml:space="preserve"><tspan x="0" y="-3.43">The mockup's own</tspan><tspan x="0" y="12.67">control</tspan></text></g><g class="node default" data-id="say" data-ast="n:say" transform="translate(97.52,28.05)"><rect x="-85.01" y="-20.05" width="170.03" height="40.1" rx="20.05" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text x="0" y="4.62" text-anchor="middle">You say it</text></g><g class="node default" data-id="pick" data-ast="n:pick" transform="translate(97.52,126.2)"><rect x="-76" y="-28.1" width="152" height="56.2" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text text-anchor="middle" xml:space="preserve"><tspan x="0" y="-3.43">Box picks one</tspan><tspan x="0" y="12.67">listed option</tspan></text></g><g class="node default" data-id="chk" data-ast="n:chk" transform="translate(203.03,338.6)"><rect x="-76" y="-28.1" width="152" height="56.2" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text text-anchor="middle" xml:space="preserve"><tspan x="0" y="-3.43">Named result</tspan><tspan x="0" y="12.67">showing?</tspan></text></g><g class="node default" data-id="done" data-ast="n:done" transform="translate(93.01,475.35)"><rect x="-85.01" y="-20.05" width="170.03" height="40.1" rx="20.05" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text x="0" y="4.62" text-anchor="middle">Done</text></g><g class="node default" data-id="fail" data-ast="n:fail" transform="translate(313.04,475.35)"><rect x="-85.01" y="-20.05" width="170.03" height="40.1" rx="20.05" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text x="0" y="4.62" text-anchor="middle">Not done, and why</text></g></g></svg></figure>
+      <figure><figcaption>Changing it</figcaption><svg xmlns="http://www.w3.org/2000/svg" class="mermaid mermaid-flowchart" viewBox="0 0 411 430" width="100%" role="img" aria-label="You add a note or resize, the agent builds the next version, it is measured: the note is closed, or stays open with the reason." aria-roledescription="flowchart" data-mermaid-version="13.0.0" style="max-width:411px;--_ff:var(--mermaid-fontFamily,Arimo, Arial, &quot;Liberation Sans&quot;, Helvetica, sans-serif);--_fs:var(--mermaid-fontSize,14px);--_mb:var(--mermaid-mainBkg,#f0f1fe);--_nb:var(--mermaid-nodeBorder,var(--_pb));--_pb:var(--mermaid-primaryBorderColor,#6a6fdc);--_nt:var(--mermaid-nodeTextColor,color(from color(from var(--_mb) srgb-linear clamp(0,((0.2126*r + 0.7152*g + 0.0722*b) - 0.217316)*1e9,1) 0 0 / 1) srgb calc(1 + -0.878431*r) calc(1 + -0.866667*r) calc(1 + -0.74902*r)));--_sw:var(--mermaid-strokeWidth,2px);--_l:var(--mermaid-lineColor,#1f2240);--_ah:var(--mermaid-arrowheadColor,var(--_l));--_ds:var(--mermaid-dropShadow,drop-shadow(4px 4px 0 rgb(0 0 0 / 0.06)));--_feb:var(--mermaid-flowchartEdgeLabelBackground,var(--_el));--_el:var(--mermaid-edgeLabelBackground,var(--_bg));--_bg:var(--mermaid-background,#ffffff);--_fel:var(--mermaid-flowchartEdgeLabelColor,color(from color(from var(--_feb) srgb-linear clamp(0,((0.2126*r + 0.7152*g + 0.0722*b) - 0.175)*1e9,1) clamp(0,((0.2126*r + 0.7152*g + 0.0722*b) - 0.256249)*1e9,1) 0 / 1) srgb calc(1 + -1*r + 0.121569*g) calc(1 + -1*r + 0.133333*g) calc(1 + -1*r + 0.25098*g)))" font-family="var(--_ff)" font-size="var(--_fs)"><g class="edgePaths" fill="none" stroke="var(--_l)" stroke-width="var(--_sw)" stroke-linecap="round"><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_note_agent_0" data-ast="e:note&gt;agent"><path d="M204.03,64.2L204.03,100.7" fill="none"/><path class="marker" d="M204.03,110.2L197.64,99.7L210.42,99.7Z" fill="var(--_ah)" stroke="none"/></g><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_agent_meas_0" data-ast="e:agent&gt;meas"><path d="M204.03,170.4L204.03,206.9" fill="none"/><path class="marker" d="M204.03,216.4L197.64,205.9L210.42,205.9Z" fill="var(--_ah)" stroke="none"/></g><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_meas_closed_0" data-ast="e:meas&gt;closed"><path d="M180.03,276.6L180.03,289.6A5,5 0 0,1 175.03,294.6L98.01,294.6A5,5 0 0,0 93.01,299.6L93.01,351.7" fill="none"/><path class="marker" d="M93.01,361.2L86.62,350.7L99.4,350.7Z" fill="var(--_ah)" stroke="none"/></g><g class="edge flowchart-link edge-thickness-normal edge-pattern-solid" data-id="L_meas_open_0" data-ast="e:meas&gt;open"><path d="M228.03,276.6L228.03,289.6A5,5 0 0,0 233.03,294.6L310.05,294.6A5,5 0 0,1 315.05,299.6L315.05,351.7" fill="none"/><path class="marker" d="M315.05,361.2L308.66,350.7L321.44,350.7Z" fill="var(--_ah)" stroke="none"/></g></g><g class="edgeLabels"><g class="edgeLabel" data-id="L_meas_closed_0"><rect x="74.12" y="312.6" width="37.78" height="24.1" rx="6" fill="var(--_feb)" stroke="var(--_l)" stroke-width="1"/><text fill="var(--_fel)" x="93.01" y="329.27" text-anchor="middle">yes</text></g><g class="edgeLabel" data-id="L_meas_open_0"><rect x="299.27" y="312.6" width="31.57" height="24.1" rx="6" fill="var(--_feb)" stroke="var(--_l)" stroke-width="1"/><text fill="var(--_fel)" x="315.05" y="329.27" text-anchor="middle">no</text></g></g><g class="nodes" fill="var(--_nt)"><g class="node default" data-id="note" data-ast="n:note" transform="translate(204.03,36.1)"><rect x="-87.02" y="-28.1" width="174.05" height="56.2" rx="28.1" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text text-anchor="middle" xml:space="preserve"><tspan x="0" y="-3.43">You add a note or</tspan><tspan x="0" y="12.67">edit</tspan></text></g><g class="node default" data-id="agent" data-ast="n:agent" transform="translate(204.03,142.3)"><rect x="-76" y="-28.1" width="152" height="56.2" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text text-anchor="middle" xml:space="preserve"><tspan x="0" y="-3.43">Agent builds the</tspan><tspan x="0" y="12.67">next version</tspan></text></g><g class="node default" data-id="meas" data-ast="n:meas" transform="translate(204.03,248.5)"><rect x="-76" y="-28.1" width="152" height="56.2" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text text-anchor="middle" xml:space="preserve"><tspan x="0" y="-3.43">Checked: as</tspan><tspan x="0" y="12.67">asked?</tspan></text></g><g class="node default" data-id="closed" data-ast="n:closed" transform="translate(93.01,385.25)"><rect x="-85.01" y="-20.05" width="170.03" height="40.1" rx="20.05" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text x="0" y="4.62" text-anchor="middle">Note closed</text></g><g class="node default" data-id="open" data-ast="n:open" transform="translate(315.05,393.3)"><rect x="-87.02" y="-28.1" width="174.05" height="56.2" rx="28.1" fill="var(--_mb)" stroke="var(--_nb)" stroke-width="var(--_sw)" filter="var(--_ds)"/><text text-anchor="middle" xml:space="preserve"><tspan x="0" y="-3.43">Note stays open,</tspan><tspan x="0" y="12.67">with why</tspan></text></g></g></svg></figure>
+    </div>
+  </div>
+</section>
+
+<section class="wrap" aria-labelledby="ho-h">
+  <h2 id="ho-h">How other tools do it</h2>
+  <div class="tblwrap how" tabindex="0" role="region" aria-labelledby="ho-h">
+  <table role="table">
+    <caption class="vh">How six tools let you select, move, resize and change text, and what this proposal takes from each</caption>
+    <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Tool</th><th scope="col" role="columnheader">Select and go deeper</th><th scope="col" role="columnheader">Move</th><th scope="col" role="columnheader">Resize</th><th scope="col" role="columnheader">Change text</th><th scope="col" role="columnheader">What we take</th></tr></thead>
+    <tbody role="rowgroup">
+      <tr role="row"><td role="cell">Figma</td><td role="cell" data-th="Select and go deeper">A click selects the outer layer; double-click or Enter goes one level in; Ctrl or ⌘ + click goes to the deepest</td><td role="cell" data-th="Move">Drag to a place shown by a line; arrow keys reorder</td><td role="cell" data-th="Resize">Handles on corners and edges; the size shows under the selection</td><td role="cell" data-th="Change text">Double-click, or Enter</td><td role="cell" data-th="What we take" class="pick">The whole model: it is the one you know</td></tr>
+      <tr role="row"><td role="cell">Webflow</td><td role="cell" data-th="Select and go deeper">A click selects the element under the pointer; a label or ↑ reaches its parent</td><td role="cell" data-th="Move">Drag; a line shows the place</td><td role="cell" data-th="Resize">In a side panel</td><td role="cell" data-th="Change text">Double-click</td><td role="cell" data-th="What we take" class="pick">The name on the selection; a move is a place in the layout, never a free position</td></tr>
+      <tr role="row"><td role="cell">Lovable</td><td role="cell" data-th="Select and go deeper">A toolbar inside the preview, bottom centre; each tool changes what a click does</td><td role="cell" data-th="Move">Described in words</td><td role="cell" data-th="Resize">Described in words</td><td role="cell" data-th="Change text">A text tool: click any text and type</td><td role="cell" data-th="What we take" class="pick">Where the toolbar sits; the Text tool; one Send for everything</td></tr>
+      <tr role="row"><td role="cell">v0</td><td role="cell" data-th="Select and go deeper">Hover outlines, a click selects; a switch goes back to using the app</td><td role="cell" data-th="Move">—</td><td role="cell" data-th="Resize">In a side panel</td><td role="cell" data-th="Change text">In a side panel</td><td role="cell" data-th="What we take" class="pick">Edits wait, with undo, until you send them; a clear way back to using the mockup</td></tr>
+      <tr role="row"><td role="cell">Cursor</td><td role="cell" data-th="Select and go deeper">Click to select</td><td role="cell" data-th="Move">Drag and drop in the running page; the agent then writes it</td><td role="cell" data-th="Resize">Sliders in a sidebar</td><td role="cell" data-th="Change text">—</td><td role="cell" data-th="What we take" class="pick">You move it by hand, the agent builds it</td></tr>
+      <tr role="row"><td role="cell">Canva</td><td role="cell" data-th="Select and go deeper">A click selects the group, a second click the item inside</td><td role="cell" data-th="Move">Drag from the middle</td><td role="cell" data-th="Resize">Corner handles</td><td role="cell" data-th="Change text">Double-click</td><td role="cell" data-th="What we take" class="pick">By finger, a second tap goes one level in</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="small" style="margin-top:8px">Read on each tool’s own pages on 28 Dec 2026; Webflow and Canva from excerpts of their help pages. Most editors of live pages select the element under the pointer and resize in a panel; the canvas tools select the outer thing first and resize by handles. You asked for the canvas way, so that is the one here, with three shortcuts for real pages: the outline on hover, Ctrl or ⌘ + click, and the Text tool.</p>
+</section>
+
+<section class="wrap" aria-labelledby="li-h">
+  <h2 id="li-h">What we could build on</h2>
+  <div class="tblwrap" tabindex="0" role="region" aria-labelledby="li-h">
+  <table role="table">
+    <caption class="vh">Free libraries looked at for this, what each would do, and the verdict</caption>
+    <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Library</th><th scope="col" role="columnheader">What it would do for us</th><th scope="col" role="columnheader">Free</th><th scope="col" role="columnheader">Verdict</th></tr></thead>
+    <tbody role="rowgroup">
+      <tr role="row"><td role="cell">perfect-freehand</td><td role="cell" data-th="What it would do for us">Turns pen strokes into smooth marks</td><td role="cell" data-th="Free">Yes</td><td role="cell" data-th="Verdict" class="pick"><b>In use</b> here</td></tr>
+      <tr role="row"><td role="cell">Panzoom</td><td role="cell" data-th="What it would do for us">Pan, wheel zoom and two-finger pinch</td><td role="cell" data-th="Free">Yes</td><td role="cell" data-th="Verdict" class="pick">Not yet. Pan and wheel zoom were exact in the locked page. But its pinch does not follow the fingers (twice as far apart gave 1.4×), and it turns off text selection and finger scrolling on the canvas, which typing in place and a scrolling page both need. Ours is 60 lines</td></tr>
+      <tr role="row"><td role="cell">Moveable</td><td role="cell" data-th="What it would do for us">A selection box with resize handles</td><td role="cell" data-th="Free">Yes</td><td role="cell" data-th="Verdict" class="pick">No. Exact under zoom, but no release since 2023 and seven times the size of everything here</td></tr>
+      <tr role="row"><td role="cell">interact.js</td><td role="cell" data-th="What it would do for us">Drag and resize gestures</td><td role="cell" data-th="Free">Yes</td><td role="cell" data-th="Verdict" class="pick">No. It still needs our handles and our places; reports screen sizes under zoom</td></tr>
+      <tr role="row"><td role="cell">dnd-kit, SortableJS</td><td role="cell" data-th="What it would do for us">Drag to reorder</td><td role="cell" data-th="Free">Yes</td><td role="cell" data-th="Verdict" class="pick">No. Both reorder the real page while you drag (dnd-kit also adds a copy), so undo could not give back the delivered page</td></tr>
+      <tr role="row"><td role="cell">Pragmatic drag and drop</td><td role="cell" data-th="What it would do for us">Drag to reorder, with the browser’s own drag</td><td role="cell" data-th="Free">Yes</td><td role="cell" data-th="Verdict" class="pick">No. It only says which element is under the pointer, and did not start from a finger in our test</td></tr>
+      <tr role="row"><td role="cell">GrapesJS, Craft.js, Puck</td><td role="cell" data-th="What it would do for us">A whole page editor</td><td role="cell" data-th="Free">Yes</td><td role="cell" data-th="Verdict" class="pick">No. They edit pages made of their own blocks, not a page the agent wrote</td></tr>
+      <tr role="row"><td role="cell">Onlook</td><td role="cell" data-th="What it would do for us">A whole design tool on live code</td><td role="cell" data-th="Free">Yes</td><td role="cell" data-th="Verdict" class="pick">Not a library: a desktop app where the agent makes each edit. Worth learning from</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="wrap" aria-labelledby="st-h">
+  <h2 id="st-h">The four steps</h2>
+  <ol class="steps">
+    <li><span><b>Changes remember their screen.</b> A comment reopens the screen it was written on; new mockups say what each control shows; systems come with a diagram.</span></li>
+    <li><span><b>Boards.</b> Several designs, or a whole flow, on one canvas that pans and zooms. A phone stacks them.</span></li>
+    <li><span><b>The toolbar.</b> Move, change text, resize, comment, draw. Each change shows at once as yours; Send asks the agent to build it, and the next version is checked.</span></li>
+    <li><span><b>Voice.</b> Say which screen you want. You hear “done” only when it is showing.</span></li>
+  </ol>
+  <p class="small" style="margin-top:10px">The agent picks the shape: one working page, boards side by side, or a diagram. iPhone: pages open there today without notes; the toolbar there needs notes built for iPhone first, which is not in these steps.</p>
+</section>
+
+<section class="wrap" aria-labelledby="dc-h">
+  <h2 id="dc-h">Still open</h2>
+  <div class="decide">
+    <div class="dcard" data-feedback="decide-first-tool" data-feedback-ask="Which tool should be on when a mockup opens: Use (the mockup works at once) or Move (every click selects, as in a design tool)?">
+      <h3>a. The tool that is on when a mockup opens</h3>
+      <p class="rec"><b>Recommended: Use.</b> The mockup works the moment it opens, as today, and one press (or V) starts editing.</p>
+      <p><b>Otherwise:</b> Move, as in a design tool. Every click selects, and you press Use to try the mockup.</p></div>
+    <div class="dcard" data-feedback="decide-plain-pages" data-feedback-ask="On pages that are not mockups (reports, proposals like this one), should the same toolbar replace the Add a note button, with only Use and Comment?">
+      <h3>b. Pages that are not mockups</h3>
+      <p class="rec"><b>Recommended: the same toolbar, with only Use and Comment.</b> Then a note is left the same way everywhere, and Add a note goes away.</p>
+      <p><b>Otherwise:</b> mockups get the toolbar and every other page keeps Add a note: two ways to do one thing.</p></div>
+  </div>
+</section>
+
+<section class="wrap" aria-labelledby="lo-h">
+  <h2 id="lo-h" class="vh">Names and numbers</h2>
+  <details>
+    <summary>Names and numbers, for the curious</summary>
+    <ul>
+      <li>A mockup marks its own control with <code>data-manta-control</code> and names what must be visible afterwards with <code>data-manta-shows</code>; the screen carries the same name in <code>data-result</code>. An optional <code>manta-views</code> list covers only what a control cannot say. The example on this page is written that way.</li>
+      <li>Ordinary controls already cover most switching in recent mockups. Two counts on the same nine files: 132 enabled options, 130 of them changing the page visibly (each started from another option); and a run in sequence, 135 options: 107 changed, 21 were already selected, 7 failed because an earlier choice had removed the control.</li>
+      <li>The diagram was drawn with Mermaid 13.0.0 (MIT, released 16 Dec 2026) when this page was written: one wide drawing and two narrow ones for a phone, about 21 kB together, with no script. Its boxes carry no note ids in this file: today each id would be listed as a question to you.</li>
+      <li>The whole example (the mockup, the toolbar and its tools, the canvas, the simulated agent and voice) is about 44 kB of script, 16 kB compressed, written for this page, plus perfect-freehand 1.2.3 (MIT, 5 kB) for the pen. Today’s in-page note script is 17 kB. In the product they would live in the viewer or the box’s own script, never in each mockup.</li>
+      <li>Shortcut letters follow Figma where its help pages confirm them (V, T, C, Shift + 1, Enter, Tab). H for the hand and P for drawing are the usual ones but were not confirmed on a page read.</li>
+      <li>Not checked: the app’s own window, a real iPhone or iPad, Safari, Firefox, a screen reader, a stylus, and how long the second voice choice takes.</li>
+    </ul>
+  </details>
+</section>
+</main>
+<dialog id="full" popover="manual" aria-label="Mockup, full size"></dialog>
+
+<!-- perfect-freehand 1.2.3 (MIT, see the notice inside): turns the points of a pen stroke into its outline. The only library on this page. -->
+<script>/*! perfect-freehand 1.2.3 | MIT License | Copyright (c) 2021 Stephen Ruiz Ltd | Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
+var PF=(()=>{var Q=Object.defineProperty;var Ln=Object.getOwnPropertyDescriptor;var Pn=Object.getOwnPropertyNames;var zn=Object.prototype.hasOwnProperty;var An=(n,t)=>{for(var r in t)Q(n,r,{get:t[r],enumerable:!0})},bn=(n,t,r,u)=>{if(t&&typeof t=="object"||typeof t=="function")for(let i of Pn(t))!zn.call(n,i)&&i!==r&&Q(n,i,{get:()=>t[i],enumerable:!(u=Ln(t,i))||u.enumerable});return n};var In=n=>bn(Q({},"__esModule",{value:!0}),n);var Kn={};An(Kn,{getStroke:()=>dn});var{PI:Tn}=Math,F=Tn+1e-4,rn=.5,un=[1,1];function on(n,t,r,u=i=>i){return n*u(.5-t*(.5-r))}var{min:U}=Math;function gn(n,t,r){let u=U(1,t/r);return U(1,n+(U(1,1-u)-n)*(u*.275))}function jn(n){return[-n[0],-n[1]]}function g(n,t){return[n[0]+t[0],n[1]+t[1]]}function en(n,t,r){return n[0]=t[0]+r[0],n[1]=t[1]+r[1],n}function k(n,t){return[n[0]-t[0],n[1]-t[1]]}function X(n,t,r){return n[0]=t[0]-r[0],n[1]=t[1]-r[1],n}function S(n,t){return[n[0]*t,n[1]*t]}function V(n,t,r){return n[0]=t[0]*r,n[1]=t[1]*r,n}function wn(n,t){return[n[0]/t,n[1]/t]}function vn(n){return[n[1],-n[0]]}function W(n,t){let r=t[0];return n[0]=t[1],n[1]=-r,n}function sn(n,t){return n[0]*t[0]+n[1]*t[1]}function Fn(n,t){return n[0]===t[0]&&n[1]===t[1]}function On(n){return Math.hypot(n[0],n[1])}function cn(n,t){let r=n[0]-t[0],u=n[1]-t[1];return r*r+u*u}function Mn(n){return wn(n,On(n))}function Rn(n,t){return Math.hypot(n[1]-t[1],n[0]-t[0])}function Y(n,t,r){let u=Math.sin(r),i=Math.cos(r),e=n[0]-t[0],o=n[1]-t[1],c=e*i-o*u,v=e*u+o*i;return[c+t[0],v+t[1]]}function ln(n,t,r,u){let i=Math.sin(u),e=Math.cos(u),o=t[0]-r[0],c=t[1]-r[1],v=o*e-c*i,y=o*i+c*e;return n[0]=v+r[0],n[1]=y+r[1],n}function fn(n,t,r){return g(n,S(k(t,n),r))}function _n(n,t,r,u){let i=r[0]-t[0],e=r[1]-t[1];return n[0]=t[0]+i*u,n[1]=t[1]+e*u,n}function mn(n,t,r){return g(n,S(t,r))}var l=[0,0],d=[0,0],x=[0,0];function qn(n,t){let r=mn(n,Mn(vn(k(n,g(n,[1,1])))),-t),u=[],i=1/13;for(let e=i;e<=1;e+=i)u.push(Y(r,n,F*2*e));return u}function Bn(n,t,r){let u=[],i=1/r;for(let e=i;e<=1;e+=i)u.push(Y(t,n,F*e));return u}function Cn(n,t,r){let u=k(t,r),i=S(u,.5),e=S(u,.51);return[k(n,i),k(n,e),g(n,e),g(n,i)]}function Dn(n,t,r,u){let i=[],e=mn(n,t,r),o=1/u;for(let c=o;c<1;c+=o)i.push(Y(e,n,F*3*c));return i}function En(n,t,r){return[g(n,S(t,r)),g(n,S(t,r*.99)),k(n,S(t,r*.99)),k(n,S(t,r))]}function hn(n,t,r){return n===!1||n===void 0?0:n===!0?Math.max(t,r):n}function Gn(n,t,r){return n.slice(0,10).reduce((u,i)=>{let e=i.pressure;return t&&(e=gn(u,i.distance,r)),(u+e)/2},n[0].pressure)}function Hn(n,t={}){let{size:r=16,smoothing:u=.5,thinning:i=.5,simulatePressure:e=!0,easing:o=s=>s,start:c={},end:v={},last:y=!1}=t,{cap:M=!0,easing:O=s=>s*(2-s)}=c,{cap:f=!0,easing:h=s=>--s*s*s+1}=v;if(n.length===0||r<=0)return[];let p=n[n.length-1].runningLength,A=hn(c.taper,r,p),b=hn(v.taper,r,p),Z=(r*u)**2,I=[],z=[],$=Gn(n,e,r),a=on(r,i,n[n.length-1].pressure,o),C,D=n[0].vector,T=n[0].point,R=T,L=T,P=R,E=!1;for(let s=0;s<n.length;s++){let{pressure:K}=n[s],{point:m,vector:j,distance:xn,runningLength:w}=n[s],q=s===n.length-1;if(!q&&p-w<3)continue;i?(e&&(K=gn($,xn,r)),a=on(r,i,K,o)):a=r/2,C===void 0&&(C=a);let Sn=w<A?O(w/A):1,kn=p-w<b?h((p-w)/b):1;a=Math.max(.01,a*Math.min(Sn,kn));let nn=(q?n[s]:n[s+1]).vector,N=q?1:sn(j,nn),yn=sn(j,D)<0&&!E,tn=N!==null&&N<0;if(yn||tn){W(l,D),V(l,l,a);for(let B=0;B<=1;B+=.07692307692307693)X(d,m,l),ln(d,d,m,F*B),L=[d[0],d[1]],I.push(L),en(x,m,l),ln(x,x,m,F*-B),P=[x[0],x[1]],z.push(P);T=L,R=P,tn&&(E=!0);continue}if(E=!1,q){W(l,j),V(l,l,a),I.push(k(m,l)),z.push(g(m,l));continue}_n(l,nn,j,N),W(l,l),V(l,l,a),X(d,m,l),L=[d[0],d[1]],(s<=1||cn(T,L)>Z)&&(I.push(L),T=L),en(x,m,l),P=[x[0],x[1]],(s<=1||cn(R,P)>Z)&&(z.push(P),R=P),$=K,D=j}let G=[n[0].point[0],n[0].point[1]],H=n.length>1?[n[n.length-1].point[0],n[n.length-1].point[1]]:g(n[0].point,[1,1]),J=[],_=[];if(n.length===1){if(!(A||b)||y)return qn(G,C||a)}else{A||b&&n.length===1||(M?J.push(...Bn(G,z[0],13)):J.push(...Cn(G,I[0],z[0])));let s=vn(jn(n[n.length-1].vector));b||A&&n.length===1?_.push(H):f?_.push(...Dn(H,s,a,29)):_.push(...En(H,s,a))}return I.concat(_,z.reverse(),J)}var an=[0,0];function pn(n){return n!=null&&n>=0}function Jn(n,t={}){let{streamline:r=.5,size:u=16,last:i=!1}=t;if(n.length===0)return[];let e=.15+(1-r)*.85,o=Array.isArray(n[0])?n:n.map(({x:f,y:h,pressure:p=rn})=>[f,h,p]);if(o.length===2){let f=o[1];o=o.slice(0,-1);for(let h=1;h<5;h++)o.push(fn(o[0],f,h/4))}o.length===1&&(o=[...o,[...g(o[0],un),...o[0].slice(2)]]);let c=[{point:[o[0][0],o[0][1]],pressure:pn(o[0][2])?o[0][2]:.25,vector:[...un],distance:0,runningLength:0}],v=!1,y=0,M=c[0],O=o.length-1;for(let f=1;f<o.length;f++){let h=i&&f===O?[o[f][0],o[f][1]]:fn(M.point,o[f],e);if(Fn(M.point,h))continue;let p=Rn(h,M.point);if(y+=p,f<O&&!v){if(y<u)continue;v=!0}X(an,M.point,h),M={point:h,pressure:pn(o[f][2])?o[f][2]:rn,vector:Mn(an),distance:p,runningLength:y},c.push(M)}return c[0].vector=c[1]?.vector||[0,0],c}function dn(n,t={}){return Hn(Jn(n,t),t)}return In(Kn);})();</script>
+<script>
+(() => {
+'use strict';
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const viewer = $('#viewer'), surface = $('#surface'), plane = $('#plane'), status = $('#status');
+const S = { state: 'ready', running: 8, rows: 'comfortable', version: 3, built: null, adding: false, tool: 'use', lastDraw: 'pen', sel: null, edit: null, bub: null, at: new Map(), full: false, notes: [], nextN: 1, seq: 1, hist: [], fut: [], ghost: null, z: { x: 0, y: 0, s: 1 }, canvas: true, pressing: false, swallow: false, sending: false, lift: 0 };
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const shown = el => !!el && el.getClientRects().length > 0;
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+
+/* ================= 1. THE MOCKUP: three boards of one screen, and its own script ================= */
+const BOARDS = [{ id: 'a', name: 'A · Count first', kind: 'count', w: 320 }, { id: 'b', name: 'B · Meter first', kind: 'meter', w: 320 }, { id: 'c', name: 'C · Phone width', kind: 'count', w: 232 }];
+const ROWS = [['web-preview', 'running', '12 min'], ['test-runner', 'running', '3 min'], ['docs-build', 'idle', '28 min']];
+const RESULT = { ready: 'capacity-ready', full: 'capacity-full', error: 'load-error' };
+
+function boardHTML(b) {
+  const rows = '<ul class="rows" data-n="List">' + ROWS.map(r => `<li data-n="Row ${r[0]}"><b data-n="Name ${r[0]}">${r[0]}</b><span class="st ${r[1]}" data-n="State ${r[0]}">${r[1]}</span><span class="age" data-n="Age ${r[0]}">${r[2]}</span></li>`).join('') + '<li class="more" data-n="More line"><span>and <span class="js-more">5</span> more</span></li></ul>';
+  const meter = full => b.kind === 'meter' ? `<div class="meter big${full ? ' full' : ''}" data-n="Meter"><i></i><span class="js-meter"></span></div>` : `<div class="meter${full ? ' full' : ''}" data-n="Meter"><i></i></div>`;
+  const start = off => `<button type="button" class="pbtn" data-n="Start button" ${off ? 'disabled' : 'data-act="start"'}>Start a sandbox</button>`;
+  const foot = S.version === 3 ? '<p class="foot" data-n="Footnote">Sandboxes stop after 30 minutes idle.</p>' : '';   // the simulated v4 drops the footnote
+  const pill = b.kind === 'count' ? '<span class="pill" data-n="Count"><span class="js-count">8</span>&nbsp;of 16 running</span>' : '';
+  return `<article class="board" data-board="${b.id}" data-n="Board ${b.name.split(' · ')[0]}" style="--w:${b.w}px"><button type="button" class="bname" data-zoom="${b.id}" title="Zoom to this board">${b.name}</button><div class="scr" data-n="Whole screen"><div class="scr-top" data-n="Title row"><b data-n="Title">Sandboxes</b>${pill}</div><div class="region" data-result="capacity-ready" data-n="Body">${meter(false)}${rows}${start(false)}${foot}</div><div class="region" data-result="capacity-full" data-n="Body" hidden><p class="banner" data-n="Limit message"><b>Sandbox limit reached.</b> Stop one to start another.</p>${meter(true)}${rows}${start(true)}</div><div class="region" data-result="load-error" data-n="Body" hidden><p class="err" data-n="Error message"><b>Couldn’t load your sandboxes.</b> The box did not answer.</p><button type="button" class="pbtn" data-n="Try again button" data-manta-control="retry" data-manta-shows="capacity-ready">Try again</button></div></div><svg class="ink" aria-hidden="true"></svg></article>`;
+}
+let KEYS = new Map(), ORIG = new Map(), HOME = new Map();
+const elOf = k => KEYS.get(k) ?? null;
+const put = (parent, node, before) => 'moveBefore' in Element.prototype && node.isConnected ? parent.moveBefore(node, before) : parent.insertBefore(node, before);
+function buildBoards() {
+  plane.innerHTML = BOARDS.map(boardHTML).join(''); plane.dataset.k = 'plane';
+  KEYS = new Map([['plane', plane]]);
+  for (const board of $$('.board', plane)) {
+    board.dataset.k = board.dataset.board + '|board'; KEYS.set(board.dataset.k, board);
+    for (const el of $$('[data-n]', board)) { el.dataset.k = [board.dataset.board, el.closest('[data-result]')?.dataset.result ?? 'top', el.dataset.n].join('|'); KEYS.set(el.dataset.k, el); }
+  }
+  /* what the simulated agent built into this version: real markup, not a preview */
+  const A = S.built;
+  if (A) {
+    for (const [k, size] of Object.entries(A.sizes)) { const el = elOf(k); if (el) sized(el, size); }
+    for (const [k, text] of Object.entries(A.texts)) { const el = elOf(k); if (el) el.textContent = text; }
+    for (const m of A.moves) { const el = elOf(m.key), p = elOf(m.p), b = m.b ? elOf(m.b) : null; if (el && p) put(p, el, b && b.parentElement === p ? b : null); }
+    for (const k of A.dels) { const el = elOf(k); if (!el) continue; for (const x of [el, ...$$('[data-k]', el)]) KEYS.delete(x.dataset.k); el.remove(); }
+  }
+  /* this version as delivered: every later preview is derived from it, so taking a change back gives exactly this again */
+  ORIG = new Map(); HOME = new Map();
+  for (const p of [plane, ...$$('[data-k]', plane)]) { if (!kids(p).length) continue; ORIG.set(p, [...p.childNodes]); for (const c of kids(p)) HOME.set(c.dataset.k, { p: p.dataset.k, b: nextNamed(c)?.dataset.k ?? null }); }
+  render();
+}
+/* the mockup's own render: one named region per board is showing */
+function render() {
+  const run = S.state === 'full' ? 16 : S.running;
+  for (const r of $$('[data-result]', plane)) r.hidden = r.dataset.result !== RESULT[S.state];
+  for (const e of $$('.js-count', plane)) e.textContent = run;
+  for (const e of $$('.pill', plane)) e.hidden = S.state === 'error';
+  for (const e of $$('.js-meter', plane)) e.textContent = run + ' of 16 running';
+  for (const e of $$('.js-more', plane)) e.textContent = run - 3;
+  for (const e of $$('.meter', plane)) e.style.setProperty('--f', (run / 16 * 100) + '%');
+  plane.classList.toggle('compact', S.rows === 'compact');
+  for (const b of $$('#m-state button')) b.setAttribute('aria-pressed', String(b.dataset.mantaValue === S.state));
+  for (const b of $$('#m-rows button')) b.setAttribute('aria-pressed', String(b.dataset.mantaValue === S.rows));
+  applyPreviews();
+}
+/* the mockup's own handlers */
+$('#m-state').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.mantaValue === 'paused') return;            // wired to nothing, on purpose
+  S.state = b.dataset.mantaValue; if (S.state === 'ready') S.running = 8; render();
+});
+$('#m-rows').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S.rows = b.dataset.mantaValue; render(); });
+plane.addEventListener('click', e => {
+  if (e.target.closest('[data-manta-control="retry"]')) { S.state = 'ready'; S.running = 8; render(); return; }
+  if (e.target.closest('[data-act="start"]')) {              // a product action inside a board: never replayed by a note or by voice
+    S.running = Math.min(16, S.running + 4); if (S.running === 16) S.state = 'full'; render();
+    say('k-done', 'Click', S.state === 'full' ? 'You started sandboxes until the limit: the mockup moved to “Sandbox limit reached” by itself.' : `A sandbox started in every board: ${S.running} of 16 running.`);
+  }
+});
+
+/* ================= 2. WHAT THE BOX'S SCRIPT WOULD ADD: read the marked controls, press one, check the result ================= */
+const VIEWS = JSON.parse($('#manta-views').textContent);
+const labelOf = opt => opt.firstChild.textContent.trim();
+const optionOf = (control, value) => value == null ? $$(`[data-manta-control="${control}"]`).find(shown) ?? null : $(`[data-manta-control="${control}"][data-manta-value="${value}"]`);
+const tokens = el => el.dataset.result.split(/\s+/).filter(Boolean);
+const fingerprint = () => [plane.innerText, plane.className, plane.offsetHeight, $$('[hidden]', plane).length].join('|');
+/** Can a person see it? Not hidden in any way, and inside the part of the surface that is on screen. */
+function inSight(el) {
+  if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+  const r = el.getBoundingClientRect(), v = surface.getBoundingClientRect();
+  return Math.min(r.right, v.right) - Math.max(r.left, v.left) >= 24 && Math.min(r.bottom, v.bottom) - Math.max(r.top, v.top) >= 24;
+}
+/** Is the named result in sight? Boards moved out of sight are fitted back first. No other result of the same choice may be showing with it. */
+function resultShowing(opt) {
+  const name = opt.dataset.mantaShows, c = opt.dataset.mantaControl;
+  const rivals = (opt.dataset.mantaValue != null ? $$(`[data-manta-control="${c}"][data-manta-value]`).map(o => o.dataset.mantaShows) : Object.values(RESULT)).filter(n => n && n !== name);
+  const showing = new Set($$('[data-result]', viewer).filter(shown).flatMap(tokens));
+  if (!showing.has(name) || rivals.some(n => showing.has(n))) return false;
+  const seen = () => $$('[data-result]', viewer).some(el => tokens(el).includes(name) && inSight(el));
+  if (!seen() && S.canvas) fit();
+  return seen();
+}
+/** After a press: "done" only when the named result is showing. With no name the most that can be said is "the page changed". */
+function verdict(opt, before) {
+  if (opt.dataset.mantaShows) return resultShowing(opt) ? 'done' : 'failed';
+  return fingerprint() !== before ? 'changed' : 'nothing';
+}
+function press(opt) { const before = fingerprint(); S.pressing = true; opt.click(); S.pressing = false; return verdict(opt, before); }
+const resultLabel = opt => { const o = $$('[data-manta-value][data-manta-shows]').find(x => x.dataset.mantaShows === opt.dataset.mantaShows); return o && o !== opt ? labelOf(o) : null; };
+const SENTENCE = {
+  done: (l, opt) => ['k-done', 'Done', resultLabel(opt) ? `“${l}” was pressed and “${resultLabel(opt)}” is showing.` : `“${l}” is showing.`],
+  failed: l => ['k-failed', 'Not done', `“${l}” was pressed, but the mockup did not show it. Nothing else changed.`],
+  changed: l => ['k-changed', 'Changed, not confirmed', `“${l}” was pressed and the page changed. This mockup does not name what should appear, so no screen is confirmed.`],
+  nothing: l => ['k-failed', 'Not done', `“${l}” was pressed and nothing changed.`],
+};
+let sayT = 0;                                               // a short message over the canvas; it leaves by itself
+function say(kind, by, text, lead) { status.className = 'status ' + kind; status.innerHTML = `${esc(by)}${by.endsWith('Manta') ? ':' : ' ·'} ${lead ? `<b>${esc(lead)}.</b> ` : ''}${esc(text)}`; clearTimeout(sayT); sayT = setTimeout(() => { status.textContent = ''; }, 12000); }
+/* a click by hand goes through the same check */
+document.addEventListener('click', e => {
+  if (S.pressing) return;
+  const opt = e.target.closest?.('[data-manta-control]'); if (!opt || !viewer.contains(opt)) return;
+  const before = fingerprint(), was = opt.getAttribute('aria-pressed') === 'true';
+  setTimeout(() => {
+    const v = verdict(opt, before);
+    if (was && v === 'nothing') return say('', 'Click', `“${labelOf(opt)}” was already selected.`, 'No change');
+    const [k, lead, text] = SENTENCE[v](labelOf(opt), opt); say(k, 'Click', text, lead);
+  }, 0);
+}, true);
+
+/* ================= 3. THE CANVAS: boards that pan and zoom (stacked on a phone) ================= */
+const wide = matchMedia('(min-width: 760px)');
+const zoomNow = () => S.canvas ? S.z.s : 1;
+function applyView() { plane.style.transform = `translate(${S.z.x}px, ${S.z.y}px) scale(${S.z.s})`; plane.style.setProperty('--z', S.z.s); $('#zfit').textContent = Math.round(S.z.s * 100) + '%'; hov.hidden = true; placeOverlay(); }
+function fit() {
+  if (!S.canvas) { S.z = { x: 0, y: 0, s: 1 }; return placeOverlay(); }
+  const W = surface.clientWidth, H = surface.clientHeight, w = plane.offsetWidth, h = plane.offsetHeight;
+  const s = Math.min((W - 32) / w, (H - 84) / h, 1.25);        // room below for the toolbar
+  S.z = { s, x: (W - w * s) / 2, y: Math.max(8, (H - 60 - h * s) / 2) }; applyView();
+}
+function zoomTo(id) {
+  if (!S.canvas) return $(`[data-board="${id}"]`, plane).scrollIntoView({ block: 'nearest' });
+  const b = $(`[data-board="${id}"]`, plane), W = surface.clientWidth, H = surface.clientHeight;
+  const s = Math.min((W - 48) / b.offsetWidth, (H - 100) / b.offsetHeight, 2);
+  S.z = { s, x: W / 2 - (b.offsetLeft + b.offsetWidth / 2) * s, y: (H - 60) / 2 - (b.offsetTop + b.offsetHeight / 2) * s }; applyView();
+}
+function zoomAt(cx, cy, factor) {
+  const r = surface.getBoundingClientRect(), px = cx - r.left, py = cy - r.top, s = Math.min(4, Math.max(.2, S.z.s * factor)), k = s / S.z.s;
+  S.z = { s, x: px - (px - S.z.x) * k, y: py - (py - S.z.y) * k }; applyView();
+}
+const centre = f => { const r = surface.getBoundingClientRect(); zoomAt(r.left + r.width / 2, r.top + r.height / 2, f); };
+$('#zfit').onclick = fit;
+plane.addEventListener('click', e => { const b = e.target.closest('[data-zoom]'); if (b) zoomTo(b.dataset.zoom); });
+/* Ctrl or Cmd + wheel (and a trackpad pinch, which arrives the same way) zooms at the pointer. A plain wheel pans when the canvas
+   fills the window; inside this page it is left alone, so the page keeps scrolling. */
+surface.addEventListener('wheel', e => {
+  if (!S.canvas) return;
+  if (e.ctrlKey || e.metaKey) { e.preventDefault(); return zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * .002 * (e.deltaMode ? 16 : 1))); }
+  if (!S.full) return;
+  e.preventDefault(); const side = e.shiftKey && !e.deltaX; S.z.x -= side ? e.deltaY : e.deltaX; S.z.y -= side ? 0 : e.deltaY; applyView();
+}, { passive: false });
+
+/* one pointer at a time: it pans, draws, moves a drawing, moves the selected element or resizes it */
+let pan = null, dr = null, dm = null, mv = null, rz = null, space = false, lastType = 'mouse';
+const DRAW = ['pen', 'arrow', 'box'], CHROME = '.dock, .zbtn, .bubble, .mark, .status';
+const under = (x, y) => document.elementsFromPoint(x, y).find(n => plane.contains(n) && !n.closest('.ink'))?.closest('[data-k]') ?? null;
+const inkAt = (x, y) => document.elementsFromPoint(x, y).find(n => n.closest?.('[data-draw]'))?.closest('[data-draw]') ?? null;
+surface.addEventListener('pointerdown', e => {
+  lastType = e.pointerType;
+  if (e.button !== 0 || pan || dr || dm || mv || rz || S.edit || e.target.closest(CHROME)) return;
+  if (S.bub != null) closeBubble();
+  if (S.adding) surface.focus({ preventScroll: true });
+  const pt = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  if (S.canvas && (S.tool === 'hand' || space)) { pan = { ...pt, tx: S.z.x, ty: S.z.y, moved: false, free: true }; return; }
+  if (DRAW.includes(S.tool)) return startDraw(e);
+  if (S.tool === 'move') {
+    const h = e.target.closest('[data-h]'); if (h) return startResize(e, h.dataset.h);
+    const shape = inkAt(e.clientX, e.clientY); if (shape) { dm = { ...pt, n: +shape.dataset.draw, moved: false }; return; }
+    const sel = selEl(); if (e.target === selbox && sel && movable(sel)) mv = { ...pt, el: sel, slot: null, on: false };
+    return;
+  }
+  if (S.tool === 'use' && S.canvas && !e.target.closest('button, a, input')) pan = { ...pt, tx: S.z.x, ty: S.z.y, moved: false, free: false };
+});
+surface.addEventListener('pointermove', e => {
+  if (dr && e.pointerId === dr.id) return moveDraw(e);
+  if (dm && e.pointerId === dm.id) return dragDrawing(e);
+  if (rz && e.pointerId === rz.id) return moveResize(e);
+  if (mv && e.pointerId === mv.id) return dragMove(e);
+  if (!pan || e.pointerId !== pan.id) return hover(e);
+  const dx = e.clientX - pan.x, dy = e.clientY - pan.y;
+  if (!pan.moved) {
+    if (Math.hypot(dx, dy) < 4) return;
+    if (!pan.free && e.pointerType === 'touch' && Math.abs(dy) > Math.abs(dx)) { pan = null; return; }   // a finger moving up or down is scrolling the page
+    pan.moved = true; surface.setPointerCapture(e.pointerId); surface.classList.add('panning'); hov.hidden = true;
+  }
+  S.z.x = pan.tx + dx; S.z.y = pan.ty + dy; applyView();
+});
+surface.addEventListener('pointerleave', () => { hov.hidden = true; });
+const swallowClick = () => { S.swallow = true; setTimeout(() => { S.swallow = false; }, 0); };
+function endPointer(e) {
+  if (dr && e.pointerId === dr.id) return endDraw(e.type === 'pointerup');
+  if (dm && e.pointerId === dm.id) return endDragDrawing();
+  if (rz && e.pointerId === rz.id) { rz = null; return swallowClick(); }
+  if (mv && e.pointerId === mv.id) return endMove(e.type === 'pointerup');
+  if (!pan || e.pointerId !== pan.id) return;
+  if (pan.moved) swallowClick(); pan = null; surface.classList.remove('panning');
+}
+surface.addEventListener('pointerup', endPointer); surface.addEventListener('pointercancel', endPointer);
+function layoutMode() {
+  S.canvas = wide.matches;
+  if (!S.canvas) { plane.style.transform = ''; if (S.full) setFull(false); if (S.tool === 'hand' || DRAW.includes(S.tool)) setTool('move'); }
+  drawTools(); fit();
+}
+wide.addEventListener('change', layoutMode);
+new ResizeObserver(() => { if (S.canvas) fit(); else placeOverlay(); }).observe(surface);
+/* Full size: the canvas fills the window, as it would in the viewer. Not a modal dialog: Esc has to step out of the selection one
+   level at a time, and a modal's Esc closes it. The page behind is made inert instead. */
+function setFull(on) {
+  if (on === S.full) return; S.full = on; const d = $('#full'), b = $('#fullbtn');
+  if (on) { d.append(viewer); d.showPopover(); } else { d.hidePopover(); $('#vslot').append(viewer); }
+  $('main').inert = on; document.documentElement.classList.toggle('full', on);
+  b.setAttribute('aria-pressed', String(on)); b.title = on ? 'Back to the page' : 'Full size'; b.setAttribute('aria-label', b.title);
+  fit(); b.focus({ preventScroll: true });
+}
+$('#fullbtn').onclick = () => setFull(!S.full);
+
+/* ================= 4. NOTES AND THE PROPOSED TOOLS =================
+   A note belongs to one element and holds your words plus up to four changes to it (size, place, text, deleted),
+   or it is one drawing. Everything you see changed is derived from the notes, on top of the version as delivered. */
+const boardName = k => BOARDS.find(b => b.id === k.split('|')[0]).name.split(' · ')[0];
+const stateLabel = v => labelOf(optionOf('state', v));
+const screenWords = sc => `“${stateLabel(sc.state)}”${sc.rows === 'compact' ? ', compact rows' : ''}`;
+const sameScreen = sc => sc.state === S.state && sc.rows === S.rows;
+const live = n => !n.sent && n.version === S.version;        // your preview shows only on the version it was made on
+const noteOn = key => S.notes.find(n => !n.draw && n.key === key && live(n)) ?? null;
+const hasChange = n => !!(n.size || n.move || n.txt || n.del);
+const kids = p => [...p.children].filter(c => c.dataset.k != null);
+const nextNamed = el => { let s = el.nextElementSibling; while (s && s.dataset.k == null) s = s.nextElementSibling; return s; };
+const isBoard = el => el.classList.contains('board');
+const boardOf = el => el.closest('.board');
+const textOnly = el => el.children.length === 0 && !isBoard(el);
+const nameOf = el => el.dataset.n;
+const tidyStyle = el => { if (!el.getAttribute('style')) el.removeAttribute('style'); };
+
+/* ---- history: one step per gesture; undo puts back the notes as they were and derives the page again */
+const snapshot = () => JSON.stringify({ notes: S.notes, nextN: S.nextN, seq: S.seq });
+function snap() { S.hist.push(snapshot()); if (S.hist.length > 100) S.hist.shift(); S.fut = []; }
+function travel(from, to, word) {
+  if (!from.length || S.version !== 3) return;
+  to.push(snapshot()); Object.assign(S, JSON.parse(from.pop()));
+  if (S.sel?.n != null && !S.notes.some(n => n.n === S.sel.n)) S.sel = null;
+  applyOrder(); refresh();
+  say('', word, `${S.hist.length} step${S.hist.length === 1 ? '' : 's'} left to undo.`, word === 'Undo' ? 'One step undone' : 'One step redone');
+}
+const undo = () => travel(S.hist, S.fut, 'Undo'), redo = () => travel(S.fut, S.hist, 'Redo');
+function ensure(key) {
+  let n = noteOn(key);
+  if (!n) { n = { n: S.nextN++, key, name: nameOf(elOf(key)), version: S.version, screen: { state: S.state, rows: S.rows }, text: '', size: null, move: null, txt: null, del: false, draw: null, sent: null, outcome: null }; S.notes.push(n); }
+  return n;
+}
+/** A note left with no words and no change is dropped. */
+function tidy() {
+  S.notes = S.notes.filter(n => n.sent || n.draw || n.text.trim() || hasChange(n));
+  S.nextN = Math.max(0, ...S.notes.map(n => n.n)) + 1;
+}
+
+/* ---- deriving the page from the notes */
+function sized(el, size) { el.style.boxSizing = 'border-box'; if (size.w != null) el.style.width = size.w + 'px'; if (size.h != null) el.style.height = size.h + 'px'; }
+const AXES = [['w', 'width', 'wide'], ['h', 'height', 'tall']];
+const changed = r => AXES.filter(([a]) => Math.abs(r.to[a] - r.from[a]) >= 1);
+const asSize = r => Object.fromEntries(changed(r).map(([a]) => [a, r.to[a]]));
+const sizeWords = r => changed(r).map(([a, word]) => `${word} ${r.from[a]} → ${r.to[a]} px`).join(', ');
+/** Order: first exactly as delivered, then your moves, oldest first. */
+function applyOrder() {
+  for (const [p, list] of ORIG) { const now = p.childNodes; if (now.length === list.length && list.every((c, i) => c === now[i])) continue; for (const c of list) put(p, c, null); }
+  for (const n of S.notes.filter(n => n.move && live(n)).sort((a, b) => a.move.seq - b.move.seq)) {
+    const el = elOf(n.key), p = elOf(n.move.to.p), b = n.move.to.b ? elOf(n.move.to.b) : null;
+    if (el && p && !el.contains(p)) put(p, el, b && b.parentElement === p ? b : null);
+  }
+}
+/** Sizes, words and deletions, shown at once on the version they were made on. A newer version is never given them. */
+function applyPreviews() {
+  for (const el of $$('[data-pv]', plane)) { delete el.dataset.pv; for (const p of ['box-sizing', 'width', 'height']) el.style.removeProperty(p); tidyStyle(el); }
+  for (const el of $$('[data-pt]', plane)) { el.textContent = el.dataset.pt; delete el.dataset.pt; }
+  for (const el of $$('[data-pd]', plane)) { delete el.dataset.pd; el.style.removeProperty('display'); tidyStyle(el); }
+  for (const n of S.notes) {
+    if (n.draw || !live(n)) continue; const el = elOf(n.key); if (!el) continue;
+    if (n.size) { el.dataset.pv = ''; sized(el, asSize(n.size)); }
+    if (n.txt) { el.dataset.pt = n.txt.from; el.textContent = n.txt.to; }
+    if (n.del) { el.dataset.pd = ''; el.style.display = 'none'; }
+  }
+  drawInk(); placeOverlay();
+}
+/** While the tools are on, every named part takes keyboard focus, so Tab and Enter can select what a click can. Done takes it away again. */
+function refresh() { applyPreviews(); drawChanges(); drawTools(); }
+
+/* ---- drawings: marks on top of a board, in one marker colour. A pointer for the agent, never built as drawn. */
+const outline = pts => {                                     // perfect-freehand gives the outline of a stroke; this turns it into a path
+  const o = PF.getStroke(pts, { size: 5, thinning: .5, smoothing: .5, streamline: .5 }); if (!o.length) return '';
+  const f = v => v.toFixed(1); let d = `M${f(o[0][0])},${f(o[0][1])} Q`;
+  for (let i = 0; i < o.length; i++) { const [x0, y0] = o[i], [x1, y1] = o[(i + 1) % o.length]; d += `${f(x0)},${f(y0)} ${f((x0 + x1) / 2)},${f((y0 + y1) / 2)} `; }
+  return d + 'Z';
+};
+function shapeHTML(d) {
+  if (d.type === 'pen') { const p = outline(d.pts); return `<path class="hit fill" d="${p}"/><path class="fillink" d="${p}"/>`; }
+  if (d.type === 'box') { const [x, y, w, h] = boxOf(d); return `<rect class="hit" x="${x}" y="${y}" width="${w}" height="${h}" rx="6"/><rect class="line" x="${x}" y="${y}" width="${w}" height="${h}" rx="6"/>`; }
+  const [a, b] = d.pts, ang = Math.atan2(b[1] - a[1], b[0] - a[0]), head = t => `${(b[0] - 13 * Math.cos(ang + t)).toFixed(1)},${(b[1] - 13 * Math.sin(ang + t)).toFixed(1)}`;
+  const p = `M${a[0]},${a[1]} L${b[0]},${b[1]} M${head(.5)} L${b[0]},${b[1]} L${head(-.5)}`;
+  return `<path class="hit" d="${p}"/><path class="line" d="${p}"/>`;
+}
+const boxOf = d => { const xs = d.pts.map(p => p[0]), ys = d.pts.map(p => p[1]), x = Math.min(...xs), y = Math.min(...ys); return [x, y, Math.max(...xs) - x, Math.max(...ys) - y].map(v => Math.round(v * 10) / 10); };
+function drawInk() {
+  for (const board of $$('.board', plane)) {
+    const id = board.dataset.board, list = S.notes.filter(n => n.draw && live(n) && n.draw.board === id && sameScreen(n.screen));
+    let html = list.map(n => `<g data-draw="${n.n}" transform="translate(${n.draw.dx} ${n.draw.dy})"${S.sel?.n === n.n ? ' class="on"' : ''}>${shapeHTML(n.draw)}</g>`).join('');
+    if (S.ghost?.board === id && S.ghost.pts.length > 1) html += `<g class="ghost">${shapeHTML(S.ghost)}</g>`;
+    const svg = $('.ink', board); if (svg.innerHTML !== html) svg.innerHTML = html;
+  }
+}
+const pointIn = (e, board) => { const r = board.getBoundingClientRect(), k = zoomNow(); return [Math.round((e.clientX - r.left) / k * 10) / 10, Math.round((e.clientY - r.top) / k * 10) / 10, e.pressure || .5]; };
+function startDraw(e) {
+  const board = under(e.clientX, e.clientY)?.closest('.board');
+  if (!board) return say('k-unclear', 'Draw', 'Start the mark on a board.', 'Nothing drawn');
+  e.preventDefault(); surface.setPointerCapture(e.pointerId);
+  dr = { id: e.pointerId, board }; S.ghost = { type: S.tool, board: board.dataset.board, pts: [pointIn(e, board)] };
+}
+function moveDraw(e) {
+  const p = pointIn(e, dr.board), g = S.ghost, last = g.pts[g.pts.length - 1];
+  if (g.type === 'pen') { if (Math.hypot(p[0] - last[0], p[1] - last[1]) >= 2) g.pts.push(p); } else g.pts[1] = p;
+  drawInk();
+}
+function endDraw(done) {
+  const g = S.ghost, board = dr.board; dr = null; S.ghost = null; swallowClick();
+  const [, , w, h] = g.pts.length > 1 ? boxOf(g) : [0, 0, 0, 0];
+  if (!done || Math.max(w, h) < 8) { drawInk(); return say('k-unclear', 'Draw', done ? 'That was too small to see. Drag on a board to draw.' : 'The mark was dropped.', 'Nothing drawn'); }
+  snap();
+  const n = { n: S.nextN++, key: board.dataset.k, name: { pen: 'Pen mark', arrow: 'Arrow', box: 'Box' }[g.type], version: S.version, screen: { state: S.state, rows: S.rows }, text: '', size: null, move: null, txt: null, del: false, draw: { type: g.type, board: g.board, pts: g.pts, dx: 0, dy: 0, about: '' }, sent: null, outcome: null };
+  n.draw.about = aboutOf(n.draw, board); S.notes.push(n);
+  S.tool = 'move'; S.adding = true; S.sel = { n: n.n }; refresh(); openBubble(n);   // one mark, then back to Move; the bubble takes your words
+}
+/** What the agent is told a mark points at: the named parts under it, never a guess at what to build. */
+function aboutOf(d, board) {
+  const r = board.getBoundingClientRect(), k = zoomNow(), at = p => [r.left + (p[0] + d.dx) * k, r.top + (p[1] + d.dy) * k];
+  const under = p => { const [x, y] = at(p); const hit = document.elementsFromPoint(x, y).find(n => board.contains(n) && !n.closest('.ink')); const el = hit?.closest('[data-k]'); return el ? nameOf(el) : 'the board'; };
+  if (d.type === 'arrow') { const a = under(d.pts[0]), b = under(d.pts[1]); return a === b ? `on ${b}` : `from ${a} to ${b}`; }
+  const [x, y, w, h] = boxOf(d), [l, t] = at([x, y]), [rt, bt] = at([x + w, y + h]);
+  /* a part counts when nearly all of it is inside the mark */
+  let inside = $$('[data-k]', board).filter(shown).filter(el => { const q = el.getBoundingClientRect(), w = Math.min(q.right, rt) - Math.max(q.left, l), h = Math.min(q.bottom, bt) - Math.max(q.top, t); return w > 0 && h > 0 && w * h >= .85 * q.width * q.height; });
+  inside = inside.filter(el => !inside.some(o => o !== el && o.contains(el)));
+  const names = inside.map(nameOf);
+  if (!names.length) return `on ${under([x + w / 2, y + h / 2])}`;
+  return (d.type === 'box' ? 'around ' : 'over ') + (names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', '));
+}
+/* a drawing can be put anywhere: it is yours, not part of the layout */
+function dragDrawing(e) {
+  const n = S.notes.find(x => x.n === dm.n); if (!n) return;
+  if (!dm.moved) { if (Math.hypot(e.clientX - dm.x, e.clientY - dm.y) < 4) return; dm.moved = true; surface.setPointerCapture(e.pointerId); snap(); dm.dx = n.draw.dx; dm.dy = n.draw.dy; S.sel = { n: n.n }; }
+  const k = zoomNow(); n.draw.dx = Math.round(dm.dx + (e.clientX - dm.x) / k); n.draw.dy = Math.round(dm.dy + (e.clientY - dm.y) / k);
+  /* the shape under the finger is kept, not redrawn: replacing it would end a touch drag */
+  const g = $(`[data-draw="${n.n}"]`, plane); if (g) { g.setAttribute('transform', `translate(${n.draw.dx} ${n.draw.dy})`); g.setAttribute('class', 'on'); }
+  placeOverlay();
+}
+function endDragDrawing() {
+  const n = S.notes.find(x => x.n === dm.n), moved = dm.moved; dm = null; if (!moved || !n) return;
+  swallowClick(); n.draw.about = aboutOf(n.draw, elOf(n.key)); refresh();
+  say('', 'Moved', `${n.name} is now ${n.draw.about}.`);
+}
+
+/* ---- the overlay: markers, the hover outline, the selection with its handles and its size, drawn over the page */
+const marks = $('#marks'), selbox = $('#selbox'), hov = $('#hov'), drop = $('#drop'), bubble = $('#bubble'), HD = $$('[data-h]', surface);
+const toneOf = n => !n.sent ? 'draft' : n.outcome?.tone === 'built' ? 'built' : n.outcome?.tone === 'open' || n.outcome?.tone === 'gone' ? 'open' : 'sent';
+const toneWords = { draft: 'not sent yet', sent: 'sent, not checked', built: 'built in v4', open: 'still open' };
+const selEl = () => S.sel?.key ? elOf(S.sel.key) : null;
+const noteN = k => S.notes.find(n => n.n === k) ?? null;
+const movable = el => isBoard(el) ? kids(plane).length > 1 : !isBoard(el.parentElement);
+const rel = el => { const sr = surface.getBoundingClientRect(), r = el.getBoundingClientRect(); return { x: r.left - sr.left, y: r.top - sr.top, w: r.width, h: r.height }; };
+const coarse = matchMedia('(pointer: coarse)');
+const boxCss = b => `left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px`;
+function placeOverlay() {
+  const k = zoomNow(); marks.textContent = ''; S.at = new Map();
+  for (const n of S.notes) {
+    const el = elOf(n.key), tone = toneOf(n);
+    const mark = (x, y, ink) => { const m = document.createElement('button'); m.type = 'button'; m.className = 'mark ' + tone + (ink ? ' inkm' : ''); m.textContent = n.n; m.style.left = x + 'px'; m.style.top = y + 'px'; m.setAttribute('aria-label', `Change ${n.n}, ${n.name}, ${toneWords[tone]}`); m.onclick = () => goToNote(n); if (!(S.tool === 'move' && S.sel?.key === n.key && !n.draw)) marks.append(m); S.at.set(n.n, [x, y]); };   // the selected element's own marker steps aside for its handles
+    if (n.draw) { if (!live(n) || !sameScreen(n.screen) || !shown(el)) continue; const [x, y] = boxOf(n.draw), b = rel(el); mark(b.x + (x + n.draw.dx) * k - 22, b.y + (y + n.draw.dy) * k - 22, true); continue; }
+    if (!shown(el)) continue; const b = rel(el); mark(b.x + b.w - 10, b.y - 12);
+  }
+  const el = selEl(), on = S.adding && shown(el);
+  selbox.hidden = !on; for (const h of HD) h.hidden = !on || S.tool !== 'move' || !!S.edit || !!mv?.on;
+  if (on) {
+    const b = rel(el), r = noteOn(el.dataset.k)?.size, now = { w: el.offsetWidth, h: el.offsetHeight };
+    selbox.style.cssText = boxCss(b); selbox.classList.toggle('typing', !!S.edit); selbox.dataset.key = el.dataset.k;
+    $('#sname').textContent = nameOf(el);
+    /* the size is what the layout really gives; when that is not what you asked for, the label says both */
+    const off = r ? changed(r).filter(([a]) => Math.abs(now[a] - r.to[a]) > 1) : [], size = $('#ssize');
+    size.textContent = `${now.w} × ${now.h}` + (off.length ? ` · asked ${off.map(([a, , word]) => `${r.to[a]} ${word}`).join(', ')}` : ''); size.classList.toggle('warn', off.length > 0); size.hidden = !!S.edit;
+    const out = coarse.matches ? 18 : 7;                     // an edge is grabbed from just outside, so a thin element can still be dragged by its middle
+    for (const h of HD) {
+      const d = h.dataset.h;
+      if (d.length === 2) { h.style.left = b.x + (d[1] === 'e' ? b.w : 0) + 'px'; h.style.top = b.y + (d[0] === 's' ? b.h : 0) + 'px'; }
+      else if (d === 'n' || d === 's') { const inn = b.h < 24 ? 0 : 3; h.style.cssText = `left:${b.x + 8}px;width:${Math.max(0, b.w - 16)}px;top:${d === 's' ? b.y + b.h - inn : b.y - out}px;height:${out + inn}px`; }
+      else { const inn = b.w < 24 ? 0 : 3; h.style.cssText = `top:${b.y + 8}px;height:${Math.max(0, b.h - 16)}px;left:${d === 'e' ? b.x + b.w - inn : b.x - out}px;width:${out + inn}px`; }
+    }
+  }
+  placeBubble();
+}
+function follow(ms) { const end = performance.now() + ms, tick = () => { placeOverlay(); if (performance.now() < end) requestAnimationFrame(tick); }; requestAnimationFrame(tick); }
+
+/* ---- what a click selects. As on a design canvas: the outer part first, a double-click goes one level in, and once you are inside,
+   a click picks among the parts at that level. Ctrl or Cmd + click goes straight to the deepest part. */
+const wrapper = el => isBoard(el.parentElement) && kids(el.parentElement).length === 1;    // a part that only wraps its whole board is passed over
+const chainOf = t => { const c = []; for (let el = t; el && el !== plane; el = el.parentElement) if (el.dataset.k != null && !wrapper(el)) c.unshift(el); return c; };
+const textAt = (x, y) => { const t = under(x, y); return t && t !== plane && textOnly(t) ? t : null; };
+function pick(x, y, deep) {
+  const t = under(x, y); if (!t || t === plane) return null;
+  const c = chainOf(t), sel = selEl(); if (deep || c.length < 2) return c[c.length - 1] ?? null;
+  return c.slice(1).find(el => el === sel || !sel || !el.contains(sel)) ?? c[c.length - 1];
+}
+const down = el => { const k = kids(el).filter(shown); return k.length === 1 && wrapper(k[0]) ? down(k[0]) : k; };
+const up = el => { let p = el.parentElement; while (p && p !== plane && wrapper(p)) p = p.parentElement; return p && p !== plane ? p : null; };
+const sibs = el => isBoard(el) ? kids(plane).filter(shown) : down(up(el));
+function hover(e) {
+  let el = null;
+  if (e.pointerType === 'mouse' && S.adding && !S.edit && !space && e.target !== selbox && !e.target.closest(CHROME + ', [data-h]')) {
+    const x = e.clientX, y = e.clientY;
+    el = S.tool === 'move' ? (inkAt(x, y) ? null : pick(x, y, e.ctrlKey || e.metaKey)) : S.tool === 'text' ? textAt(x, y) : S.tool === 'comment' ? pick(x, y, true) : null;
+    if (el && el === selEl()) el = null;
+  }
+  hov.hidden = !el; if (el) hov.style.cssText = boxCss(rel(el));
+}
+/* with a tool on, a sheet of glass lies over the page: a click is read by where it lands and never reaches the mockup */
+document.addEventListener('click', e => {
+  if (S.swallow) { S.swallow = false; e.preventDefault(); e.stopImmediatePropagation(); return; }
+  if (!S.adding || S.edit || !surface.contains(e.target) || e.target.closest(CHROME)) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  const x = e.clientX, y = e.clientY;
+  if (S.tool === 'text') { const t = under(x, y); if (t && t !== plane) startEdit(t); return; }
+  if (S.tool === 'comment') {
+    const g = inkAt(x, y); if (g) return openBubble(noteN(+g.dataset.draw));
+    const el = pick(x, y, true); if (el) { const n = ensure(el.dataset.k); refresh(); openBubble(n); }
+    return;
+  }
+  if (S.tool !== 'move') return;
+  const g = inkAt(x, y); if (g) return selectNote(+g.dataset.draw);
+  const el = pick(x, y, e.ctrlKey || e.metaKey);
+  if (!el) return deselect();
+  if (el === selEl()) { if ((e.pointerType || lastType) === 'touch') goIn(x, y); return; }   // by finger, a second tap goes in
+  select(el);
+}, true);
+surface.addEventListener('dblclick', e => {
+  if (S.tool !== 'move' || S.edit || e.target.closest(CHROME) || lastType === 'touch') return;   // by finger each tap is already one step
+  e.preventDefault(); const g = inkAt(e.clientX, e.clientY); if (g) return openBubble(noteN(+g.dataset.draw));
+  goIn(e.clientX, e.clientY);
+});
+function goIn(x, y) {
+  const sel = selEl(), t = under(x, y); if (!sel || !t) return;
+  const c = chainOf(t), i = c.indexOf(sel);
+  if (i >= 0 && i < c.length - 1) return select(c[i + 1]);
+  if (i === c.length - 1) startEdit(sel);                    // nothing deeper: a text is edited in place
+}
+function select(el) { tidy(); S.sel = { key: el.dataset.k }; hov.hidden = true; refresh(); $('#sr').textContent = `${nameOf(el)} selected, ${el.offsetWidth} by ${el.offsetHeight}`; }
+function selectNote(n) { tidy(); S.sel = { n }; refresh(); }
+function deselect() { if (!S.sel) return; tidy(); S.sel = null; refresh(); $('#sr').textContent = 'Nothing selected'; }
+
+/* ---- resize: corners and edges; the element keeps its place in the layout, so only its width and height change */
+function resizeTo(size, step) {
+  const el = selEl(); if (!el) return false;
+  const n0 = noteOn(el.dataset.k), from = n0?.size?.from ?? { w: el.offsetWidth, h: el.offsetHeight }, was = n0?.size?.to ?? from, to = { ...was };
+  for (const a of ['w', 'h']) if (size[a] != null) to[a] = Math.max(8, Math.min(1600, Math.round(size[a])));
+  if (to.w === was.w && to.h === was.h) return false;
+  if (step) snap();
+  const n = ensure(el.dataset.k); n.size = { from, to }; if (!changed(n.size).length) n.size = null;
+  tidy(); refresh(); return true;
+}
+const asked = () => { const el = selEl(), n = noteOn(el.dataset.k); return n?.size?.to ?? { w: el.offsetWidth, h: el.offsetHeight }; };
+function startResize(e, d) { if (!selEl()) return; e.preventDefault(); surface.setPointerCapture(e.pointerId); rz = { id: e.pointerId, sx: d.includes('e') ? 1 : d.includes('w') ? -1 : 0, sy: d.includes('s') ? 1 : d.includes('n') ? -1 : 0, x: e.clientX, y: e.clientY, ...asked(), stepped: false }; }
+function moveResize(e) { const k = zoomNow(); if (resizeTo({ w: rz.sx ? rz.w + rz.sx * (e.clientX - rz.x) / k : null, h: rz.sy ? rz.h + rz.sy * (e.clientY - rz.y) / k : null }, !rz.stepped)) rz.stepped = true; }
+
+/* ---- move: a new place in the order, never a free position. The layout puts it there and the rest follows. */
+const holds = c => c !== plane && !isBoard(c) && kids(c).some(shown);          // a container: it already holds a named part that is showing
+function axisOf(p) {
+  const c = kids(p).filter(shown);
+  if (c.length > 1) { const a = c[0].getBoundingClientRect(), b = c[1].getBoundingClientRect(); return b.left >= a.right - 1 ? 'x' : 'y'; }
+  const cs = getComputedStyle(p); return cs.display.includes('flex') && cs.flexDirection.startsWith('row') ? 'x' : 'y';
+}
+/* a part does not go inside another part of its own kind: a row never lands in a row, it lands beside it */
+const peer = (a, b) => a !== b && a.localName === b.localName && a.className === b.className;
+const shownFrom = s => { while (s && (s.dataset?.k == null || !shown(s))) s = s.nextElementSibling; return s; };
+const noMove = (el, slot) => slot.p === el.parentElement && shownFrom(slot.b === el ? el.nextElementSibling : slot.b) === shownFrom(el.nextElementSibling);
+/** The next place before or after, walking in and out of containers and skipping what is not showing. */
+function stepSlot(el, dir) {
+  const P = el.parentElement, sib = kids(P).filter(k => k === el || shown(k)), i = sib.indexOf(el);
+  const into = c => !isBoard(el) && holds(c) && !peer(c, el), out = !isBoard(el) && !isBoard(P.parentElement) ? P : null;
+  if (dir < 0) { const prev = sib[i - 1]; if (prev) return into(prev) ? { p: prev, b: null } : { p: P, b: prev }; return out ? { p: out.parentElement, b: out } : null; }
+  const next = sib[i + 1]; if (next) return into(next) ? { p: next, b: kids(next)[0] } : { p: P, b: nextNamed(next) };
+  return out ? { p: out.parentElement, b: nextNamed(out) } : null;
+}
+/** The place under the pointer: between two parts of the container it is over, in the same board. */
+function slotAt(x, y, el) {
+  const hit = document.elementsFromPoint(x, y).find(n => plane.contains(n) && !n.closest('.ink')); let t = hit?.closest('[data-k]'); if (!t) return null;
+  let P;
+  if (isBoard(el)) P = plane;
+  else {
+    if (t === plane || isBoard(t) || boardOf(t) !== boardOf(el)) return null; P = holds(t) ? t : t.parentElement; if (peer(P, el)) P = P.parentElement; if (isBoard(P)) return null;
+    /* near the edge of a container the place is beside it, not inside it: otherwise the gap between two containers is too thin to hit.
+       Where several edges lie on each other, each further step out needs the pointer twice as close to the edge (8, 4, 2 px). */
+    for (let zone = 8; P.parentElement.dataset.k && !isBoard(P.parentElement); zone /= 2) {
+      const r = P.getBoundingClientRect(), a = axisOf(P.parentElement) === 'x' ? [x, r.left, r.right] : [y, r.top, r.bottom], z = Math.min(zone, (a[2] - a[1]) / 4);
+      if (a[0] - a[1] < z || a[2] - a[0] < z) P = P.parentElement; else break;
+    }
+    if (el.contains(P)) return null;
+  }
+  const c = kids(P).filter(k => k !== el && shown(k)), ax = axisOf(P), at = ax === 'x' ? x : y;
+  const before = c.find(k => { const r = k.getBoundingClientRect(); return at < (ax === 'x' ? r.left + r.width / 2 : r.top + r.height / 2); });
+  return { p: P, b: before ?? (c.length ? nextNamed(c[c.length - 1]) === el ? nextNamed(el) : nextNamed(c[c.length - 1]) : null), ax, prev: before ? c[c.indexOf(before) - 1] : c[c.length - 1], next: before ?? null };
+}
+function placeWords(el) {
+  const P = el.parentElement, c = kids(P).filter(shown), i = c.indexOf(el), where = P === plane ? 'the boards' : nameOf(P);
+  if (c.length === 1) return `alone in ${where}`;
+  return i === 0 ? `first in ${where}, before ${nameOf(c[1])}` : `in ${where}, after ${nameOf(c[i - 1])}`;
+}
+const thin = el => el.offsetWidth < 8 ? 'width' : el.offsetHeight < 4 ? 'height' : '';   // a moved element the layout squeezes to nothing
+const rectsIn = root => new Map($$('[data-k]', root).filter(shown).map(el => [el, el.getBoundingClientRect()]));
+function moveTo(slot) {
+  const el = selEl(); if (!el || !slot || noMove(el, slot)) return;
+  const key = el.dataset.k, home = HOME.get(key), root = isBoard(el) ? plane : boardOf(el), was = rectsIn(root), k = zoomNow();
+  snap();
+  const n = ensure(key); n.move = { seq: S.seq++, from: home, to: { p: slot.p.dataset.k, b: slot.b?.dataset.k ?? null }, stuck: false };
+  applyOrder();
+  if (el.parentElement.dataset.k === home.p && (nextNamed(el)?.dataset.k ?? null) === home.b) n.move = null;      // back where it was delivered
+  else { const a = was.get(el), b = el.getBoundingClientRect(); n.move.stuck = Math.abs(a.left - b.left) < 1 && Math.abs(a.top - b.top) < 1; }
+  tidy(); refresh();
+  if (!calm.matches) for (const [x, a] of was) { const b = x.getBoundingClientRect(), dx = (a.left - b.left) / k, dy = (a.top - b.top) / k; if (x.isConnected && Math.abs(dx) + Math.abs(dy) > 1 && !x.parentElement.closest('[data-flip]')) { x.dataset.flip = ''; x.animate([{ translate: `${dx}px ${dy}px` }, { translate: '0 0' }], { duration: 160, easing: 'ease-out' }).finished.finally(() => delete x.dataset.flip); } }
+  follow(220);
+  say(thin(el) ? 'k-changed' : '', 'Moved', `${nameOf(el)} is now ${placeWords(el)}. ${thin(el) ? `The layout gives it no ${thin(el)} there, so it can’t be seen: resize it, or move it again.` : n.move?.stuck ? 'The layout decides the place here, so nothing moved on screen. Send still asks for it.' : 'The rest of the layout followed.'}`);
+}
+/* dragging the selected element moves it: a line shows the place, and nothing in the page changes until you let go */
+function dragMove(e) {
+  const dx = e.clientX - mv.x, dy = e.clientY - mv.y, k = zoomNow(), el = mv.el;
+  if (!mv.on) { if (Math.hypot(dx, dy) < 4) return; mv.on = true; surface.setPointerCapture(e.pointerId); el.dataset.lifted = '';   /* an attribute, not a class: removing a class leaves class="" behind on an element that had none */
+    viewer.classList.add('moving'); hov.hidden = true; }
+  el.style.translate = `${dx / k}px ${dy / k}px`;
+  const s = mv.slot = slotAt(e.clientX, e.clientY, el), sr = surface.getBoundingClientRect();
+  drop.hidden = hov.hidden = !s || noMove(el, s);
+  if (!drop.hidden) {                                        // a line in the gap where it will land, and an outline on the container it lands in
+    const p = s.p.getBoundingClientRect(), a = s.prev?.getBoundingClientRect(), b = s.next?.getBoundingClientRect();
+    if (s.p !== plane) hov.style.cssText = boxCss(rel(s.p)); else hov.hidden = true;
+    if (s.ax === 'y') { const y = a && b ? (a.bottom + b.top) / 2 : a ? Math.min(a.bottom + 4 * k, p.bottom - 2) : b ? Math.max(b.top - 4 * k, p.top + 2) : p.top + p.height / 2; drop.style.cssText = `left:${p.left - sr.left + 4}px;top:${y - sr.top - 1}px;width:${p.width - 8}px;height:2px`; }
+    else { const x = a && b ? (a.right + b.left) / 2 : a ? Math.min(a.right + 4 * k, p.right - 2) : b ? Math.max(b.left - 4 * k, p.left + 2) : p.left + p.width / 2; drop.style.cssText = `left:${x - sr.left - 1}px;top:${p.top - sr.top + 4}px;width:2px;height:${p.height - 8}px`; }
+  }
+  placeOverlay();
+}
+function endMove(commit) {
+  if (!mv) return; const { el, slot, on } = mv; mv = null; if (!on) return;
+  swallowClick(); delete el.dataset.lifted; viewer.classList.remove('moving'); el.style.removeProperty('translate'); tidyStyle(el); drop.hidden = hov.hidden = true;
+  if (commit && slot) moveTo(slot); else { placeOverlay(); if (!commit) say('', 'Move', `${nameOf(el)} stays where it was.`, 'Cancelled'); }
+}
+
+/* ---- text: edited in place, on the element itself. The page keeps the delivered words; yours are a change like any other. */
+let typing = false;                                          // one history step per visit to a field
+const startTyping = () => { if (!typing) { typing = true; snap(); } };
+function startEdit(el) {
+  if (!textOnly(el)) return say('k-unclear', 'Text', `${nameOf(el)} is more than one piece of text. Go one level in, or leave a comment.`, 'Not changed');
+  if (selEl() !== el) select(el);
+  S.edit = { el, from: noteOn(el.dataset.k)?.txt?.from ?? el.textContent, was: el.textContent };
+  el.setAttribute('contenteditable', 'plaintext-only'); if (el.contentEditable !== 'plaintext-only') el.contentEditable = 'true';
+  viewer.classList.add('editing'); hov.hidden = true; placeOverlay();
+  el.focus({ preventScroll: true }); const r = document.createRange(); r.selectNodeContents(el); getSelection().removeAllRanges(); getSelection().addRange(r);
+}
+function endEdit(keep) {
+  const ed = S.edit; if (!ed) return; S.edit = null; const { el, from, was } = ed, v = el.textContent.replace(/\s+/g, ' ').trim();
+  el.removeAttribute('contenteditable'); viewer.classList.remove('editing'); getSelection().removeAllRanges();
+  el.textContent = was;                                      // back to what the notes say; the note below is what changes it
+  if (keep && v && v !== was) { snap(); const n = ensure(el.dataset.k); n.txt = v !== from ? { from, to: v } : null; tidy(); }
+  refresh(); surface.focus({ preventScroll: true });
+}
+document.addEventListener('pointerdown', e => { if (S.edit && !S.edit.el.contains(e.target)) endEdit(true); }, true);
+plane.addEventListener('input', () => { if (S.edit) placeOverlay(); });
+/* ---- Delete takes the selected element out of your preview, or removes the selected drawing */
+function removeSel() {
+  if (S.sel?.n != null) { const n = noteN(S.sel.n); if (!n) return; snap(); S.notes = S.notes.filter(x => x !== n); S.sel = null; tidy(); refresh(); return say('', 'Removed', `${n.name} is gone. Undo brings it back.`); }
+  const el = selEl(); if (!el) return; snap(); ensure(el.dataset.k).del = true; S.sel = null; refresh();
+  say('', 'Deleted', `${nameOf(el)} is out of your preview. Undo brings it back; Send asks the agent to remove it.`);
+}
+/* ---- a comment is a small bubble at its pin */
+function openBubble(n) {
+  if (!n) return; S.bub = n.n; const x = $('#b-x'), draft = !n.sent;
+  $('#b-t').textContent = n.draw ? n.name : 'Comment'; $('#b-w').textContent = n.draw ? n.draw.about : 'on ' + n.name;
+  x.value = n.text; x.readOnly = !draft; x.hidden = !draft && !n.text.trim();
+  const o = $('#b-o'); o.hidden = !n.outcome; o.className = 'b-o ' + toneOf(n); o.textContent = n.outcome ? n.outcome.lines.join(' ') : '';
+  $('#b-rm').hidden = !draft; $('#b-rm').textContent = n.draw ? 'Remove drawing' : 'Remove';
+  bubble.hidden = false; placeOverlay(); (draft ? x : $('#b-ok')).focus({ preventScroll: true });
+}
+function closeBubble() { if (S.bub == null) return; S.bub = null; typing = false; bubble.hidden = true; tidy(); refresh(); }
+function placeBubble() {
+  if (S.bub == null) return; const at = S.at.get(S.bub); if (!at) { S.bub = null; bubble.hidden = true; return; }
+  const W = surface.clientWidth, H = surface.clientHeight, w = bubble.offsetWidth, h = bubble.offsetHeight;
+  let x = at[0] + 30, y = at[1]; if (x + w > W - 8) { x = at[0] - w - 6; if (x < 8) { x = Math.max(8, Math.min(at[0], W - w - 8)); y += 30; } } y = Math.max(8, Math.min(y, H - h - 70));
+  bubble.style.left = x + 'px'; bubble.style.top = y + 'px';
+}
+$('#b-x').addEventListener('input', e => { const n = noteN(S.bub); if (!n || n.sent) return; startTyping(); n.text = e.target.value; drawChanges(); });
+$('#b-x').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); closeBubble(); surface.focus({ preventScroll: true }); } });
+$('#b-ok').onclick = () => { closeBubble(); surface.focus({ preventScroll: true }); };
+$('#b-rm').onclick = () => { const n = noteN(S.bub); if (!n) return; snap(); if (n.draw) S.notes = S.notes.filter(x => x !== n); else n.text = ''; if (S.sel?.n === n.n) S.sel = null; closeBubble(); surface.focus({ preventScroll: true }); };
+/* ---- a change in words, for the list */
+function changeWords(n) {
+  const el = elOf(n.key), out = [];
+  if (n.del) return ['deleted'];
+  if (n.size) out.push(sizeWords(n.size));
+  if (n.move && el) out.push(shown(el) ? `moved: ${placeWords(el)}` : 'moved');
+  if (n.txt) out.push(`text: “${n.txt.to.trim()}”`);
+  return out;
+}
+/* ---- the toolbar: one tool is on. "Use" leaves the mockup alone; every other tool reads your clicks itself. */
+function drawTools() {
+  const draw = DRAW.includes(S.tool), end = S.version !== 3;
+  viewer.dataset.tool = S.tool; viewer.classList.toggle('adding', S.adding); viewer.classList.toggle('drawing', draw); viewer.classList.toggle('selecting', S.tool === 'move');
+  for (const b of $$('#tbar [data-tool]')) { const t = b.dataset.tool; b.setAttribute('aria-pressed', String(t === S.tool || (t === 'draw' && draw))); b.setAttribute('aria-disabled', String(end && !['use', 'hand'].includes(t))); }
+  $('#kinds').hidden = !draw; for (const b of $$('#kinds [data-kind]')) b.setAttribute('aria-pressed', String(b.dataset.kind === S.tool));
+}
+function setTool(t) {
+  if (t === 'draw') t = S.lastDraw;
+  if (!S.canvas && (t === 'hand' || DRAW.includes(t))) return;
+  if (S.version !== 3 && !['use', 'hand'].includes(t)) return say('', 'v4', 'The example ends at v4. Start over, in the list of changes, to edit again.');
+  if (S.edit) endEdit(true); if (mv) endMove(false); closeBubble();
+  if (DRAW.includes(t)) S.lastDraw = t;
+  if (t !== 'move') { tidy(); S.sel = null; }
+  S.tool = t; S.adding = t !== 'use'; hov.hidden = true; refresh();
+}
+$('#tbar').addEventListener('click', e => { const b = e.target.closest('[data-tool]'); if (!b) return; setTool(b.dataset.tool);
+  if (e.detail === 0 && b.dataset.tool === 'move' && S.tool === 'move') surface.focus({ preventScroll: true }); });   // chosen by keyboard: the keys now belong to the canvas
+$('#kinds').addEventListener('click', e => { const b = e.target.closest('[data-kind]'); if (b) setTool(b.dataset.kind); });
+$('#t-undo').onclick = undo; $('#t-redo').onclick = redo;
+/* one tab stop for the toolbar, arrow keys inside it: the browser does this where it knows focusgroup, this does it elsewhere */
+if (!('focusGroup' in HTMLElement.prototype)) {
+  const bar = $('#tbar'), all = () => $$('button', bar), tab = b => { for (const x of all()) x.tabIndex = x === b ? 0 : -1; };
+  tab(all()[0]); bar.addEventListener('focusin', e => tab(e.target));
+  bar.addEventListener('keydown', e => { const l = all().filter(shown), i = l.indexOf(e.target), to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: l.length - 1 }[e.key]; if (to == null || i < 0) return; e.preventDefault(); l[(to + l.length) % l.length].focus(); });
+}
+/* ---- keys. Letters and arrows act only while the canvas or its toolbar has focus, never while you type. */
+const TOOL_KEY = { v: 'move', h: 'hand', t: 'text', c: 'comment', p: 'draw' };
+document.addEventListener('keydown', e => {
+  const mod = e.ctrlKey || e.metaKey, key = e.key, t = e.target, onCanvas = t === surface;
+  if (!viewer.contains(t) && !(t === document.body && mod)) return;      // undo and redo also work when nothing has focus
+  if (S.edit) {
+    if (key === 'Escape' || (key === 'Enter' && !e.isComposing && e.keyCode !== 229)) { e.preventDefault(); endEdit(true); }
+    else if (key === ' ' && S.edit.el.matches('button')) { e.preventDefault(); document.execCommand('insertText', false, ' '); }   // a space would press the button
+    return;
+  }
+  if (t.matches('input, textarea')) { if (key === 'Escape') { closeBubble(); surface.focus({ preventScroll: true }); } return; }
+  if (mod && !e.altKey && key.toLowerCase() === 'z') { e.preventDefault(); return e.shiftKey ? redo() : undo(); }
+  if (mod && key.toLowerCase() === 'y') { e.preventDefault(); return redo(); }
+  const arrow = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[key], el = selEl();
+  if (key === 'Escape') {                                    // one step out at a time
+    if ($('.pop:popover-open')) return;
+    if (mv) return endMove(false); if (dr) return endDraw(false); if (S.bub != null) return closeBubble();
+    if (S.sel) { const p = el && up(el); return p ? select(p) : deselect(); }
+    if (!['use', 'move'].includes(S.tool)) setTool('move');
+    return;
+  }
+  if (mod || e.altKey) {                                     // Ctrl or Cmd + arrows resize what is selected
+    if (mod && arrow && onCanvas && el && S.tool === 'move') { e.preventDefault(); const s = asked(), d = e.shiftKey ? 10 : 1; resizeTo({ w: arrow[0] ? s.w + arrow[0] * d : null, h: arrow[1] ? s.h + arrow[1] * d : null }, true); }
+    return;
+  }
+  if (!onCanvas && !t.closest('.dock')) return;
+  if (key.toLowerCase() === 'c' && !e.shiftKey && onCanvas && el && S.tool === 'move') { e.preventDefault(); const n = ensure(el.dataset.k); refresh(); return openBubble(n); }   // C on a selection comments on it
+  if (!e.shiftKey && TOOL_KEY[key.toLowerCase()]) { e.preventDefault(); return setTool(TOOL_KEY[key.toLowerCase()]); }
+  if (!onCanvas) return;
+  if (key === ' ') { e.preventDefault(); if (S.canvas && !e.repeat) { space = true; viewer.classList.add('space'); hov.hidden = true; } return; }
+  if (S.canvas && e.shiftKey && e.code === 'Digit1') { e.preventDefault(); return fit(); }
+  if (S.canvas && (key === '+' || key === '=')) { e.preventDefault(); return centre(1.25); }
+  if (S.canvas && key === '-') { e.preventDefault(); return centre(.8); }
+  const panBy = () => { if (arrow && S.canvas) { e.preventDefault(); S.z.x -= arrow[0] * 40; S.z.y -= arrow[1] * 40; applyView(); } };
+  if (S.tool !== 'move') return panBy();
+  if (key === 'Enter') {
+    e.preventDefault();
+    if (S.sel?.n != null) return openBubble(noteN(S.sel.n));
+    if (e.shiftKey) { const p = el && up(el); if (p) select(p); return; }
+    if (!el) { const b = kids(plane).find(shown); if (b) select(b); return; }
+    const c = down(el)[0]; return c ? select(c) : startEdit(el);
+  }
+  if (key === 'Tab' && el) { const s = sibs(el), nx = s[(s.indexOf(el) + (e.shiftKey ? -1 : 1) + s.length) % s.length]; e.preventDefault(); if (nx && nx !== el) select(nx); return; }
+  if ((key === 'Delete' || key === 'Backspace') && S.sel) { e.preventDefault(); return removeSel(); }
+  if (arrow && el) { e.preventDefault(); if (movable(el)) moveTo(stepSlot(el, arrow[0] + arrow[1])); return; }
+  panBy();
+});
+const noSpace = () => { space = false; viewer.classList.remove('space'); };
+document.addEventListener('keyup', e => { if (e.key === ' ') noSpace(); }); addEventListener('blur', noSpace);
+
+/* ---- the changes: one quiet count in the head, the list on request, one Send */
+function placePop(pop, btn) { const r = btn.getBoundingClientRect(), w = Math.min(380, innerWidth - 24); pop.style.top = Math.round(r.bottom + 6) + 'px'; pop.style.left = Math.round(Math.max(12, Math.min(r.right - w, innerWidth - w - 12))) + 'px'; }
+for (const [p, b] of [['#chg-pop', '#chg'], ['#say-pop', '#mic']]) $(p).addEventListener('beforetoggle', e => { if (e.newState === 'open') placePop($(p), $(b)); });
+const hidePop = id => { const p = $(id); if (p.matches(':popover-open')) p.hidePopover(); };
+$('#say').addEventListener('click', () => hidePop('#say-pop'));
+/** Back to a change: only the mockup's declared screen choices are set again. Product actions (Start a sandbox) are never replayed. */
+function goToNote(n, fromList) {
+  hidePop('#chg-pop');
+  if (elOf(n.key) || n.draw) for (const [c, v] of Object.entries(n.screen)) { const opt = optionOf(c, v); if (opt.getAttribute('aria-pressed') !== 'true') press(opt); }
+  const el = elOf(n.key);
+  if (!shown(el) || (n.draw && n.sent)) return say(!n.sent ? '' : toneOf(n) === 'built' ? 'k-done' : 'k-changed', 'Change ' + n.n, n.sent ? n.outcome.lines.join(' ') : `${n.name} is out of your preview. Undo, or remove this change in the list, to bring it back.`);
+  if (fromList) { if (S.canvas) zoomTo(n.key.split('|')[0]); else el.scrollIntoView({ block: 'center' }); }
+  openBubble(n);
+}
+function drawChanges() {
+  const mine = S.notes.filter(n => !n.sent), v4 = S.version === 4, plural = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`;
+  const item = n => {
+    const t = toneOf(n), ch = n.draw ? [`${n.name} ${n.draw.about}`] : changeWords(n);
+    return `<li><button type="button" class="ni" data-note="${n.n}"><span class="mark ${t}${n.draw ? ' inkm' : ''}">${n.n}</span><span class="b"><span class="w">${esc(n.draw ? 'Drawing' : n.name)} · board ${boardName(n.key)}${sameScreen(n.screen) ? '' : ' · on ' + esc(screenWords(n.screen))}</span>${ch.length ? `<span class="tx">${esc(ch.join(' · '))}</span>` : ''}${n.text.trim() ? `<span class="tx">“${esc(n.text.trim())}”</span>` : ''}${n.outcome ? `<span class="o ${t}">${esc(n.outcome.lines.join(' '))}</span>` : ''}</span></button>${n.sent ? '' : `<button type="button" class="ib sm" data-rm="${n.n}" aria-label="Remove change ${n.n}" title="Remove this change"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg></button>`}</li>`;
+  };
+  $('#n-body').innerHTML = S.notes.length ? `<ul class="nlist">${[...mine, ...S.notes.filter(n => n.sent)].map(item).join('')}</ul>` : '<p class="xs">Nothing changed yet.</p>';
+  const chip = $('#chg'); chip.hidden = !S.notes.length && !v4; chip.textContent = S.sending ? 'Sending…' : v4 ? `v4 · ${plural(S.notes.length, 'answer')}` : plural(mine.length, 'change');
+  $('#n-send').hidden = !mine.length || v4 || S.sending; $('#n-reset').hidden = !v4;
+  const u = $('#t-undo'), r = $('#t-redo'), had = [chip, u, r, $('#n-send')].includes(document.activeElement);
+  u.hidden = r.hidden = v4 || !(S.hist.length || S.fut.length);
+  if (had && !shown(document.activeElement)) surface.focus({ preventScroll: true });   // a button that goes away hands its focus to the canvas
+  u.setAttribute('aria-disabled', String(!S.hist.length)); r.setAttribute('aria-disabled', String(!S.fut.length));
+}
+$('#n-body').addEventListener('click', e => {
+  const rm = e.target.closest('[data-rm]'), go = e.target.closest('[data-note]');
+  if (rm) { const n = noteN(+rm.dataset.rm); if (!n) return; snap(); S.notes = S.notes.filter(x => x !== n); if (S.sel?.n === n.n) S.sel = null; applyOrder(); tidy(); refresh(); if (!S.notes.length) hidePop('#chg-pop'); }
+  else if (go) goToNote(noteN(+go.dataset.note), true);
+});
+
+/* ================= 5. SIMULATED: Send, and the agent's next version ================= */
+$('#n-send').onclick = () => { setTool('use'); S.sending = true; drawChanges(); say('', 'Sent', 'The agent is building v4. (Simulated: it arrives in a moment.)'); setTimeout(nextVersion, 1100); };
+const onScreenOf = (n, fn) => { S.state = n.screen.state; S.rows = n.screen.rows; render(); return fn(); };
+function nextVersion() {
+  const sent = S.notes.filter(n => !n.sent), keep = { state: S.state, rows: S.rows };
+  /* what each move asked for, as your preview showed it: its container and its neighbours */
+  for (const n of sent) if (n.move && !n.del) onScreenOf(n, () => { const el = elOf(n.key), P = el.parentElement; n.expect = { p: P.dataset.k, order: kids(P).map(k => k.dataset.k), words: placeWords(el) }; });
+  for (const n of sent) n.sent = { version: 3 };
+  /* the simulated agent. It builds most things. It leaves a row's width to its list, keeps the title row as it is, keeps the Start button, and drops the footnote. */
+  const listDecides = n => /^Row |^More line/.test(n.name), A = { sizes: {}, texts: {}, moves: [], dels: [] }, why = {};
+  for (const n of sent) {
+    if (n.draw) continue;
+    if (n.del) { if (n.name === 'Start button') why[n.n] = 'It is the only way to start a sandbox, so I kept it. Hide it only at the limit?'; else A.dels.push(n.key); continue; }
+    if (n.size) { if (listDecides(n)) why[n.n + 's'] = 'A row is as wide as its list, so I left it. Widen the board instead?'; else A.sizes[n.key] = asSize(n.size); }
+    if (n.txt) A.texts[n.key] = n.txt.to;
+    if (n.move) { if (n.move.to.p.endsWith('|Title row')) why[n.n + 'm'] = 'The title row is the same on every screen, so I left this where it was.'; else A.moves.push({ seq: n.move.seq, key: n.key, ...n.move.to }); }
+  }
+  A.moves.sort((a, b) => a.seq - b.seq);
+  const goneWith = new Set(sent.filter(n => !n.draw && A.dels.some(k => k !== n.key && elOf(k)?.contains(elOf(n.key)))).map(n => n.n));
+  Object.assign(S, { built: A, version: 4, sending: false, hist: [], fut: [], sel: null }); $('#ver').textContent = 'v4 (simulated)';
+  buildBoards();                                             // a clean version: none of your previews is put back
+  /* each change is checked on its note's own screen, reached through the declared choices only */
+  for (const n of sent) onScreenOf(n, () => {
+    const el = elOf(n.key), lines = []; let tone = 'built';
+    const open = l => { lines.push(l); tone = 'open'; };
+    if (n.draw) { n.outcome = { tone: 'answered', lines: [`Not checked: a drawing is a pointer, so only you can judge the answer. Agent’s reply (simulated): “I read it as ‘look here’, ${n.draw.about}. ${n.text.trim() ? 'I followed your words.' : 'You wrote no words, so I changed nothing.'}”`] }; return; }
+    if (n.del) { if (!el) lines.push(`Deleted in v4: ${n.name} is no longer found.`); else open(`Still open: you asked to delete ${n.name}, and it is still in v4. Agent’s reason (simulated): “${why[n.n]}”`); n.outcome = { tone, lines }; return; }
+    if (!el) { n.outcome = { tone: 'gone', lines: [`Not placed: ${n.name} is not in v4, so nothing could be checked. Agent’s reason (simulated): “${goneWith.has(n.n) ? 'It was inside something you asked me to delete.' : 'The footnote was removed: the limit message says it.'}”`] }; return; }
+    if (n.size) {
+      const got = { w: el.offsetWidth, h: el.offsetHeight }, ax = changed(n.size), words = ax.map(([a, , w]) => `${got[a]} px ${w}`).join(', ');
+      if (ax.every(([a]) => Math.abs(got[a] - n.size.to[a]) <= 4)) lines.push(`Size built in v4: measured ${words}.`);
+      else open(`Still open: you asked for ${ax.map(([a, , w]) => `${n.size.to[a]} px ${w}`).join(', ')}, v4 measures ${words}. Agent’s reason (simulated): “${why[n.n + 's'] ?? 'I set your size, but the layout around it gives less.'}”`);
+    }
+    if (n.move) {
+      const P = el.parentElement, now = kids(P).map(k => k.dataset.k), a = n.expect.order.filter(k => now.includes(k)), b = now.filter(k => n.expect.order.includes(k)), i = a.indexOf(n.key), j = b.indexOf(n.key);
+      if (P.dataset.k === n.expect.p && a[i - 1] === b[j - 1] && a[i + 1] === b[j + 1]) lines.push(`Moved in v4: found ${placeWords(el)}.`);
+      else open(`Still open: you asked for it ${n.expect.words}; in v4 it is ${placeWords(el)}. Agent’s reason (simulated): “${why[n.n + 'm'] ?? 'I could not place it there.'}”`);
+    }
+    if (n.txt) { const got = el.textContent.trim(); if (got === n.txt.to.trim()) lines.push(`Text built in v4: it reads “${got}”.`); else open(`Still open: you asked for “${n.txt.to.trim()}”, v4 reads “${got}”.`); }
+    if (!hasChange(n)) { n.outcome = { tone: 'answered', lines: ['Not checked: a note in words is yours to judge. v4 is the agent’s answer (simulated).'] }; return; }
+    n.outcome = { tone, lines };
+  });
+  Object.assign(S, keep); render(); fit(); refresh();
+  const count = k => sent.filter(n => n.outcome.tone === k).length;
+  const parts = [[count('built'), 'built as asked'], [count('open'), 'not met'], [count('gone'), 'not placed'], [count('answered'), 'not checked']].filter(x => x[0]).map(x => x.join(' '));
+  S.sending = false; drawChanges();
+  say('k-done', 'v4', `Checked as built, without your previews: ${parts.join(', ')}.`, 'v4 is showing');
+  $('#chg-pop').showPopover();
+}
+$('#n-reset').onclick = () => { hidePop('#chg-pop'); bubble.hidden = true; Object.assign(S, { state: 'ready', running: 8, rows: 'comfortable', version: 3, built: null, sel: null, notes: [], nextN: 1, seq: 1, hist: [], fut: [], tool: 'use', adding: false, bub: null, edit: null, sending: false }); $('#ver').textContent = 'v3'; buildBoards(); fit(); refresh(); say('', 'Start over', 'Back on v3, with nothing changed.'); };
+
+/* ================= 6. SIMULATED VOICE: which option a sentence means is fixed here; in the product a small, separate choice picks it from the stored list ================= */
+const SAY = [
+  { t: 'Show me what happens at the limit', pick: ['state', 'full'] },
+  { t: 'Back to the usual case', pick: ['state', 'ready'] },
+  { t: 'What if it can’t load?', pick: ['state', 'error'] },
+  { t: 'Try again', pick: ['retry', null] },
+  { t: 'Make the rows compact', pick: ['rows', 'compact'], hint: 'this control names no result' },
+  { t: 'Don’t show the error', unclear: true, hint: 'unclear on purpose' },
+  { t: 'Show it paused', pick: ['state', 'paused'], hint: 'fails honestly' },
+];
+$('#say').innerHTML = SAY.map((l, i) => `<li><button type="button" data-say="${i}">“${esc(l.t)}”${l.hint ? `<small>${esc(l.hint)}</small>` : ''}</button></li>`).join('');
+$('#say').addEventListener('click', e => {
+  const b = e.target.closest('[data-say]'); if (!b) return; const l = SAY[+b.dataset.say];
+  const answer = (kind, lead, text) => say(kind, `You: “${l.t}” · Manta`, text, lead);
+  if (l.unclear) return answer('k-unclear', 'Nothing pressed', 'Which screen do you want instead: Usual case, Sandbox limit reached or Couldn’t load?');
+  const [control, value] = l.pick, opt = optionOf(control, value);
+  if (!opt) {                                                // the move exists in the stored list, but its screen is not showing
+    const a = VIEWS.actions[control], [c, v] = Object.entries(a.when)[0];
+    return answer('k-unclear', 'Nothing pressed', `“${a.label}” is only there when “${labelOf(optionOf(c, v))}” is showing.`);
+  }
+  const label = labelOf(opt);
+  if (opt.getAttribute('aria-pressed') === 'true') {
+    if (!opt.dataset.mantaShows) return answer('k-changed', 'Already selected, not confirmed', `“${label}” was already selected. This mockup does not name what should appear, so no screen is confirmed.`);
+    if (resultShowing(opt)) return answer('k-done', 'Already there', `“${label}” is already showing.`);
+  }
+  const [kind, lead, text] = SENTENCE[press(opt)](label, opt);
+  answer(kind, lead, text);
+});
+
+buildBoards(); layoutMode(); refresh();
+})();
+</script>
+</body>
+</html>

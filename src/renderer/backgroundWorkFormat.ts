@@ -41,6 +41,7 @@ export const runWhenBusyHelp = (level: "light" | "normal"): string =>
   `Background work still stays within its share (${LEVEL_SHARES[level].weekly}% of a week and ${LEVEL_SHARES[level].short}% of a 5-hour window on ${levelLabel(level)}), but no longer waits when your own usage is high.`;
 /** What the Knowledge card and the Settings card call themselves in a paused sentence. */
 export const DEFAULT_SUBJECT = "Background work";
+export const KNOWLEDGE_SUBJECT = "Knowledge";
 
 // ---- the cap input ----------------------------------------------------------------------------
 
@@ -346,11 +347,13 @@ export function statusRows(status: BudgetStatus, now: number = Date.now(), fmt: 
 /**
  * The one-line status the Knowledge card shows: the first refusal in words (the subject is who is
  * waiting), else the usage in plan or dollar terms. Null when the status has nothing to say (no providers).
+ * Knowledge has its own share, so it reads its own pause; an older server reports only the plan's.
  */
 export function summaryLine(status: BudgetStatus, subject: string = DEFAULT_SUBJECT, now: number = Date.now(), fmt: TimeFormat = {}): StatusRow | null {
   const cap = status.dailyCapUsd;
   for (const plan of status.plans) {
-    if (plan.paused) return { id: `plan-${plan.adapter}-paused`, tone: "warn", text: pausedCopy(plan.paused, { plan, dailyCapUsd: cap, now, fmt, subject }) };
+    const paused = subject === KNOWLEDGE_SUBJECT && plan.knowledgePaused !== undefined ? plan.knowledgePaused : plan.paused;
+    if (paused) return { id: `plan-${plan.adapter}-paused`, tone: "warn", text: pausedCopy(paused, { plan, dailyCapUsd: cap, now, fmt, subject }) };
   }
   if (status.payg.paused) return { id: "payg-paused", tone: "warn", text: pausedCopy(status.payg.paused, { dailyCapUsd: cap, now, fmt, subject }) };
   for (const plan of status.plans) {

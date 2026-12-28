@@ -29,6 +29,8 @@ import { createTrackerEngine } from "./tracker/engine.mjs";
 import { createRemoteJobs } from "../coordinator/runs/remoteJobs.mjs";
 import { createHandedActions } from "./work/handedActions.mjs";
 import { parseSetup } from "./tracker/setup.mjs";
+import { createNotesTrial } from "./knowledge/notesTrial.mjs";
+import { memState } from "./knowledge/testHelpers.mjs";
 import { jobStoreFakes, listProjectsFake, sayAndFinish, sessionReadFakes, timelineFakes, windowFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
 
 /** The tracker's share of a box that sets no limit. */
@@ -2489,4 +2491,30 @@ test("a follow-up the lead keeps on the box does not move to a machine, and stay
   const round = await w.engine.continueJob(first.id, { prompt: "also the lexer", sessionID: PARENT, onBox: true });
   assert.equal(round.ok, true, JSON.stringify(round));
   assert.deepEqual([w.job(round.job.id).onBox, w.job(round.job.id).place, w.remote.calls.length - before], [true, undefined, 0]);
+});
+
+test("notes test: a sandbox round's row exists before the machine is asked, and late usage lands on it", async () => {
+  const w = world();
+  const state = await memState();
+  const file = join(await mkdtemp(join(tmpdir(), "notes-trial-")), "notes-trial.json");
+  await writeFile(file, JSON.stringify({ id: "t1", startsAt: T0 - 1000, endsAt: T0 + 86_400_000 }));
+  w.deps.notesTrial = createNotesTrial({ db: () => state.db, now: () => T0, file });
+  w.deps.afterJobEnded = (ended) => w.deps.notesTrial.roundEnded(ended);
+  w.engine = w.newEngine();
+  const row = () => ({ ...state.db.prepare("SELECT session_id, place, usd, tokens, ended_at FROM notes_trial").get() });
+  const launch = w.remote.launch;
+  let atLaunch;
+  w.remote.launch = async (job, opts) => {
+    atLaunch = row();
+    return launch(job, opts);
+  };
+  const job = await start(w);
+  assert.equal(atLaunch.session_id, job.childSessionID);
+  assert.equal(atLaunch.place, "sandbox");
+
+  await w.engine.remoteResult(job.id, 1, result());
+  await w.engine.remoteUsage(job.place.key, { id: "u1", usd: 0.5, tokens: { input: 10, output: 5 } });
+  assert.ok(row().ended_at);
+  assert.equal(row().usd, 0.5);
+  assert.equal(row().tokens, 15);
 });

@@ -3654,6 +3654,25 @@ test("A2: a commit left by a handler whose task failed never lapses a question; 
   }
 });
 
+test("A2: a question stays when the task that asked it then ends, with a commit or not, and the next step waits for the answer", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  const [asker] = w.launches;
+  const caller = { ...dutyOf(id, asker.label.id), jobId: asker.ids.jobId };
+  await w.engine.set(caller, { item: id, ask: { reason: "user-visible", text: "May projects lose access?" } });
+  await w.engine.label(caller, { item: id, next: "L2", note: "spec written" });
+  await w.engine.jobEnded(endJob(w, asker, { worktree: "/wt/x", baseSha: "a", endHead: "b".repeat(40) }));
+  for (let k = 0; k < 2; k++) { w.now += HOUR; await w.engine.tick(); }
+  assert.equal(w.engine.item(id).held?.text, "May projects lose access?");
+  assert.equal(events(w, id, "answered").length, 0);
+  assert.equal(w.launches.length, 1, "nothing is started while it waits");
+  await w.engine.answerWait(answerOf(w, id, { answer: "yes" }));
+  await w.engine.tick();
+  assert.equal(w.launches.length, 2, "the answer lets the next step start");
+});
+
 test("A2: one set that closes an item and clears its question writes one answered event", async (t) => {
   const w = world(t);
   const id = await idOf(w);

@@ -25,7 +25,7 @@ peers/notify. Key facts:
   through the agents engine's `projectScope`), never from what a caller claims. A new
   project secret is filed under the registry slug (`registered: true`), shown by its
   workspace's name. Older entries are filed under a workspace name: still readable in
-  that workspace's windows (`manta-agents` included, which takes no new ones), and by a
+  that workspace's windows, and by a
   project's chats only when a workspace that exists now (live or stored) has exactly the name,
   capitals included, and is linked to the project, and no other workspace, workspace folder or
   project folder, in any capitals (removed projects too; one with no folder kept makes every
@@ -35,6 +35,8 @@ peers/notify. Key facts:
   Background tasks get the entries of the workspace they run in, plus their project's when
   that workspace is the project's or `manta-agents`, or (no project) it was saved there. `secret_share`
   in a project's chat finds only that project's project secrets.
+  Entries filed under `manta-agents` (it takes no new ones) go only to work of no project: a project's chat or task is
+  told to have the secret saved again, the stored entry stays, and the server removes their written files at start.
 - **Global opencode tool**, `docs/opencode-tools/secrets.ts`, **COPIED** (not
   symlinked — same `@opencode-ai/plugin` gotcha) to
   `~/.config/opencode/tools/secrets.ts`, **plus the shared `manta-auth.ts` module

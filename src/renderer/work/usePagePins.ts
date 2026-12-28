@@ -4,20 +4,27 @@
 //   - adding and the open list are local to the panel, and never both. The frame is told them and the marks whenever any changes and whenever the page has loaded; it answers with where it found each mark
 //     (`placement`). The markers are drawn while the list is open, while adding and while a note is open; the page's own clicks are off only while adding.
 //   - a pin (a real click while adding) opens the note being written at the spot. A click on a marked spot that already has a draft opens that draft. "Attach to a spot" turns the next pin into the new place of a note that was not placed.
+//   - a note on the whole page (left by voice) has no marker: it opens at the page's top. During a voice call `usePageVoice` lets the box show, leave and send notes through the same functions.
 //   - a jump from the Notes list asks the frame to scroll to the mark; the frame says where it is, and the note opens there. A note opened while the list was open goes back to the list when it is closed (not when
 //     a click elsewhere dismissed it).
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
-import type { ArtifactPage } from "../../shared/workTypes";
+import type { ArtifactPage, ArtifactRow } from "../../shared/workTypes";
 import { errText } from "../agents/agentsView";
 import { getMantaPreload } from "../preloadAccess";
 import { useStore } from "../store";
+import { voiceText } from "../voiceCall/availability";
+import { notePageNotes, screenNotes, setPageHost, type DidResult, type PageHost } from "../voiceCall/windowCommands";
+import { getSend } from "./pageDraftStore";
 import type { PageFrameHandle } from "./PageFrame";
 import { getPageNotes, getRetiredNumbers, getSentLine, patchNote, putNote, removeNote, subscribeNotes, type NoteVoice, type PageNote } from "./pageNotesStore";
 import { askKey, marksFor, nextNumber, noteGroups, noteKey, type Groups, type Spot } from "./pageNotesView";
 import type { FrameMessage, PinAnchor, Placement } from "./pagePins";
+import { sendPageNotes } from "./sendPageNotes";
 
 const NO_SPOTS: Spot[] = [];
+/** Under the box's 5 s, so that a note that doesn't open is reported as a failure and not as nothing. */
+const OPEN_WAIT_MS = 3000;
 let editSeq = 0;
 const made = (e: Omit<Edit, "seq">): Edit => ({ ...e, seq: ++editSeq });
 /** How long a page that has loaded may stay silent before the panel says it can't take pins. */
@@ -29,7 +36,7 @@ export type Edit = {
   seq: number;
   /** The note already made (a draft to change, or one that was sent: read-only); null for a new one. */
   note: PageNote | null;
-  anchor: PinAnchor;
+  anchor: PinAnchor | null;
   /** Where the spot is, in the frame's own pixels. */
   x: number;
   y: number;
@@ -109,8 +116,10 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
     if (reveal) setReveal(null);
   }, [frameRef, loaded, adding, show, marksJson, reveal]);
 
-  const live = useRef({ notes, spots, shown, attaching, adding, listOpen, edit, lineage, retired });
-  live.current = { notes, spots, shown, attaching, adding, listOpen, edit, lineage, retired };
+  const live = useRef({ notes, spots, shown, attaching, adding, listOpen, edit, lineage, retired, placement });
+  live.current = { notes, spots, shown, attaching, adding, listOpen, edit, lineage, retired, placement };
+  /** The open note has words or a recording that are not added yet (the editor says). */
+  const unsaved = useRef(false);
 
   const open = useCallback((e: Omit<Edit, "seq" | "fromList">) => {
     const now = live.current;
@@ -136,7 +145,7 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
       const pin = m.pin;
       // a pin: a click while adding, or a spot still waiting for its note asked for while the notes are open (its hollow marker, or its row). Any other is not acted on.
       if (!now.adding) {
-        const waiting = pin.anchor.id !== undefined && now.spots.some((s) => s.id === pin.anchor.id) && !now.notes.some((n) => n.anchor.id === pin.anchor.id);
+        const waiting = pin.anchor.id !== undefined && now.spots.some((s) => s.id === pin.anchor.id) && !now.notes.some((n) => n.anchor?.id === pin.anchor.id);
         if (waiting && (now.listOpen || now.edit)) open({ note: null, anchor: pin.anchor, x: pin.x, y: pin.y });
         return;
       }
@@ -145,7 +154,7 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
         setAttaching(null);
         return;
       }
-      const draft = pin.anchor.id !== undefined ? now.notes.find((n) => n.anchor.id === pin.anchor.id && !n.sent) : undefined;
+      const draft = pin.anchor.id !== undefined ? now.notes.find((n) => n.anchor?.id === pin.anchor.id && !n.sent) : undefined;
       if (draft) {
         open({ note: draft, anchor: draft.anchor, x: pin.x, y: pin.y });
         return;
@@ -167,7 +176,16 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
 
   /** A note's place in the list was pressed: show the spot (the frame scrolls to it and the note opens there). */
   const jump = useCallback((key: string) => setReveal({ key, seq: ++revealSeq.current }), []);
-  const jumpToNote = useCallback((n: number) => jump(noteKey(n)), [jump]);
+  /** A note with no marker to scroll to (the whole page, or not found in this version) opens at the page's top. */
+  const openAtTop = useCallback((note: PageNote) => open({ note, anchor: note.anchor, x: 0, y: 14 }), [open]);
+  const jumpToNote = useCallback(
+    (n: number) => {
+      const note = live.current.notes.find((x) => x.n === n);
+      if (note && !note.anchor) openAtTop(note);
+      else jump(noteKey(n));
+    },
+    [jump, openAtTop],
+  );
   const jumpToAsk = useCallback((id: string) => jump(askKey(id)), [jump]);
   const attach = useCallback((n: number) => {
     setAdding(true);
@@ -194,7 +212,7 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
       if (!edit) return;
       const current = edit.note ? live.current.notes.find((n) => n.n === edit.note!.n) : undefined;
       const draft = current && !current.sent ? current : undefined;
-      const n = draft?.n ?? nextNumber(live.current.spots, live.current.notes, edit.anchor.id, live.current.retired);
+      const n = draft?.n ?? nextNumber(live.current.spots, live.current.notes, edit.anchor?.id, live.current.retired);
       putNote(live.current.lineage, { n, version: draft?.version ?? live.current.shown, anchor: edit.anchor, text, voices, sent: null });
       closeEdit();
     },
@@ -208,8 +226,121 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
     setAttaching((a) => (a === n ? null : a));
   }, [closeEdit]);
 
+  // the note a voice command asked for is open
+  const waiting = useRef<{ n: number; done: (ok: boolean) => void } | null>(null);
+  useEffect(() => {
+    if (waiting.current && edit?.note?.n === waiting.current.n) waiting.current.done(true);
+  }, [edit]);
+  /** Opens a note as a click would; false when it didn't open. */
+  const openNote = useCallback(
+    (n: number): Promise<boolean> => {
+      const now = live.current;
+      const note = now.notes.find((x) => x.n === n);
+      if (!note) return Promise.resolve(false);
+      if (now.edit?.note?.n === n) return Promise.resolve(true);
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => done(false), OPEN_WAIT_MS);
+        const done = (ok: boolean) => {
+          clearTimeout(timer);
+          waiting.current = null;
+          resolve(ok);
+        };
+        waiting.current = { n, done };
+        const marked = note.anchor && note.version <= now.shown && (now.placement[noteKey(n)] ?? "none") !== "none";
+        if (marked) jump(noteKey(n));
+        else openAtTop(note);
+      });
+    },
+    [jump, openAtTop],
+  );
+
+  /** A new draft on the open note's (or marked spot's) place, else on the whole page. An open editor is left as it is. */
+  const leaveNote = useCallback((text: string): number => {
+    const now = live.current;
+    const stored = getPageNotes(now.lineage);
+    const at = now.edit && (stored.find((x) => x.n === now.edit?.note?.n) ?? now.edit);
+    const anchor = at ? at.anchor : null;
+    const n = nextNumber(now.spots, stored, anchor?.id, getRetiredNumbers(now.lineage));
+    putNote(now.lineage, { n, version: now.shown, anchor, text, voices: [], sent: null });
+    return n;
+  }, []);
+
   const groups: Groups = useMemo(() => noteGroups({ notes, spots, shown, latest, placement, retired }), [notes, spots, shown, latest, placement, retired]);
   const drafts = useMemo(() => notes.filter((n) => !n.sent), [notes]);
 
-  return { lineage, shown, latest, spots, notes, retired, remove, adding, startAdding, stopAdding, listOpen, setListOpen, groups, drafts, sentLine, edit, dismissEdit, closeEdit, back, wentBack, saveEdit, onFrame, jumpToNote, jumpToAsk, attach, attaching, silent: silent && !answered };
+  return { lineage, shown, latest, spots, notes, retired, remove, adding, startAdding, stopAdding, listOpen, setListOpen, groups, drafts, sentLine, edit, dismissEdit, closeEdit, back, wentBack, saveEdit, onFrame, jumpToNote, jumpToAsk, attach, attaching, silent: silent && !answered, unsaved, openNote, leaveNote };
+}
+
+/**
+ * The page's notes for a voice call: registers what the box's note commands do (`windowCommands.ts`) and tells it the notes on screen.
+ * `ready`: the page is on screen and can hold notes. `onSent`: what the composer's Send does after a send.
+ */
+export function usePageVoice(pins: ReturnType<typeof usePagePins>, o: { row: ArtifactRow | undefined; page: ArtifactPage | undefined; ready: boolean; audioBase: string | null; onSent: () => void }) {
+  const latest = useRef({ pins, ...o });
+  latest.current = { pins, ...o };
+
+  useEffect(() => {
+    if (!o.ready) return;
+    const fail = (code: "not_found" | "nothing_there" | "ambiguous" | "failed", message: string): DidResult => ({ ok: false, code, message });
+    const host: PageHost = {
+      async show(which) {
+        const { pins } = latest.current;
+        const all = [...getPageNotes(pins.lineage)].sort((a, b) => a.n - b.n);
+        if (!all.length) return fail("nothing_there", voiceText().noNotes);
+        const current = pins.edit?.note?.n;
+        const target =
+          which === "first"
+            ? all[0]
+            : which === "last"
+              ? all[all.length - 1]
+              : which === "next"
+                ? all.find((x) => current === undefined || x.n > current)
+                : which === "previous"
+                  ? all.filter((x) => current === undefined || x.n < current).pop()
+                  : all.find((x) => String(x.n) === which);
+        if (!target) return fail("not_found", voiceText().noSuchNote);
+        if (target.n !== current && pins.unsaved.current) return fail("ambiguous", voiceText().noteUnsaved);
+        if (!(await pins.openNote(target.n))) return fail("failed", voiceText().noteDidNotOpen);
+        return { ok: true, data: { n: target.n, text: target.text } };
+      },
+      async leave(text) {
+        return { ok: true, data: { n: latest.current.pins.leaveNote(text) } };
+      },
+      async send(which) {
+        const { row, page, audioBase } = latest.current;
+        if (!row || !page) return fail("failed", voiceText().pageNotReady);
+        const newest = { id: page.latestId, version: page.versions[0]?.version ?? page.version };
+        let target;
+        try {
+          target = await window.api.artifactsFeedbackTarget({ id: newest.id });
+        } catch (e) {
+          console.warn("[voice] couldn't tell where a note goes:", e);
+          return fail("failed", voiceText().failed(e));
+        }
+        // the notes are picked only now, with nothing awaited before the send starts: another send may have gone while the box was asked
+        const { pins } = latest.current;
+        const all = getPageNotes(pins.lineage);
+        const named = which === "all" ? all.filter((x) => !x.sent) : which.map((n) => all.find((x) => x.n === n));
+        const chosen = named.filter((x): x is PageNote => x !== undefined);
+        if (chosen.length < named.length) return fail("not_found", voiceText().noSuchNote);
+        if (chosen.some((x) => x.sent)) return fail("nothing_there", voiceText().alreadySent);
+        if (!chosen.length) return fail("nothing_there", voiceText().noNotes);
+        // a new note being written has no number yet, so "this note" can't have meant any other
+        if (pins.unsaved.current && (!pins.edit?.note || chosen.some((x) => x.n === pins.edit?.note?.n))) return fail("ambiguous", voiceText().noteUnsaved);
+        if (getSend(pins.lineage).pending) return fail("failed", voiceText().sendBusy);
+        const out = await sendPageNotes({ row, shown: page.version, latest: newest, lineage: pins.lineage, target, spots: pins.spots, audioBase }, chosen, "");
+        if (!out) return fail("failed", voiceText().sendBusy);
+        if (!out.ok) return fail("failed", voiceText().sendFailed(out.message));
+        latest.current.onSent();
+        return { ok: true, data: { count: chosen.length } };
+      },
+    };
+    setPageHost(host);
+    return () => setPageHost(null);
+  }, [o.ready]);
+
+  useEffect(() => {
+    notePageNotes(o.ready ? { current: pins.edit?.note?.n ?? null, notes: screenNotes(pins.notes) } : null);
+  }, [o.ready, pins.edit, pins.notes]);
+  useEffect(() => () => notePageNotes(null), []);
 }

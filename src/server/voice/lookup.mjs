@@ -59,6 +59,12 @@ async function checked(redactor, text) {
   return clean.unavailable ? null : maskIdentifiers(clean.text);
 }
 
+/** `checked`, without phone and account numbers too: what may be said aloud. Null when secrets can't be checked. */
+export async function withoutPrivate(redactor, text) {
+  const clean = await checked(redactor, text);
+  return clean === null ? null : withoutNumbers(clean);
+}
+
 /** A heading standing alone, as a paragraph of its own. */
 const isHeading = (p) => /^#{1,6}\s[^\n]*$/.test(p);
 const introduces = (p) => isHeading(p) || p.endsWith(":");
@@ -545,7 +551,8 @@ function forSpeech({ say, detail }) {
  *   (window.mjs), `hisWords()` (window.mjs `senderRule`), `trackerEvents(slug, {from, to})`, `sessionProject(sessionId)`, `internalSessions()`, `redactor()`,
  *   `writer(sessionId|null)`, `generate(a)`
  * `ahead(slug)`, on the function returned, starts reading a project's last days before its question is known.
- * @returns {((a: object) => Promise<{ say?: string, detail?: string, found?: boolean, aborted?: boolean, stats: object }>) & { ahead: (slug: string) => void }}
+ * `scrub(texts)`, on it too: `withoutPrivate` over other texts that leave the box (a page's notes).
+ * @returns {((a: object) => Promise<{ say?: string, detail?: string, found?: boolean, aborted?: boolean, stats: object }>) & { ahead: (slug: string) => void, scrub: (texts: string[]) => Promise<string[]|null> }}
  */
 export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS, warn = console.warn } = {}) {
   let early = null; // { slug, at, range, window }: the last window read ahead
@@ -653,9 +660,8 @@ export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS,
 
     const safe = {};
     for (const [key, value] of Object.entries({ happened, open, detail })) {
-      const clean = await redactor.redact(value);
-      if (clean.unavailable) return cant("secret_check");
-      safe[key] = withoutNumbers(maskIdentifiers(clean.text));
+      safe[key] = await withoutPrivate(redactor, value);
+      if (safe[key] === null) return cant("secret_check");
     }
     safe.detail = atWords(safe.detail, DETAIL_MAX); // last: a number or a secret cut in two would not be recognised
     // an answer from something older than a day says as of when; what is running or waiting now needs no date
@@ -668,5 +674,20 @@ export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS,
     return { ...forSpeech(safe), found: true, stats };
   }
 
-  return Object.assign(lookup, { ahead });
+  /** `texts` without secrets, e-mail addresses, phone and account numbers; null when secrets can't be checked. */
+  async function scrub(texts) {
+    const redactor = await readers.redactor();
+    const oneLine = (s) => String(s).replace(/\s+/g, " ").trim();
+    const out = [];
+    for (const text of texts) {
+      // as for news: again once the markdown is off, which would join up a number only when it is spoken
+      const first = await withoutPrivate(redactor, oneLine(text));
+      const clean = first === null ? null : await withoutPrivate(redactor, oneLine(first.replace(/[*_`#]+/g, "")));
+      if (clean === null) return null;
+      out.push(clean);
+    }
+    return out;
+  }
+
+  return Object.assign(lookup, { ahead, scrub });
 }

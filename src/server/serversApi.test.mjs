@@ -13,7 +13,7 @@ const view = (over = {}) => ({ id: "s1", hostname: "box-two", addedAt: 5, addId:
 
 const BOX = { name: "this-box", running: 2, places: 10, cpuPct: 25, memUsedPct: 40, diskFreeGb: 12 };
 
-function api({ views = [view()], adding = [], platform = "linux", address = "https://box.example", box = async () => BOX, setFreestyleLimit, setTaskLimit, ...own } = {}) {
+function api({ views = [view()], adding = [], platform = "linux", address = "https://box.example", box = async () => BOX, setFreestyleLimit, setTaskLimit, sandboxTime, ...own } = {}) {
   const published = [];
   const logged = [];
   const world = { views, adding };
@@ -24,6 +24,7 @@ function api({ views = [view()], adding = [], platform = "linux", address = "htt
     box,
     setFreestyleLimit,
     setTaskLimit,
+    sandboxTime,
     publish: () => published.push(true),
     platform,
     log: (l) => logged.push(l),
@@ -227,4 +228,12 @@ test("the task limit goes to the box's own setting, and the box row says it can 
   const box = await readBox({ runningTasks: async () => 1, places: 5, limits: () => "editable", folder: () => tmpdir() });
   assert.equal(box.limits, "editable");
   assert.ok(!("limits" in (await readBox({ runningTasks: async () => 1, places: 5, folder: () => tmpdir() }))));
+});
+
+test("the sandbox time calls are the report's", async () => {
+  const asked = [];
+  const sandboxTime = { time: async () => "time", timeSteps: async (input) => (asked.push(input), "steps") };
+  const { servers } = api({ sandboxTime });
+  assert.deepEqual([await servers.time(), await servers.timeSteps({ id: "j1" })], ["time", "steps"]);
+  assert.deepEqual(asked, [{ id: "j1" }]);
 });
