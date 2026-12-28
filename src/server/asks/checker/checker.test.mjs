@@ -107,7 +107,7 @@ test("3. a merge through Manta closes a fully covered line without anyone writin
 
 test("a line with a question held on its work item is not checked until that is settled", async (t) => {
   const { w, line } = await merged(t);
-  w.asks.update(line, { work_session: "ses_work" });
+  w.asks.mark(line, { work_session: "ses_work" });
   w.session("ses_work");
   w.tie("item", "itm_1", line);
   w.holds = [{ itemId: "itm_1", holdSeq: 1, question: "Sell them online?" }];
