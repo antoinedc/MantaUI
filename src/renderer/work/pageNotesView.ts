@@ -28,6 +28,12 @@ export function screenOfPin(screen: Screen | undefined, views: PageViews | undef
   return { screen, screenNames: (named.length ? named : known).map((v) => v.label) };
 }
 
+/** Are two screens the same: every declared choice on the same value. A page that declares nothing has no screen, and no screen matches no screen. */
+export function sameScreen(a: Screen | undefined, b: Screen | undefined): boolean {
+  const left = Object.entries(a ?? {});
+  return left.length === Object.keys(b ?? {}).length && left.every(([name, value]) => b?.[name] === value);
+}
+
 /** The screen as the list and the failure line say it: “Sandbox limit reached”. */
 export const screenWords = (names: readonly string[]): string => names.map((n) => `“${n}”`).join(", ");
 

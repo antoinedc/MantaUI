@@ -34,9 +34,8 @@ const VIEWS = [
   { name: "density", values: [["roomy", ""], ["compact", ""], ["dud", ""], ["self", ""]] },
 ];
 
-function boot() {
-  const dom = new JSDOM(PAGE, { runScripts: "dangerously", pretendToBeVisual: true });
-  const { window } = dom;
+/** The shipped script run in `window`, with the app's side of the talk. */
+function runScript(window) {
   const told = [];
   const app = { postMessage: (message) => told.push(message) };
   new Function("window", "document", "parent", SOURCE)(window, window.document, app);
@@ -51,8 +50,12 @@ function boot() {
     }
     throw new Error("no spot said");
   };
-  const placed = () => told.filter((m) => m.placed).at(-1).placed.results;
-  return { window, $, told, send, choose, spot, placed };
+  return { window, $, told, send, choose, spot };
+}
+
+function boot() {
+  const f = runScript(new JSDOM(PAGE, { runScripts: "dangerously", pretendToBeVisual: true }).window);
+  return { ...f, placed: () => f.told.filter((m) => m.placed).at(-1).placed.results };
 }
 
 const mark = (screen, over = {}) => ({ key: "note:1", n: 1, state: "draft", fresh: true, label: "Note 1", screen, anchor: { id: "", path: "#limit", ox: 0.5, oy: 0.5, quote: null }, ...over });
@@ -210,19 +213,10 @@ function bootAway(html = AWAY) {
   let shadow = null;
   const attach = window.Element.prototype.attachShadow;
   window.Element.prototype.attachShadow = function (init) { return (shadow = attach.call(this, { ...init, mode: "open" })); };
-  const told = [];
-  const app = { postMessage: (m) => told.push(m) };
-  new Function("window", "document", "parent", SOURCE)(window, window.document, app);
-  const send = (mantaPins) => { const e = new window.Event("message"); e.data = { mantaPins }; e.source = app; window.dispatchEvent(e); };
-  const $ = (id) => window.document.getElementById(id);
-  const choose = (value) => { $("state").value = value; $("state").dispatchEvent(new window.Event("change", { bubbles: true })); };
-  const placed = () => Object.fromEntries(told.filter((m) => m.placed).at(-1).placed.results.map((r) => [r.key, r.how]));
+  const f = runScript(window);
+  const placed = () => Object.fromEntries(f.told.filter((m) => m.placed).at(-1).placed.results.map((r) => [r.key, r.how]));
   const buttons = () => [...(shadow?.querySelectorAll("button") ?? [])].map((b) => b.getAttribute("data-key"));
-  const spot = async () => {
-    for (let i = 0; i < 100; i++) { const f = told.filter((m) => m.spot).at(-1); if (f) return f.spot; await new Promise((r) => setTimeout(r, 20)); }
-    throw new Error("no spot said");
-  };
-  return { window, $, told, send, choose, placed, buttons, spot };
+  return { ...f, placed, buttons };
 }
 const at = (key, path, screen) => ({ key, n: 1, state: "draft", fresh: true, label: key, ...(screen ? { screen } : {}), anchor: { id: "", path, ox: 0.5, oy: 0.5, quote: null } });
 const FULL = { state: "full" };

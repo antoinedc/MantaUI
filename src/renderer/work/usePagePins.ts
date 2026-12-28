@@ -3,7 +3,7 @@
 //
 //   - adding and the open list are local to the panel, and never both. The frame is told them and the marks whenever any changes and whenever the page has loaded; it answers with where it found each mark
 //     (`placement`). The markers are drawn while the list is open, while adding and while a note is open; the page's own clicks are off only while adding.
-//   - a pin (a real click while adding) opens the note being written at the spot. A click on a marked spot that already has a draft opens that draft. "Attach to a spot" turns the next pin into the new place of a note that was not placed.
+//   - a pin (a real click while adding) opens the note being written at the spot. A click on a marked spot that already has a draft made on the screen showing opens that draft. "Attach to a spot" turns the next pin into the new place of a note that was not placed.
 //   - a note on the whole page (left by voice) has no marker: it opens at the page's top. During a voice call `usePageVoice` lets the box show, leave and send notes through the same functions.
 //   - a jump from the Notes list asks the frame to scroll to the mark; the frame says where it is, and the note opens there. A note opened while the list was open goes back to the list when it is closed (not when
 //     a click elsewhere dismissed it).
@@ -18,7 +18,7 @@ import { notePageNotes, screenNotes, setPageHost, type DidResult, type PageHost 
 import { getSend } from "./pageDraftStore";
 import type { PageFrameHandle } from "./PageFrame";
 import { getPageNotes, getRetiredNumbers, getSentLine, patchNote, putNote, removeNote, subscribeNotes, type NoteVoice, type PageNote } from "./pageNotesStore";
-import { askedSpots, askKey, frameViews, marksFor, nextNumber, noteGroups, noteKey, screenOfPin, screenWords, valueLabel, type Groups, type Spot } from "./pageNotesView";
+import { askedSpots, askKey, frameViews, marksFor, nextNumber, noteGroups, noteKey, sameScreen, screenOfPin, screenWords, valueLabel, type Groups, type Spot } from "./pageNotesView";
 import type { FrameMessage, PinAnchor, Placement, Screen } from "./pagePins";
 import { sendPageNotes } from "./sendPageNotes";
 
@@ -167,7 +167,8 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
         setAttaching(null);
         return;
       }
-      const draft = pin.anchor.id !== undefined ? now.notes.find((n) => n.anchor?.id === pin.anchor.id && !n.sent) : undefined;
+      // an unsent note reopens only on its own screen: elsewhere the same spot gets its own note, so words never go under another screen's name
+      const draft = pin.anchor.id !== undefined ? now.notes.find((n) => n.anchor?.id === pin.anchor.id && !n.sent && sameScreen(n.screen, seen.screen)) : undefined;
       if (draft) {
         open({ note: draft, anchor: draft.anchor, x: pin.x, y: pin.y });
         return;

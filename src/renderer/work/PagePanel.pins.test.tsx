@@ -1122,6 +1122,32 @@ describe("pinned feedback in the page panel", () => {
       expect(getPageNotes("lin_onboarding")[0]).toMatchObject({ text: "second words", screen: { state: "full" }, screenNames: ["Sandbox limit reached"] });
     });
 
+    it("an unsent note on a spot reopens only on the screen it was made on: on another screen the same spot gets its own note, and both are sent under their own screen", async () => {
+      await openPage();
+      const spotOn = (state: string) => ({ pin: { ...headlinePin().pin, screen: { state } } });
+      await addNote(spotOn("full"), "Words for the limit");
+      await fromFrame(spotOn("ok"));
+      expect(editor()!.querySelector("textarea")!.value).toBe("");
+      await type(editor()!.querySelector("textarea")!, "Words for the usual case");
+      await press(byText(editor()!, /^Add note$/));
+      expect(getPageNotes("lin_onboarding")).toMatchObject([
+        { n: 1, text: "Words for the limit", screen: { state: "full" }, screenNames: ["Sandbox limit reached"] },
+        { n: 4, text: "Words for the usual case", screen: { state: "ok" }, screenNames: ["Usual case"] },
+      ]);
+      // each screen reopens its own
+      await fromFrame(spotOn("full"));
+      expect(editor()!.querySelector("textarea")!.value).toBe("Words for the limit");
+      await press(editor()!.querySelector<HTMLElement>('button[aria-label="Close"]')!);
+      await fromFrame(spotOn("ok"));
+      expect(editor()!.querySelector("textarea")!.value).toBe("Words for the usual case");
+      await press(editor()!.querySelector<HTMLElement>('button[aria-label="Close"]')!);
+      await done();
+      await press(sendBtn());
+      const sent = (api.calls.artifactsSendFeedback![0] as [{ text: string }])[0].text;
+      expect(sent).toMatch(/screen: "Sandbox limit reached"(\n   .*)*\n   Note: Words for the limit\n/);
+      expect(sent).toMatch(/screen: "Usual case"(\n   .*)*\n   Note: Words for the usual case/);
+    });
+
     it("a note on another screen is listed with the others and its row reopens it; a choice that could not be set is named and the note still opens", async () => {
       await openPage();
       await addNote(screenPin({ state: "full" }), "up there");
