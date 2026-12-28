@@ -44,7 +44,7 @@ An event only names candidates: the lines of that conversation, task, card or me
 - Only when the leading conversation is idle with nothing queued, and 60 s have passed since the last event for the line. A busy conversation therefore causes one check at the end, not one per turn.
 - One call at a time per project. A line is not called again within 10 minutes, except after a merge, an answer or its date.
 - At most 150 calls per box per day. At the cap lines stay where they are, one log line says so, and stage 1's timer still covers them.
-- The 2-hour pass (S1) compares hashes and landed commits for missed events. No other timer.
+- A 2-hour pass (and one at boot) compares hashes and landed commits for missed events. No other timer: the asks poller runs the checker after stage 1's sweep, so a check starts 60 to 120 s after the last event. Both attempts of a retried call count toward the cap.
 
 ### 2.5 Rules before the model
 | Fact | Result |
@@ -54,6 +54,8 @@ An event only names candidates: the lines of that conversation, task, card or me
 | Last task failed, stopped or paused | "Didn't finish", as today; failed-task recovery owns it |
 | `wait` names a live thing, or a date not reached | Waiting, no call |
 | `needs` set and no newer fact | Needs you, no call |
+
+"Newer" is a changed hash since the first look at that `needs`, or a fact recorded after the line last changed.
 
 ### 2.6 The model's part
 Same plumbing as the reader: `generateTextStrict`, `createModelFor`, Ajv check, one retry with the reasons, 60 s. Model: the reader's, `claude-opus-5-6`. New folder `asks/checker/` with `prompt.md`, `method.mjs` (`{version, model, build, check, decide}`), `packet.mjs` and `queue.mjs`. The reader's queue isn't shared: it opens lines, this one judges them. Two similar pieces are kept apart; a third would be the time to extract.
@@ -73,11 +75,11 @@ Packet with the prompt, at most about 5,500 tokens: the user's messages of the l
 **Done, by the box itself, only if all of these hold in code:**
 1. every `asked` part names at least one fact, and every id exists;
 2. each named fact is of a closing kind: a merge or landed commit, a closed item, a delivered file. A task's report, a reply or a `now` text never counts;
-3. for code, `rule.done_when` is `merged` and `rule.words` appears word for word in the project rules. `live` or `unclear` never closes by itself: no deploy is recorded;
-4. no task commit of the line is outside the default branch, and no user message is newer than the newest named fact;
+3. for code, `rule.done_when` is `merged` and `rule.words` (three words or more) appears word for word in the project rules. `live` or `unclear` never closes by itself: no deploy is recorded;
+4. no task commit of the line is outside the default branch, and no user message is newer than the newest named fact. A merge record counts only when its base is the repository's default branch (it now keeps the base; records without one don't count);
 5. the hash is unchanged inside the writing transaction.
 
-It then writes through the existing finish, with `result` checked by `textProblem` and an `ask_event` `{by: "box", facts, version}`. If any condition fails, the leading conversation is asked: "this looks finished: finish it or say what is left". Writing in a done line reopens it, as today.
+It then writes through the existing finish, with `result` checked by `textProblem` and an `ask_event` `closed` `{by: "box", facts, version}`. As with any finish, a line with its own conversation shows the sentence in the main chat; a line led by the main conversation posts nothing. If any condition fails, the leading conversation is asked: "this looks finished: finish it or say what is left". Writing in a done line reopens it, as today.
 
 **Two limits of these conditions.** A delivered file counts as a closing fact, so a delivered mockup passes the code's conditions when only the model says it covers the request. And "no newer user message" sees only messages filed on this line, so it misses a reversal filed elsewhere. If either kind fails the replay, change these two conditions before the prompt.
 
@@ -91,7 +93,7 @@ It then writes through the existing finish, with `result` checked by `textProble
 **Text is data.** The prompt says so, as the reader's does, but the protection is the five conditions: no text can create a fact. Messages could at most cause a wrong Waiting or Needs you, both visible and corrected by the next event.
 
 ### 2.8 Waiting
-References the box can check: a task id, a line id, `repo#number`, a date. The event that ends one makes the line a candidate. A release is not checkable in this version, so it gets a date.
+References the box can check: a task id, a line id, `repo#number`, a date, kept in `ask.wait_ref` (the date in `wait_until`). The poller sees one end and makes the line a candidate. A release is not checkable in this version, so it gets a date. A live task of the line itself already shows Running, so the checker has little use for a task reference.
 
 ## 3. Simpler than asked, on purpose
 - **Deploys and releases don't close a line by themselves.** That needs a new record in every project's deploy path. Projects whose rule is "live" get the question to the leading conversation instead. Build it when such a project uses side chats.
@@ -135,14 +137,16 @@ The set includes every wrongly marked case of that trial, plus cases of both kin
 
 The trial's files are private: the script reads them in place, read only, and nothing from them enters the repository, a test or a pull request.
 
+**As built.** `sheet` makes its own copy of the record and writes `sheet.md` and `labels.tsv`; `labels` prints the hash; then `run` and `score`. A past moment leaves out what the record doesn't keep by time (waits, `needs`). "Didn't finish" and "finish it or say what is left" (on a line no fact covers) count as `nobody`.
+
 **Switch.** One constant, `CHECKER_ON = false` in `asks/checker/index.mjs`. While false there are no calls and no writes. PR 4 sets it to true with the counts in its description, and an ordinary update turns it on. No config key. It applies where `asks.lineProjects` is on.
 
 ## 6. Contracts
 - `tieLoose(session) -> [{kind, ref, ask, how: "message"|"result"|"commit"|"branch"}]`, idempotent.
 - `onMerged({project, repo, number, sha, base})`, at least once; the link key makes a repeat harmless.
-- `factsOf(askId) -> {facts, hash}`, no model, no write.
+- `factsOf(askId, {at}) -> {facts, hash}`, no model, no write; `at` is the replay's.
 - `checker.note(askIds, reason)` returns at once; `reason` is only logged and lifts the 10-minute wait for `merge`, `answer`, `date`.
-- Pick-up (S1): called with `[{ask, why, text}]`. This stage never sends its own message.
+- Pick-up (stage 1's `work.pickUp`): called with `[{line, reason}]`. This stage never sends its own message. A line it refuses is offered again on later ticks.
 - `ask:check:<id>` = `{hash, version, state, at, tries}`. `asks:list` keeps its shape.
 
 ## 7. Acceptance, as tests (invented data)
