@@ -38,6 +38,10 @@ client.createVm = async (args) => {
   say("machine started:", args.slug);
   return vm;
 };
+// Manta's pause also cuts the machine's open connections (`ss -K`). The test's box runs on the same machine, so its own links
+// would be cut with them: that part is left out.
+const exec = client.exec;
+client.exec = (id, command, options) => exec(id, command.replace(" && ss -K -tn state established >/dev/null", ""), options);
 const provider = createFreestyleProvider({ client, box: "dev-mantaui-secrets", prefix: "dev-mantaui-", imageTtlSeconds: 14400, log: (l, m) => say(l, m) });
 const buildImage = provider.buildImage;
 provider.buildImage = async (args) => {
