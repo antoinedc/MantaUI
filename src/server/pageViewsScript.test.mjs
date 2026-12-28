@@ -267,9 +267,11 @@ test("on a declared page a marked spot that is not displayed is not drawn, and p
 });
 
 test("a screen switched by a radio and CSS alone is followed: the markers are drawn again on change", async () => {
-  const html = `<!doctype html><html><head><style>#r2:checked ~ #r2-out{display:none}</style></head><body>
+  const html = `<!doctype html><html><body>
 <input type="radio" name="s" id="r1" data-manta-control="state" data-manta-value="ok" checked><input type="radio" name="s" id="r2" data-manta-control="state" data-manta-value="full"><p id="r2-out">Here</p></body></html>`;
   const f = bootAway(html);
+  // jsdom doesn't restyle on :checked; stand in for the CSS, which changes no attribute and so tells no MutationObserver
+  f.$("r2-out").checkVisibility = () => !f.$("r2").checked;
   f.send({ mode: false, show: true, views: [{ name: "state", values: [["ok", ""], ["full", ""]] }], marks: [at("note", "#r2-out", { state: "ok" })] });
   assert.deepEqual(f.buttons(), ["note"]);
   f.$("r2").click();
