@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Folder, MessageSquare, Pencil, Trash2 } from "lucide-react";
 import type { SecretMeta, SecretPatch, SecretScope, SecretSessionInfo } from "../shared/types";
 import { useStore } from "./store";
+import { AGENTS_TMUX_SESSION } from "./agentDispatch";
 import { Button } from "./Button";
 import { ChipGroup } from "./Chip";
 import { ConfirmModal } from "./ConfirmModal";
@@ -403,9 +404,11 @@ function AddSecretDialog({ all, initialKey = "", onClose, onAdded }: {
 }) {
   const projects = useStore((s) => s.projects);
   const chats = useMemo(() => listChatWindows(projects), [projects]);
+  // Manta's own workspace holds every project's main chat, so it isn't a project to save a secret for.
+  const workspaces = projects.filter((p) => p.tmuxSession !== AGENTS_TMUX_SESSION);
   const [draft, setDraft] = useState<AddDraft>({
     scope: "shared",
-    project: projects[0]?.tmuxSession ?? "",
+    project: workspaces[0]?.tmuxSession ?? "",
     sessionID: chats[0]?.sessionID ?? "",
     key: initialKey,
     value: "",
@@ -452,11 +455,11 @@ function AddSecretDialog({ all, initialKey = "", onClose, onAdded }: {
           <ChipGroup<SecretScope> label="Available to" value={draft.scope} options={scopeOptions} onChange={(scope) => set({ scope })} />
         </div>
         {draft.scope === "project" && (
-          projects.length === 0 ? (
+          workspaces.length === 0 ? (
             <div className="text-meta text-text-faint">No workspaces yet.</div>
           ) : (
             <select aria-label="Project" value={draft.project} onChange={(e) => set({ project: e.target.value })} className={SELECT}>
-              {projects.map((p) => <option key={p.tmuxSession} value={p.tmuxSession}>{p.tmuxSession}</option>)}
+              {workspaces.map((p) => <option key={p.tmuxSession} value={p.tmuxSession}>{p.tmuxSession}</option>)}
             </select>
           )
         )}

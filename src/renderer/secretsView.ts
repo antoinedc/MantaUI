@@ -320,7 +320,8 @@ export function findSlotConflict(all: SecretMeta[], d: AddDraft): SecretMeta | n
       (s) =>
         s.scope === d.scope &&
         s.key === d.key &&
-        (d.scope === "shared" || (d.scope === "project" ? s.project === d.project : s.sessionID === d.sessionID)),
+        (d.scope === "shared" ||
+          (d.scope === "project" ? (s.replaceableFrom ?? [s.project]).includes(d.project) : s.sessionID === d.sessionID)),
     ) ?? null
   );
 }

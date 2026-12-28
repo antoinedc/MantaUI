@@ -60,13 +60,10 @@ import { listPages as servePageListStore } from "./servePage.mjs";
 import { listOutbox } from "./outbox.mjs";import { publicBaseUrl } from "./gatewayRegister.mjs";
 import { createArtifactsService } from "./artifacts.mjs";
 import {
-  listSecrets as secretsListStore,
-  setSecret as secretsSetStore,
   updateSecret as secretsUpdateStore,
   sessionInfoFor as secretsSessionInfoStore,
   deleteSecret as secretsDeleteStore,
 } from "./secrets.mjs";
-import { resolveWorkspace } from "./peers.mjs";
 import * as providers from "./providers.mjs";
 import * as launchers from "./launchers.mjs";
 import * as subscriptionProviders from "./subscriptionProviders.mjs";
@@ -659,6 +656,8 @@ export function buildHandlers({
   pageShare = null,
   // The registry slug of the project a session belongs to (work/wiring.mjs `projectOfSession`), or null. Not wired (tests): `artifacts:list` then says nothing about it, as an older box does.
   projectOfSession = null,
+  // Which project's secrets a conversation gets (secretAccess.mjs): the secrets:list and secrets:set channels.
+  secretAccess = null,
   // The work-modes context text engine (src/server/work/contextText.mjs): `needs:context` reads what it wrote. Null when not wired (tests): the channel answers 503.
   contextText = null,
   failureContext = null,
@@ -962,19 +961,6 @@ export function buildHandlers({
       configGet: local.configGet,
       listProjects: tmux.listProjects,
     });
-  }
-
-  // Resolve a caller's manta project (tmux session) name from its opencode
-  // sessionID, for project-scoped secret resolution (mobile in-process path).
-  async function resolveProjectName(sessionID) {
-    if (!sessionID) return null;
-    try {
-      const projects = await tmux.listProjects();
-      const ws = resolveWorkspace(projects, sessionID, undefined);
-      return ws?.project?.tmuxSession ?? null;
-    } catch {
-      return null;
-    }
   }
 
   // BET-1333: the memoized `optimizer:summary` read model. BET-1343 hoisted the
@@ -3368,17 +3354,9 @@ export function buildHandlers({
     // a secret to an agent is the opencode-tool path (POST /api/secrets/provide),
     // never a UI action.
     // preload: ipcRenderer.invoke(IPC.secretsList, sessionId, all) → args = [sessionId?, all?]
-    "secrets:list": async (sessionId, all) => {
-      const project = all ? null : await resolveProjectName(sessionId);
-      return secretsListStore({ sessionID: sessionId || undefined, project, includeAll: !!all });
-    },
+    "secrets:list": (sessionId, all) => secretAccess.list({ sessionID: sessionId || undefined, all: !!all }),
     // preload: ipcRenderer.invoke(IPC.secretsSet, input) → args[0] = {key,value,scope,sessionID,project,hint}
-    "secrets:set": async (input) => {
-      const i = input ?? {};
-      let project = i.project || null;
-      if (i.scope === "project" && !project) project = await resolveProjectName(i.sessionID);
-      return secretsSetStore({ ...i, project }, { publish: (evt) => bus.publish(evt) });
-    },
+    "secrets:set": (input) => secretAccess.set(input),
     // preload: ipcRenderer.invoke(IPC.secretsUpdate, id, patch) → args = [id, {key?,value?,hint?}]
     "secrets:update": (id, patch) =>
       secretsUpdateStore(id, patch, { publish: (evt) => bus.publish(evt) }),

@@ -2446,7 +2446,9 @@ export type SecretMeta = {
   key: string; // env-var-style name, e.g. "GITHUB_PAT"
   scope: SecretScope; // shared = every session; session = one sessionID; project = one workspace
   sessionID: string | null; // set when scope === "session"
-  project: string | null; // set when scope === "project" (manta/tmux workspace name)
+  project: string | null; // set when scope === "project": the name it is shown under
+  // Project entries in the all=true listing: the workspaces whose pick would replace this one. Absent from an older box.
+  replaceableFrom?: string[];
   hint: string; // optional human usage note (safe to show the agent)
   hasValue: boolean; // a value is stored (always true for persisted secrets)
   createdAt: number | null;

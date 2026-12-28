@@ -348,6 +348,8 @@ test("registry.remove: takes one project out of the list and saves; the folder i
   assert.equal(await reg.remove("nope-0123456789"), null, "an unknown slug removes nothing");
   const removed = await reg.remove(a.slug);
   assert.equal(removed.slug, a.slug);
+  assert.deepEqual((await reg.removed()).map((p) => [p.slug, p.paths]), [[a.slug, removed.paths]]);
+  assert.ok(removed.paths.length > 0);
   assert.deepEqual((await reg.list()).map((p) => p.slug), [b.slug]);
   assert.equal(await reg.get(a.slug), null);
   assert.equal(saved.at(-1), `Remove project ${a.slug}`);

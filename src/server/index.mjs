@@ -298,7 +298,8 @@ import {
   createPendingMediaStore,
   createMediaSweep,
 } from "./media.mjs";
-import { setSecret, deleteSecret, listSecrets, provideSecret, loadSecretsStrict, findShareable, shareSecret } from "./secrets.mjs";
+import { deleteSecret, loadSecretsStrict, shareSecret } from "./secrets.mjs";
+import { createSecretAccess } from "./secretAccess.mjs";
 import { createChatSettings } from "./chatSettings.mjs";
 import { createExaKeySync, wireExaKeySync } from "./exaKeySync.mjs";
 import { resourceSnapshot } from "./resourceSnapshot.mjs";
@@ -626,21 +627,6 @@ async function handleApiDelete(req, url, res, deleteFn) {
 // only fires inside the HTTP request handler below, which runs lazily once
 // the listen() callback returns, so the late binding is safe.
 let rpcHandlers = null;
-
-// Resolve a caller's manta project (tmux session) name from its opencode
-// sessionID and/or cwd, so project-scoped secrets resolve to the right
-// workspace. Reuses the same logic peers.mjs uses. Best-effort: returns null
-// if tmux is unreachable or the session/dir isn't matched.
-async function resolveProjectName({ sessionID, directory }) {
-  if (!sessionID && !directory) return null;
-  try {
-    const projects = await tmux.listProjects();
-    const ws = resolveWorkspace(projects, sessionID, directory);
-    return ws?.project?.tmuxSession ?? null;
-  } catch {
-    return null;
-  }
-}
 
 // Desktop notification leg: the notification router (push.mjs) publishes a
 // `desktopNotify` bus envelope when it decides the desktop should be notified.
@@ -3780,7 +3766,7 @@ const chatSettings = createChatSettings({
   policy: autonomyPolicy,
   sources: researchSources,
   outsideCheck: (req) => researchEngine.outsideCheck(req),
-  secrets: { load: () => loadSecretsStrict(), find: findShareable, share: (id, a) => shareSecret(id, a, BUS_PUBLISH_DEPS) },
+  secrets: { load: () => loadSecretsStrict(), find: (list, a) => secretAccess.find(list, a), share: (id, a) => shareSecret(id, a, BUS_PUBLISH_DEPS) },
   questions: { raise: (card) => taskQuestions.raise(card) },
   post: async (sid, text, id) => {
     // The change is already made and this is never said again, so it is kept through a switch.
@@ -4154,7 +4140,24 @@ const voice = createVoice({
 voice.keepLog();
 // before the drain closes the sockets: the window is told the call ended
 for (const signal of ["SIGTERM", "SIGINT"]) process.prependListener(signal, () => void voice.close());
+// Which project's secrets a conversation gets (the card's RPC channels, the agent's /api/secrets tools and secret_share).
+const secretAccess = createSecretAccess({
+  projectScope: (sid) => agentsEngine.projectScope(sid),
+  listWorkspaces: () => tmux.listProjects(),
+  configGet: () => local.configGet(),
+  registry: {
+    lookup: async (directory) => (await openedRegistry()).lookup(directory),
+    list: async () => (await openedRegistry()).list(),
+    removed: async () => (await openedRegistry()).removed(),
+  },
+  readSession: (sid) => oc.readSession(sid),
+  isJob: async (sid) =>
+    routinesEngine.isRunSession(sid) || ((await delegateEngine.loadRecordsStrict()) ?? []).some((j) => j.childSessionID === sid),
+  publish: BUS_PUBLISH_DEPS.publish,
+});
+
 rpcHandlers = buildHandlers({
+  secretAccess,
   projectStart,
   voice,
   servers: serversApi,
@@ -6986,15 +6989,7 @@ const handleRequest = async (req, res) => {
     try {
       if (req.method === "POST") {
         const body = await readJsonBody(req);
-        const project = await resolveProjectName({
-          sessionID: body?.sessionID,
-          directory: body?.directory,
-        });
-        const result = await provideSecret({
-          key: body?.key,
-          sessionID: body?.sessionID,
-          project,
-        });
+        const result = await secretAccess.provide({ key: body?.key, sessionID: body?.sessionID, byDirectory: true });
         if (!result.ok) {
           respondJson(res, 400, { error: result.error });
           return;
@@ -7013,26 +7008,7 @@ const handleRequest = async (req, res) => {
     try {
       if (req.method === "POST") {
         const body = await readJsonBody(req);
-        // Project scope: use an explicit project (migration script) or resolve
-        // it from the caller's session/dir (the "this project" UI option).
-        let project = body?.project || null;
-        if (body?.scope === "project" && !project) {
-          project = await resolveProjectName({
-            sessionID: body?.sessionID,
-            directory: body?.directory,
-          });
-        }
-        const result = await setSecret(
-          {
-            key: body?.key,
-            value: body?.value,
-            scope: body?.scope,
-            sessionID: body?.sessionID,
-            project,
-            hint: body?.hint,
-          },
-          BUS_PUBLISH_DEPS,
-        );
+        const result = await secretAccess.set(body);
         if (!result.ok) {
           respondJson(res, 400, { error: result.error });
           return;
@@ -7042,10 +7018,8 @@ const handleRequest = async (req, res) => {
       }
       if (req.method === "GET") {
         const sessionID = url.searchParams.get("sessionID") || undefined;
-        const directory = url.searchParams.get("directory") || undefined;
         const all = url.searchParams.get("all") === "1";
-        const project = all ? null : await resolveProjectName({ sessionID, directory });
-        const secrets = listSecrets({ sessionID, project, includeAll: all });
+        const secrets = await secretAccess.list({ sessionID, all, byDirectory: true });
         respondJson(res, 200, { secrets });
         return;
       }
