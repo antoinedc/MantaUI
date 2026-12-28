@@ -316,7 +316,8 @@ export function ServersCard() {
       )}
       {!older && list && (
         <ul className="wm-card" aria-label="Your servers">
-          <BoxListRow box={list.box} onSaved={load} />
+          {/* (a box without sandboxes in its list is already told to update, under Sandboxes) */}
+          <BoxListRow box={list.box} updateForLimits={!list.box.limits && !!list.sandboxes} onSaved={load} />
           {list.servers.map((s) => (
             <ServerListRow key={s.id} server={s} twin={addedIfTwin(s) !== undefined} removing={removing.has(s.id)} onRemove={() => setAsking(s.id)} />
           ))}

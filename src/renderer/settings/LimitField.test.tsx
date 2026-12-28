@@ -200,3 +200,28 @@ describe("a correction made while the first save is still on its way", () => {
     expect(set.mock.calls).toEqual([["dailyUsd", 80], ["dailyUsd", 5]]);
   });
 });
+
+describe("a box from before the limits could be set", () => {
+  const notes = () => [...h!.container.querySelectorAll('[role="note"]')].map((e) => e.textContent);
+  async function openOld(sandboxes: boolean) {
+    const { sandboxes: entry, ...rest } = listOf(sandbox({ limits: undefined }));
+    installMockApi({ serversList: () => Promise.resolve(sandboxes ? { ...rest, sandboxes: entry } : rest), onServersChanged: () => () => {} });
+    h = mount(<ServersCard />);
+    await h.flush();
+  }
+
+  it("is told to update, once", async () => {
+    await openOld(true);
+    expect(notes()).toEqual(["Update your box to change limits here"]);
+  });
+
+  it("also with no sandboxes in its list: still one note", async () => {
+    await openOld(false);
+    expect(notes()).toEqual(["Update your box to see sandboxes here"]);
+  });
+
+  it("a current box with Freestyle not set up has no note", async () => {
+    await open({ limits: undefined }, undefined, "editable");
+    expect(notes()).toEqual([]);
+  });
+});

@@ -11,6 +11,7 @@ import { Modal } from "../Modal";
 import { getMantaPreload } from "../preloadAccess";
 import { StatePill, type PillTone } from "../work/settingsParts";
 import { LimitField } from "./LimitField";
+import { UpdateBoxNote } from "../components/UpdateBoxNote";
 import { canRemove, describeBox, describeServer, serverReadings, serverTime } from "./serversView";
 
 /** "Copy command": says "Copied", or that it couldn't and selects the command (`target`) so the user can copy it by hand. */
@@ -171,7 +172,12 @@ export function RowText({ name, note, tone, word, why, readings }: { name: strin
 }
 
 /** The box the user already has: always first, with its task limit and nothing to press (unpairing is on the Box page). */
-export function BoxListRow({ box, onSaved }: { box: ServerBox; onSaved: () => Promise<void> }) {
+export function BoxListRow({ box, updateForLimits, onSaved }: {
+  box: ServerBox;
+  /** The box is too old to have its limits set here, and nothing else on the page says to update it. */
+  updateForLimits: boolean;
+  onSaved: () => Promise<void>;
+}) {
   return (
     <li data-box-row>
       <RowText name={box.name} note="This box" {...describeBox(box)} readings={serverReadings({ ...box, state: "ready" })} />
@@ -180,6 +186,7 @@ export function BoxListRow({ box, onSaved }: { box: ServerBox; onSaved: () => Pr
           <LimitField id="limit-box-tasks" name="maxRunningJobs" label="Tasks at once" value={box.places} onSaved={onSaved} />
         </div>
       )}
+      {updateForLimits && <UpdateBoxNote text="Update your box to change limits here" className="mt-2 text-meta text-text-faint" />}
       {box.limits === "unreadable" && <p className="mt-2 text-meta text-warn">The task limit can’t be changed here: your box’s settings file can’t be read. Ask Manta to fix it.</p>}
     </li>
   );
