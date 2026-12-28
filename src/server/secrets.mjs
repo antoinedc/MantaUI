@@ -56,10 +56,29 @@ export function isValidScope(scope) {
   return scope === "shared" || scope === "session" || scope === "project";
 }
 
-// A project name = a manta workspace (tmux session) name, e.g. "my-app". Used as a
-// path segment for materialized project secrets, so keep it filesystem-safe.
+// A stored project is a registry slug (`registered: true`) or a workspace (tmux session) name, as entries saved before that
+// were. Used as a path segment for materialized project secrets, so keep it filesystem-safe.
 export function isValidProject(name) {
-  return typeof name === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(name);
+  return typeof name === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(name) && name !== "." && name !== "..";
+}
+
+// Which project entries a caller gets: a function `entry → rank` (lowest wins, null = not theirs; secretAccess.mjs), or a
+// workspace name, which gets the entries saved under that name.
+const asRank = (project) =>
+  typeof project === "function" ? project : (s) => (project && !s.registered && s.project === project ? 0 : null);
+
+/** Of the project entries `project` gives this caller, one per name: the best rank, then the latest change. */
+function projectEntries(list, project) {
+  const rank = asRank(project);
+  const best = new Map();
+  for (const s of list) {
+    if (s.scope !== "project") continue;
+    const r = rank(s);
+    if (r === null) continue;
+    const seen = best.get(s.key);
+    if (!seen || r < seen.r || (r === seen.r && (s.updatedAt ?? 0) > (seen.s.updatedAt ?? 0))) best.set(s.key, { s, r });
+  }
+  return [...best.values()].map((b) => b.s);
 }
 
 // Strip the value from a stored entry for safe listing. NEVER let `value`
@@ -94,17 +113,14 @@ export function visibleSecrets(secrets, sessionID, project) {
     ? list.filter((s) => s.scope === "session" && s.sessionID === sessionID)
     : [];
   const sessionKeys = new Set(sessionScoped.map((s) => s.key));
-  const projectScoped = project
-    ? list.filter((s) => s.scope === "project" && s.project === project && !sessionKeys.has(s.key))
-    : [];
+  const ofProject = projectEntries(list, project);
+  const projectScoped = ofProject.filter((s) => !sessionKeys.has(s.key));
   const shadowed = new Set([...sessionKeys, ...projectScoped.map((s) => s.key)]);
   const shared = list.filter((s) => s.scope === "shared" && !shadowed.has(s.key));
   // `overrides` names the highest-precedence tier a visible entry shadows, so a
   // UI can flag that the value an agent gets is not the same-named one below.
   const sharedKeys = new Set(list.filter((s) => s.scope === "shared").map((s) => s.key));
-  const projectKeys = new Set(
-    project ? list.filter((s) => s.scope === "project" && s.project === project).map((s) => s.key) : [],
-  );
+  const projectKeys = new Set(ofProject.map((s) => s.key));
   const withOverrides = (entry) => {
     let overrides = null;
     if (entry.scope === "session") {
@@ -149,19 +165,17 @@ export function resolveSecret(secrets, key, sessionID, project) {
     );
     if (own) return own;
   }
-  if (project) {
-    const proj = list.find(
-      (s) => s.scope === "project" && s.project === project && s.key === key,
-    );
-    if (proj) return proj;
-  }
+  const proj = projectEntries(list, project).find((s) => s.key === key);
+  if (proj) return proj;
   return list.find((s) => s.scope === "shared" && s.key === key) ?? null;
 }
 
 // Identity of an entry within the store: a secret is unique per
 // (scope, owner, key) where owner is sessionID for session scope, project for
-// project scope, and null for shared.
-function sameSlot(a, scope, owner, key) {
+// project scope (a registry slug and a workspace name spelled alike are two owners),
+// and null for shared.
+function sameSlot(a, scope, owner, key, registered = false) {
+  if (scope === "project" && !!a.registered !== !!registered) return false;
   const aOwner = scope === "session" ? (a.sessionID ?? null) : scope === "project" ? (a.project ?? null) : null;
   return a.scope === scope && aOwner === (scope === "shared" ? null : owner) && a.key === key;
 }
@@ -231,7 +245,7 @@ const oneAtATime = (fn) => (...args) => writes.runExclusive(() => fn(...args));
 // { ok:false, error }. The returned meta NEVER includes the value.
 export const setSecret = oneAtATime(setSecretNow);
 async function setSecretNow(
-  { key, value, scope = "shared", sessionID = null, project = null, hint = "", now = () => Date.now() },
+  { key, value, scope = "shared", sessionID = null, project = null, registered = false, hint = "", now = () => Date.now() },
   { load = loadSecrets, save = saveSecrets, publish } = {},
 ) {
   if (!isValidKey(key)) {
@@ -256,8 +270,9 @@ async function setSecretNow(
   const sid = scope === "session" ? sessionID : null;
   const proj = scope === "project" ? project : null;
   const owner = scope === "session" ? sid : scope === "project" ? proj : null;
+  const bySlug = scope === "project" && registered;
   const secrets = load();
-  const idx = secrets.findIndex((s) => sameSlot(s, scope, owner, key));
+  const idx = secrets.findIndex((s) => sameSlot(s, scope, owner, key, bySlug));
   const t = now();
   let entry;
   if (idx >= 0) {
@@ -276,6 +291,7 @@ async function setSecretNow(
       scope,
       sessionID: sid,
       project: proj,
+      ...(bySlug ? { registered: true } : {}),
       hint: typeof hint === "string" ? hint : "",
       createdAt: t,
       updatedAt: t,
@@ -314,7 +330,7 @@ async function updateSecretNow(
       };
     }
     const owner = current.scope === "session" ? (current.sessionID ?? null) : current.scope === "project" ? (current.project ?? null) : null;
-    if (secrets.some((s) => s.id !== current.id && sameSlot(s, current.scope, owner, p.key))) {
+    if (secrets.some((s) => s.id !== current.id && sameSlot(s, current.scope, owner, p.key, current.registered))) {
       return { ok: false, error: `A ${current.scope} secret named "${p.key}" already exists here.` };
     }
     nextKey = p.key;
@@ -411,17 +427,27 @@ const sharedClash = (key) => `A shared secret named ${key} already exists, so no
 
 /**
  * Which project or conversation secret `key` means: `{ entry }` or `{ error }` (a sentence, never a value). `project` picks among
- * projects; several conversations holding the name are told apart only by being this one (`sessionID`).
+ * projects, by the name the user sees (`nameOf`) or the stored one; several conversations holding the name are told apart only by
+ * being this one (`sessionID`). `rank` (a chat of a project) leaves out the project secrets that chat doesn't get.
  */
-export function findShareable(secrets, { key, project = null, sessionID = null }) {
+export function findShareable(secrets, { key, project = null, sessionID = null, nameOf = (s) => s.project, rank = null }) {
   if (!isValidKey(key)) return { error: "That isn't a valid secret name" };
   const list = Array.isArray(secrets) ? secrets : [];
   let found = list.filter((s) => s.key === key && s.scope !== "shared");
-  if (project) found = found.filter((s) => s.scope === "project" && s.project === project);
+  if (rank) found = found.filter((s) => s.scope !== "project" || rank(s) !== null);
+  if (project) {
+    const named = found.filter((s) => s.scope === "project");
+    const exact = named.filter((s) => s.project === project);
+    found = exact.length > 0 ? exact : named.filter((s) => String(nameOf(s)).toLowerCase() === String(project).toLowerCase());
+  }
   if (found.length === 0) return { error: `No project or conversation secret named ${key}${project ? ` in ${project}` : ""}` };
   if (list.some((s) => s.key === key && s.scope === "shared")) return { error: sharedClash(key) };
+  // one project's secret saved twice (before and after it was filed under the project): the one its chats get
+  if (found.length > 1 && found.every((s) => s.scope === "project") && new Set(found.map(nameOf)).size === 1) {
+    found = projectEntries(found, rank ?? ((s) => (s.registered ? 0 : 1)));
+  }
   if (found.length === 1) return { entry: found[0] };
-  const projects = found.filter((s) => s.scope === "project").map((s) => s.project);
+  const projects = [...new Set(found.filter((s) => s.scope === "project").map(nameOf))];
   if (projects.length > 0) return { error: `Several secrets are named ${key}; say which project's: ${projects.join(", ")}` };
   const own = found.find((s) => s.sessionID === sessionID);
   return own ? { entry: own } : { error: `Several conversations hold a secret named ${key}; ask in the conversation whose secret it is` };
@@ -444,7 +470,8 @@ async function shareSecretNow(
     current = secrets[idx];
     // `updatedAt`: when it was last changed as the user saw it (null: never recorded); left out, it isn't compared
     if (updatedAt !== undefined && (current.updatedAt ?? null) !== updatedAt) return { ok: false, error: `The secret ${key} changed since you were asked, so nothing was changed` };
-    secrets[idx] = { ...current, scope: "shared", sessionID: null, project: null, updatedAt: now() };
+    const { registered: _registered, ...kept } = current;
+    secrets[idx] = { ...kept, scope: "shared", sessionID: null, project: null, updatedAt: now() };
     await save(secrets);
   } catch {
     log.warn?.(`[secrets] couldn't share ${key}: the secrets store couldn't be read or written`);
@@ -467,10 +494,11 @@ async function shareSecretNow(
 // (GET /api/secrets for the agent tool, secrets:list RPC for the desktop
 // SecretsCard + the iOS secrets sheet), so every listing shows A→Z and no
 // client needs its own sort.
-export function listSecrets({ sessionID, project, includeAll = false } = {}, { load = loadSecrets } = {}) {
+export function listSecrets({ sessionID, project, includeAll = false, nameOf = (s) => s.project } = {}, { load = loadSecrets } = {}) {
   const secrets = load();
-  if (includeAll) return sortSecretMetas(secrets.map((s) => ({ ...toMeta(s), overrides: null })));
-  return sortSecretMetas(visibleSecrets(secrets, sessionID, project));
+  const metas = includeAll ? secrets.map((s) => ({ ...toMeta(s), overrides: null })) : visibleSecrets(secrets, sessionID, project);
+  const byId = new Map(secrets.map((s) => [s.id, s]));
+  return sortSecretMetas(metas.map((m) => (m.scope === "project" ? { ...m, project: nameOf(byId.get(m.id)) } : m)));
 }
 
 // ---------------------------------------------------------------------------

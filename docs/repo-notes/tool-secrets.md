@@ -18,10 +18,18 @@ peers/notify. Key facts:
   substituted by the shell at run time and never printed. There is deliberately
   **no `secret_get` and no `secret_set` tool**: storing is a HUMAN action via the
   UI (else the value would route through the transcript).
-- **Two namespaces.** `shared` (every session) + `session` (scoped to one
-  opencode `sessionID`; a session-scoped key SHADOWS a shared key of the same
-  name for that session). `visibleSecrets` / `resolveSecret` (pure, tested)
-  implement the resolution; session wins over shared.
+- **Three namespaces.** `shared` (every session) + `project` + `session` (one
+  opencode `sessionID`). Precedence by name: session > project > shared
+  (`visibleSecrets` / `resolveSecret`, pure, tested).
+- **Which project** is decided on the box from the session (`src/server/secretAccess.mjs`,
+  through the agents engine's `projectScope`), never from what a caller claims. A new
+  project secret is filed under the registry slug (`registered: true`), shown by its
+  workspace's name. Older entries are filed under a workspace name: still readable in
+  that workspace's windows (`manta-agents` included, which takes no new ones), and by a
+  project's chats when every workspace or workspace folder spelled like the name is that
+  project's. Background tasks get only the entries of the workspace they run in, plus
+  their project's when that workspace is the project's or `manta-agents`. `secret_share`
+  in a project's chat finds only that project's project secrets.
 - **Global opencode tool**, `docs/opencode-tools/secrets.ts`, **COPIED** (not
   symlinked — same `@opencode-ai/plugin` gotcha) to
   `~/.config/opencode/tools/secrets.ts`, **plus the shared `manta-auth.ts` module
@@ -33,7 +41,8 @@ peers/notify. Key facts:
   {key, sessionID}` → `{path, key, hint}`.
 - **Server-owned + durable.** Store `~/.manta/secrets.json` (atomic write,
   chmod 0600). Materialized value files under `~/.manta-secrets/` (dir 0700, files
-  0600): shared → `<key>`, session → `sessions/<sessionID>/<key>`. `deleteSecret`
+  0600): shared → `<key>`, session → `sessions/<sessionID>/<key>`,
+  project → `projects/<slug or workspace name>/<key>`. `deleteSecret`
   also removes the materialized file so a deleted secret can't be re-read off
   disk.
 - **Specialists' background tasks may USE a handed secret, nothing else under `~/.manta-secrets`.**

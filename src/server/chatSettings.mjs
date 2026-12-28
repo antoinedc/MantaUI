@@ -197,10 +197,10 @@ export function createChatSettings({
       log.warn?.("[chat-settings] couldn't read the secrets store");
       return refuse("Couldn't read the secrets store, so nothing was changed");
     }
-    const found = secrets.find(list, { key: input.name, project: input.project || null, sessionID: body.sessionID });
+    const found = await secrets.find(list, { key: input.name, project: input.project || null, sessionID: body.sessionID });
     if (found.error) return refuse(found.error);
     const { entry } = found;
-    const whose = entry.scope === "project" ? `the secret ${entry.key} of project ${entry.project}` : `the conversation secret ${entry.key}`;
+    const whose = entry.scope === "project" ? `the secret ${entry.key} of project ${found.projectName ?? entry.project}` : `the conversation secret ${entry.key}`;
     const box = { kind: "settings", tool: "secret_share", label: `share ${whose}`, secretId: entry.id, key: entry.key, updatedAt: entry.updatedAt ?? null };
     return decideAndRun(body, bound, box, `Make ${whose} shared? Every chat and agent on this box can then use it, research sources included. Its value stays the same and is not shown.`);
   }
