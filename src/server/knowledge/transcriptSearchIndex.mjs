@@ -178,6 +178,62 @@ const DDL = `
 // index_meta key of the one-time evidence_rows backfill: "done", or {"cursor": <last FTS rowid mapped>}.
 // Absent on an index file written before evidence_rows existed (= pending); set to "done" at creation.
 const BACKFILL_KEY = "evidence_rows_backfill";
+
+const SNIPPET_SQL = `snippet(indexed_evidence, 0, '', '', '…', ${TRANSCRIPT_SEARCH_INDEX_LIMITS.snippetTokens}) AS snip`;
+
+// The ranked first page. `indexed_evidence.part_id` is unindexed text inside the FTS table: reading it (or `field`, or a snippet)
+// reads a match's whole row, and doing that for every match before the sort took tens of seconds for common words on a 1 GB index.
+// `mapped` (the evidence_rows backfill is done): rank by row id first, CROSS JOIN fixing that order, then read the text of the rows
+// kept. Before that an older file's rows have no mapping and would vanish, so the text is read while ranking.
+function rankSql(where, mapped) {
+  const from = mapped
+    ? `indexed_evidence
+          CROSS JOIN evidence_rows ON evidence_rows.rid = indexed_evidence.rowid
+          CROSS JOIN indexed_parts ON indexed_parts.part_id = evidence_rows.part_id`
+    : `indexed_evidence
+          JOIN indexed_parts ON indexed_parts.part_id = indexed_evidence.part_id`;
+  const text = mapped
+    ? "evidence_rows.rid AS rid, evidence_rows.part_id AS part_id, rank AS score"
+    : `indexed_evidence.part_id AS part_id, indexed_evidence.field AS field, ${SNIPPET_SQL}`;
+  return `
+          SELECT ${text},
+                 indexed_parts.session_id AS session_id, indexed_parts.message_id AS message_id,
+                 indexed_parts.source_time AS source_time,
+                 indexed_messages.role AS role,
+                 indexed_sessions.provenance AS mirror_provenance,
+                 indexed_sessions.directory AS directory
+          FROM ${from}
+          LEFT JOIN indexed_messages ON indexed_messages.id = indexed_parts.message_id
+          LEFT JOIN indexed_sessions ON indexed_sessions.id = indexed_parts.session_id
+          WHERE ${where.join(" AND ")}
+          ORDER BY rank ASC, ${mapped ? "evidence_rows.part_id ASC" : "indexed_evidence.part_id ASC, indexed_evidence.field ASC"}
+          LIMIT ?`;
+}
+
+const ROW_TEXT_SQL = `SELECT indexed_evidence.rowid AS rid, indexed_evidence.field AS field, ${SNIPPET_SQL}
+  FROM indexed_evidence WHERE indexed_evidence MATCH ? AND indexed_evidence.rowid IN (SELECT value FROM json_each(?))`;
+
+const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** The rows of one search, best first, each with its `field` and `snip`. `params[0]` is the MATCH expression. */
+function rankedRows(db, where, params, window) {
+  // one snapshot for both statements: a sync between them could give a row id to another part
+  db.exec("SAVEPOINT ranked_search");
+  try {
+    const mapped = db.prepare("SELECT value FROM index_meta WHERE key = ?").get(BACKFILL_KEY)?.value === "done";
+    const rows = db.prepare(rankSql(where, mapped)).all(...params, window);
+    if (!mapped) return rows;
+    const text = new Map(db.prepare(ROW_TEXT_SQL).all(params[0], JSON.stringify(rows.map((r) => r.rid))).map((r) => [r.rid, r]));
+    return rows
+      .map((r) => ({ ...r, field: text.get(r.rid).field, snip: text.get(r.rid).snip }))
+      .sort((a, b) => a.score - b.score || byText(a.part_id, b.part_id) || byText(a.field, b.field));
+  } finally {
+    db.exec("RELEASE ranked_search");
+  }
+}
+
+/** The two statements of a mapped search, for the query-plan test. */
+export const _searchSql = () => ({ rank: rankSql(["indexed_evidence MATCH ?"], true), text: ROW_TEXT_SQL });
 // The two evidence deletes, as SQL the tests EXPLAIN: both must resolve to FTS rowid lookups.
 const DELETE_PART_EVIDENCE_SQL = "DELETE FROM indexed_evidence WHERE rowid IN (SELECT rid FROM evidence_rows WHERE part_id = ?)";
 const DELETE_EVICTED_EVIDENCE_SQL = "DELETE FROM indexed_evidence WHERE rowid IN (SELECT rid FROM evidence_rows WHERE part_id IN (SELECT part_id FROM temp.evict_parts))";
@@ -1143,22 +1199,7 @@ export function createTranscriptSearchIndex(deps = {}) {
         const where = ["indexed_evidence MATCH ?", ...filters.map(([, f]) => f)];
         const params = [parsed.expr, ...filters.map(([, , v]) => v)];
         const window = TRANSCRIPT_SEARCH_INDEX_LIMITS.searchScanWindow;
-        const sql = `
-          SELECT indexed_evidence.part_id AS part_id, indexed_evidence.field AS field,
-                 snippet(indexed_evidence, 0, '', '', '…', ${TRANSCRIPT_SEARCH_INDEX_LIMITS.snippetTokens}) AS snip,
-                 indexed_parts.session_id AS session_id, indexed_parts.message_id AS message_id,
-                 indexed_parts.source_time AS source_time,
-                 indexed_messages.role AS role,
-                 indexed_sessions.provenance AS mirror_provenance,
-                 indexed_sessions.directory AS directory
-          FROM indexed_evidence
-          JOIN indexed_parts ON indexed_parts.part_id = indexed_evidence.part_id
-          LEFT JOIN indexed_messages ON indexed_messages.id = indexed_parts.message_id
-          LEFT JOIN indexed_sessions ON indexed_sessions.id = indexed_parts.session_id
-          WHERE ${where.join(" AND ")}
-          ORDER BY rank ASC, indexed_evidence.part_id ASC, indexed_evidence.field ASC
-          LIMIT ?`;
-        const raw = indexDb.prepare(sql).all(...params, window);
+        const raw = rankedRows(indexDb, where, params, window);
         const totals = indexDb
           .prepare("SELECT count(*) AS total, sum(incomplete = 1 OR truncated = 1) AS incomplete FROM indexed_parts")
           .get();
