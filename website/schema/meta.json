@@ -58,7 +58,7 @@
               "name": "Does the agent keep running if I close my laptop?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Yes. Agents live in tmux sessions on the box as system services. Clients are disposable; close them all and the work continues, with full history when you reconnect."
+                "text": "Yes. Agents run on the box as a system service. Clients are disposable; close them all and the work continues, with full history when you reconnect."
               }
             },
             {
@@ -178,7 +178,7 @@
     },
     "claude-code-remote.html": {
       "title": "Claude Code remote: run it on a server you own",
-      "description": "Run Claude Code on a VPS or home server. Real tmux, push notifications, and the work outlives the laptop.",
+      "description": "Run Claude Code on a VPS or home server. Self-hosted, push notifications, and the work outlives the laptop.",
       "canonical": "https://mantaui.com/claude-code-remote",
       "jsonLd": [
         {
@@ -208,7 +208,7 @@
               "name": "Can I run Claude Code on a VPS?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Yes. The installer runs on Debian, Ubuntu and the usual Linux suspects, with Caddy and a Let's Encrypt certificate when you need public ingress. The agent runs in a real tmux session on the box, so it outlives every device that connects to it."
+                "text": "Yes. The installer runs on Debian, Ubuntu and the usual Linux suspects, with Caddy and a Let's Encrypt certificate when you need public ingress. The agent runs as a service on the box, so it outlives every device that connects to it."
               }
             },
             {
@@ -224,7 +224,7 @@
               "name": "What happens when I close my laptop?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "The agent keeps running, because it lives in a tmux session on the box. The box is a system service. When you pair your phone again, the same session is there with the full history. The mobile page covers what the phone sees when this happens."
+                "text": "The agent keeps running, because it runs on the box, not on your laptop. The box is a system service. When you pair your phone again, the same session is there with the full history. The mobile page covers what the phone sees when this happens."
               }
             },
             {
@@ -471,7 +471,7 @@
               "name": "Is Manta a fork of Orca?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "No. They are separate products with separate codebases. Both are MIT, both run Claude Code in a terminal, and the similarity ends there. Orca is desktop-first and ships 34 agent runtimes; Manta is box-first and ships a handful of CLI runtimes."
+                "text": "No. They are separate products with separate codebases. Both are MIT, both work with Claude Code, and the similarity ends there. Orca is desktop-first and ships 34 agent runtimes; Manta is box-first and ships a handful of agent runtimes."
               }
             },
             {
@@ -479,7 +479,7 @@
               "name": "Does Manta run on any of Orca's agent runtimes?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "No. Manta runs Claude Code, Codex, Kimi and opencode in real tmux sessions on your box. Orca's runtime count comes from packaging many agent CLIs into the desktop app; Manta does not do that today and would not benefit from the same approach because it does not own the editor."
+                "text": "No. Manta runs Claude Code, Codex, Kimi and opencode on your box. Orca's runtime count comes from packaging many agent CLIs into the desktop app; Manta does not do that today and would not benefit from the same approach because it does not own the editor."
               }
             },
             {
@@ -558,7 +558,7 @@
               "name": "Does Conductor's \"Cloud\" beta do what Manta does?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "It tries to, with restrictions. Conductor Cloud is in beta, requires the Pro tier, supports GitHub only, and caps you at 10 workspaces. Manta runs on your own box, is free, supports any agent runtime that ships a CLI, and has no workspace cap."
+                "text": "It tries to, with restrictions. Conductor Cloud is in beta, requires the Pro tier, supports GitHub only, and caps you at 10 workspaces. Manta runs on your own box, is free, supports Claude Code, Codex, Kimi and opencode, and has no workspace cap."
               }
             },
             {
@@ -613,7 +613,7 @@
               "name": "Does Manta replace SSH?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "No. SSH still works on the same box. You can ssh into the box, attach to the same tmux session Manta is steering, and continue from the terminal."
+                "text": "No. SSH still works on the same box, alongside Manta. Manta chats are not terminal sessions: attaching to tmux does not show them, so you continue a chat in the desktop or iPhone app."
               }
             },
             {
@@ -629,7 +629,7 @@
               "name": "Does Manta work alongside Claude Code?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Yes. Manta runs Claude Code in a tmux session on the box. The same session can be attached from Termius or steered from Manta's chat panel. The model provider stays the same."
+                "text": "Yes. Claude Code in your own terminal keeps working over SSH on the same box. Manta's chats are separate from it and are continued in the desktop or iPhone app, not from Termius. The model provider stays the same."
               }
             },
             {
