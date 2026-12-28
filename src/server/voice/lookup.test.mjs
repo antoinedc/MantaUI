@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { createLookup } from "./lookup.mjs";
+import { createLookup, withoutNumbers } from "./lookup.mjs";
 import { fakeClock } from "./testKit.mjs";
 
 const DAY = 24 * 60 * 60_000;
@@ -187,4 +187,39 @@ test("the lookup can't send: it imports neither rpc nor any sender", async () =>
   const source = await readFile(new URL("./lookup.mjs", import.meta.url), "utf8");
   const imports = [...source.matchAll(/from\s+"([^"]+)"|import\(\s*"([^"]+)"/g)].map((m) => m[1] ?? m[2]);
   assert.deepEqual(imports.sort(), ["../projectTimeline.mjs", "../work/contextFacts.mjs", "./text.mjs"]);
+});
+
+test("phone and account numbers are never said; dates, ranges, amounts and task numbers still are", () => {
+  // [text, what stays when it is removed]
+  const removed = [
+    ["Call 06 12 34 56 78.", "Call …."],
+    ["Call 06\u201112\u201134\u201156\u201178 now", "Call … now"],
+    ["Call 415\u2013555\u20132671 now", "Call … now"],
+    ["Call 415\u2014555\u22122671 now", "Call … now"],
+    ["Call 06,12,34,56,78 now", "Call … now"],
+    ["Call 06, 12, 34, 56, 78 now", "Call … now"],
+    ["Call 06  12  34  56  78 now", "Call … now"],
+    ["Call (415)  555 - 2671 now", "Call … now"],
+    ["Call +33 6 12 00 00 00 now", "Call … now"],
+    ["Call 0 800 000 000 now", "Call … now"],
+    ["Reference 12345678.", "Reference …."],
+    ["Reference 10000000.", "Reference …."],
+    ["Number 5555-1234.", "Number …."],
+    ["Number 123 456 789.", "Number …."],
+    ["The account number 123456 is closed", "The account number … is closed"],
+    ["Account: 4567", "Account: …"],
+    ["account #123456", "account #…"],
+    ["their account is 123456", "their account is …"],
+    ["Le compte n° 123456 est fermé", "Le compte n° … est fermé"],
+    ["numéro de compte 123 456", "numéro de compte …"],
+    ["compte numéro 123456", "compte numéro …"],
+    ["IBAN FR7630004000", "IBAN …"],
+  ];
+  const spoken = [
+    "Due 28/12/2026.", "Due 28.12.2026 and 12/28/2026.", "From 28/12/2026 - 30/12/2026", "Due 2026-12-28.", "On 28 December 2026 at 14:02.",
+    "December 12\u201314, 2026", "Plan for 2025-2026", "Plan for 2025\u20132026", "Between 1000-1500 users", "It costs 10 000 000 euros",
+    "It costs 12,000,000.", "It costs 12,345,678.50", "Coûte 12.500.000 €", "In 2026, 12,000,000 were paid", "See #2448 and #2450", "3 accounts and 1234 users",
+  ];
+  for (const [text, out] of removed) assert.equal(withoutNumbers(text), out, text);
+  for (const text of spoken) assert.equal(withoutNumbers(text), text, text);
 });

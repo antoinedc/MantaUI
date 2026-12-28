@@ -236,11 +236,44 @@ function readReply(text) {
   }
 }
 
-/** Runs of 8 or more digits, however they are spaced (phone and account numbers), are removed. ISO dates stay. */
-function withoutLongNumbers(text) {
+const DASH = "[-\\u2010-\\u2015\\u2212]";
+const SPACE = "[ \\u00a0\\u202f]";
+const MONTH = "(?:jan|feb|f[eé]v|mar|apr|avr|may|mai|jun|juin|jul|juil|aug|ao[uû]t|sep|oct|nov|dec|d[eé]c)[a-zé]*\\.?";
+const YEAR = "(?:19|20)\\d\\d";
+
+// a number right after a word that names an account, however short
+const ACCOUNT = /(\b(?:accounts?|acct|a\/c|iban|rib|comptes?)(?:\s+(?:number|no\.?|num[eé]ro|n[°º]))?(?:\s+(?:is|est))?\s*[:#]?\s*)((?:[A-Z]{2})?\d(?:[ .\u00a0\u202f-]?\d){3,})/gi;
+// left as they are: ISO dates, dd/mm/yyyy, a written range of days ("December 12–14, 2026") and task numbers
+const KEPT = new RegExp(
+  `(\\d{4}-\\d{2}-\\d{2}|(?<!\\d)(?:0?[1-9]|[12]\\d|3[01])([/.-])(?:0?[1-9]|[12]\\d|3[01])\\2${YEAR}(?!\\d)|(?<=${MONTH} )\\d{1,2} ?${DASH} ?\\d{1,2}, ${YEAR}(?!\\d)|#\\d+)`,
+  "gi",
+);
+// digit groups however they are spaced or punctuated
+const RUN = new RegExp(`\\+?\\(?\\d+\\)?(?:(?:\\s|[.,/()]|${DASH}){0,3}\\d+\\)?)*`, "g");
+// a year, or an amount in thousands: "12,000,000", "10 000 000", "12.500.000" (spaces and dots only when it ends in 000)
+const ORDINARY = [
+  YEAR,
+  "[1-9]\\d{0,2}(?:,\\d{3})+(?:\\.\\d{1,2})?",
+  `[1-9]\\d{0,2}(?:${SPACE}\\d{3})*${SPACE}000(?:,\\d{1,2})?`,
+  "[1-9]\\d{0,2}(?:\\.\\d{3})*\\.000(?:,\\d{1,2})?",
+].join("|");
+const ORDINARY_LIST = new RegExp(`^(?:${ORDINARY})(?:(?:\\s*${DASH}\\s*|[,.;]\\s+)(?:${ORDINARY}))*[.,]?$`);
+const ROUND_RANGE = new RegExp(`^[1-9]\\d{0,3}00 ?${DASH} ?[1-9]\\d{0,3}00$`); // "1000-1500"
+
+/**
+ * Phone and account numbers are removed: any run of 8 or more digits, however written, unless it is plainly years or amounts, and any
+ * number that follows the word "account". A number that could be either is removed.
+ */
+export function withoutNumbers(text) {
   return String(text)
-    .split(/(\d{4}-\d{2}-\d{2})/)
-    .map((part, i) => (i % 2 ? part : part.replace(/\+?\(?\d+\)?(?:[ .\u00a0\u202f/-]?\(?\d+\)?)*/g, (run) => (run.replace(/\D/g, "").length >= 8 ? "…" : run))))
+    .replace(ACCOUNT, "$1…")
+    .split(KEPT)
+    // split() gives [text, kept, the date's separator, text, …]
+    .map((part, i) => {
+      if (i % 3 === 1) return part;
+      if (i % 3 === 2) return "";
+      return part.replace(RUN, (run) => (run.replace(/\D/g, "").length < 8 || ORDINARY_LIST.test(run) || ROUND_RANGE.test(run) ? run : "…"));
+    })
     .join("");
 }
 
@@ -325,7 +358,7 @@ export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS,
     for (const [key, value] of Object.entries({ say, detail })) {
       const clean = await redactor.redact(value);
       if (clean.unavailable) return cant("secret_check");
-      safe[key] = withoutLongNumbers(maskIdentifiers(clean.text));
+      safe[key] = withoutNumbers(maskIdentifiers(clean.text));
     }
     // an answer from something older than a day says as of when; what is running or waiting now needs no date
     const at = Math.max(0, ...cited.map((s) => s.at ?? 0));
