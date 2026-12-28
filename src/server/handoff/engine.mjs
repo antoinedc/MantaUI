@@ -1482,6 +1482,7 @@ export function createHandoffEngine(deps = {}) {
       // turn to end (fresh facts for a send, a regeneration for a thin body).
       if (complete && !rec.internal.plan) await produceText(rec);
       else {
+        awaitedTurns.set(rec.id, {}); // the turn may have begun before this process did
         touch(rec);
         await persist();
       }
