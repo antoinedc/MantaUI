@@ -3838,7 +3838,7 @@ const artifactWork = createArtifactWork({
   listMessages: (sessionID, opts) => oc.listMessages(sessionID, opts),
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins),
   readSession: (sessionID, opts) => oc.readSession(sessionID, opts),
-  ready: () => knowledgeEngine.ready?.(),
+  ready: () => openedRegistry(),
   identify: async (directory) => {
     if (!knowledgeEngine.registry) throw new Error("the project registry isn't ready yet"); // not "no project": the backfill must ask again
     return knowledgeEngine.registry.identify(directory);
