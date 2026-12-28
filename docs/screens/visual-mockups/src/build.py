@@ -16,6 +16,9 @@ for key, (name, title) in titles.items():
     svg = svg.replace('role="img"', 'role="img" aria-label="' + title.replace('"', '&quot;') + '"', 1)
     assert '<!--' + key + '-->' in h, key
     h = h.replace('<!--' + key + '-->', svg)
+pf = open(MM + 'perfect-freehand-1.2.3.min.js').read().strip()   # npx esbuild (export { getStroke } from 'perfect-freehand') --bundle --minify --format=iife --global-name=PF
+assert '</script' not in pf and '/*PF*/' in h
+h = h.replace('/*PF*/', pf)
 assert not re.search(r'https?://(?!www\.w3\.org/2000/svg)', h), 'network reference'
 open(OUT, 'w').write(h)
 print(len(h), 'bytes -> proposal.html')

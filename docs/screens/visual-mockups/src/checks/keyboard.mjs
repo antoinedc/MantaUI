@@ -1,0 +1,28 @@
+import { launch, open, E, st, snapPlane } from './lib.mjs'
+const b = await launch(); const { p, errs } = await open(b, { reducedMotion: 'reduce' })
+const ok = (name, cond, extra = '') => console.log((cond ? 'PASS ' : 'FAIL ') + name + (extra ? ' | ' + extra : ''))
+const act = () => p.evaluate(() => { const a = document.activeElement; return (a.id || a.dataset.k || a.dataset.tool || a.className || a.tagName) + '' })
+const orig = await snapPlane(p)
+await p.focus('#notesbtn'); await p.keyboard.press('Enter'); await p.waitForTimeout(150)
+const seq = []; for (let i = 0; i < 14; i++) { await p.keyboard.press('Tab'); seq.push(await act()) } console.log('tab order:', seq.join(' > '))
+// reach an element by keyboard
+await p.focus('[data-tool="box"]'); let found = false, meter = false; for (let i = 0; i < 60 && !found; i++) { await p.keyboard.press('Tab'); const a = await act(); meter ||= a === 'a|capacity-ready|Meter'; found = a === 'a|capacity-ready|Start button' }
+ok('a part that is not a control (the meter) is reached by Tab too', meter)
+ok('an element can be reached by Tab', found, await act())
+await p.keyboard.press('Enter'); await p.waitForTimeout(150)
+ok('Enter selects it, does not press it', /Note on Start button/.test(await p.textContent('#c-title')) && /8.of 16/.test(await p.textContent(E('a', 'top', 'Count'))), await act())
+const outline = await p.evaluate(() => { const a = document.activeElement, c = getComputedStyle(a); return a.id + ' ' + c.outlineStyle + ' ' + c.outlineWidth })
+ok('focus is visible', !/none|0px/.test(outline), outline)
+await p.focus('#grip'); await p.keyboard.press('ArrowUp'); ok('arrow key on the move handle moves one place', /Now in List, after More line/.test(await p.textContent('#c-place')), await p.textContent('#c-place'))
+ok('focus stays on the move handle', (await act()) === 'grip', await act())
+await p.focus('#h-e'); await p.keyboard.press('ArrowLeft'); ok('arrow key on a size handle resizes', /→/.test(await p.textContent('#c-w')), await p.textContent('#c-w'))
+await p.focus('#c-txt'); await p.keyboard.press('Control+a'); await p.keyboard.type('Go'); ok('typing changes the text', (await p.textContent(E('a', 'capacity-ready', 'Start button'))).trim() === 'Go')
+await p.keyboard.press('Control+z'); ok('Ctrl+Z inside a text field edits the field, not the page history', await p.isVisible('#c-unmove'), await p.inputValue('#c-txt'))
+await p.keyboard.press('Escape'); ok('Esc 1 closes the note box and focus returns to the element', !(await p.isVisible('#composer')) && await p.isVisible('#tools') && /Start button/.test(await act()), await act())
+await p.click('[data-tool="pen"]'); await p.keyboard.press('Escape'); ok('Esc on a draw tool goes back to Select', await p.getAttribute('[data-tool="select"]', 'aria-pressed') === 'true' && await p.isVisible('#tools'))
+await p.keyboard.press('Escape'); ok('Esc again leaves the tools', !(await p.isVisible('#tools')), await act())
+ok('Esc leaves focus on the Notes button', /notesbtn/.test(await act()), await act()); await p.click('#n-add'); let n = 0; while (!(await p.isDisabled('#t-undo'))) { await p.keyboard.press('Control+z'); if (++n > 30) break }
+const back = await snapPlane(p); ok(`Ctrl+Z ×${n} restores the exact original`, back.html === orig.html && back.rects === orig.rects)
+await p.click('#n-add'); const off = await snapPlane(p); ok('after Done the page markup is byte for byte the delivered one', off.raw === orig.raw)
+ok('reduced motion: no animation left running', (await p.evaluate(() => document.getAnimations().length)) === 0)
+console.log('errors', errs); await b.close()

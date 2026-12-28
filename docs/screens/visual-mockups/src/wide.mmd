@@ -5,7 +5,7 @@ graph LR
   ctl --> chk[Named result showing?]
   chk -->|yes| done([Done])
   chk -->|no| fail([Not done, and why])
-  note([You add a note or resize]) --> agent[Agent builds the next version]
-  agent --> meas[Measured: as asked?]
+  note([You add a note or edit]) --> agent[Agent builds the next version]
+  agent --> meas[Checked: as asked?]
   meas -->|yes| closed([Note closed])
   meas -->|no| open([Note stays open, with why])
