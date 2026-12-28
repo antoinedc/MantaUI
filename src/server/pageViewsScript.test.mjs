@@ -132,3 +132,59 @@ test("a screen nobody can see is not reported on the control's word", () => {
   for (const s of f.window.document.querySelectorAll("section")) s.classList.add("off");
   assert.deepEqual(viewsKit(f.window, f.window.document).screen(VIEWS), { density: "roomy" });
 });
+
+// ---- step 1b ---------------------------------------------------------------------------------------------------------------------------------------------------------
+/** A page of two options that show the same result, one that leaves another result showing, and a later choice that resets an earlier one. */
+const EDGE = `<!doctype html><html><head><style>.off{display:none}</style></head><body>
+<select id="qty" data-manta-control="qty"><option value="few">Few</option><option value="many">Many</option><option value="both">Both</option></select>
+<select id="sp" data-manta-control="sp"><option>Sold\u00a0out</option><option>In stock</option></select>
+<button id="tab-b" data-manta-control="tab" data-manta-value="b\u00a0c">B</button>
+<button data-manta-control="reset" data-manta-value="go">Reset</button>
+<section data-result="s-list"><p>List</p></section><section data-result="s-empty" class="off"><p>Empty</p></section>
+<section data-result="s-out" class="off">Out</section><section data-result="s-in">In</section><section data-result="s-tab" class="off">Tab</section>
+<script>
+  var $ = (id) => document.getElementById(id);
+  const on = (name, yes) => document.querySelector('[data-result="' + name + '"]').classList.toggle("off", !yes);
+  $("qty").addEventListener("change", (e) => { if (e.target.value === "both") on("s-empty", true); else { on("s-list", true); on("s-empty", false); window.__picked = e.target.value; } });
+  $("sp").addEventListener("change", (e) => { on("s-out", e.target.selectedIndex === 0); on("s-in", e.target.selectedIndex === 1); });
+  $("tab-b").addEventListener("click", () => on("s-tab", true));
+  document.querySelector('[data-manta-control="reset"]').addEventListener("click", () => { on("s-list", false); on("s-empty", true); on("s-tab", true); });
+</script></body></html>`;
+
+const edge = () => {
+  const { window } = new JSDOM(EDGE, { runScripts: "dangerously", pretendToBeVisual: true });
+  const kit = viewsKit(window, window.document);
+  const $ = (id) => window.document.getElementById(id);
+  const restore = (wanted, views) => new Promise((r) => kit.restore(wanted, views, r, () => false));
+  const press = (choice, value) => new Promise((r) => kit.press(choice, value, r));
+  return { window, kit, $, restore, press };
+};
+const QTY = { name: "qty", values: [["few", "s-list"], ["many", "s-list"], ["both", "s-empty"]] };
+
+test("two options naming the same result: the control is pressed when its own value differs, not reported as already there", async () => {
+  const f = edge();
+  assert.equal(f.$("qty").value, "few");
+  assert.equal(await f.press(QTY, "many"), "done");
+  assert.equal(f.$("qty").value, "many");
+  assert.equal(f.window.__picked, "many", "the page's own handler ran");
+});
+
+test("a result is only 'done' when no other result of the same choice is showing", async () => {
+  const f = edge();
+  assert.equal(await f.press(QTY, "both"), "not-done", "s-empty shows but s-list was left showing");
+});
+
+test("a later press that undoes an earlier one is named as failed", async () => {
+  const f = edge();
+  const failed = await f.restore({ qty: "few", reset: "go" }, [QTY, { name: "reset", values: [["go", "s-tab"]] }]);
+  assert.deepEqual(failed, ["qty"]);
+});
+
+test("a non-breaking space in an option or a button value reopens: the script reads values by the box's space rule", async () => {
+  const f = edge();
+  const sp = { name: "sp", values: [["Sold out", "s-out"], ["In stock", "s-in"]] };
+  assert.deepEqual(f.kit.screen([sp]), { sp: "In stock" });
+  assert.equal(await f.press(sp, "Sold out"), "done");
+  assert.deepEqual(f.kit.screen([sp]), { sp: "Sold out" });
+  assert.equal(await f.press({ name: "tab", values: [["b c", "s-tab"]] }, "b c"), "done");
+});
