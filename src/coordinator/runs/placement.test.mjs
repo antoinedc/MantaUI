@@ -175,6 +175,19 @@ test("boxOnlyPath: a brief that needs a secret stays on the box, also when it is
   ]) assert.notEqual(secretUse(text), null, text);
 });
 
+test("boxOnlyPath: a prohibition with a comma before its last verb is one too", () => {
+  assert.equal(secretUse("Do not open, read, or list ~/.manta-secrets"), null);
+});
+
+test("boxOnlyPath: an instruction that follows the folder's name in the same sentence is a use", () => {
+  assert.notEqual(secretUse("Do not open ~/.manta-secrets in an editor, read the token from that folder with the shell"), null);
+  assert.notEqual(secretUse("Do not open ~/.manta-secrets, not even masked, then read the token from that folder"), null);
+});
+
+test("boxOnlyPath: a prohibition may go on with `not even …`", () => {
+  assert.equal(secretUse("Do not open, read or list ~/.manta-secrets, platform.env or any credential file, not even masked, through a broad search or a helper that loads one."), null);
+});
+
 test("boxOnlyPath: another box path counts as before, forbidden or not", () => {
   assert.equal(secretUse("Do not read ~/.secrets"), `${HOME}/.secrets`);
 });

@@ -16,16 +16,19 @@ const under = (path, root) => path === root || path.startsWith(root + sep);
 
 // The one exception: briefs tell a task to keep out of the secrets folder, and such a sentence asks nothing of this box. It must be
 // plainly that: "do not / never / no" + opening, reading, listing… + (other names) + the folder itself, with nothing in the sentence that
-// could turn it round. Anything else counts as a use.
+// could turn it round and only more names (or `not even …`) after the folder. Anything else counts as a use.
 const LOOK = String.raw`(?:open|read|list|search|access|touch|look(?:ing)?\s+(?:in|into|inside|at))(?:ing)?`;
 const SHOW = String.raw`(?:print|copy|cat|inspect|view|show)(?:ing)?`;
-const NEXT = String.raw`(?:\s*,\s*|\s+(?:or|and|nor)\s+)`;
+const NEXT = String.raw`(?:\s*,\s*(?:(?:or|and|nor)\s+)?|\s+(?:or|and|nor)\s+)`;
 /** Other things in the same list: names in backticks, paths and file names, and the words around them. */
 const LISTED = String.raw`(?:\x60[^\x60\s]*\x60|[^\s,\x60]*[./_][^\s,\x60]*|,|(?:or|and|nor|any|anything|other|the|a|in|inside|under|of|files?|folders?|credentials?|secrets?)(?![\w-]))`;
 const FORBIDDEN = new RegExp(
   String.raw`\b(?:do not|don['’]t|never|must not|no)\b\**\s+(?:(?:${LOOK}|${SHOW})${NEXT})*${LOOK}(?:${NEXT}(?:${LOOK}|${SHOW}))*(?![\w-])(?:\s*${LISTED})*[\s\x60"'*(]*$`,
   "i",
 );
+/** What may follow: more names, then perhaps `, not even …` with no instruction slipped into it. */
+const INSTRUCTION = String.raw`(?:,|\bthen\b|\band\b)\s*(?:then\s+|just\s+)?(?:open|read|use|source|cat|load|take|get|fetch|pass|export|copy|run)\b`;
+const ONLY_NAMES = new RegExp(String.raw`^(?:[\s\x60"'*)]|${LISTED})*(?:,\s*not even\b(?!.*${INSTRUCTION}).*)?$`, "i");
 const TURNS = /\b(?:unless|except|but|than|besides|apart|instead|only|directly|yourself|by hand|by reference|until|without|before|after|when|if)\b/i;
 const SENTENCE_END = /\n|[.!?;:](?=\s|$)/g;
 
@@ -40,7 +43,7 @@ function onlyForbidden(text, at, length) {
       break;
     }
   }
-  return FORBIDDEN.test(text.slice(start, at)) && !TURNS.test(text.slice(start, end));
+  return FORBIDDEN.test(text.slice(start, at)) && ONLY_NAMES.test(text.slice(at + length, end)) && !TURNS.test(text.slice(start, end));
 }
 
 /** Where `path` really is, or null when there is nothing. A place that can't be looked into counts as there. */
