@@ -71,7 +71,10 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   going"). A wait without `until` is looked at after 7 days. Tries start again only when the user writes about the line, a run is tied to it
   or `start` opens its conversation, or `wait`/`needs` is said; never for a sub-line.
 - `read.mjs`: the list's data. State, first that applies: open question card (`needs`); ended (`done`/`earlier`); running; `needs`; a wait
-  still due (`waiting`); last run didn't finish (`stopped`); tries used up (`needs`); else `waiting`.
+  still due (`waiting`); last run didn't finish (`stopped`); tries used up (`needs`); else `waiting`. A working conversation with a
+  background command or subagent running is running, and is not picked up. A failed, stopped or paused newest run is "didn't finish" only
+  until the conversation that got the result has completed a turn after it (`../conversationWork.mjs`). The chat supervisor also watches the
+  working conversations of open lines.
 - `ties.mjs`: what a main conversation makes names no line. `tieLoose(session)` fills the rows that hold none, when an untied task is
   announced and at each turn end, from the user messages that reply answers (`message`) and the task results that started it (`result`),
   counted together. A missing tie is better than a wrong one, so there is none unless exactly one line is certain: none for two lines; none

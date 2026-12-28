@@ -268,6 +268,7 @@ import { createProviderLimits } from "./providerLimits.mjs";
 import { createForeignResumeWatch, readServeProcess, readServeUptimeMs } from "./foreignResume.mjs";
 import { createKilledCommandNotices, createNoticesStore } from "./killedCommandNotices.mjs";
 import { createChatSupervisor } from "./chatSupervisor.mjs";
+import { createConversationWork } from "./conversationWork.mjs";
 import { createSupervisorStore } from "./chatSupervisorStore.mjs";
 import { createPendingWork, createIsSupervised, createCandidates, createLimitFor } from "./chatSupervisorReaders.mjs";
 import { classifyLimitSignal } from "./usageStopper.mjs";
@@ -3562,7 +3563,12 @@ asksRef = asks;
 void asks.start().catch((e) => console.warn("[asks] couldn't note when the trial projects were turned on:", e?.message ?? e));
 const asksRoute = createAsksRoute({ engine: asks, lineNote: (sid) => sideChatsRef?.lineTool.noteFor(sid), readJsonBody: (req) => readJsonBody(req), respondJson });
 // Side chats (src/server/asks), off unless `asks.lineProjects` names a project.
+const conversationWork = createConversationWork({
+  listRunningShells: (a) => oc.listRunningShells(a), readSession: (sid) => oc.readSession(sid), readLastTurnEnd: (sid) => oc.readLastTurnEnd(sid),
+  chainOf: (sid) => handoffEngine.chainOf(sid), subagentRunning: (ids, active) => sessionStatus.subagentRunning(ids, active),
+});
 const sideChats = createSideChats({
+  conversationWork,
   handle: requestsEngine.store.trackerHandle(), asks, oc, handoff: handoffEngine, delegate: delegateEngine, agents: agentsEngine,
   // read strictly: an unreadable question store must fail the list, not look like "no question"
   promptOrigins, correlator: commandCorrelator, card: strictCard(taskQuestions), answerRecommended: (id, messageID) => taskQuestions.answerRecommended(id, messageID), runningSessions: () => sessionStatus.runningSessionIds(),
@@ -4077,7 +4083,10 @@ if (FAILURE_RECOVERY) {
     loadJobs: () => delegateEngine.loadRecordsStrict(),
     gate: await repeatGateLater,
     refusals: refusalsSink,
-    facts: createRecoveryFacts({ accounts: accountsService, limits: providerLimits, trackerHost, seats: seatAssigner, readSession: (id) => oc.readSession(id), routines: routinesEngine }),
+    facts: createRecoveryFacts({
+      accounts: accountsService, limits: providerLimits, trackerHost, seats: seatAssigner, readSession: (id) => oc.readSession(id), routines: routinesEngine,
+      liveSession: (sid) => handoffEngine.resolveAdmissionTarget(sid).target, listActiveIds: () => oc.listActiveSessionIds(), conversationWork,
+    }),
     actions: {
       resume: async (job, { prompt, model } = {}) =>
         must(await delegateEngine.continueJob(job.id, { prompt: prompt ?? resumePrompt(job), sessionID: job.parentSessionID, requestedBy: "manta", queueIfFull: true, stayOnBox: true, ...(model ? { model } : {}) }), "the box wouldn't continue it"),
@@ -4746,7 +4755,7 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
     liveEnd: (sid) => handoffEngine.resolveAdmissionTarget(sid).target,
   });
   chatSupervisor = createChatSupervisor({
-    isSupervised: createIsSupervised({ isSupervised: (sid) => agentsEngine.supervisedChat(sid), loadJobs: loadSupervisorJobs, isRunSession: (sid) => routinesEngine.isRunSession(sid) }),
+    isSupervised: createIsSupervised({ isSupervised: async (sid) => (await agentsEngine.supervisedChat(sid)) ?? (await sideChats.supervisedChat(sid)), loadJobs: loadSupervisorJobs, isRunSession: (sid) => routinesEngine.isRunSession(sid) }),
     readLastEnd: (sid) => oc.readLastTurnEnd(sid),
     pendingWork: createPendingWork({
       loadJobs: loadSupervisorJobs,
@@ -4754,6 +4763,7 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
       chainOf: (sid) => handoffEngine.chainOf(sid),
       completionOwnerOf: delegateCompletionOwnerOf,
       titleOf: jobDisplayTitle,
+      openLine: (sid) => sideChats.openLine(sid),
       // the tracker items waiting on a step only Manta handles, for the project's own lead chat (the chat the tracker posts those steps into)
       trackerItems: async (project, sid) => {
         try {
@@ -4781,8 +4791,10 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
     abortSession: (sid) => oc.abortSession(sid),
     boxAbortedAt: (sid) => oc.boxAbortedAt(sid),
     isRunningNow: async (sid) => (await oc.getSessionStatus(sid)) !== "idle",
+    isDelivering: (sid) => promptDelivery.isBusy(sid) || promptDelivery.queuedSessions().includes(sid),
     store: createSupervisorStore(), // the user's Stops and each chat's budgets and escalated end survive a restart
-    candidates: supervisorCandidates,
+    // (side chats too: an end the event stream missed is found)
+    candidates: async () => [...(await supervisorCandidates()), ...(await sideChats.workSessions())],
     skipTick: backoffWhileOcQueued("chat-supervisor"),
   });
   chatSupervisor.start();
@@ -4896,6 +4908,9 @@ const stopOpencodePump = oc.subscribeEvents((onOpencodeEvent = (raw) => runAsOcS
     pendingAsks.connected(); // before the reconcile: a pass that started while the stream was down can't vouch for the index
     void pendingAsks.reconcile(); // never rejects
     foreignResume.onConnect();
+    conversationWork.reset();
+    // a turn OpenCode cut while it restarted says no idle: what waits behind it (a wake included) is released now, not in ten minutes
+    if (reconnect) void promptDelivery.sweepStale({ all: true });
     void killedCommandNotices?.check(); // a reconnect may be a new OpenCode process: what it killed is told (never rejects)
     // Shell results posted while nothing was listening, to a chat since handed off, have no other way to the chat that continues it.
     handoffEngine.relayMissedShellResults().catch((e) => console.warn("[handoff] missed shell results failed:", e?.message ?? e));

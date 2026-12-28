@@ -829,3 +829,15 @@ test("42. a schedule cancelled while its prompt is merged does not leave a voide
   await tick();
   assert.deepEqual(calls.map((c) => c.text), ["fresh"]);
 });
+
+test("after a reconnect every busy session is asked at once: an idle one gets what waited behind it", async () => {
+  const sent = [];
+  const delivery = createPromptDelivery({ sendPrompt: async (a) => void sent.push(a.text), getSessionStatus: async () => "idle" });
+  delivery.observeEvent({ type: "session.status", properties: { sessionID: "ses_cut", status: { type: "busy" } } });
+  await delivery.deliver({ sessionId: "ses_cut", text: "Keep going." });
+  await delivery.sweepStale();
+  assert.deepEqual(sent, []);
+  await delivery.sweepStale({ all: true });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(sent, ["Keep going."]);
+});

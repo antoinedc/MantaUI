@@ -25,7 +25,7 @@ const ABORTED = { name: "MessageAbortedError", data: { message: "The operation w
 /** A supervisor with everything faked. `state` is what the box's stores say; tests change it between steps. */
 function rig({ file = null, clock: sharedClock = null, chat = { kind: "project", project: "envie" }, pending = { results: ["owner review"] }, limit = null, armed = false, mantaId = MANTA, lastEnd = null, candidates = [] } = {}) {
   const clock = sharedClock ?? fakeClock();
-  const state = { chat, pending, limit, armed, mantaId, lastEnd, supervised: { [LEAD]: chat }, running: new Set(), candidates };
+  const state = { chat, pending, limit, armed, mantaId, lastEnd, supervised: { [LEAD]: chat }, running: new Set(), delivering: new Set(), candidates };
   const delivered = [];
   const lines = [];
   const notified = [];
@@ -51,6 +51,7 @@ function rig({ file = null, clock: sharedClock = null, chat = { kind: "project",
     notify: (n) => notified.push(n),
     abortSession: async (sid) => void aborted.push(sid),
     isRunningNow: async (sid) => state.running.has(sid),
+    isDelivering: (sid) => state.delivering.has(sid),
     candidates: async () => state.candidates,
     store: file ? { load: () => structuredClone(file.data), save: async (d) => { if (file.failSave) throw new Error("disk full"); file.data = structuredClone(d); } } : null,
     now: clock.now,
@@ -74,6 +75,121 @@ function rig({ file = null, clock: sharedClock = null, chat = { kind: "project",
   const supLines = (kind) => lines.filter((l) => l.startsWith(`[supervise] ${kind} `));
   return { sup, clock, state, delivered, lines, notified, aborted, turn, toLead, toManta, supLines };
 }
+
+describe("a side chat of an open line", () => {
+  const SIDE = { kind: "side", project: "envie" };
+  const line = { lines: ["Gift cards"] };
+
+  test("a failed turn with nothing else in flight is woken, told to check what already took effect when it was cut mid-step", async () => {
+    const r = rig({ chat: SIDE, pending: line });
+    await r.turn(LEAD, { error: NO_ROUTE, steps: 1 });
+    await r.clock.advance(1 * MIN);
+    assert.equal(r.toLead().length, 1);
+    assert.match(r.toLead()[0].text, /the unfinished line of this side chat \(Gift cards\)/);
+    assert.match(r.toLead()[0].text, /check whether anything it sends, publishes or deploys already took effect/);
+  });
+
+  test("a Stop pressed before OpenCode was killed, its interrupt never recorded, still holds", async () => {
+    const r = rig({ chat: SIDE, pending: line, candidates: [LEAD] });
+    const startedAt = r.clock.now();
+    await r.clock.advance(5 * SEC);
+    await r.sup.noteUserStop(LEAD);
+    // what the store says of the killed turn: interrupted, timed at the start of its unfinished reply
+    r.state.lastEnd = { outcome: "interrupted", at: startedAt, succeededAt: null };
+    await r.sup.noteReconnect();
+    await r.clock.advance(HOUR);
+    assert.equal(r.delivered.length, 0);
+  });
+
+  test("never after the user's Stop", async () => {
+    const r = rig({ chat: SIDE, pending: line });
+    await r.sup.noteUserStop(LEAD);
+    await r.turn(LEAD, { error: NO_ROUTE });
+    await r.clock.advance(HOUR);
+    assert.equal(r.delivered.length, 0);
+  });
+
+  test("never while a question of the line waits for the user, a turn cut mid-step included", async () => {
+    const r = rig({ chat: SIDE, pending: { asking: true } });
+    await r.turn(LEAD, { error: NO_ROUTE, steps: 1 });
+    await r.clock.advance(HOUR);
+    assert.equal(r.delivered.length, 0);
+  });
+
+  test("three wakes, then one report", async () => {
+    const r = rig({ chat: SIDE, pending: line });
+    for (let i = 0; i < 5; i++) {
+      await r.turn(LEAD, { error: NO_ROUTE });
+      await r.clock.advance(31 * MIN);
+    }
+    assert.equal(r.toLead().length, 3);
+    assert.equal(r.toManta().length, 1);
+  });
+});
+
+describe("a wake on its way is not a wake that failed", () => {
+  /** An interrupt with no known cause allows one wake: it is sent, and its turn hasn't been seen yet. */
+  async function woken(opts) {
+    const r = rig(opts);
+    await r.turn(LEAD, { error: ABORTED, steps: 1 });
+    await r.clock.advance(1 * MIN);
+    assert.equal(r.toLead().length, 1);
+    return r;
+  }
+  const reports = (r) => r.toManta().length + r.notified.length;
+
+  test("a sweep while the wake is queued or being sent reports nothing; the woken turn then closes the incident", async () => {
+    const r = await woken();
+    r.state.delivering.add(LEAD);
+    await r.sup.sweep();
+    await r.clock.advance(5 * MIN);
+    await r.sup.sweep();
+    assert.equal(reports(r), 0);
+    r.state.delivering.delete(LEAD);
+    await r.turn(LEAD);
+    await r.sup.sweep();
+    assert.equal(reports(r), 0);
+    assert.equal(r.toLead().length, 1);
+  });
+
+  test("a woken turn OpenCode is running, its start not seen, is not reported", async () => {
+    const r = await woken();
+    r.state.running.add(LEAD);
+    await r.sup.sweep();
+    assert.equal(reports(r), 0);
+  });
+
+  test("after a restart of the box, a woken turn still running is not reported", async () => {
+    const file = { data: emptySupervisorState() };
+    const first = await woken({ file });
+    const r = rig({ file, clock: first.clock, candidates: [LEAD] });
+    r.state.running.add(LEAD);
+    r.state.lastEnd = { outcome: "interrupted", at: first.toLead()[0].at - 1 * MIN, succeededAt: null };
+    await r.sup.adopt();
+    await r.sup.sweep();
+    assert.equal(reports(r), 0);
+  });
+
+  test("a wake that went nowhere (nothing queued, nothing running, no turn) is still reported, once", async () => {
+    const r = await woken();
+    await r.sup.sweep();
+    await r.sup.sweep();
+    assert.equal(reports(r), 1);
+  });
+
+  test("one broken turn is one end: the store's later time for it neither restarts the wait nor adds a wake", async () => {
+    const r = rig({ candidates: [LEAD] });
+    const cutAt = r.clock.now();
+    r.state.lastEnd = { outcome: "interrupted", at: cutAt, succeededAt: null }; // the reply, ended as aborted
+    await r.sup.adopt();
+    await r.clock.advance(30 * SEC);
+    r.state.lastEnd = { outcome: "interrupted", at: cutAt + 20 * SEC, succeededAt: null }; // then its idle record
+    await r.sup.adopt();
+    await r.clock.advance(31 * SEC);
+    assert.equal(r.toLead().length, 1, "a minute after the turn was cut");
+    assert.equal(r.sup.snapshot(LEAD).end.at, cutAt);
+  });
+});
 
 describe("the end classifier (the night's real errors)", () => {
   const cls = (error, extra = {}) => classifyEnd({ outcome: "failed", error, ...extra }).class;

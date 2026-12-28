@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { adapterForProviderID } from "../../usage.mjs";
 import { planLimitOfEnd } from "./ledger.mjs";
 
-export function createRecoveryFacts({ accounts, limits, trackerHost, seats, readSession, routines, exists = existsSync }) {
+export function createRecoveryFacts({ accounts, limits, trackerHost, seats, readSession, routines, liveSession, listActiveIds, conversationWork, exists = existsSync }) {
   return {
     usableAccounts: async (providerID) => {
       const states = await accounts.seatStates(adapterForProviderID(providerID));
@@ -20,5 +20,17 @@ export function createRecoveryFacts({ accounts, limits, trackerHost, seats, read
       return read.state === "found";
     },
     routineSchedule: (routineId) => routines.scheduleOf(routineId),
+    // a turn, a command or a subagent of the conversation (followed through handoffs); null: couldn't tell
+    conversationAtWork: async (sessionId) => {
+      try {
+        const live = liveSession(sessionId);
+        const active = await listActiveIds();
+        if (active.includes(live)) return true;
+        return await conversationWork.background(live, active);
+      } catch (e) {
+        console.warn(`[recovery] couldn't tell whether ${sessionId} is at work:`, e?.message ?? e);
+        return null;
+      }
+    },
   };
 }

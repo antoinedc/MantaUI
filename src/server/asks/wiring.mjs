@@ -16,6 +16,7 @@ import { createAskNotes } from "./notes.mjs";
 import { createAsksRead } from "./read.mjs";
 import { createModelFor, createReader } from "./reader/queue.mjs";
 import { createAskStore } from "./store.mjs";
+import { isExplained } from "./text.mjs";
 import { createTies } from "./ties.mjs";
 import { createAskWork } from "./work.mjs";
 
@@ -44,12 +45,13 @@ function deliveredName(id) {
  * @param {() => Iterable<string>} deps.runningSessions
  * @param {(event: {kind: string, payload: object}) => void} deps.publish
  * @param {(listener: (event: object) => void) => void} deps.subscribe  the bus publish goes to
+ * @param {ReturnType<import("../conversationWork.mjs").createConversationWork>} deps.conversationWork
  * @param {Function} deps.landed  the box's landed check (agents.mjs `createLandedCheck`), for the line checker
  * @param {(project: string) => Promise<string>} deps.rules  the project's written rules (projectRules.mjs), for the line checker
  */
 export function createSideChats({
   handle, asks, oc, handoff, delegate, agents, promptOrigins, correlator, card, answerRecommended, runningSessions, publish, subscribe, readJsonBody, respondJson,
-  landed, rules, checkerOn = CHECKER_ON, checkLimitMs, deliveryOf = deliveredName, now, warn = console.warn,
+  conversationWork, landed, rules, checkerOn = CHECKER_ON, checkLimitMs, deliveryOf = deliveredName, now, warn = console.warn,
 }) {
   const { lineEnabled, lineProjects } = asks;
   const thread = (sid) => handoff.thread(sid);
@@ -63,6 +65,7 @@ export function createSideChats({
     listInbox: (sid) => oc.listInbox(sid), readSession: (sid) => oc.readSession(sid), createSession: (args) => oc.createSession(args),
     now, send: (args) => handoff.admitPrompt(args), postSynthetic: (sid, body) => handoff.admitSynthetic(sid, body),
     isRunning: async (sid) => (await oc.getSessionStatus(sid)) !== "idle",
+    inBackground: (sid) => conversationWork.background(sid),
     runs, repointSessions: (args) => delegate.repointSessions(args), card, publish, warn,
     inProject: async (sid, project) => (await facts(sid)).project === project,
     projectFolder: async (project) => (await agents.registeredFoldersOf(project))[0] ?? null,
@@ -102,6 +105,7 @@ export function createSideChats({
     store: createAskStore({ handle }), lineEnabled, publish, runs, card,
     liveSession: (sid) => handoff.resolveAdmissionTarget(sid).target, readSession: (sid) => oc.readSession(sid),
     runningSessions, finishes: (project) => work.finishes(project),
+    inBackground: (sid) => conversationWork.background(sid), completedSince: (sid, at) => conversationWork.completedSince(sid, at),
   });
 
   const ties = createTies({ store: createAskStore({ handle }), lineProjects, timeline: (sid, o) => oc.listRawTimeline(sid, o), publish, askOfSession: work.askOfSession });
@@ -125,8 +129,20 @@ export function createSideChats({
     replyOf: (sid, messageID) => replyText((s, o) => oc.listMessages(s, o), sid, messageID),
     isRunning: async (sid) => (await oc.getSessionStatus(sid)) !== "idle", listInbox: (sid) => oc.listInbox(sid),
   });
-  const listChanged = createListChanges({ store: createAskStore({ handle }), askOfSession: work.askOfSession, lineProjects, lineEnabled, publish, tieLoose, checker });
-  subscribe((evt) => void listChanged(evt).catch((e) => warn("[asks] couldn't tell whether the list changed:", e?.message ?? e)));
+  let commanding = null; // the conversation whose command the event being read starts or ends
+  const listChanged = createListChanges({ store: createAskStore({ handle }), askOfSession: work.askOfSession, lineProjects, lineEnabled, publish, tieLoose, checker, commandOf: () => commanding });
+  subscribe((evt) => {
+    commanding = conversationWork.observe(evt); // (before the list is told, so its next read is a fresh one)
+    void listChanged(evt).catch((e) => warn("[asks] couldn't tell whether the list changed:", e?.message ?? e));
+    commanding = null;
+  });
+
+  /** The open line whose working conversation `sid` is now, or null. */
+  const openLineOf = async (sid) => {
+    const a = work.askOfSession(sid);
+    if (!a || a.state !== "open" || !a.work_session || !(await lineEnabled(a.project_slug))) return null;
+    return thread(a.work_session).liveSessionId === sid ? a : null;
+  };
 
   return {
     work,
@@ -162,6 +178,21 @@ export function createSideChats({
     /** `toolSet`'s answer with both asks groups this conversation gets. */
     async toolScope(result, sessionID) {
       return withAsksScope(await withAsksScope(result, sessionID, asks.offeredTo), sessionID, lineTool.offeredTo, TOOL_SCOPE.askLine);
+    },
+    /** For the chat supervisor: a working conversation of an open line, supervised like a chat Manta leads. */
+    async supervisedChat(sid) {
+      const a = await openLineOf(sid);
+      return a ? { kind: "side", project: a.project_slug } : null;
+    },
+    /** The unfinished line of this working conversation, or null. `asking`: it waits for the user, or says why nothing moves. */
+    async openLine(sid) {
+      const a = await openLineOf(sid);
+      if (!a) return null;
+      if (isExplained(a, Date.now())) return { title: a.title, asking: true };
+      for (const l of work.family(a.id).flatMap((id) => createAskStore({ handle }).linksOfAsk(id))) {
+        if (l.kind === "card" && (await card(l.ref))?.state === "open") return { title: a.title, asking: true };
+      }
+      return { title: a.title, asking: false };
     },
     /** Where working conversations are now, for the watcher of commands killed by a restart. Unreadable: the others are still watched. */
     async workSessions() {
