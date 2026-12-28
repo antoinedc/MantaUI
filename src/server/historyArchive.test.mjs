@@ -11,6 +11,7 @@ import { archiveFixtureSessions, createFixtureDb, withFixtureDb } from "./fixtur
 import { createHistoryArchive, RETURN_FAILED_MESSAGE, UNREADABLE_MESSAGE } from "./historyArchive.mjs";
 import { archivePath } from "./historyArchiveFile.mjs";
 import { runDbTask } from "./dbOffload.mjs";
+import { runArchiveWrite } from "./historyArchiveWorker.mjs";
 import { forgetKeptFiles } from "./uploads.mjs";
 
 const BASE = "http://oc";
@@ -391,4 +392,320 @@ test("an archive that can't be read: 'not found' is not believed, and no shorter
   } finally {
     fx.close();
   }
+});
+
+// ---- a delete counts as under way (#907) ----
+
+/** The stand-in engine as OpenCode treats a conversation it doesn't have: 404; and a DELETE removes the live one, subagents included. */
+const strictly = (fx, oc) => async (url, init) => {
+  const res = await oc.forward(url, init);
+  const id = /\/api\/session\/(ses_[^/]+)/.exec(new URL(url).pathname)?.[1];
+  if (!id) return res;
+  if (!oc.live(id)) return new Response("{}", { status: 404 });
+  if (init?.method === "DELETE") {
+    const db = new DatabaseSync(fx.dbPath);
+    db.prepare("DELETE FROM session_v2 WHERE id = ? OR parent_id = ?").run(id, id);
+    db.close();
+  }
+  return res;
+};
+/** Waits until `request` is answered, or (it is waiting for something the test holds) long enough for it to have got there. */
+const answeredOrWaiting = (request) => Promise.race([request.catch(() => {}), new Promise((r) => setTimeout(r, 300))]);
+/** Holds the first call matching `match` until `open()`; `asked` resolves when it arrives. */
+const holdFirst = (match, call) => {
+  const asked = gate();
+  const held = gate();
+  let used = false;
+  const run = async (...args) => {
+    if (used || !match(...args)) return call(...args);
+    used = true;
+    asked.open();
+    await held.opened;
+    return call(...args);
+  };
+  return { run, asked: asked.opened, open: held.open };
+};
+const removal = () => holdFirst((op) => op === "remove", runArchiveWrite);
+const treeRead = () => holdFirst((task) => task === "archiveTree", runDbTask);
+/** The first read of a tree is made at once; its answer is held until `open()`. */
+const treeAnswer = () => {
+  const asked = gate();
+  const held = gate();
+  let used = false;
+  const run = async (task, ...rest) => {
+    const out = await runDbTask(task, ...rest);
+    if (used || task !== "archiveTree") return out;
+    used = true;
+    asked.open();
+    await held.opened;
+    return out;
+  };
+  return { run, asked: asked.opened, open: held.open };
+};
+
+/** A delete, held where `hold` says, then `other` arriving while it is under way. */
+async function deleteThen({ hold, key, del, other, opts, check }) {
+  const held = hold();
+  await world(
+    async (w) => {
+      const forward = strictly(w.fx, w.oc);
+      const send = ([method, path]) => w.history.request(BASE + path, { method }, forward);
+      await w.history.load();
+      const deletion = send(["DELETE", del]);
+      await held.asked;
+      const second = send(other);
+      await answeredOrWaiting(second);
+      held.open();
+      await check({ ...w, deletion, second });
+    },
+    { ...opts, deps: { [key]: held.run, ...opts?.deps } },
+  );
+}
+const slowRemoval = { hold: removal, key: "write" };
+const slowTreeRead = { hold: treeRead, key: "run" };
+
+for (const [name, other] of [
+  ["a message to it", ["POST", "/api/session/ses_root/prompt"]],
+  ["a message to its subagent", ["POST", "/api/session/ses_sub/prompt"]],
+  ["a read that needs it live", ["GET", "/api/session/ses_root/context"]],
+  ["a read that needs its subagent live", ["GET", "/api/session/ses_sub/context"]],
+]) {
+  for (const [where, held] of [["removing the copy", slowRemoval], ["looking up its subagents", slowTreeRead]]) {
+    test(`delete, then ${name} while the delete is ${where}: it stays deleted`, { timeout: 30_000 }, () =>
+      deleteThen({
+        ...held,
+        del: "/api/session/ses_root",
+        other,
+        check: async ({ fx, oc, deletion, second, deleted }) => {
+          assert.equal((await deletion).status, 204);
+          assert.equal((await second).status, 404, "as for any deleted conversation");
+          assert.equal(oc.imports(), 0);
+          assert.ok(!oc.live("ses_root") && !oc.live("ses_sub"));
+          assert.deepEqual(archivedIds(fx), ["ses_other"]);
+          assert.deepEqual(deleted.sort(), ["ses_root", "ses_sub"]);
+        },
+      }));
+  }
+}
+
+for (const [name, task, answer] of [
+  ["being imported", "archiveImportBody", 200],
+  ["still looking up its tree", "archiveTree", 404],
+]) {
+  test(`a message, then a delete while the conversation is ${name}: it ends up deleted`, { timeout: 30_000 }, () => {
+    const held = holdFirst((t) => t === task, runDbTask);
+    return world(
+      async ({ fx, oc, history }) => {
+        const forward = strictly(fx, oc);
+        const send = (method, path) => history.request(BASE + path, { method }, forward);
+        const message = send("POST", "/api/session/ses_root/prompt");
+        await held.asked;
+        const deletion = send("DELETE", "/api/session/ses_root");
+        await answeredOrWaiting(deletion);
+        held.open();
+        assert.equal((await message).status, answer);
+        assert.ok((await deletion).status < 300);
+        assert.ok(!oc.live("ses_root") && !oc.live("ses_sub"));
+        assert.deepEqual(archivedIds(fx), ["ses_other"]);
+      },
+      { deps: { run: held.run } },
+    );
+  });
+}
+
+test("a subagent deleted while its parent's return is reading the tree stays deleted; the parent comes back", { timeout: 30_000 }, () => {
+  const held = treeAnswer();
+  return world(
+    async ({ fx, oc, history }) => {
+      const forward = strictly(fx, oc);
+      const message = history.request(`${BASE}/api/session/ses_root/prompt`, { method: "POST" }, forward);
+      await held.asked;
+      await history.request(`${BASE}/api/session/ses_sub`, { method: "DELETE" }, forward);
+      held.open();
+      assert.equal((await message).status, 200);
+      assert.ok(oc.live("ses_root") && !oc.live("ses_sub"));
+      assert.deepEqual(archivedIds(fx), ["ses_other"]);
+    },
+    { deps: { run: held.run } },
+  );
+});
+
+test("a subagent being deleted does not come back with its parent", { timeout: 30_000 }, () =>
+  deleteThen({
+    ...slowRemoval,
+    del: "/api/session/ses_sub",
+    other: ["POST", "/api/session/ses_root/prompt"],
+    check: async ({ oc, deletion, second }) => {
+      assert.equal((await deletion).status, 204);
+      assert.equal((await second).status, 200);
+      assert.ok(oc.live("ses_root") && !oc.live("ses_sub"));
+    },
+  }));
+
+test("one part of a continued conversation is deleted while the other gets a message: only that other one comes back", { timeout: 30_000 }, () =>
+  deleteThen({
+    ...slowRemoval,
+    del: "/api/session/ses_other",
+    other: ["POST", "/api/session/ses_root/prompt"],
+    opts: { deps: { chainOf: (id) => (id === "ses_other" || id === "ses_root" ? ["ses_root", "ses_other"] : [id]) } },
+    check: async ({ fx, oc, deletion, second }) => {
+      assert.equal((await deletion).status, 204);
+      assert.equal((await second).status, 200);
+      assert.ok(oc.live("ses_root") && oc.live("ses_sub") && !oc.live("ses_other"));
+      assert.deepEqual(archivedIds(fx), []);
+    },
+  }));
+
+test("a live conversation is being deleted: its archived subagent does not come back", { timeout: 30_000 }, () =>
+  deleteThen({
+    ...slowTreeRead,
+    del: "/api/session/ses_root",
+    other: ["POST", "/api/session/ses_sub/prompt"],
+    opts: { archived: ["ses_sub"] },
+    check: async ({ fx, oc, deletion, second }) => {
+      assert.equal((await deletion).status, 200);
+      assert.equal((await second).status, 404);
+      assert.equal(oc.imports(), 0);
+      assert.deepEqual(archivedIds(fx), []);
+    },
+  }));
+
+for (const [name, other] of [
+  ["a message", ["POST", "/api/session/ses_root/prompt"]],
+  ["a read that needs it live", ["GET", "/api/session/ses_root/context"]],
+]) {
+  test(`the archive can't be written: the delete says so and changes nothing; ${name} that waited is handled normally`, { timeout: 30_000 }, () => {
+    const held = holdFirst((op) => op === "remove", async (op, args) => {
+      if (!held.failed) {
+        held.failed = true;
+        throw new Error("disk I/O error at /secret/path");
+      }
+      return runArchiveWrite(op, args);
+    });
+    return deleteThen({
+      hold: () => held,
+      key: "write",
+      del: "/api/session/ses_root",
+      other,
+      check: async ({ oc, deletion, second, deleted, warnings }) => {
+        await assert.rejects(deletion, { message: "This conversation couldn't be deleted. Try again.", rpcStatus: 503 });
+        assert.equal((await second).status, 200);
+        assert.ok(oc.live("ses_root") && oc.live("ses_sub"), "brought back whole");
+        assert.ok(!oc.calls.some((c) => c.startsWith("DELETE")));
+        assert.deepEqual(deleted, []);
+        assert.match(warnings.join("\n"), /disk I\/O error/);
+      },
+    });
+  });
+}
+
+test("two deletes at once run the clean-up once per conversation", { timeout: 30_000 }, () =>
+  deleteThen({
+    ...slowRemoval,
+    del: "/api/session/ses_root",
+    other: ["DELETE", "/api/session/ses_root"],
+    check: async ({ deletion, second, deleted }) => {
+      assert.equal((await deletion).status, 204);
+      assert.equal((await second).status, 404);
+      assert.deepEqual(deleted.sort(), ["ses_root", "ses_sub"]);
+    },
+  }));
+
+for (const [name, firstId, secondId, hold] of [
+  ["the subagent finishes while the parent is reading its tree", "ses_root", "ses_sub", treeAnswer],
+  ["the subagent is under way when the parent looks", "ses_sub", "ses_root", removal],
+  ["the parent is under way when the subagent's arrives", "ses_root", "ses_sub", removal],
+]) {
+  test(`a delete of a conversation and of its subagent at once, ${name}: clean-up once each`, { timeout: 30_000 }, () => {
+    const held = hold();
+    return world(
+      async ({ fx, oc, history, deleted }) => {
+        const send = (id) => history.request(`${BASE}/api/session/${id}`, { method: "DELETE" }, strictly(fx, oc));
+        await history.load();
+        const a = send(firstId);
+        await held.asked;
+        const b = send(secondId);
+        await answeredOrWaiting(b);
+        held.open();
+        await Promise.all([a, b]);
+        assert.deepEqual(deleted.sort(), ["ses_root", "ses_sub"]);
+        assert.deepEqual(archivedIds(fx), ["ses_other"]);
+      },
+      { deps: hold === removal ? { write: held.run } : { run: held.run } },
+    );
+  });
+}
+
+test("a message still waits when the delete has taken the last copy and is at OpenCode", { timeout: 30_000 }, () => {
+  const asked = gate();
+  const held = gate();
+  return world(
+    async ({ fx, oc, history }) => {
+      const inner = strictly(fx, oc);
+      const forward = async (url, init) => {
+        if (init?.method === "DELETE") {
+          asked.open();
+          await held.opened;
+        }
+        return inner(url, init);
+      };
+      const deletion = history.request(`${BASE}/api/session/ses_root`, { method: "DELETE" }, forward);
+      await asked.opened;
+      const message = history.request(`${BASE}/api/session/ses_root/prompt`, { method: "POST" }, forward);
+      await answeredOrWaiting(message);
+      held.open();
+      assert.equal((await deletion).status, 200);
+      assert.equal((await message).status, 404);
+    },
+    { archived: ["ses_sub"] },
+  );
+});
+
+test("a message and a delete both waiting for a return that fails: the message waits for the delete too", { timeout: 30_000 }, () => {
+  const imported = holdFirst((t) => t === "archiveCompare", runDbTask);
+  const asked = gate();
+  const held = gate();
+  return world(
+    async ({ fx, oc, history }) => {
+      const inner = strictly(fx, oc);
+      const forward = async (url, init) => {
+        if (init?.method === "DELETE") {
+          asked.open();
+          await held.opened;
+        }
+        return inner(url, init);
+      };
+      const send = (method, path) => history.request(BASE + path, { method }, forward);
+      const failing = assert.rejects(send("POST", "/api/session/ses_other/prompt"), { message: RETURN_FAILED_MESSAGE });
+      await imported.asked;
+      const deletion = send("DELETE", "/api/session/ses_other");
+      const message = send("POST", "/api/session/ses_other/compact");
+      imported.open();
+      await failing;
+      await asked.opened;
+      await answeredOrWaiting(message);
+      held.open();
+      assert.equal((await deletion).status, 200);
+      assert.equal((await message).status, 404);
+    },
+    { engineOptions: { alter: (m) => ({ ...m, text: "changed" }) }, deps: { run: imported.run } },
+  );
+});
+
+test("two deletes waiting for a return that fails run the clean-up once", { timeout: 30_000 }, () => {
+  const imported = holdFirst((t) => t === "archiveImportBody", runDbTask);
+  return world(
+    async ({ fx, oc, history, deleted }) => {
+      const forward = strictly(fx, oc);
+      const send = (method, path) => history.request(BASE + path, { method }, forward);
+      const failing = assert.rejects(send("POST", "/api/session/ses_other/prompt"), { message: RETURN_FAILED_MESSAGE });
+      await imported.asked;
+      const deletions = [send("DELETE", "/api/session/ses_other"), send("DELETE", "/api/session/ses_other")];
+      imported.open();
+      await failing;
+      assert.deepEqual((await Promise.all(deletions)).map((r) => r.status), [204, 404]);
+      assert.deepEqual(deleted, ["ses_other"]);
+    },
+    { engineOptions: { importStatus: 500 }, deps: { run: imported.run } },
+  );
 });
