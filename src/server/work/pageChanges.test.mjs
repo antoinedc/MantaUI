@@ -201,23 +201,27 @@ run("Delete with a reworded element (not found, its container unchanged) is 'gon
 });
 
 run("a page holds 500 rows: the oldest sent and settled ones go first, unsent ones never", async ({ fx, version, id, clock, read, write, send, check }) => {
-  const batch = async (make) => {
-    const set = Array.from({ length: 100 }, make);
+  const batch = async (make, length = 99) => {
+    const set = Array.from({ length }, make);
     clock.t += 1000;
     await write(set);
     const doc = await read();
     await send(set.map((c) => ref(doc, c)));
     return set;
   };
-  const open = await batch(() => resize()); // oldest, and never settled
+  const draft = sampleChange(); // the oldest row, words only, never sent
+  await write([draft]);
+  const open = await batch(() => resize()); // oldest sent, and never settled
   const words = await batch(() => sampleChange()); // words only: settled
   await batch(() => resize());
   await batch(() => resize());
   await batch(() => resize());
+  await batch(() => resize(), 4);
   assert.equal((await read()).changes.length, 500);
   const fresh = sampleChange();
   const doc = await write([fresh]);
   assert.equal(doc.changes.length, 500);
+  assert.equal(of(doc, draft)?.state, "draft", "an unsent one stays, however old");
   assert.equal(of(doc, words[0]), undefined, "the oldest settled row");
   assert.ok(of(doc, open[0]), "an older one still waiting for its answer stays");
   assert.equal(of(doc, fresh).n, 501);

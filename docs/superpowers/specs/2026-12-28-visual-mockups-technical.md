@@ -701,7 +701,8 @@ Each brief is ready to paste. It names this file; if the file is not on `main` y
 >   `target: null`, and goes into the message as whole-page words.
 > - Send: the voice line's function, given all unsent changes; the message of P1.7; the cap at 60,000, checked before sending with
 >   "Too long by N characters".
-> - "Not saved on the box yet. Trying again." while the queue is failing.
+> - "Not saved on the box yet. Trying again." while the queue is failing. Retry a 503 only: a 400 refuses the whole write, so
+>   set the refused change aside and send the others. A failed load has its own words, not "Couldn’t save your changes".
 > - Drafts made on v3 when v4 arrives: listed under "Made on v3", no preview, still sendable.
 >
 > **Constraints.** With the switch off, the screen is as today; only the storing differs. Everything a frame sends is validated,
