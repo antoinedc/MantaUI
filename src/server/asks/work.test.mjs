@@ -355,31 +355,190 @@ test("work that starts in a finished line's conversation reopens it", async (t) 
   assert.equal(w.row(ask).state, "open");
 });
 
-test("an idle working conversation is woken once after two hours, and the main one never", async (t) => {
+// ---- picking up lines that stand still without saying why ----
+
+const MIN = 60 * 1000;
+const prompts = (w, sid) => w.texts(sid).filter((x) => /^From Manta\. (This line is|These lines)/.test(x));
+/** A line the main conversation handles itself. */
+const led = (w, title, extra = {}) => w.open(title, [w.says(title)], extra);
+const say = async (w, op, args, sid = "ses_main") => {
+  const p = await w.work.plans[op]({ ...args, sessionID: sid });
+  w.asks.tx(p.commit);
+};
+
+test("a line with its own conversation is asked again with no message from the user: after 15 minutes, 2 hours later, then never", async (t) => {
   const w = box(t);
   const { ask, sid } = await started(w);
-  const count = () => w.got(sid).length;
-  const before = count();
-  await w.later(HOUR);
-  assert.equal(count(), before);
-  w.jobs = [{ id: "job_1", status: "running", parentSessionID: sid }];
-  await w.engine.link({ kind: "run", ref: "job_1", fromSession: sid });
-  await w.later(5 * HOUR);
-  assert.equal(count(), before, "a live run");
-  w.jobs[0] = { ...w.jobs[0], status: "done", finishedAt: w.clock };
-  w.cards.card_1 = { state: "open" };
-  await w.engine.link({ kind: "card", ref: "card_1", fromSession: sid });
-  await w.later(5 * HOUR);
-  assert.equal(count(), before, "a waiting question");
-  w.cards.card_1.state = "answered";
-  await w.later(1);
-  assert.equal(count(), before + 1);
-  assert.match(w.texts(sid).at(-1), /Nothing has moved/);
-  await w.later(5 * HOUR);
-  assert.equal(count(), before + 1, "once");
+  await w.later(14 * MIN);
+  assert.equal(prompts(w, sid).length, 0);
+  await w.later(2 * MIN);
+  assert.equal(prompts(w, sid).length, 1);
+  const first = w.got(sid).at(-1);
+  assert.deepEqual([first.metadata, first.byUser], [{ askManta: { ask } }, undefined]);
+  assert.match(first.text, new RegExp(`${ask}: Slow calendar`));
+  for (const part of [/delivered or live/, /`wait`/, /`needs`/, /`drop`/]) assert.match(first.text, part);
+  // a bare sub-line is no progress: the second try comes on time and there is no third
+  await say(w, "now", { ask, now: "Still looking" }, sid);
+  await w.later(119 * MIN);
+  assert.equal(prompts(w, sid).length, 1);
+  w.restart();
+  await w.later(2 * MIN);
+  assert.equal(prompts(w, sid).length, 2);
+  assert.match(w.texts(sid).at(-1), /now: Still looking/);
+  await say(w, "now", { ask, now: "Looking more" }, sid);
+  await w.later(14 * MIN);
+  assert.equal(w.row(ask).gave_up, null);
+  w.restart();
+  await w.later(2 * MIN);
+  assert.ok(w.row(ask).gave_up);
+  await w.later(24 * HOUR);
+  assert.equal(prompts(w, sid).length, 2);
   assert.equal(w.got("ses_main").filter((r) => !r.byUser).length, 0);
-  assert.deepEqual(await w.work.workSessions(), [sid]);
-  assert.equal(w.row(ask).state, "open");
+});
+
+test("all the lines a main conversation leads go in one message, whatever their number, each with its sub-line", async (t) => {
+  const w = box(t);
+  const titles = Array.from({ length: 12 }, (_, i) => `Thing number ${String.fromCharCode(65 + i)}`);
+  const ids = titles.map((title) => led(w, title, { nowText: `Standing at ${title.at(-1)}` }));
+  await w.later(20 * MIN);
+  assert.equal(prompts(w, "ses_main").length, 1);
+  const [text] = prompts(w, "ses_main");
+  for (const [i, title] of titles.entries()) assert.ok(text.includes(`- ${ids[i]}: ${title} | now: Standing at ${title.at(-1)}`), title);
+  assert.equal(w.got("ses_main").at(-1).metadata.askManta.ask.startsWith("ask_"), true);
+  await w.later(MIN);
+  assert.equal(prompts(w, "ses_main").length, 1);
+});
+
+test("a main conversation gets at most one pick-up message in 2 hours: what falls due meanwhile goes together in the next", async (t) => {
+  const w = box(t);
+  const first = led(w, "Gift cards");
+  await w.later(20 * MIN);
+  const second = led(w, "Price list");
+  const third = led(w, "Home page");
+  await w.later(30 * MIN);
+  await w.later(30 * MIN);
+  assert.equal(prompts(w, "ses_main").length, 1);
+  await w.later(61 * MIN);
+  const [, next] = prompts(w, "ses_main");
+  for (const id of [first, second, third]) assert.ok(next.includes(id));
+});
+
+test("a main conversation is asked only while it is idle and nothing of the project is being read", async (t) => {
+  const w = box(t);
+  led(w, "Gift cards");
+  w.running.add("ses_main");
+  await w.later(HOUR);
+  assert.equal(prompts(w, "ses_main").length, 0);
+  w.running.clear();
+  const message = w.says("and another thing");
+  w.asks.addReading({ messageId: message, sessionId: "ses_main", project: PROJECT });
+  await w.later(20 * MIN);
+  assert.equal(prompts(w, "ses_main").length, 0);
+  w.asks.moveReading(message, "pending", { state: "done", decided: {} });
+  await w.later(MIN);
+  assert.equal(prompts(w, "ses_main").length, 1);
+});
+
+test("a line with a run queued, running or paused, an open question, or a stated reason is left alone", async (t) => {
+  const w = box(t);
+  for (const status of ["queued", "running", "paused"]) {
+    const ask = led(w, `Held ${status}`);
+    w.asks.putLink({ kind: "run", ref: `job_${status}`, askId: ask, fromSession: "ses_main", how: "named", at: w.clock });
+    w.jobs.push({ id: `job_${status}`, status, createdAt: w.clock });
+  }
+  const asked = led(w, "Asked");
+  w.asks.putLink({ kind: "card", ref: "que_1", askId: asked, fromSession: "ses_main", how: "named", at: w.clock });
+  w.cards.que_1 = { state: "open" };
+  await say(w, "needs", { ask: led(w, "Needs"), what: "Paste the text on your profile" });
+  await say(w, "wait", { ask: led(w, "Waits"), what: "The supplier's answer" });
+  await w.later(5 * HOUR);
+  assert.equal(prompts(w, "ses_main").length, 0);
+});
+
+test("a line whose last run failed still gets its tries", async (t) => {
+  const w = box(t);
+  const ask = led(w, "Import of bookings");
+  w.asks.putLink({ kind: "run", ref: "job_1", askId: ask, fromSession: "ses_main", how: "named", at: w.clock });
+  w.jobs.push({ id: "job_1", status: "failed", createdAt: w.clock, finishedAt: w.clock });
+  await w.later(20 * MIN);
+  assert.equal(prompts(w, "ses_main").length, 1);
+});
+
+test("a date that passes picks the line up at the next sweep, saying what it waited for; without a date after 7 days", async (t) => {
+  for (const [until, before] of [["1970-01-03", 55 * HOUR], [undefined, 7 * 24 * HOUR - HOUR]]) {
+    const w = box(t);
+    const ask = led(w, "Gift cards");
+    await say(w, "wait", { ask, what: "The printer's delivery", until });
+    await w.later(before);
+    assert.equal(prompts(w, "ses_main").length, 0, `${until}`);
+    await w.later(14 * HOUR);
+    assert.match(prompts(w, "ses_main")[0], /it was waiting for: The printer's delivery/, `${until}`);
+  }
+});
+
+test("until must be a real date at least an hour ahead", async (t) => {
+  const w = box(t);
+  const ask = led(w, "Gift cards");
+  for (const until of ["soon", "1970-02-30", "1969-12-31", new Date(w.clock + 59 * MIN).toISOString()]) {
+    await assert.rejects(say(w, "wait", { ask, what: "The printer", until }), /until/, until);
+  }
+  await assert.rejects(say(w, "needs", { ask, what: "Edit src/app/shop.tsx" }), /action was refused/);
+});
+
+test("the tries start again when the user writes, a run is tied or a reason is stated; not for a bare sub-line", async (t) => {
+  const w = box(t);
+  const ask = led(w, "Gift cards");
+  const tried = async () => {
+    for (let i = 0; i < 3; i++) await w.later(2 * HOUR);
+    assert.ok(w.row(ask).gave_up);
+    assert.equal(w.row(ask).picks, 2);
+  };
+  const fresh = (why) => assert.deepEqual([w.row(ask).picks, w.row(ask).gave_up], [null, null], why);
+  await tried();
+  await say(w, "now", { ask, now: "Trying again" });
+  assert.ok(w.row(ask).gave_up);
+  w.asks.decide(w.says("any news?"), ask, "ses_main", "added");
+  fresh("the user wrote");
+  await tried();
+  w.asks.decide(w.says("and in blue"), ask, "ses_work", "inside");
+  fresh("written inside");
+  await tried();
+  w.jobs.push({ id: "job_1", status: "done", createdAt: w.clock, finishedAt: w.clock });
+  await w.engine.link({ kind: "run", ref: "job_1", fromSession: "ses_main", named: ask });
+  fresh("a run");
+  await tried();
+  await say(w, "needs", { ask, what: "Choose a price" });
+  fresh("a reason");
+});
+
+test("what a line waits for or needs is cleared by each other, a sub-line, the user's message, and its end", async (t) => {
+  const w = box(t);
+  const ask = led(w, "Gift cards");
+  const facts = () => [w.row(ask).wait_text, w.row(ask).needs_text];
+  const wait = () => say(w, "wait", { ask, what: "The printer" });
+  await wait();
+  await say(w, "needs", { ask, what: "Choose a price" });
+  assert.deepEqual(facts(), [null, "Choose a price"]);
+  await wait();
+  assert.deepEqual(facts(), ["The printer", null]);
+  await say(w, "now", { ask, now: "Working on it" });
+  assert.deepEqual(facts(), [null, null]);
+  await wait();
+  w.asks.decide(w.says("hurry"), ask, "ses_main", "added");
+  assert.deepEqual(facts(), [null, null]);
+  await wait();
+  await w.work.finish({ ask, result: "Gift cards are on sale.", sessionID: "ses_main" });
+  assert.deepEqual(facts(), [null, null]);
+  await say(w, "needs", { ask, what: "Choose a price" });
+  assert.deepEqual([w.row(ask).state, ...facts()], ["open", null, "Choose a price"], "stated again, it is taken up");
+});
+
+test("a line whose conversation is gone is handed to the user, not left as being picked up", async (t) => {
+  const w = box(t);
+  const { ask, sid } = await started(w);
+  delete w.sessions[sid];
+  await w.later(HOUR);
+  assert.ok(w.row(ask).gave_up);
 });
 
 test("merging two lines with conversations passes on what was written inside the merged one", async (t) => {

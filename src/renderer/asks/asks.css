@@ -15,7 +15,6 @@
 .asks-sub { grid-column: 2; font-size: 12.5px; line-height: 1.4; opacity: 0.75; }
 .asks-row[data-state="needs"] .asks-sub { color: var(--accent); opacity: 1; }
 .asks-row[data-state="stopped"] .asks-sub { color: var(--danger); opacity: 1; }
-.asks-row[data-state="still"] .asks-sub { color: var(--warn); opacity: 1; }
 .asks-row[data-state="earlier"] .asks-title { font-weight: 450; opacity: 0.75; }
 .asks-fold { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 34px; margin-top: 8px; padding: 8px; border-radius: 8px; font-size: 13px; text-align: left; }
 .asks-fold[aria-expanded="true"] svg { rotate: 90deg; }
@@ -27,9 +26,8 @@
 .asks-pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .asks-pill[data-state="needs"], .asks-pill[data-state="running"] { color: var(--accent); }
 .asks-pill[data-state="stopped"] { color: var(--danger); }
-.asks-pill[data-state="still"] { color: var(--warn); }
 .asks-pill[data-state="done"], .asks-pill[data-state="earlier"] { color: var(--ok); }
-.asks-pill[data-state="dropped"] { color: var(--tx2); }
+.asks-pill[data-state="waiting"], .asks-pill[data-state="dropped"] { color: var(--tx2); }
 .asks-stopped { margin: 8px 0; padding: 14px 16px; border: 1px solid var(--border-subtle); border-radius: 12px; background: var(--card); }
 .asks-stopped p { margin-top: 3px; opacity: 0.8; }
 .asks-stopped .asks-error { color: var(--danger); opacity: 1; }
@@ -61,8 +59,9 @@
 .asks-live span { min-width: 0; }
 .asks-closing { display: flex; align-items: center; gap: 8px; margin-top: var(--block-gap); font-size: 12.5px; overflow-wrap: anywhere; }
 .asks-closing span { min-width: 0; }
-.asks-closing:not([data-state="still"]) { opacity: 0.75; }
-.asks-closing:not([data-state="still"])::after { content: ""; flex: 1; height: 1px; background: var(--border-subtle); }
+.asks-closing:not([data-state="needs"]) { opacity: 0.75; }
+.asks-closing[data-state="needs"] { color: var(--accent); }
+.asks-closing:is([data-state="done"], [data-state="earlier"])::after { content: ""; flex: 1; height: 1px; background: var(--border-subtle); }
 .asks-ro { border-top: 1px solid var(--border-subtle); padding-top: 8px; font-size: 12.5px; opacity: 0.65; }
 @media (max-width: 1040px) {
   .asks-on > .absolute:not(.wm-draft-layer) { right: 344px; }

@@ -37,6 +37,12 @@ export function textProblem(text, max) {
   return hit ? `it holds ${hit[0]}; say it in the user's everyday words` : null;
 }
 
+const WAIT_CHECK_MS = 7 * 24 * 60 * 60 * 1000;
+/** Does the line still wait for what it said? Without a date it is looked at again after 7 days. */
+export const isWaiting = (a, now) => !!a.wait_text && now < (a.wait_until ?? a.wait_at + WAIT_CHECK_MS);
+/** Does the line's own record say why nothing moves (or has Manta given up asking)? Then nobody is reminded of it. */
+export const isExplained = (a, now) => !!a.needs_text || !!a.gave_up || isWaiting(a, now);
+
 const clockTime = (at) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 
 /**
@@ -66,26 +72,19 @@ export function noteText({ asks, undecided, withProject = false }) {
   return parts.join("\n\n");
 }
 
-const STALE_DO =
-  "(`finish` it if the user has the result: delivered, live or accepted; waiting for them to try it is finished. `drop` it if cancelled. Else set a true `now` that says what it waits for)";
-
 /**
  * The per-reply note where side chats are on (its own text: the one above belongs to the trial). For the main conversation: the user's
- * messages nobody has filed (`unfiled`: `{id, text, part}`, `part` when only that part of a read message is left), the lines where nothing
- * has started (`idle`) and those that look finished or out of date (`stale`). For a working conversation: its own line when it looks so
- * (`own`). Empty when there is none of them.
+ * messages nobody has filed (`unfiled`: `{id, text, part}`, `part` when only that part of a read message is left) and the lines where
+ * nothing has started (`idle`). Empty when there is neither.
  */
-export function lineNoteText({ unfiled = [], idle = [], stale = [], own = [], withProject = false }) {
+export function lineNoteText({ unfiled = [], idle = [], withProject = false }) {
   const parts = [];
   const one = (m) => {
     const line = m.text ? messageLine(m) : `- ${m.id}`;
     return m.part ? `${line} (only this part is left: open a line for it if it asks for something new, else close it with none)` : line;
   };
   const named = (a) => `${askLine(a)}${withProject ? ` (${a.project_slug})` : ""}`;
-  const standing = (a) => `${named(a)} | now: ${a.now_text ?? "nothing said"}`;
   if (unfiled.length) parts.push(`The user's messages not filed on the list yet (file each with ask_line):\n${unfiled.map(one).join("\n")}`);
-  if (idle.length) parts.push(`Lines where nothing has started (\`finish\` one that is already done; else start it, or do the work and keep it with now):\n${idle.map(named).join("\n")}`);
-  if (stale.length) parts.push(`Lines that look finished or out of date ${STALE_DO}:\n${stale.map(standing).join("\n")}`);
-  if (own.length) parts.push(`This line looks finished or out of date ${STALE_DO}:\n${own.map(standing).join("\n")}`);
+  if (idle.length) parts.push(`Lines where nothing has started (\`finish\` one that is already done; else start it, or do the work and keep it with now; or say why not with wait or needs):\n${idle.map(named).join("\n")}`);
   return parts.join("\n\n");
 }

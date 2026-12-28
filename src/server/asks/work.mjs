@@ -7,13 +7,19 @@ import { mintPromptId } from "../commandOrigins.mjs";
 import { refuse } from "../requests/errors.mjs";
 import { CARD_POST_OPTIONS } from "../topics/outcome.mjs";
 import { createAskStore } from "./store.mjs";
-import { NOW_MAX, TITLE_MAX, textProblem } from "./text.mjs";
+import { NOW_MAX, TITLE_MAX, isExplained, textProblem } from "./text.mjs";
 
 /** The mark on a working conversation's session metadata. It is not the box's "internal" mark: the conversation may notify. */
 export const WORK_STAMP = "mantaAsk";
 const OUTBOX = "ask:outbox";
-const IDLE_MS = 2 * 60 * 60 * 1000;
-const NAMED_QUIET_MS = 24 * 60 * 60 * 1000;
+const PICK_IDLE_MS = 15 * 60 * 1000;
+const PICK_AGAIN_MS = 2 * 60 * 60 * 1000;
+const PICKS_MAX = 2;
+const LEAD_APART_MS = 2 * 60 * 60 * 1000; // between two pick-up messages to one main conversation: a long one is costly to wake
+const READING_MS = 2 * 60 * 60 * 1000; // as in lineTool.mjs: a reading pending for longer is stuck
+const PICK_DO = "continue it; `finish` it if it is delivered or live (even if the user may still want to try it); say what it waits for with ask_line `wait`; say the one thing only the user can do with `needs`; or `drop` it if it was cancelled.";
+const saidBefore = (a) => `${a.now_text ? ` | now: ${a.now_text}` : ""}${a.wait_text ? ` | it was waiting for: ${a.wait_text} (check whether that happened)` : ""}`;
+const UNTIL = /^(\d{4}-\d{2}-\d{2})(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/;
 const FINISHES_SHOWN_MS = 7 * 24 * 60 * 60 * 1000;
 const BACKOFF_MS = 30_000;
 const BACKOFF_CAP_MS = 8 * 60_000;
@@ -137,9 +143,9 @@ export function createAskWork({
     ...(m.attachments.length ? { attachments: m.attachments } : {}),
     metadata: { askFrom: { sessionId: m.sessionId, messageId: m.messageId } },
   });
-  /** Posts to a main conversation (a finish, a note). The rest of the outbox goes to the ask's own. */
-  const isPost = (e) => e.kind === "finish" || e.kind === "note";
-  const laneOf = (e) => (e.kind === "finish" ? `post:${e.ask}` : e.kind === "note" ? `note:${e.session}` : store.survivor(e.ask).id);
+  /** For a main conversation (a finish, a note, lines to pick up). The rest of the outbox goes to the ask's own. */
+  const isPost = (e) => e.kind === "finish" || e.kind === "note" || e.kind === "lead";
+  const laneOf = (e) => (e.kind === "finish" ? `post:${e.ask}` : e.kind === "note" || e.kind === "lead" ? `${e.kind}:${e.session}` : store.survivor(e.ask).id);
 
   /** Is `id` already in the conversation, delivered or waiting? For a repeat only. Throws when that can't be told. */
   async function arrived(sessionId, id) {
@@ -166,8 +172,9 @@ export function createAskWork({
       for (const from of parts(e.from)) await repointSessions({ fromSessionId: from, toSessionId: live(to), child: false });
       return;
     }
-    if (e.kind === "prompt") {
-      const target = live(store.survivor(e.ask).work_session);
+    if (e.kind === "prompt" || e.kind === "lead") {
+      const target = live(e.kind === "lead" ? e.session : store.survivor(e.ask).work_session);
+      if (e.kind === "lead" && (await isRunning(target))) return "wait";
       if (e.tried && (await arrived(target, e.id))) return;
       patch(e.id, { tried: true });
       await send({ sessionId: target, messageID: e.id, ...(await sendable(e)), delivery: "steer", ...(e.metadata ? { metadata: e.metadata } : {}) });
@@ -255,6 +262,7 @@ export function createAskWork({
       const fresh = store.survivor(a.id);
       refuseSecond(fresh);
       store.mark(a.id, { work_session: session });
+      store.resetPicks(a.id); // work has started on it
       const reopen = fresh.state === "open" ? {} : REOPEN;
       if (nowText || fresh.state !== "open") store.update(a.id, { ...reopen, ...(nowText ? { now_text: nowText } : {}) });
       keep(`ask:brief:${a.id}`, brief.trim());
@@ -306,21 +314,45 @@ export function createAskWork({
     return { project: a.project_slug, commit };
   }
 
-  /** The sub-line, and the title when the goal itself changed. It takes an ended line up again from the line's own conversation, or when it has none. */
-  async function planNow({ ask: askId, now: line, title, sessionID }) {
+  /**
+   * What is true of the line now: the sub-line, what it waits for, or what only the user can do. It takes an ended line up again from
+   * the line's own conversation, or when it has none.
+   */
+  async function planSay(askId, sessionID, fields, name = null) {
     const a = await need(askId);
-    const nowText = checked(line, NOW_MAX, "sub-line");
-    const name = title === undefined ? null : checked(title, TITLE_MAX, "title");
     const own = !!a.work_session && parts(sessionID).includes(a.work_session);
     const commit = () => {
       const fresh = store.survivor(a.id);
       if (!own && fresh.work_session) stillOpen(fresh);
-      store.update(fresh.id, { ...(fresh.state === "open" ? {} : REOPEN), now_text: nowText, ...(name ? { title: name } : {}) });
+      store.update(fresh.id, { ...(fresh.state === "open" ? {} : REOPEN), ...fields, ...(name ? { title: name } : {}) });
       if (name && name !== fresh.title) store.event(fresh.id, "retitled", { from: fresh.title, to: name, by: sessionID });
       return { ask: fresh.id };
     };
     return { project: a.project_slug, commit };
   }
+
+  /** The sub-line, and the title when the goal itself changed. */
+  const planNow = async ({ ask: askId, now: line, title, sessionID }) =>
+    planSay(askId, sessionID, { now_text: checked(line, NOW_MAX, "sub-line") }, title === undefined ? null : checked(title, TITLE_MAX, "title"));
+
+  /** A date without a time means that day: noon UTC is the same day nearly everywhere. */
+  function timeOf(until) {
+    const day = UNTIL.exec(until)?.[1];
+    const at = day ? Date.parse(until === day ? `${day}T12:00:00Z` : until) : NaN;
+    if (!Number.isFinite(at) || new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) !== day) {
+      refuse("invalid_input", "until must be a date (2027-01-31) or a date and time (2027-01-31T09:00)");
+    }
+    if (at < now() + 60 * 60 * 1000) refuse("invalid_input", "until must be at least one hour from now");
+    return at;
+  }
+
+  const planWait = async ({ ask: askId, what, until, sessionID }) =>
+    planSay(askId, sessionID, {
+      wait_text: checked(what, NOW_MAX, "reason"), wait_until: until === undefined ? null : timeOf(until), wait_at: now(), needs_text: null,
+    });
+
+  const planNeeds = async ({ ask: askId, what, sessionID }) =>
+    planSay(askId, sessionID, { needs_text: checked(what, NOW_MAX, "action"), wait_text: null, wait_until: null, wait_at: null });
 
   /**
    * Drops the ask. From another conversation than its working one, the wish is delivered there instead, with the user's messages: that one
@@ -465,7 +497,7 @@ export function createAskWork({
     return { project: a.project_slug, conversation: a.id, commit };
   }
 
-  const plans = { start: planStart, tell: planTell, now: planNow, drop: planDrop, finish: planFinish, merge: planMerge, split: planSplit };
+  const plans = { start: planStart, tell: planTell, now: planNow, wait: planWait, needs: planNeeds, drop: planDrop, finish: planFinish, merge: planMerge, split: planSplit };
   /** One operation on its own. `conversation`: the ask whose conversation was sent something, when it isn't the answer's `ask`. */
   async function run(plan, args) {
     const p = await plan(args);
@@ -485,77 +517,117 @@ export function createAskWork({
     return { ok: true, ...out };
   }
 
-  // ---- the reminder of the per-reply note ----
-
-  /**
-   * The first `max` of the open lines `asks` that look finished or out of date: nothing running, queued or paused, no open question, no
-   * change and no message of the user's for two hours. The least recently named first (never named before all), then the longest idle,
-   * so lines nobody touches don't keep the others out. It records that they were named: one updated after that isn't named again for
-   * 24 hours.
-   */
-  async function stale(asks, max) {
-    if (!asks.length) return [];
-    const jobs = new Map((await runs()).map((j) => [j.id, j]));
-    const idle = [];
-    for (const a of asks) {
-      const links = linksOf(a.id);
-      const mine = links.filter((l) => l.kind === "run").map((l) => jobs.get(l.ref)).filter(Boolean);
-      if (mine.some((j) => RUN_LIVE.has(j.status) || j.status === "paused")) continue;
-      // every message tied to a line is one the user wrote: opened, added, written inside it, or a card's answer
-      const wrote = family(a.id).flatMap((x) => store.messagesOf(x)).map((m) => m.at);
-      const moved = Math.max(a.updated_at, a.now_at ?? 0, ...wrote, ...mine.map((j) => j.finishedAt ?? 0));
-      if (now() - moved < IDLE_MS) continue;
-      const named = value(`ask:named:${a.id}`);
-      if (named !== undefined && a.now_at >= named && now() - a.now_at < NAMED_QUIET_MS) continue;
-      idle.push({ a, links, moved, named: named ?? 0 });
-    }
-    const out = [];
-    const at = now(); // one time for all of this reply's: among them the longest idle stays first
-    for (const { a, links } of idle.sort((x, y) => x.named - y.named || x.moved - y.moved)) {
-      if (out.length >= max) break;
-      let asked = false;
-      for (const l of links) asked ||= l.kind === "card" && (await card(l.ref))?.state === "open";
-      if (asked) continue;
-      keep(`ask:named:${a.id}`, at);
-      out.push(a);
-    }
-    return out;
-  }
-
   // ---- the sweep ----
 
-  const openWithConversation = async () => (await lineProjects()).flatMap((p) => store.openAsks(p, -1)).filter((a) => a.work_session);
+  const openLines = async () => (await lineProjects()).flatMap((p) => store.openAsks(p, -1));
+  const openWithConversation = async () => (await openLines()).filter((a) => a.work_session);
 
-  /** One wake for a working conversation where nothing has moved for two hours. Never the main one. */
-  async function wake(a, jobs) {
-    if (outbox().some((e) => !isPost(e) && store.survivor(e.ask).id === a.id)) return;
+  /**
+   * What to do about an open line that doesn't say why nothing moves: `{step, moved}` with step "pick" (ask its conversation again),
+   * "giveUp" (hand it to the user) or "lost" (its conversation is gone); null while there is nothing to do. A sub-line or a reply that
+   * changes nothing is no movement: after a try only the timers count.
+   */
+  async function unexplained(a, jobs) {
+    if (isExplained(a, now())) return null;
+    if (outbox().some((e) => e.lines?.includes(a.id) || (!isPost(e) && store.survivor(e.ask).id === a.id))) return null;
     const links = linksOf(a.id);
-    const mine = links.filter((l) => l.kind === "run").map((l) => jobs.get(l.ref)).filter(Boolean);
-    if (mine.some((j) => RUN_LIVE.has(j.status))) return;
-    for (const l of links) if (l.kind === "card" && (await card(l.ref))?.state === "open") return;
-    const target = live(a.work_session);
-    if (await isRunning(target)) return;
-    const read = await readSession(target);
-    if (read.state !== "found") return;
-    const moved = Math.max(a.updated_at, a.now_at ?? 0, ...mine.map((j) => j.finishedAt ?? 0));
-    if (now() - Math.max(moved, read.session.time?.updated ?? 0) < IDLE_MS) return;
-    if ((value(`ask:woken:${a.id}`) ?? -1) >= moved) return;
+    const mine = links.filter((l) => l.kind === "run").map((l) => jobs.get(l.ref)).filter((j) => j && !j.supersededBy);
+    if (mine.some((j) => RUN_LIVE.has(j.status) || j.status === "paused")) return null;
+    for (const l of links) if (l.kind === "card" && (await card(l.ref))?.state === "open") return null;
+    const wrote = family(a.id).flatMap((x) => store.messagesOf(x)).map((m) => m.at);
+    let moved = Math.max(a.created_at, ...wrote, ...mine.map((j) => j.finishedAt ?? 0));
+    if (a.work_session) {
+      const target = live(a.work_session);
+      if (await isRunning(target)) return null;
+      const read = await readSession(target);
+      if (read.state === "missing") return { step: "lost" };
+      if (read.state !== "found") return null;
+      moved = Math.max(moved, read.session.time?.updated ?? 0);
+    }
+    const picks = a.picks ?? 0;
+    // A wait that has run out is looked at on the next sweep.
+    if (picks === 0) return a.wait_text || now() - moved >= PICK_IDLE_MS ? { step: "pick", moved } : null;
+    if (picks < PICKS_MAX) return now() - a.picked_at >= PICK_AGAIN_MS ? { step: "pick", moved } : null;
+    return now() - a.picked_at >= PICK_IDLE_MS ? { step: "giveUp", moved } : null;
+  }
+
+  /** Is the line still as `a` was read? Asked inside the writing transaction: reading cards and conversations took a while. */
+  const unchanged = (a) => {
+    const x = store.ask(a.id);
+    return x.state === "open" && !x.merged_into && x.updated_at === a.updated_at && x.picks === a.picks;
+  };
+
+  function giveUp(a) {
     handle.tx(() => {
-      keep(`ask:woken:${a.id}`, moved);
-      enqueue([prompt(a.id, `From Manta. Nothing has moved on "${a.title}" for two hours. Take the next step, ask the user what you need, or finish or drop it.`)]);
+      if (unchanged(a)) store.gaveUp(a.id);
+    });
+    changed(a.project_slug);
+  }
+
+  /** One prompt for a line's own conversation. The try is counted in the transaction that queues it. */
+  function wake(a) {
+    handle.tx(() => {
+      if (!unchanged(a)) return;
+      store.picked(a.id);
+      enqueue([prompt(a.id, `From Manta. This line is open, nothing is running for it, and it doesn't say why:\n- ${a.id}: ${a.title}${saidBefore(a)}\nDo one of these now: ${PICK_DO}`)]);
+    });
+  }
+
+  const leadPicked = (session) => `ask:pickedLead:${session}`;
+
+  /**
+   * The lines a main conversation handles itself, while it is idle: ONE message with all that are due, at most one every two hours.
+   * `unread`: a message of one of their projects is still being read, and may be about any of them.
+   */
+  async function wakeLead(session, lines, unread) {
+    if (outbox().some((e) => e.kind === "lead" && e.session === session)) return;
+    if (await isRunning(session)) return;
+    const { state } = await readSession(session);
+    if (state === "missing") return lines.forEach(({ a }) => giveUp(a));
+    if (state !== "found") return;
+    for (const { a, step } of lines) if (step === "giveUp") giveUp(a);
+    const picks = lines.filter((l) => l.step === "pick");
+    if (!picks.length || picks.some(({ a }) => unread.has(a.project_slug))) return;
+    if (parts(session).some((sid) => now() - (value(leadPicked(sid)) ?? -Infinity) < LEAD_APART_MS)) return;
+    handle.tx(() => {
+      const due = picks.sort((x, y) => x.moved - y.moved).map(({ a }) => a).filter(unchanged);
+      if (!due.length) return;
+      for (const a of due) store.picked(a.id);
+      keep(leadPicked(session), now());
+      const text = [
+        "From Manta. These lines of the user's list are open, nothing is running for them, and they don't say why:",
+        due.map((a) => `- ${a.id}: ${a.title}${saidBefore(a)}`).join("\n"),
+        `For each one, do one of these now: ${PICK_DO} A line you continue here gets a \`now\`; bigger work gets \`start\`.`,
+      ].join("\n");
+      enqueue([prompt(due[0].id, text, { kind: "lead", session, lines: due.map((a) => a.id) })]);
     });
   }
 
   async function sweep() {
     await pump();
-    const open = await openWithConversation();
+    const open = await openLines();
     if (!open.length) return;
     const jobs = new Map((await runs()).map((j) => [j.id, j]));
+    const unread = new Set(store.pendingReadings(now() - READING_MS).map((r) => r.project_slug));
+    const leads = new Map();
     for (const a of open) {
       try {
-        await wake(a, jobs);
+        const found = await unexplained(a, jobs);
+        if (!found) continue;
+        if (!a.work_session) {
+          const session = live(mainOf(a.home_session));
+          leads.set(session, [...(leads.get(session) ?? []), { a, ...found }]);
+        } else if (found.step === "pick") wake(a);
+        else giveUp(a);
       } catch (e) {
         warn(`[asks] couldn't tell whether ${a.id} is idle: ${e?.message ?? e}`);
+      }
+    }
+    for (const [session, lines] of leads) {
+      try {
+        await wakeLead(session, lines, unread);
+      } catch (e) {
+        warn(`[asks] couldn't pick up the lines of ${session}: ${e?.message ?? e}`);
       }
     }
     await pump();
@@ -567,5 +639,5 @@ export function createAskWork({
   // notes.mjs keeps its notes in this outbox. No transaction of its own here: the caller's, or the one statement.
   const outboxOf = { list: outbox, add: enqueue, patch: write, newId: mintPromptId };
 
-  return { outbox: outboxOf, start, tell, finish, merge, split, plans, pump, sent, named, mainOf, stale, sweep, finishes, workSessions, family, askOfSession: (sid) => askOfSession(store, thread, sid) };
+  return { outbox: outboxOf, start, tell, finish, merge, split, plans, pump, sent, named, mainOf, sweep, finishes, workSessions, family, askOfSession: (sid) => askOfSession(store, thread, sid) };
 }

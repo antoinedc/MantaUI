@@ -9,16 +9,17 @@ import { conversationJobIds } from "../work/artifactMatch";
 import type { Block } from "../toolActivity";
 import type { LogoState } from "../work/StatusLogo";
 
-export const STATE_WORDS: Record<AskState, string> = { needs: "Needs you", stopped: "Didn’t finish", running: "Running", still: "Not moving", done: "Done", earlier: "Done" };
+export const STATE_WORDS: Record<AskState, string> = { needs: "Needs you", stopped: "Didn’t finish", running: "Running", waiting: "Waiting", done: "Done", earlier: "Done" };
 /** What a line's state is called: a dropped line is listed with the done ones, but was not done. */
 export const stateWords = (a: Pick<AskLine, "state" | "dropped">): string => (a.dropped ? "Dropped" : STATE_WORDS[a.state]);
-export const STATE_MARK: Record<AskState, LogoState> = { needs: "you", stopped: "bad", running: "run", still: "wait", done: "ok", earlier: "idle" };
+export const STATE_MARK: Record<AskState, LogoState> = { needs: "you", stopped: "bad", running: "run", waiting: "wait", done: "ok", earlier: "idle" };
 
-const GROUPS: Array<{ state: AskState; heading: string; count: string }> = [
+/** `folded`: closed until pressed, and left out of the narrow bar's counts. */
+const GROUPS: Array<{ state: AskState; heading: string; count: string; folded?: boolean }> = [
   { state: "needs", heading: "Needs you", count: "needs you" },
   { state: "stopped", heading: "Didn’t finish", count: "didn’t finish" },
   { state: "running", heading: "Running", count: "running" },
-  { state: "still", heading: "Not moving", count: "not moving" },
+  { state: "waiting", heading: "Waiting", count: "waiting", folded: true },
   { state: "done", heading: "Done since you last looked", count: "done" },
 ];
 
@@ -33,9 +34,18 @@ export function groupAsks(asks: AskLine[]) {
   };
 }
 
-/** The words that close a line's conversation. A stopped line has its card instead, and running work says itself. */
-export function closingWords(a: Pick<AskLine, "state" | "dropped" | "line" | "movedAt">, now: number): string | null {
-  if (a.state === "still") return `${/[.!?…]$/.test(a.line) ? a.line : `${a.line}.`} Write below to get it going.`;
+const NAMES_A_DATE = /\b(today|tonight|tomorrow|(mon|tues|wednes|thurs|fri|satur|sun)day|january|february|march|april|june|july|august|september|october|november|december|\d{1,2}(st|nd|rd|th)|\d{1,2} (jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)|(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec) \d{1,2}|\d{4}-\d{2}-\d{2})\b/i;
+
+/** A line's second line, with the date it waits for when the sentence doesn't name one itself. */
+export function lineText(a: Pick<AskLine, "line" | "until">, now: number): string {
+  if (!a.until || NAMES_A_DATE.test(a.line)) return a.line;
+  const day = dayLabel(a.until, now);
+  return `${a.line.replace(/[.!?…]$/, "")} · ${day === "Today" || day === "Yesterday" ? day.toLowerCase() : day}`;
+}
+
+/** The words that close a line's conversation. A stopped line has its card instead, as has a question; running work says itself. */
+export function closingWords(a: Pick<AskLine, "state" | "dropped" | "line" | "movedAt" | "until" | "question">, now: number): string | null {
+  if (a.state === "waiting" || (a.state === "needs" && !a.question)) return lineText(a, now);
   if (a.state !== "done" && a.state !== "earlier") return null;
   const day = dayLabel(a.movedAt, now);
   const word = a.dropped ? "Dropped" : "Done";

@@ -449,160 +449,6 @@ test("none closes a part left unfiled, so the note stops naming it; a message wh
 });
 
 const HOUR = 60 * 60 * 1000;
-const STALE = "Lines that look finished or out of date";
-/** The titles the note names as finished or out of date, in its order. */
-const staleTitles = async (w, sid = "ses_main") => {
-  const part = (await w.tool.noteFor(sid)).split("\n\n").find((p) => p.startsWith(STALE) || p.startsWith("This line looks finished"));
-  return part ? [...part.matchAll(/^- ask_\w+: (.+?) \| now: /gm)].map((m) => m[1]) : [];
-};
-/** A line the main conversation handles itself, with a sub-line. */
-const handled = async (w, title, now = "Live; waiting for your try") => {
-  const { ask } = w.line(title);
-  await w.call([{ op: "now", ask, now }]);
-  w.answered();
-  return ask;
-};
-
-test("the note names an open line that has been idle for two hours, with its id, title and sub-line", async (t) => {
-  const w = box(t);
-  const id = await handled(w, "Home page");
-  w.clock += 2 * HOUR - 60_000;
-  assert.equal(await w.tool.noteFor("ses_main"), "");
-  w.clock += 2 * 60_000;
-  assert.equal(
-    await w.tool.noteFor("ses_main"),
-    `${STALE} (\`finish\` it if the user has the result: delivered, live or accepted; waiting for them to try it is finished. \`drop\` it if cancelled. Else set a true \`now\` that says what it waits for):\n- ${id}: Home page | now: Live; waiting for your try`,
-  );
-});
-
-test("a line with a task running or queued, an open question, its own conversation or an end isn't named", async (t) => {
-  const w = box(t);
-  const ids = {};
-  for (const title of ["Running", "Queued", "Over", "Asked", "Ended"]) ids[title] = await handled(w, title);
-  await w.started("With its own chat");
-  for (const [title, status] of [["Running", "running"], ["Queued", "queued"], ["Over", "done"]]) {
-    w.asks.putLink({ kind: "run", ref: `job_${title}`, askId: ids[title], fromSession: "ses_main", how: "named", at: w.clock });
-    w.jobs.push({ id: `job_${title}`, status, createdAt: w.clock, ...(status === "done" ? { finishedAt: w.clock } : {}) });
-  }
-  w.asks.putLink({ kind: "card", ref: "que_1", askId: ids.Asked, fromSession: "ses_main", how: "named", at: w.clock });
-  w.cards.que_1 = { state: "open" };
-  await w.call([{ op: "finish", ask: ids.Ended, result: "Done." }]);
-  w.clock += 3 * HOUR;
-  assert.deepEqual(await staleTitles(w), ["Over"]);
-  w.cards.que_1 = { state: "answered" };
-  assert.deepEqual(await staleTitles(w), ["Asked", "Over"]); // the task of "Over" ended after "Asked" last changed
-});
-
-test("a task that just ended counts as a change", async (t) => {
-  const w = box(t);
-  const id = await handled(w, "Home page");
-  w.clock += 3 * HOUR;
-  w.asks.putLink({ kind: "run", ref: "job_1", askId: id, fromSession: "ses_main", how: "named", at: w.clock });
-  w.jobs.push({ id: "job_1", status: "done", createdAt: w.clock, finishedAt: w.clock });
-  assert.deepEqual(await staleTitles(w), []);
-});
-
-test("a line the user has just written about isn't named until two hours after his message", async (t) => {
-  const w = box(t);
-  const id = await handled(w, "Home page");
-  w.clock += 3 * HOUR;
-  w.reads(w.says("still slow"), { joined: [id] });
-  w.answered();
-  w.clock += 2 * HOUR - 60_000;
-  assert.deepEqual(await staleTitles(w), []);
-  w.clock += 2 * 60_000;
-  assert.deepEqual(await staleTitles(w), ["Home page"]);
-});
-
-test("no line is named while a message of the user's is still being read: it may be about that line", async (t) => {
-  const w = box(t);
-  await handled(w, "Home page");
-  w.clock += 3 * HOUR;
-  const message = w.says("still slow");
-  w.reads(message, { state: "pending" });
-  assert.deepEqual(await staleTitles(w), []);
-  w.asks.moveReading(message, "pending", { state: "done", decided: { opened: [], joined: [], unfiled: [] } });
-  assert.deepEqual(await staleTitles(w), ["Home page"], "read, and not about it");
-});
-
-test("what the user writes in a line's own conversation counts as a change of that line", async (t) => {
-  const w = box(t);
-  const a = await w.started("Slow calendar");
-  w.clock += 3 * HOUR;
-  w.asks.decide(w.says("still slow", a.sid), a.ask, a.sid, "inside"); // as the reader's queue records it
-  assert.equal(await w.tool.noteFor(a.sid), "");
-  w.clock += 2 * HOUR + 60_000;
-  assert.deepEqual(await staleTitles(w, a.sid), ["Slow calendar"]);
-});
-
-test("a line with a paused task isn't named, in the main conversation or in its own", async (t) => {
-  const w = box(t);
-  const id = await handled(w, "Home page");
-  const a = await w.started("Slow calendar");
-  for (const [ref, askId] of [["job_1", id], ["job_2", a.ask]]) {
-    w.asks.putLink({ kind: "run", ref, askId, fromSession: "ses_main", how: "named", at: w.clock });
-    w.jobs.push({ id: ref, status: "paused", createdAt: w.clock });
-  }
-  w.clock += 3 * HOUR;
-  assert.deepEqual([await staleTitles(w), await staleTitles(w, a.sid)], [[], []]);
-  for (const job of w.jobs) job.status = "stopped";
-  assert.deepEqual([await staleTitles(w), await staleTitles(w, a.sid)], [["Home page"], ["Slow calendar"]]);
-});
-
-test("ten idle lines that nobody touches are all named within a few replies", async (t) => {
-  const w = box(t);
-  const titles = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
-  for (const title of titles) await handled(w, title);
-  w.clock += 3 * HOUR;
-  const named = new Set();
-  for (let reply = 0; reply < 2; reply++) {
-    for (const title of await staleTitles(w)) named.add(title);
-    w.clock += 60_000;
-  }
-  assert.deepEqual([...named].sort(), [...titles].sort());
-});
-
-test("at most 8 lines are named, the least recently named first, then the longest idle", async (t) => {
-  const w = box(t);
-  const titles = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
-  const ids = [];
-  for (const title of titles) ids.push(await handled(w, title));
-  w.clock += 3 * HOUR;
-  assert.deepEqual(await staleTitles(w), titles.slice(0, 8));
-  await w.call([{ op: "finish", ask: ids[0], result: "Done." }, { op: "finish", ask: ids[1], result: "Done." }]);
-  // Nine and Ten were never named, so they come before the six that were
-  assert.deepEqual(await staleTitles(w), ["Nine", "Ten", ...titles.slice(2, 8)]);
-});
-
-test("a line updated after it was named stays out for 24 hours", async (t) => {
-  const w = box(t);
-  const id = await handled(w, "Home page");
-  w.clock += 3 * HOUR;
-  assert.deepEqual(await staleTitles(w), ["Home page"]);
-  assert.deepEqual(await staleTitles(w), ["Home page"], "not acted on: named again");
-  await w.call([{ op: "now", ask: id, now: "Waiting for the supplier to answer" }]);
-  w.clock += 23 * HOUR;
-  assert.deepEqual(await staleTitles(w), []);
-  w.clock += 2 * HOUR;
-  assert.deepEqual(await staleTitles(w), ["Home page"]);
-});
-
-test("a line's own conversation is reminded about its own line only, under the same conditions", async (t) => {
-  const w = box(t);
-  const a = await w.started("Slow calendar");
-  await w.started("Gift cards");
-  await handled(w, "Home page");
-  await w.call([{ op: "now", ask: a.ask, now: "Tests are being finished" }], a.sid);
-  assert.equal(await w.tool.noteFor(a.sid), "");
-  w.clock += 3 * HOUR;
-  assert.equal(
-    await w.tool.noteFor(a.sid),
-    `This line looks finished or out of date (\`finish\` it if the user has the result: delivered, live or accepted; waiting for them to try it is finished. \`drop\` it if cancelled. Else set a true \`now\` that says what it waits for):\n- ${a.ask}: Slow calendar | now: Tests are being finished`,
-  );
-  await w.call([{ op: "now", ask: a.ask, now: "Waiting for your answer by mail" }], a.sid);
-  w.clock += 3 * HOUR;
-  assert.equal(await w.tool.noteFor(a.sid), "");
-});
 
 test("a line where nothing has started is named once, and the note says to finish it if it is done", async (t) => {
   const w = box(t);
@@ -610,8 +456,30 @@ test("a line where nothing has started is named once, and the note says to finis
   w.clock += 3 * HOUR;
   assert.equal(
     await w.tool.noteFor("ses_main"),
-    `Lines where nothing has started (\`finish\` one that is already done; else start it, or do the work and keep it with now):\n- ${ask}: Small thing`,
+    `Lines where nothing has started (\`finish\` one that is already done; else start it, or do the work and keep it with now; or say why not with wait or needs):\n- ${ask}: Small thing`,
   );
+});
+
+test("wait and needs are said by whoever may say now, and lines reports them", async (t) => {
+  const w = box(t);
+  const a = await w.started("Slow calendar");
+  const { ask: mine } = w.line("Home page");
+  await w.call([{ op: "wait", ask: mine, what: "The supplier's answer", until: "1970-02-01" }]);
+  await assert.rejects(w.call([{ op: "needs", ask: mine, what: "Choose a price" }], a.sid), /another conversation/);
+  await w.call([{ op: "needs", ask: a.ask, what: "Choose a price" }], a.sid);
+  const { asks } = await w.one({ op: "lines" });
+  assert.deepEqual(asks.map((x) => [x.ask, x.waiting, x.until, x.needs]).sort(), [
+    [a.ask, undefined, undefined, "Choose a price"],
+    [mine, "The supplier's answer", "1970-02-01T12:00:00.000Z", undefined],
+  ].sort());
+});
+
+test("a line that says what it waits for isn't named as not started", async (t) => {
+  const w = box(t);
+  const { ask } = w.line("Small thing");
+  await w.call([{ op: "wait", ask, what: "Your holiday to end" }]);
+  w.answered();
+  assert.equal(await w.tool.noteFor("ses_main"), "");
 });
 
 test("lines ignores a messages argument", async (t) => {
@@ -622,12 +490,11 @@ test("lines ignores a messages argument", async (t) => {
   }
 });
 
-test("Manta's own chat sees, is reminded of and updates the lines of the projects with side chats on", async (t) => {
+test("Manta's own chat sees, is told of and updates the lines of the projects with side chats on", async (t) => {
   const w = box(t);
   w.facts.ses_own = { led: true, project: null, own: true };
-  const id = await handled(w, "Home page");
-  w.clock += 3 * HOUR;
-  assert.match(await w.tool.noteFor("ses_own"), new RegExp(`${id}: Home page \\(${PROJECT}\\) \\| now: Live; waiting for your try`));
+  const { ask: id } = w.line("Home page");
+  assert.match(await w.tool.noteFor("ses_own"), new RegExp(`${id}: Home page \\(${PROJECT}\\)`));
   assert.deepEqual((await w.one({ op: "lines" }, "ses_own")).asks.map((a) => a.ask), [id]);
   assert.equal((await w.one({ op: "finish", ask: id, result: "The home page is live." }, "ses_own")).state, "done");
 });

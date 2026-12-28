@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { mapTimeline } from "../../shared/opencodeV2.mjs";
 import { askStores } from "../fixtures/askStores.mjs";
 import { createBus } from "../events.mjs";
+import { startPoller } from "../startPoller.mjs";
 import { createThreadResolver } from "../handoff/thread.mjs";
 import { createAsksEngine, createSessionFacts } from "./engine.mjs";
 import { createAsksRoute } from "./routes.mjs";
@@ -348,4 +349,29 @@ test("a line started from Manta's own chat works in the project's folder; with n
   const refused = await w.call("ses_own", [{ op: "start", ask: other, brief: "Add receipts." }]).catch((e) => e);
   assert.equal(refused.message ?? refused.error, "That project has no folder on this box, so nothing was started.");
   assert.equal(w.asks.ask(other).work_session, null);
+});
+
+test("the box's own sweep picks up a line nobody explained, in the conversation that leads it", async (t) => {
+  const real = Date.now;
+  let ahead = 0;
+  t.after(() => (Date.now = real));
+  Date.now = () => real() + ahead; // before the box is built: its parts take the clock as they are made
+  const w = box(t);
+  w.says("Sell gift cards");
+  await w.side.reader.settled(["msg_user1"], 1000);
+  ahead = 20 * 60_000;
+  // as index.mjs starts it (the test above pins that line)
+  const poller = startPoller(() => w.side.work.sweep(), { intervalMs: 60_000, label: "asks-sweep-test" });
+  t.after(() => poller.stop());
+  await flush();
+  const sent = w.session("ses_main").records.filter((r) => r.text?.startsWith("From Manta."));
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /Gift cards/);
+});
+
+test("every opencode call the side chats make exists on the box's opencode module", async () => {
+  const oc = await import("../opencode.mjs");
+  const used = [...new Set([...readFileSync(new URL("./wiring.mjs", import.meta.url), "utf8").matchAll(/\boc\.(\w+)\(/g)].map((m) => m[1]))];
+  assert.ok(used.includes("getSessionStatus") && used.includes("readSession"));
+  assert.deepEqual(used.filter((name) => typeof oc[name] !== "function"), []);
 });

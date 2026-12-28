@@ -4,11 +4,12 @@ import type { DelegateJobStatus } from "./types.js";
 
 /**
  * Where a line stands, which is also the group it is listed in.
- * `running`: work is going on. `needs`: it waits for the user. `stopped`: it didn't finish. `still`: open, and nothing has moved.
+ * `running`: work is going on. `needs`: it waits for the user (with a `question` card, or for an action its `line` says). `stopped`: it
+ * didn't finish. `waiting`: open, nothing running, nothing asked of the user.
  * `done`: finished on Manta's word and not seen yet. `earlier`: dropped, or finished and seen. A line the screen showed as `done` stays
  * where it was until the next visit: that is the screen's to keep.
  */
-export type AskState = "running" | "needs" | "stopped" | "still" | "done" | "earlier";
+export type AskState = "running" | "needs" | "stopped" | "waiting" | "done" | "earlier";
 
 /** A run of the ask's, shown as one folded step inside the line. */
 export interface AskRun {
@@ -37,6 +38,8 @@ export interface AskLine {
   line: string;
   result?: string;
   link?: string;
+  /** For a `waiting` line: when what it waits for is due, in ms. */
+  until?: number;
   /** When the ask last moved, in ms. Seeing a line doesn't move it. */
   movedAt: number;
   /** The open question that makes the line `needs`. */
@@ -127,7 +130,7 @@ export const EXAMPLE_ASKS_LIST: Extract<AsksList, { enabled: true }> = {
       open: { sessionId: "ses_import", cwd: "/home/sam/harbor" }, runs: [],
     },
     {
-      id: "ask_3d4e5f6a7b8c", title: "Reviews from past guests", state: "still", line: "Nothing has happened since Tuesday", movedAt: 1798030000000, seen: false,
+      id: "ask_3d4e5f6a7b8c", title: "Reviews from past guests", state: "waiting", line: "Waiting for the first guest reviews", movedAt: 1798030000000, seen: false,
       open: { sessionId: "ses_reviews", cwd: "/home/sam/harbor" }, runs: [],
     },
     {
