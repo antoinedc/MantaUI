@@ -47,7 +47,6 @@ export function transcriptProps(messages: OpencodeMessage[], running = false, ov
     showThinking: false,
     running,
     liveTurn: null,
-    progress: null,
     isActive: true,
     activeTodos: null,
     questions: [],

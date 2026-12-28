@@ -372,6 +372,12 @@ struct StreamFlushPayload: Codable, Equatable, Sendable {
     var replay: Bool? = nil
 }
 
+/// `sub: "stepEnded"` — one step of the running turn finished; `tokens` is what that assistant message used.
+struct StreamStepEndedPayload: Codable, Equatable, Sendable {
+    var messageID: String
+    var tokens: OpencodeTokenUsage
+}
+
 /// `sub: "running"` — derived from `session.status` (busy/tworking/retry).
 struct StreamRunningPayload: Codable, Equatable, Sendable {
     var running: Bool

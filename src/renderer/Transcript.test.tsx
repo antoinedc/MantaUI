@@ -485,14 +485,23 @@ describe("Transcript collapsed tool activity", () => {
     expect(lines(h)).toHaveLength(0);
     expect(rowIds(h)).toEqual(["u1", "a1"]); // the tool-only rows are withheld too
     const working = h.container.querySelector(".manta-working-indicator")!;
-    expect(working.textContent).toContain("Reading b.ts…");
-    expect(working.textContent).toContain("2 tools");
+    expect(working.textContent).toContain("300 tokens");
+    expect(working.textContent).not.toContain("b.ts");
     // Clicking it expands the same tool list.
     expect(cards(h)).toHaveLength(0);
     act(() => (working.querySelector("button") as HTMLElement).click());
     expect(cards(h)).toHaveLength(2);
   });
 
+
+  it("opened after text followed the commands: no claim that nothing ran", () => {
+    resetTranscriptMotion();
+    const running = [msg("u1", "user", "go"), asst("a1", [read("a1r", "a1", "a.ts"), text("a1t", "a1", "Found it.")])];
+    h = mount(<Transcript {...props(running, true)} />);
+    const working = h.container.querySelector(".manta-working-indicator")!;
+    act(() => (working.querySelector("button") as HTMLElement).click());
+    expect(working.textContent).not.toContain("No commands yet");
+  });
 
   it("publishes a locator that maps absorbed messages onto the row that draws them", () => {
     resetTranscriptMotion();
