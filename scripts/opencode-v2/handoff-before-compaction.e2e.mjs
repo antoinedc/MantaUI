@@ -47,6 +47,12 @@ function resultsSoFar(body) {
 const decideFn = (body) => {
   const all = (body.messages ?? []).map(textOf).join("\n");
   if ((body.messages ?? []).slice(-1).some((m) => textOf(m).includes("manta-handoff-generate"))) return { kind: "text", text: HANDOFF_BODY };
+  // opencode's compaction: the summary has to carry the headings its request names, or it counts as failed
+  const asked = textOf(body.messages?.at(-1));
+  if (/summarize the conversation|summary template/i.test(asked)) {
+    const headings = (body.messages ?? []).map(textOf).findLast((t) => /summarize the conversation/i.test(t)).match(/^#{2,3} .+$/gm) ?? [];
+    return { kind: "text", text: headings.map((h) => `${h}\n- (none)`).join("\n\n") };
+  }
   if (!(body.tools ?? []).length) return { kind: "text", text: "Summary of the work so far." };
   // a new session's first turn (on the handoff text) is small and short, whatever the scenario does to the chat it came from
   const opening = (body.messages ?? []).map(textOf).findLast((t) => /^step \d+$/m.test(t.trim()) || t.includes("## Current state"));
@@ -158,6 +164,7 @@ async function turn(sid, tokens = SMALL) {
 const state = (sid) => api("GET", `/api/handoff?sessionId=${sid}`);
 const timeline = (sid) => oc.listRawTimeline(sid, { maxPages: 5 });
 const compactions = async (sid) => (await timeline(sid)).filter((r) => r.type === "compaction").length;
+const compacted = async (sid) => (await timeline(sid)).some((r) => r.type === "compaction" && r.status === "completed");
 /** The committed handoff of `sid`, or null after `ms`. */
 async function handedOff(sid, ms = 45_000) {
   try {
@@ -229,7 +236,7 @@ const scenarios = {
     script = {
       tokens: () => OVER,
       tool: (n, all, body) => {
-        const name = (body.tools ?? []).map((t) => t.name).find((x) => /handoff$/.test(x));
+        const name = (body.tools ?? []).map((t) => t.name).find((x) => /^(manta_)?handoff$/.test(x));
         const sofar = JSON.stringify(body.messages);
         if (sofar.includes("Handoff queued")) return null;
         if (all.includes(FIRM)) return { kind: "tool", name, input: { action: "handoff", body: HANDOFF_BODY } };
@@ -240,7 +247,7 @@ const scenarios = {
     await send(sid);
     await until("the turn ends", () => idle(sid), 180_000);
     check("d. the firm note was in a model request", mock.requests.slice(before).some((r) => JSON.stringify(r.body.messages).includes(FIRM)));
-    check("d. the model called handoff", mock.requests.slice(before).some((r) => r.decision.name?.endsWith("handoff")));
+    check("d. the model called handoff", mock.requests.slice(before).some((r) => /^(manta_)?handoff$/.test(r.decision.name ?? "")));
     const answers = (await timeline(sid)).flatMap((r) => r.content ?? []).filter((c) => c.type === "tool" && /handoff/.test(c.name));
     check("d. the handoff call was accepted", answers.some((c) => JSON.stringify(c.state).includes("Handoff queued")), JSON.stringify(answers.map((c) => c.state)).slice(0, 700));
     const rec = await expectHandoff("d. one long turn", sid);
@@ -251,8 +258,8 @@ const scenarios = {
     await turn(sid);
     await turn(sid);
     await rpc("opencode:compact-session", sid);
-    await until("a compaction", () => compactions(sid)).catch(() => {});
-    check("e. /compact still compacts", (await compactions(sid)) > 0);
+    await until("a compaction", () => compacted(sid)).catch(() => {});
+    check("e. /compact still compacts", await compacted(sid));
   },
   async f() {
     const sid = await chat();
@@ -268,7 +275,7 @@ const scenarios = {
     await send(sid);
     await until("the turn ends", () => idle(sid), 90_000);
     const rows = await timeline(sid);
-    check("f. a turn that ignores the note is compacted by opencode", (await compactions(sid)) > 0);
+    check("f. a turn that ignores the note is compacted by opencode", await compacted(sid));
     const after = rows.slice(rows.findLastIndex((r) => r.type === "compaction") + 1);
     check("f. and goes on to its reply", after.some((r) => r.type === "assistant" && JSON.stringify(r.content).includes("done")), JSON.stringify(rows.slice(-6).map((r) => [r.type, r.outcome, JSON.stringify(r.content ?? r.text ?? r.summary ?? "").slice(0, 100)])));
     check("f. no message is lost", said.every((id) => rows.some((r) => r.id === id)) && rows.filter((r) => r.type === "user").length === said.length + 1);
