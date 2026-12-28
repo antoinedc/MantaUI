@@ -78,9 +78,12 @@ Yes, by construction.
 | Cut off | State | Next pass |
 |---|---|---|
 | While copying | Live complete, archive transaction rolled back | Copies again |
-| After the copy, before or during OpenCode's delete | In both, or subagents archived and parent live; readers show each once | Compares again, then finishes. If the live one changed, drops the copy |
+| After the copy, before or during OpenCode's delete | In both, or subagents archived and parent live; readers show each once | Compares again, then finishes. If the live one only gained newer messages, drops the copy; if it differs in any other way, keeps both |
 | During a return | OpenCode's import is all or nothing | Imports again |
-| After a return, before the archived copy goes | In both; live wins | Compares, then drops the copy |
+| After a return, before the archived copy goes | In both; live wins | Compares, then drops the copy, by the same rule |
+
+Corrected 28 Dec (#907): this table said to drop the copy whenever the live one changed. After a return that came back different, the copy is the only faithful one.
+The rule, and deletes that overlap a return: `docs/superpowers/specs/2026-12-28-archive-return-gaps.md`.
 
 ## 6. Rollout on this box
 
