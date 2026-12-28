@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { statePath } from "../shared/paths.mjs";
 import { maxRunningJobs } from "./jobLimit.mjs";
-import { configGet, configUpdate, setTaskLimit, taskLimitState } from "./local.mjs";
+import { configGet, configUpdate, projectMetaUpsert, setTaskLimit, taskLimitState } from "./local.mjs";
 
 // (the state folder here is the test's sandbox)
 const file = statePath("config.json");
@@ -53,4 +53,29 @@ test("no file is fine; a value out of bounds is refused and a failed write is sa
   });
   assert.deepEqual(res, { ok: false, code: "failed", message: "Your box didn’t save this: its disk is full." });
   assert.match(logged.join("\n"), /ENOSPC/);
+});
+
+const onDisk = () => JSON.parse(readFileSync(file, "utf8"));
+
+test("a hand edit of another setting survives saving the limit, and any other settings save", async (t) => {
+  t.after(() => rmSync(file, { force: true }));
+  rmSync(file, { force: true });
+  await configUpdate({ cacheTtl: "1h" });
+  writeFileSync(file, JSON.stringify({ ...onDisk(), cacheTtl: "5m" }));
+  assert.deepEqual(await setTaskLimit(4), { ok: true });
+  assert.deepEqual([onDisk().cacheTtl, onDisk().maxRunningJobs], ["5m", 4]);
+  writeFileSync(file, JSON.stringify({ ...onDisk(), voiceLanguage: "fr" }));
+  await projectMetaUpsert({ tmuxSession: "web", defaultCwd: "~" });
+  assert.equal(onDisk().voiceLanguage, "fr");
+});
+
+test("a settings save running at the same time as a limit save loses neither", async (t) => {
+  t.after(() => rmSync(file, { force: true }));
+  rmSync(file, { force: true });
+  await configUpdate({ cacheTtl: "5m" });
+  await setTaskLimit(4);
+  await Promise.all([setTaskLimit(7), configUpdate({ cacheTtl: "1h" })]);
+  assert.deepEqual([onDisk().cacheTtl, onDisk().maxRunningJobs], ["1h", 7]);
+  await Promise.all([configUpdate({ cacheTtl: "5m" }), setTaskLimit(9), projectMetaUpsert({ tmuxSession: "api", defaultCwd: "~" })]);
+  assert.deepEqual([onDisk().cacheTtl, onDisk().maxRunningJobs, onDisk().projects.some((p) => p.tmuxSession === "api")], ["5m", 9, true]);
 });
