@@ -1151,7 +1151,7 @@ function TranscriptBody({
                     ? voiceNoteByMessageId.get(m.info.id) ?? null
                     : null;
                 const block = bgPlan.blocks.get(m.info.id);
-                const row = insideLine && m.info.role === "user" && m.info.askManta ? (
+                const row = m.info.role === "user" && m.info.askManta ? (
                   <PassedOn messageId={m.info.id} text={concatUserMessageText(m)} />
                 ) : m.info.role === "user" && m.view?.handoff ? (
                   <HandoffRow messageId={m.info.id} text={concatUserMessageText(m)} at={m.info.time?.created} onPress={detach} />

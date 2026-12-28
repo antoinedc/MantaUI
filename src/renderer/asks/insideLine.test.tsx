@@ -78,10 +78,14 @@ describe("what Manta passed on", () => {
     expect(bubbles().join()).not.toContain(BRIEF);
   });
 
-  it("is drawn as before outside a line", () => {
-    show([info(user("u1", BRIEF), { askManta: { ask: LINE.id } })]);
-    expect(buttons("What Manta passed on")).toHaveLength(0);
+  it("is folded in the main conversation too, never a bubble of yours", () => {
+    show([info(user("u1", BRIEF), { askManta: { ask: LINE.id } }), user("u2", "yes, sell them")]);
+    expect(buttons("What Manta passed on")).toHaveLength(1);
+    expect(h!.container.textContent).not.toContain(BRIEF);
+    expect(bubbles()).toEqual(["yes, sell them"]);
+    press(buttons("What Manta passed on")[0]);
     expect(h!.container.textContent).toContain(BRIEF);
+    expect(bubbles().join()).not.toContain(BRIEF);
   });
 });
 

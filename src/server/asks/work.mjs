@@ -153,7 +153,7 @@ export function createAskWork({
   });
   /** Posts to a main conversation (a finish, a note). The rest of the outbox goes to the ask's own. */
   const isPost = (e) => e.kind === "finish" || e.kind === "note";
-  const laneOf = (e) => (e.kind === "finish" ? `post:${e.ask}` : e.kind === "note" ? `note:${e.session}` : store.survivor(e.ask).id);
+  const laneOf = (e) => (e.kind === "finish" ? `post:${e.ask}` : e.kind === "note" ? `note:${e.session}` : e.to ? `to:${e.ask}` : store.survivor(e.ask).id);
 
   /** Is `id` already in the conversation, delivered or waiting? For a repeat only. Throws when that can't be told. */
   async function arrived(sessionId, id) {
@@ -181,7 +181,7 @@ export function createAskWork({
       return;
     }
     if (e.kind === "prompt") {
-      const target = live(store.survivor(e.ask).work_session);
+      const target = live(e.to ?? store.survivor(e.ask).work_session); // `to`: the main conversation, for a line without one
       if (e.tried && (await arrived(target, e.id))) return;
       patch(e.id, { tried: true });
       await send({ sessionId: target, messageID: e.id, ...(await sendable(e)), delivery: "steer", ...(e.metadata ? { metadata: e.metadata } : {}) });
@@ -295,16 +295,24 @@ export function createAskWork({
     }
   }
 
+  /** What tells the main conversation that a message written in a side chat is about a line it handles itself. */
+  function forMain(ask, sessionID, context) {
+    const from = askOfSession(store, thread, sessionID).title;
+    const head = `From Manta. The user wrote this in "${from}" about "${ask.title}" (${ask.id}), which has no conversation of its own. It is yours to act on, even where a note from the box says it is handled there. Their words follow, word for word.`;
+    return prompt(ask.id, context ? `${head}\n\nFrom Manta, not the user's words: ${context}` : head);
+  }
+
   /**
    * Passes the user's own messages to the ask's working conversation, each once per ask. `context` is Manta's, and marked so.
+   * `side`: a side chat passes on what the user wrote in it; a line without a conversation then gets it in the main one.
    * `alsoNamed`: the other asks the same call passes these messages to. A new message takes a finished or dropped line up again.
    */
-  async function planTell({ ask: askId, messages, context, now: line, sessionID, alsoNamed = [] }) {
+  async function planTell({ ask: askId, messages, context, now: line, sessionID, alsoNamed = [], side = false }) {
     const a = await need(askId);
-    if (!a.work_session) refuse("invalid_input", `${a.id} has no conversation yet: use start`, 409);
+    if (!a.work_session && !side) refuse("invalid_input", `${a.id} has no conversation yet: use start`, 409);
     if (!messages?.length) refuse("invalid_input", "Name the user's messages to pass on");
     const nowText = line === undefined ? null : checked(line, NOW_MAX, "sub-line");
-    const copies = await Promise.all(messages.map((id) => named(id, sessionID, a.id)));
+    const copies = await Promise.all(messages.map((id) => named(id, sessionID, side ? undefined : a.id)));
     const commit = () => {
       const fresh = copies.filter((m) => !told(a.id, m.messageId));
       for (const m of fresh) {
@@ -314,8 +322,17 @@ export function createAskWork({
       }
       const reopen = fresh.length && store.ask(a.id).state !== "open" ? REOPEN : {};
       if (nowText || fresh.length) store.update(a.id, { ...reopen, ...(nowText ? { now_text: nowText } : {}) });
-      if (fresh.length) enqueue([...(context?.trim() ? [prompt(a.id, `From Manta, not the user's words: ${context.trim()}`)] : []), ...fresh.map((m) => copy(a.id, m))]);
-      return { ask: a.id, sent: fresh.map((m) => m.messageId), already: copies.filter((m) => !fresh.includes(m)).map((m) => m.messageId) };
+      // read here: the line may have been started since this was planned
+      const { work_session: theirs, home_session: home } = store.survivor(a.id);
+      if (fresh.length && theirs) enqueue([...(context?.trim() ? [prompt(a.id, `From Manta, not the user's words: ${context.trim()}`)] : []), ...fresh.map((m) => copy(a.id, m))]);
+      else if (fresh.length) {
+        const to = mainOf(home);
+        enqueue([forMain(a, sessionID, context?.trim()), ...fresh.map((m) => copy(a.id, m))].map((e) => ({ ...e, to })));
+      }
+      return {
+        ask: a.id, sent: fresh.map((m) => m.messageId), already: copies.filter((m) => !fresh.includes(m)).map((m) => m.messageId),
+        ...(side ? { passedTo: theirs ? "the line's own conversation" : "the main conversation" } : {}),
+      };
     };
     return { project: a.project_slug, commit };
   }
