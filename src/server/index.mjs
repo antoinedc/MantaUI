@@ -2239,13 +2239,12 @@ forgeRulesEngine = createRulesEngine({
       link,
     });
   },
-  notify: async ({ message, event }) =>
-    push.fireNotify({
-      source: "forge",
-      message: message ?? "Forge event",
-      title: event?.type ?? "Forge",
-      urgent: false,
-    }),
+  // not awaited: a forge gives its webhook 10 s, and a notification said in a voice call can take 30
+  notify: async ({ message, event }) => {
+    void push
+      .fireNotify({ source: "forge", message: message ?? "Forge event", title: event?.type ?? "Forge", urgent: false })
+      .catch((e) => console.warn(`[forge-rules] couldn't notify: ${e?.message ?? e}`));
+  },
   invalidateInbox: async ({ repoKey }) => {
     // The inbox cache is invalidated on the bus; the engine never logs or
     // wakes a session for an inbox verb.
@@ -4138,6 +4137,8 @@ const voice = createVoice({
   },
 });
 voice.keepLog();
+// a notification about to go out during a call is said instead (voice/news.mjs)
+push.setNewsOffer(voice.offer);
 // before the drain closes the sockets: the window is told the call ended
 for (const signal of ["SIGTERM", "SIGINT"]) process.prependListener(signal, () => void voice.close());
 // Which project's secrets a conversation gets (the card's RPC channels, the agent's /api/secrets tools and secret_share).

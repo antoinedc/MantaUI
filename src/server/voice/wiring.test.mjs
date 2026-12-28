@@ -12,7 +12,7 @@ import { answerWriter, createVoice, patientIds, readVoiceKey } from "./wiring.mj
 const HELLO = { t: "hello", v: 1, screen: { view: "home", project: null, page: null } };
 const quiet = { write: async () => {} };
 
-async function box({ voiceMode = "on", key = "k", opened = [], rpcs = {}, choose } = {}) {
+async function box({ voiceMode = "on", key = "k", opened = [], rpcs = {}, choose, readers, audio = false } = {}) {
   let on;
   const voice = createVoice({
     configGet: async () => ({ voiceMode }),
@@ -25,9 +25,14 @@ async function box({ voiceMode = "on", key = "k", opened = [], rpcs = {}, choose
     openService: async (a) => {
       opened.push(a);
       on = a.on;
-      return { audio() {}, say(id) { queueMicrotask(() => on.sayDone({ id })); }, hush() {}, close: async () => {}, seconds: () => 1 };
+      const say = (id) => queueMicrotask(() => {
+        if (audio) on.audio(Buffer.alloc(4));
+        on.sayDone({ id });
+      });
+      return { audio() {}, say, hush() {}, close: async () => {}, seconds: () => 1 };
     },
     choose,
+    readers,
     log: quiet,
   });
   const server = createServer();
@@ -90,6 +95,24 @@ test("a call over the socket: hello sent at once is heard, typed words run a com
   await c.until((m) => m.t === "said" && m.text.endsWith("Harbor is open."));
   await b.voice.close();
   assert.equal((await c.until((m) => m.t === "ended")).code, "box_stopping");
+  b.close();
+});
+
+test("news is offered to the live call, and is heard once the window has played it", async () => {
+  const readers = { redactor: async () => ({ redact: async (text) => ({ text }) }) };
+  const b = await box({ readers, audio: true });
+  const from = () => ({ signal: new AbortController().signal, project: async () => null });
+  const news = { title: "Notification", body: "The copy finished." };
+  assert.equal(b.voice.offer(news, from()), null);
+  const c = await client(b.url);
+  c.send(HELLO);
+  await c.until((m) => m.t === "ready");
+  const heard = b.voice.offer(news, from());
+  await c.until((m) => m.t === "said" && m.text === "The copy finished.");
+  c.send({ t: "played" });
+  assert.equal(await heard, true);
+  await b.voice.close();
+  assert.equal(b.voice.offer(news, from()), null);
   b.close();
 });
 
