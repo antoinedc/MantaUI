@@ -61,7 +61,7 @@ function box(t, { lines = [PROJECT], reader = true } = {}) {
       parts: [{ type: "tool", tool: "ask_line", callID: r.callID, state: { status: r.status, input: { ops: r.ops } } }],
     })),
     timeline: async (sid) => session(sid).records,
-    questions: { openCards: async (id) => w.questions[id] ?? [] },
+    questions: { openCards: async (id) => w.questions[id] ?? [], heldByAsk: () => new Map() },
     userStarted, thread, publish, now: () => ++w.clock,
   });
   w.tool = make();

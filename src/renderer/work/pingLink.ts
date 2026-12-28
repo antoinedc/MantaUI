@@ -20,7 +20,8 @@ export type PingLinkDeps = {
 /** How long Home is given to draw (its read is out) before the card is looked for no more. */
 export const CARD_WAIT_MS = 2500;
 
-const cardOf = (key: string): HTMLElement | null => [...document.querySelectorAll<HTMLElement>('[data-testid="wm-decision"]')].find((el) => el.dataset.key === key) ?? null;
+// (a line's conversation may hold a hidden copy of the same card: this is Home's)
+const cardOf = (key: string): HTMLElement | null => [...document.querySelectorAll<HTMLElement>('[data-testid="wm-decision"]')].find((el) => el.dataset.key === key && !el.closest("[data-asks-region]")) ?? null;
 
 /** Brings Home's decision card into view and puts focus on it, once it has drawn. Gives up quietly after CARD_WAIT_MS: Home itself is open, and that is where the card is meant to be. */
 export function revealDecisionCard(key: string, { raf = requestAnimationFrame, now = () => performance.now() }: { raf?: (cb: () => void) => unknown; now?: () => number } = {}): void {
@@ -45,7 +46,7 @@ export async function findAskLine({ project, sessionId, key }: { project: string
   for (const slug of projects) {
     const list = await window.api.asksList({ project: slug });
     if (!list?.enabled) continue;
-    const line = list.asks.find((a) => !a.open.messageId && ((sessionId && a.open.sessionId === sessionId) || (key && a.question && key.split(":").includes(a.question.id))));
+    const line = list.asks.find((a) => !a.open.messageId && ((sessionId && a.open.sessionId === sessionId) || (key && [a.question?.id, ...(a.held ?? [])].some((id) => id && key.split(":").includes(id)))));
     if (line) return { project: slug, id: line.id };
   }
   return null;

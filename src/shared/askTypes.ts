@@ -42,8 +42,10 @@ export interface AskLine {
   until?: number;
   /** When the ask last moved, in ms. Seeing a line doesn't move it. */
   movedAt: number;
-  /** The open question that makes the line `needs`. */
-  question?: { id: string; text: string };
+  /** The open question that makes the line `needs`. `held`: it is on a work item (`id` is the item's), answered on its card only. */
+  question?: { id: string; text: string; held?: true };
+  /** The work items of this line with a question that waits for the user (`NeedsYou.itemWaits[].waitId`): its conversation shows their cards. */
+  held?: string[];
   /** The user has seen it finished (stored on the box, so every device agrees). */
   seen: boolean;
   open: AskTarget;

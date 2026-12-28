@@ -36,6 +36,17 @@ describe("openPing", () => {
     }));
   });
 
+  it("brings Home's card into view, not the copy a line's hidden conversation holds", () => {
+    const copy = '<article data-testid="wm-decision" data-key="wait:itm_1:3"></article>';
+    document.body.innerHTML = `<div data-asks-region>${copy}</div>${copy}`;
+    const [inLine, home] = [...document.querySelectorAll("article")] as HTMLElement[];
+    inLine.scrollIntoView = vi.fn();
+    home.scrollIntoView = vi.fn();
+    revealDecisionCard("wait:itm_1:3", { raf: (cb) => cb(), now: () => 0 });
+    expect(home.scrollIntoView).toHaveBeenCalled();
+    expect(inLine.scrollIntoView).not.toHaveBeenCalled();
+  });
+
   it("a ping that counts several decisions just goes Home", () => {
     const d = deps();
     void openPing({ kind: "decision", key: null }, "envie", d);

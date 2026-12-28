@@ -41,9 +41,10 @@ const endedAt = (job) => job.finishedAt ?? job.createdAt ?? 0;
  * @param {(sessionID: string) => string} deps.liveSession  where a conversation is now, after handoffs
  * @param {(sessionID: string) => Promise<{state: string, session?: {directory?: string}}>} deps.readSession
  * @param {() => Iterable<string>} [deps.runningSessions]  the conversations running a turn now
+ * @param {() => Map<string, object[]>} [deps.held]  ask id → the tracker's questions on its items (questions.mjs `heldByAsk`)
  * @param {(project: string) => object[] | Promise<object[]>} [deps.finishes]  the finish sentences of the last 7 days, passed through
  */
-export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSession, readSession, runningSessions = () => [], finishes = () => [], now = Date.now }) {
+export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSession, readSession, runningSessions = () => [], finishes = () => [], held = () => new Map(), now = Date.now }) {
   const folders = new Map(); // session -> {cwd, at}; the app reads the list on every change
 
   async function folderOf(sessionID) {
@@ -76,8 +77,10 @@ export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSe
     return null;
   }
 
-  async function view({ ask, mine, cards, family }, busy) {
-    const question = ask.state === "dropped" ? null : await openQuestion(cards);
+  async function view({ ask, mine, cards, family }, busy, heldBy) {
+    const waits = heldBy.get(ask.id) ?? []; // (none for a dropped ask)
+    const card = ask.state === "dropped" ? null : await openQuestion(cards);
+    const question = card ?? (waits.length ? { id: waits[0].itemId, text: waits[0].question || waits[0].title, held: true } : null);
     const work = ask.work_session ? liveSession(ask.work_session) : null;
     const running = busy.has(work) || mine.some((r) => r.job.status === "running");
     const queued = mine.some((r) => r.job.status === "queued");
@@ -125,6 +128,7 @@ export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSe
       ...(ask.link ? { link: ask.link } : {}),
       movedAt: Math.max(ask.updated_at, ...mine.map((r) => endedAt(r.job))),
       ...(question ? { question } : {}),
+      ...(waits.length ? { held: waits.map((w) => w.itemId) } : {}),
       ...(state === "waiting" && isWaiting(ask, now()) && ask.wait_until ? { until: ask.wait_until } : {}),
       seen: ask.seen_at !== null,
       open: { sessionId: work ?? liveSession(ask.home_session), ...(messageId ? { messageId } : {}) },
@@ -166,7 +170,8 @@ export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSe
       const asks = new Map([...store.openAsks(project, -1), ...store.recentAsks(project, LIST_MAX)].map((a) => [a.id, a]));
       const gathered = [...asks.values()].map((a) => gather(a, jobs));
       const busy = new Set(runningSessions());
-      const views = await Promise.all(gathered.map((g) => view(g, busy)));
+      const heldBy = held();
+      const views = await Promise.all(gathered.map((g) => view(g, busy, heldBy)));
 
       const sessions = [...new Set(views.map((v) => v.open.sessionId))];
       const cwds = new Map(await Promise.all(sessions.map(async (sid) => [sid, await folderOf(sid)])));

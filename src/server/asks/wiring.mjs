@@ -26,12 +26,13 @@ import { createAskWork } from "./work.mjs";
  * @param {object} deps.correlator  the command correlator
  * @param {(id: string) => Promise<object|null>} deps.card  one stored question card
  * @param {(id: string, messageID: string) => Promise<{ok: boolean, error?: string, question?: object}>} deps.answerRecommended
+ * @param {() => object[]} deps.itemWaits  the tracker's questions that wait for the user
  * @param {() => Iterable<string>} deps.runningSessions
  * @param {(event: {kind: string, payload: object}) => void} deps.publish
  * @param {(listener: (event: object) => void) => void} deps.subscribe  the bus publish goes to
  */
 export function createSideChats({
-  handle, asks, oc, handoff, delegate, agents, promptOrigins, correlator, card, answerRecommended, runningSessions, publish, subscribe, readJsonBody, respondJson,
+  handle, asks, oc, handoff, delegate, agents, promptOrigins, correlator, card, answerRecommended, itemWaits, runningSessions, publish, subscribe, readJsonBody, respondJson,
   warn = console.warn,
 }) {
   const { lineEnabled, lineProjects } = asks;
@@ -40,7 +41,10 @@ export function createSideChats({
   const facts = createSessionFacts({ classifySession: (sid) => agents.classifySession(sid), projectScope: (sid) => agents.projectScope(sid) });
   const runs = () => delegate.loadRecordsStrict();
 
+  const held = () => questions.heldByAsk(); // (built below, over `work`)
+
   const work = createAskWork({
+    held,
     handle, lineEnabled, lineProjects, thread, userStarted, commandOf: (id) => correlator.originOf(id),
     readMessage: (sid, id) => oc.getMessage(sid, id), readMessageStrict: (sid, id) => oc.readMessageStrict(sid, id),
     listInbox: (sid) => oc.listInbox(sid), readSession: (sid) => oc.readSession(sid), createSession: (args) => oc.createSession(args),
@@ -65,7 +69,7 @@ export function createSideChats({
     thread, publish, warn,
   });
 
-  const questions = createAskQuestions({ handle, lineProjects, thread, mainOf: work.mainOf, card });
+  const questions = createAskQuestions({ handle, lineProjects, thread, mainOf: work.mainOf, card, itemWaits });
   /** The reader as the box calls it: an accepted message is also noted in the main conversation when it was written in a line. */
   const accepted = {
     ...reader,
@@ -84,12 +88,12 @@ export function createSideChats({
   const asksRead = createAsksRead({
     store: createAskStore({ handle }), lineEnabled, publish, runs, card,
     liveSession: (sid) => handoff.resolveAdmissionTarget(sid).target, readSession: (sid) => oc.readSession(sid),
-    runningSessions, finishes: (project) => work.finishes(project),
+    runningSessions, finishes: (project) => work.finishes(project), held,
   });
 
   const ties = createTies({ store: createAskStore({ handle }), lineProjects, timeline: (sid, o) => oc.listRawTimeline(sid, o), publish });
   const tieLoose = (sid) => ties.tieLoose(sid).catch((e) => warn(`[asks] couldn't tie what ${sid} made to a line:`, e?.message ?? e));
-  const listChanged = createListChanges({ store: createAskStore({ handle }), askOfSession: work.askOfSession, lineProjects, lineEnabled, publish, tieLoose });
+  const listChanged = createListChanges({ store: createAskStore({ handle }), askOfSession: work.askOfSession, lineProjects, lineEnabled, publish, tieLoose, held });
   subscribe((evt) => void listChanged(evt).catch((e) => warn("[asks] couldn't tell whether the list changed:", e?.message ?? e)));
 
   return {

@@ -180,6 +180,7 @@ test("index.mjs connects the pieces", () => {
     /askLineRole: async \(sid\) => \(sideChatsRef \? sideChatsRef\.lineTool\.roleOf\(sid\) : null\)/,
     /isAskWorkSession: \(sid\) => !!sideChatsRef\?\.work\.askOfSession\(sid\)/,
     /asksRead: sideChats\.asksRead/,
+    /itemWaits: \(\) => trackerEngine\.fleetView\(\{ only: "waits" \}\)\.waits/,
     /sideChats\.toolScope\(await agentsEngine\.toolSet\(sid\), sid\)/,
     /if \(await sideChats\.lineRoute\(req, res, url\)\) return;/,
     /startPoller\(\(\) => sideChats\.work\.sweep\(\)/,
