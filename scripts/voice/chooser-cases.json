@@ -1544,6 +1544,35 @@
    "screen": "note2"
   },
   {
+   "id": "F43",
+   "words": "Envoie la note du deuxième bouton.",
+   "expect": {
+    "kind": "unclear"
+   },
+   "language": "fr",
+   "screen": "note2"
+  },
+  {
+   "id": "F44",
+   "words": "C'est bon, envoie-la.",
+   "expect": [
+    {
+     "command": "send_notes",
+     "args": {
+      "which": "this"
+     }
+    },
+    {
+     "command": "send_notes",
+     "args": {
+      "which": "2"
+     }
+    }
+   ],
+   "language": "fr",
+   "screen": "note2"
+  },
+  {
    "id": "F36",
    "words": "Envoie les notes un et trois.",
    "expect": {

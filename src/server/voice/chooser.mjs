@@ -314,16 +314,35 @@ function readNumbers(text, answer) {
   return { named, counts, plain };
 }
 
-// The words of a plain "send it". Anything else may describe a note by what it says ("the note about the title"), and then "this" isn't
-// taken to be the open one.
+// The words of a plain "send it". Anything else may describe a note by what it says ("the note about the title"), and then nothing is
+// taken to be the note he means.
 const PLAIN_SEND = new Set([
   ...SENDING, ...YES_WORDS, ...NEGATIONS,
-  ..."a an one please can could would will you now yeah and then just for me my i have open current left wrote made added him her to hey alright right so um uh here there last".split(" "),
-  ..."un une celle ci celui c' cette ce l' s' stp svp tu peux pouvez pourrais veux voudrais je j' me moi lui leur donc alors maintenant d' accord daccord que qu' viens de ai ajouter ecrire ecrite ajoutee faite ouverte actuelle ici euh bon hein".split(" "),
+  ..."a an one please can could would will you now yeah and then just for me my i have him her to hey alright right so um uh here there last".split(" "),
+  ..."un une celle ci celui c' cette ce l' s' stp svp tu peux pouvez pourrais veux voudrais je j' me moi lui leur donc alors maintenant d' accord daccord que qu' viens de ai ici euh bon hein".split(" "),
+  ..."parfait super voila et ma on ben en too aussi great perfect off over let's page".split(" "),
+  ..."allright toutdesuite estceque cestbon looksgood thatsgood wantto".split(" "), // phrases read as one word (`asPhrases`)
 ]);
+// words that point to one particular note: plain only when that note, or every draft, is what goes
+const LEFT_WORDS = new Set("left wrote made added ajouter ecrire ecrite ajoutee faite laissee faire".split(" "));
+const OPEN_WORDS = new Set("open current ouverte actuelle".split(" "));
 // and, when what would go is every draft, the words that say all of them or how many
 const PLAIN_ALL = new Set([...ALL_WORDS, "of", "mes", "both", ...Object.keys(CARDINALS), ...Object.keys(TENS)]);
-const isPlainSend = (text, all) => normalized(text).every((w) => PLAIN_SEND.has(w) || (all && (PLAIN_ALL.has(w) || /^\d+$/.test(w))));
+// and, when he named a number, the words that say which
+const PLAIN_NUMBER = new Set(["only", "juste", "seulement", "number", "numero", "both", ...ONES, ...LAST, ...Object.keys(CARDINALS), ...Object.keys(ORDINALS), ...Object.keys(TENS)]);
+const DIGITS = /^\d+(?:st|nd|rd|th|er|re|e|eme|ieme)?$/;
+
+/** The words with the everyday phrases as one word each: the "all" of "all right" and the "tout" of "tout de suite" don't say all. */
+const asPhrases = (words) => words.join(" ")
+  .replace(/\b(?:all right|tout de suite|est ce que|c' est bon|looks good|that's good|want to)\b/g, (phrase) => phrase.replace(/[ ']/g, ""))
+  .split(" ");
+
+/** Whether every word is plain. `all`, `named`, `left`, `open`: what the words for all, a number, the note left or the open one may stand for. */
+const isPlainSend = (text, { all, named, left, open }) => asPhrases(normalized(text)).every((w) => PLAIN_SEND.has(w)
+  || (all && (PLAIN_ALL.has(w) || DIGITS.test(w)))
+  || (named && (PLAIN_NUMBER.has(w) || DIGITS.test(w)))
+  || (left && LEFT_WORDS.has(w))
+  || (open && OPEN_WORDS.has(w)));
 
 /** `which` of `send_notes`: "this", "all", the numbers of a plain list, or null for anything else. */
 export function parseWhich(which) {
@@ -355,11 +374,20 @@ function sendsWhatHeSaid(which, { latest, words, screen, leftNote, saidAll, plai
   const going = which === "all" ? drafts : which === "this" ? [current] : which;
   const same = (list) => list.length === going.length && list.every((n) => going.includes(n));
   if (said.counts.some((count) => count !== going.length)) return false;
-  if (!said.named.length) return (which === "all" || same([current]) || (saidAll && same(drafts))) && isPlainSend(plainIn, same(drafts));
+  const all = same(drafts);
+  const named = said.named.length > 0;
+  const onlyDraft = drafts.length === 1 && same(drafts);
+  const plain = isPlainSend(plainIn, {
+    all, named,
+    left: all || named || onlyDraft || (leftNote !== null && same([leftNote])),
+    open: all || named || onlyDraft || same([screen.page?.current]),
+  });
+  if (!plain) return false;
+  if (!named) return which === "all" || same([current]) || (saidAll && all);
   // the screen holds the newest notes only: with that many, a place counted from the first can't be told
   if (notes.length >= NOTES_MAX && said.named.some((x) => x.place > 0)) return false;
-  const named = said.named.map((x) => x.number ?? notes.at(x.place > 0 ? x.place - 1 : -1)?.n);
-  return same([...new Set(named)]);
+  const meant = said.named.map((x) => x.number ?? notes.at(x.place > 0 ? x.place - 1 : -1)?.n);
+  return same([...new Set(meant)]);
 }
 
 /**
@@ -404,7 +432,8 @@ export function checkChoice(choice, { words, latest = words, question = null, pr
     if (!said.some((w) => SENDING.has(w))) return unclear(t.sendNote);
     const drafts = (screen.page?.notes ?? []).filter((n) => !n.sent).length;
     const which = parseWhich(args.which);
-    const saidAll = said.some((w) => ALL_WORDS.has(w)) || ALL_PHRASES.test(said.join(" "));
+    const phrased = asPhrases(said);
+    const saidAll = phrased.some((w) => ALL_WORDS.has(w)) || ALL_PHRASES.test(phrased.join(" "));
     if (which === "all" && !saidAll) return unclear(t.allOrOne);
     const heard = alone ? latest : words;
     // asked which note, his answer stands alone: the description that made Manta ask doesn't hold against "this one"

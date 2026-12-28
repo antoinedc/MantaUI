@@ -293,8 +293,8 @@ test("a note described by what it says is asked about, never taken to be the ope
 
 test("plain ways of saying 'send it' send the open note without a question", async () => {
   const rows = [
-    "send it", "send this note", "send that one", "send the note", "okay, can you send it now please", "send the note I just left",
-    "envoie-la", "envoie cette note", "envoie-le", "tu peux l'envoyer s'il te plaît", "vas-y, envoie la note que je viens d'ajouter",
+    "send it", "send this note", "send that one", "send the note", "okay, can you send it now please",
+    "envoie-la", "envoie cette note", "envoie-le", "tu peux l'envoyer s'il te plaît",
   ];
   for (const words of rows) assert.deepEqual((await sends(words, "this", { current: 1 })).sent, [1], words);
 });
@@ -379,4 +379,87 @@ test("plain ways of saying 'send all' send every draft without a question", asyn
   }
   // "all" said, but the model singled one note out: still asked
   assert.equal((await sends("send all", "this", { current: 1 })).sent, null);
+});
+
+// ---- owner review, round 2: a send goes only when every word he said is plain, or points to the note that goes ----
+
+/** He leaves note 4 with `before` open, then has `after` on screen and says `words`: what the window is asked to send, else what he hears. */
+async function afterLeaving(words, which, { before = 1, after = before, language } = {}) {
+  const c = await onPage(
+    { "leave a note the logo is off": command("leave_note", { text: "the logo is off" }), [words]: send(which) },
+    { screen: page({ current: before }), language, did: (name) => ({ ok: true, data: name === "leave_note" ? { n: 4 } : { count: 1 } }) },
+  );
+  await c.say("leave a note the logo is off");
+  c.window({ t: "screen", screen: page({ current: after, notes: [note(1), note(2), note(3), note(4)] }) });
+  await c.say(words);
+  return c.dos().find((d) => d.name === "send_notes")?.args.which ?? c.spoken().at(-1);
+}
+
+test("review 4: words that point to the note he left, or to the open one, never send another note", async () => {
+  // he left note 4, then opened note 2
+  for (const [words, language] of [["send the note I just left", "en"], ["envoie la note que je viens d'ajouter", "fr"], ["send the note I wrote", "en"]]) {
+    assert.equal(await afterLeaving(words, "this", { after: 2, language }), language === "fr" ? "Quelle note ? Tu en as quatre." : "Which note? You have four.", words);
+  }
+  // the mirror: note 1 open, note 4 just left
+  for (const [words, language] of [["send the open note", "en"], ["envoie la note ouverte", "fr"], ["envoie la note actuelle", "fr"]]) {
+    assert.equal(await afterLeaving(words, "this", { language }), language === "fr" ? "Quelle note ? Tu en as quatre." : "Which note? You have four.", words);
+  }
+});
+
+test("review 4: right after leaving a note, or with the open note and none just left, those words send it", async () => {
+  for (const before of [1, null]) {
+    for (const [words, language] of [["send the note I just left", "en"], ["envoie la note que je viens d'ajouter", "fr"], ["send it", "en"]]) {
+      assert.deepEqual(await afterLeaving(words, "this", { before, language }), [4], `${words}, ${before} open`);
+    }
+  }
+  assert.deepEqual((await sends("send the open note", "this", { current: 1 })).sent, [1]);
+  assert.deepEqual((await sends("envoie la note ouverte", "this", { current: 1, language: "fr" })).sent, [1]);
+  // the only draft is the one those words can mean
+  assert.deepEqual((await sends("send the note I wrote", "this", { notes: [note(2)] })).sent, [2]);
+});
+
+test("review 5: a described note is asked about when the description holds a number", async () => {
+  const rows = [
+    ["envoie la note du deuxième bouton", "this", 2, "fr"],
+    ["envoie celle sur la première image", "this", 1, "fr"],
+    ["send the note about step two", "2", null, "en"],
+    ["send the note on the last screen", "3", null, "en"],
+    ["envoie l'avant-dernière", "this", 3, "fr"],
+  ];
+  for (const [words, which, current, language] of rows) {
+    const asked = language === "fr" ? "Quelle note ? Tu en as trois." : "Which note? You have three.";
+    assert.deepEqual(await sends(words, which, { current, language }), { sent: null, said: asked }, words);
+  }
+  const c = await onPage({ "envoie la note": send("this"), "celle sur la première image": send("1") }, { language: "fr" });
+  await c.say("envoie la note");
+  await c.say("celle sur la première image");
+  assert.deepEqual(c.dos(), []);
+});
+
+test("review 5: a number with 'only' still names the note", async () => {
+  assert.deepEqual((await sends("send only note two", "2")).sent, [2]);
+  assert.deepEqual((await sends("envoie juste la deux", "2", { language: "fr" })).sent, [2]);
+  assert.deepEqual((await sends("envoie seulement la deuxième", "2", { language: "fr" })).sent, [2]);
+});
+
+test("everyday filler goes without a question", async () => {
+  const one = [
+    "C'est bon, envoie-la", "parfait, envoie-la", "voilà, envoie", "est-ce que tu peux l'envoyer", "envoie ma note", "envoie-la tout de suite",
+    "on envoie la note", "Great, send it", "looks good, send it", "all right, send it",
+  ];
+  for (const words of one) assert.deepEqual((await sends(words, "this", { current: 1 })).sent, [1], words);
+  for (const words of ["Envoie toutes les notes de la page", "c'est bon, envoie tout", "send all the notes on this page"]) {
+    assert.deepEqual((await sends(words, "all", { current: 1 })).sent, "all", words);
+  }
+});
+
+test("'tout de suite' and 'all right' never send everything", async () => {
+  for (const [words, language] of [["envoie tout de suite", "fr"], ["all right, send it", "en"]]) {
+    assert.equal((await sends(words, "all", { current: 2, language })).sent, null, words);
+    assert.deepEqual((await sends(words, "this", { current: 2, language })).sent, [2], words);
+  }
+});
+
+test("one note is 'une' in French", async () => {
+  assert.equal((await sends("envoie la note sur le titre", "this", { notes: [note(1)], language: "fr" })).said, "Quelle note ? Tu en as une.");
 });

@@ -110,7 +110,7 @@ const fr = {
   whatNote: "Qu'est-ce que je mets dans la note ?",
   sendNote: "J'envoie la note ?",
   allOrOne: "Toutes les notes, ou une seule ?",
-  whichNote: (n) => `Quelle note ? Tu en as ${FR_COUNTS[n] ?? n}.`,
+  whichNote: (n) => `Quelle note ? Tu en as ${n === 1 ? "une" : FR_COUNTS[n] ?? n}.`,
   noRecommended: (labels) => `Cette question n'a pas d'option recommandée. ${labels.length > 3 ? "Les options sont à l'écran." : `Laquelle : ${listed(labels, "ou")} ?`}`,
   couldntOpen: "Je n'ai pas pu l'ouvrir.",
   isOpen: (name) => `${name} est ouvert.`,
