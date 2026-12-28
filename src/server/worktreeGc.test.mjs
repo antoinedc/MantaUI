@@ -8,7 +8,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cleanupTerminalJob, reclaimStaleWorktree, sweepDelegateJobs } from "./delegate.mjs";
+import { cleanupTerminalJob, reclaimStaleWorktree, sweepDelegateJobs, withRequestCheckout } from "./delegate.mjs";
+import { statePath } from "../shared/paths.mjs";
 import { gitRun } from "./gitExec.mjs";
 import { gitRemoveWorktree } from "./local.mjs";
 import { markTaskWorktree } from "./worktreeLock.mjs";
@@ -1359,6 +1360,102 @@ test("REVIEW #642: commits no branch holds, of a task that ended 40 days ago, su
     await pruneWorktreeMetadata({ folders: [s.repo], git: gitRun, now: () => NOW, log: () => {} });
     const held = existsSync(wt) || git(s.repo, "for-each-ref", "--contains", sha) !== "";
     assert.equal(held, true, "neither a folder nor a reference holds the commit any more");
+  } finally {
+    await s.done();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Temporary request checkouts (<state>/request-checkouts/<root job id>)
+
+/** A sandbox repo with one such checkout, made the way the engine makes it; `jobs` is the store the sweep reads. */
+async function checkoutSandbox(rootId, { dirty = false } = {}) {
+  const s = await sandbox();
+  const directory = statePath("request-checkouts", rootId);
+  git(s.repo, "worktree", "add", "-q", "--detach", directory, "main");
+  if (dirty) await writeFile(join(directory, "uncommitted.txt"), "not committed\n");
+  const done = async () => {
+    await rm(directory, { recursive: true, force: true });
+    await s.done();
+  };
+  return { ...s, directory, done };
+}
+const sweepCheckouts = (s, jobs, over = {}) => {
+  const w = world(jobs);
+  return sweepStaleWorktrees({
+    engine: { ...w.engine, withRequestCheckout },
+    loadJobs: w.deps.load,
+    loadJobsStrict: w.deps.load,
+    activeAreas: NO_AREAS,
+    projectFolders: NO_PROJECTS,
+    git: gitRun,
+    held: NONE_HELD,
+    env: {},
+    log: () => {},
+    ...over,
+  });
+};
+const ended = (id, over = {}) => job(null, { id, finishedAt: NOW, cleanedUp: true, windowIndex: null, ...over });
+
+test("the checkout left behind by an ended task is swept, at once", async () => {
+  const s = await checkoutSandbox("job_ended");
+  try {
+    const r = await sweepCheckouts(s, [ended("job_ended")]);
+    assert.equal(existsSync(s.directory), false);
+    assert.deepEqual(worktreesOf(s.repo), [s.repo]);
+    assert.equal(r.removed, 1);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a checkout no record names is swept too", async () => {
+  const s = await checkoutSandbox("job_pruned");
+  try {
+    await sweepCheckouts(s, []);
+    assert.equal(existsSync(s.directory), false);
+  } finally {
+    await s.done();
+  }
+});
+
+for (const [what, records] of [
+  ["running", [ended("job_live", { status: "running" })]],
+  ["queued", [ended("job_live", { status: "queued" })]],
+  ["paused", [ended("job_live", { status: "paused" })]],
+  ["being placed", [ended("job_live", { status: "running", launchState: "placing" })]],
+  ["continued by a later round", [ended("job_live"), ended("job_next", { rootJobId: "job_live", status: "running" })]],
+]) {
+  test(`the checkout of a task that is ${what} is kept`, async () => {
+    const s = await checkoutSandbox("job_live");
+    try {
+      await sweepCheckouts(s, records);
+      assert.equal(existsSync(s.directory), true);
+    } finally {
+      await s.done();
+    }
+  });
+}
+
+test("the checkout of an ended task with uncommitted changes is kept", async () => {
+  const s = await checkoutSandbox("job_changed", { dirty: true });
+  try {
+    const r = await sweepCheckouts(s, [ended("job_changed")]);
+    assert.equal(existsSync(join(s.directory, "uncommitted.txt")), true);
+    assert.equal(r.skipped.dirty, 1);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a checkout something live holds, or running work uses, is kept; an unreadable job store removes nothing", async () => {
+  const s = await checkoutSandbox("job_held");
+  try {
+    const jobs = [ended("job_held")];
+    await sweepCheckouts(s, jobs, { held: async () => ({ supported: true, paths: new Set([s.directory]) }) });
+    await sweepCheckouts(s, jobs, { activeAreas: async () => [s.directory] });
+    await sweepCheckouts(s, jobs, { loadJobsStrict: async () => { throw new Error("unreadable"); } });
+    assert.equal(existsSync(s.directory), true);
   } finally {
     await s.done();
   }

@@ -1,7 +1,9 @@
 // A handed-off task on a machine (M1-F-split.md, "Seam 2"): `deps.remote` is a fake of the coordinator's side.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -22,6 +24,7 @@ import {
 } from "./delegate.mjs";
 import { createRepeatGate } from "./work/recovery/repeatGate.mjs";
 import { statePath } from "../shared/paths.mjs";
+import { gitRun } from "./gitExec.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createTrackerEngine } from "./tracker/engine.mjs";
 import { createRemoteJobs } from "../coordinator/runs/remoteJobs.mjs";
@@ -677,6 +680,74 @@ test("a tracked task's end reads a checkout of its own commit, never the person'
   await report(w, job);
   assert.deepEqual(seen[0], [directory, job.childSessionID]);
   assert.ok(w.calls.git.includes(`-C ${REPO} worktree add -q --force --detach ${directory} ${HEAD}`));
+});
+
+// A real repository with one commit on `main`, and a tracked task whose temporary checkout is its execution folder.
+async function trackedInRealRepo(afterJobEnded) {
+  const repo = await realpath(await mkdtemp(join(tmpdir(), "evidence-repo-")));
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-C", repo, ...args], { encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main");
+  git("commit", "-q", "--allow-empty", "-m", "init");
+  const w = world();
+  let ends = 0;
+  w.deps.requestDelivery = { afterJobEnded: (j) => ((ends += 1), afterJobEnded(j)) };
+  w.engine = w.newEngine();
+  const job = await start(w);
+  w.deps.gitRun = (args) => gitRun(args); // (only now: the launch was on the fake /repo)
+  w.engine = w.newEngine();
+  const directory = statePath("request-checkouts", job.id);
+  Object.assign(w.job(job.id), { requestTracking: { operationId: "op" }, executionDirectory: directory, parentDirectory: repo, baseSha: git("rev-parse", "HEAD") });
+  const sha = git("rev-parse", "HEAD");
+  // the end goes on in the background: the result is recorded before it is delivered, and again before the cleanup
+  const end = async () => {
+    await report(w, w.job(job.id), { git: { branch: "main", baseSha: sha, headSha: sha, delivered: true, commits: 0, uncommitted: { count: 0, paths: [] } } });
+    for (let i = 0; i < 500 && (ends < 2 || w.calls.synth.length === 0); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(w.calls.synth.length, 1, "the result reaches the chat");
+    await w.engine.withRequestCheckout(job.id, () => {});
+  };
+  return { w, job: w.job(job.id), directory, repo, git, end, done: () => rm(repo, { recursive: true, force: true }) };
+}
+
+test("a tracked task whose evidence can't be recorded leaves no temporary checkout, and its result is still delivered", async () => {
+  let existed = false;
+  const t = await trackedInRealRepo(async (j) => {
+    existed = existsSync(j.executionDirectory);
+    throw new Error("snapshot failed");
+  });
+  try {
+    await t.end();
+    assert.equal(existed, true);
+    assert.equal(existsSync(t.directory), false);
+    assert.equal(t.git("worktree", "list").split("\n").length, 1);
+  } finally {
+    await t.done();
+  }
+});
+
+test("a temporary checkout with uncommitted changes stays when the evidence can't be recorded", async () => {
+  const t = await trackedInRealRepo(async (j) => {
+    await writeFile(join(j.executionDirectory, "note.txt"), "not committed\n");
+    throw new Error("snapshot failed");
+  });
+  try {
+    await t.end();
+    assert.equal(existsSync(join(t.directory, "note.txt")), true);
+  } finally {
+    await rm(t.directory, { recursive: true, force: true });
+    await t.done();
+  }
+});
+
+test("a round's end leaves the temporary checkout a later round of the task still uses", async () => {
+  const t = await trackedInRealRepo(async () => {});
+  try {
+    t.w.jobs.push({ ...t.job, id: "job_later", rootJobId: t.job.id, childSessionID: "ses_later", status: "running" });
+    await t.end();
+    assert.equal(existsSync(t.directory), true);
+  } finally {
+    await rm(t.directory, { recursive: true, force: true });
+    await t.done();
+  }
 });
 
 test("a tracked task: a round's receipt starts where the last one ended, and a machine's own session id is remembered", async () => {
