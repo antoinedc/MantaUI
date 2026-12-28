@@ -317,6 +317,20 @@ test("an item a person filed, worked in two tracker rounds merged as one squash,
   assert.equal(w.state(mine.id), "done");
 });
 
+test("git says whether a version contains an earlier one, and whether a branch only wrote documents", async (t) => {
+  const r = repo(t);
+  const landed = createLandedCheck({ recheckMs: 0 });
+  r.git("checkout", "-qb", "topic");
+  const [one, two] = [r.commit("one"), r.commit("two")];
+  assert.deepEqual([await landed.holds(r.dir, two, one), await landed.holds(r.dir, one, two)], [true, false]);
+  assert.equal(await landed.onlyDocuments(r.dir, two), false);
+  r.git("checkout", "-q", "main");
+  r.git("checkout", "-qb", "mockup");
+  const page = r.commit("mockup.md");
+  assert.equal(await landed.onlyDocuments(r.dir, page), true);
+  assert.equal(await landed.onlyDocuments(r.dir, "f".repeat(40)), false, "a commit git doesn't have proves nothing");
+});
+
 test("one pass asks git about at most 20 items it has no answer for; the rest follow in later passes", async (t) => {
   const r = repo(t);
   const landed = createLandedCheck({ recheckMs: 60_000 });

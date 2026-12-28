@@ -98,7 +98,7 @@ export function closeProblems(answer, packet, facts) {
     const words = answer.rule.words.trim();
     if (answer.rule.done_when !== "merged" || words.split(/\s+/).length < 3 || !packet.rules.includes(words)) bad.push("the project's rules don't say merged is done");
   }
-  if (facts.tasks.some((t) => t.commit && !t.landed)) bad.push("a change isn't in the default branch");
+  if (facts.tasks.some((t) => t.missing)) bad.push("a change isn't in the default branch");
   const last = Math.max(0, ...named.map((f) => f?.at ?? 0));
   if (facts.messages.some((m) => m.at > last)) bad.push("the user wrote after the newest fact");
   return bad;

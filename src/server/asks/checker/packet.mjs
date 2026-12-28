@@ -39,6 +39,12 @@ export function createFacts({ handle, store, runs, card, landed, folderOf, deliv
     return name ? name === base : null;
   }
 
+  /** An earlier round that a merged version contains, or a document beside merged work (a mockup, a review), is no change left to merge. */
+  async function accountedFor(task, wholes) {
+    for (const whole of wholes) if (await landed.holds?.(task.directory, whole, task.commit)) return true;
+    return !!(await landed.onlyDocuments?.(task.directory, task.commit));
+  }
+
   /** Is what the line waits for over? A reference that ended, or the date (without one, the 7 days of `isWaiting`). */
   async function waitOver(a, jobs, at) {
     if (a.wait_until ? a.wait_until <= at : !isWaiting(a, at)) return true;
@@ -97,6 +103,8 @@ export function createFacts({ handle, store, runs, card, landed, folderOf, deliv
       // A merge into the default branch counts before the box has fetched it.
       t.landed = all || merges.some((m) => m.into && m.sha === t.commit) || (await landed(a.project_slug, [versions[i]]));
     }
+    const wholes = [...merges.filter((m) => m.into).map((m) => m.sha), ...committed.filter((t) => t.landed).map((t) => t.commit)];
+    for (const t of committed) t.missing = !t.landed && wholes.length > 0 ? !(await accountedFor(t, wholes)) : !t.landed;
 
     const cards = [];
     for (const l of links.filter((x) => x.kind === "card")) {

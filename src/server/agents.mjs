@@ -1607,6 +1607,14 @@ export function createLandedCheck({ recheckMs = 60_000 } = {}) {
   trackerLanded.defaultBranch = async (directory) => (await defaultTargetTip(directory, new Map()))?.ref.replace(/^refs\/(remotes\/origin|heads)\//, "") ?? null;
   /** Is this commit in, or squash-merged into, the commit `tip`? (The line replay asks about the default branch as it was.) */
   trackerLanded.on = async (directory, commitSha, tip) => (await landedOn({ directory, commitSha }, tip)) === true;
+  /** Does the commit `whole` contain this commit? */
+  trackerLanded.holds = async (directory, whole, commitSha) => (await gitExitCode(["-C", directory, "merge-base", "--is-ancestor", commitSha, whole])) === 0;
+  /** Did the branch this commit ends only write documents (a mockup, a spec, a review), next to the default branch? */
+  trackerLanded.onlyDocuments = async (directory, commitSha) => {
+    const target = await defaultTargetTip(directory, new Map());
+    const files = target && (await gitStdout(["-C", directory, "diff", "--name-only", `${target.tip}...${commitSha}`]));
+    return !!files && files.split("\n").filter(Boolean).every((f) => f.startsWith("docs/") || f.endsWith(".md"));
+  };
   return trackerLanded;
 }
 

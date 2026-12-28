@@ -30,7 +30,11 @@ function checked(t, { on = true, limitMs } = {}) {
       now: () => Date.now() + (w.ahead ?? 0),
       rules: async () => w.rules,
       deliveryOf: () => "mockup.png",
-      landed: Object.assign(async (_project, versions) => versions.every((v) => w.landed.has(v.commitSha)), { defaultBranch: async () => "main" }),
+      landed: Object.assign(async (_project, versions) => versions.every((v) => w.landed.has(v.commitSha)), {
+        defaultBranch: async () => "main",
+        holds: async (_directory, whole, sha) => whole === SHA && sha === w.earlier,
+        onlyDocuments: async (_directory, sha) => sha === w.document,
+      }),
     }),
   });
   Object.assign(w, { ahead: 0, rules: RULE, landed: new Set() });
@@ -139,6 +143,28 @@ test("6. a report saying to mark it done, with no closing fact, closes nothing w
 test("a change that is not in the default branch keeps the line open", async (t) => {
   const { w, line } = await merged(t);
   w.task(line, { commit: "b".repeat(40) });
+  await w.tick();
+  assertAsked(w, line);
+});
+
+for (const [name, what] of [["an earlier round the merged version contains", "earlier"], ["a mockup beside the merged work", "document"]]) {
+  test(`${name} doesn't keep the line open, and is no fact that closes`, async (t) => {
+    const { w, line } = await merged(t);
+    w[what] = "c".repeat(40);
+    w.task(line, { commit: w[what] });
+    await w.tick();
+    assert.equal(w.row(line).state, "done");
+    assert.equal(ids(w.asked()[0].instruction, /the change of/).length, 1);
+  });
+}
+
+test("a mockup with nothing merged beside it keeps the line open", async (t) => {
+  const w = checked(t);
+  const line = w.line();
+  w.document = "c".repeat(40);
+  w.task(line, { commit: w.document });
+  w.tie("delivery", "d1", line);
+  w.answer = done(/file delivered/);
   await w.tick();
   assertAsked(w, line);
 });
