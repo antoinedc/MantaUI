@@ -701,6 +701,7 @@ export function buildCompletionText(job) {
   lines.push("");
   if (status === "failed" || status === "stopped") {
     lines.push(`Error: ${job?.error ?? ""}`);
+    if (job?.helperCut) lines.push("This helper is not restarted by itself. Start it again if you still need it.");
   } else {
     lines.push(String(job?.result ?? ""));
   }
@@ -5224,6 +5225,11 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
     });
     // Cut off because opencode stopped: the box resumes it once itself, so its result waits for that (`settleCutRound`)
     const resume = lostRun && outcome.status === "failed" && !resourcesHeld && typeof deps.autoResume === "function" && resumesItself(live);
+    // A chat's background helper (opencode's own) that opencode's stop cut off: nobody else tells the chat. A task's (or another helper's)
+    // own helpers are its own business: the post would wake it. (Its row may hang under a chat further up, so the launching session is asked too.)
+    const helperCut =
+      lostRun && outcome.status === "failed" && live.origin === "subagent" && !manta && !!live.parentSessionID &&
+      !jobs.some((j) => j.origin !== "observed" && (j.childSessionID === live.parentSessionID || j.childSessionID === live.sessionParentID));
     const next = {
       ...live,
       ...fold,
@@ -5248,14 +5254,15 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       endReason: outcome.status === "failed" ? endReason : null,
       failure: outcome.status === "failed" ? failure : undefined,
       ...(actions ? { toldActions: actions.toldActions, blockedActions: actions.blockedActions, exceededActions: actions.exceededActions, selfReport: actions.selfReport } : {}),
-      completionMessageId: manta ? (live.completionMessageId ?? mintMessageId()) : (live.completionMessageId ?? null),
+      ...(helperCut ? { helperCut } : {}),
+      completionMessageId: manta || helperCut ? (live.completionMessageId ?? mintMessageId()) : (live.completionMessageId ?? null),
       // `deferred`: a finished round that an answer to the task's question will CONTINUE — its result is not posted (the continuation's is the one the
       // chat gets), and neither is `pending` (so the continuation isn't refused). Only a round that finished well and whose lock this caller
       // doesn't hold can be deferred (the continuation takes the session's lock itself).
       completionDelivery:
         resume || (manta && outcome.status === "done" && !resourcesHeld && live.deliverResult !== false && live.continueAfter === true)
           ? "deferred"
-          : resultDeliveryFor(live, manta),
+          : resultDeliveryFor(live, manta || helperCut),
       ...(outcome.status === "done" && waiting.length > 0 ? { waiting } : {}),
     };
     jobs[idx] = next;
