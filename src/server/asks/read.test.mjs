@@ -6,22 +6,27 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createRequestStore } from "../requests/store.mjs";
+import { createThreadResolver } from "../handoff/thread.mjs";
 import { askStores } from "../fixtures/askStores.mjs";
 import { createAsksRead } from "./read.mjs";
 import { createAskStore } from "./store.mjs";
+import { askOfSession } from "./work.mjs";
 
 const PROJECT = "acme-shop";
 const DIR = "/home/sam/acme-shop";
 
 function box(t, { on = true } = {}) {
   const { store } = askStores(t, "asks-read-");
-  const w = { clock: 1000, jobs: [], cards: {}, moved: {}, folders: {}, busy: [], runsBroken: false, sessionReads: [] };
+  const w = { clock: 1000, jobs: [], cards: {}, moved: {}, links: {}, folders: {}, busy: [], runsBroken: false, sessionReads: [] };
+  const thread = (sid) => createThreadResolver({ records: {}, links: w.links })(sid);
+  w.handle = store.trackerHandle();
   w.asks = createAskStore({ handle: store.trackerHandle(), now: () => ++w.clock });
   w.read = createAsksRead({
     now: () => w.clock,
     store: w.asks,
     lineEnabled: async () => on,
     publish: () => {},
+    askOfSession: (sid) => askOfSession(w.asks, thread, sid),
     runs: async () => {
       if (w.runsBroken) throw new Error("disk gone");
       return w.jobs;
@@ -263,11 +268,11 @@ test("runs are told in plain words with their outcome, never with an agent, a to
   w.run(id, { status: "queued" });
   const line = await w.line(id);
   assert.deepEqual(line.runs, [
-    { id: "job_1", state: "done", line: "Checked by a second pair of eyes: One case isn't clear" },
-    { id: "job_2", state: "done", line: "A step of the work: done" },
-    { id: "job_3", state: "failed", line: "A step of the work: didn't finish" },
-    { id: "job_4", state: "running", line: "Trying it on older phones" },
-    { id: "job_5", state: "queued", line: "A step of the work: waiting to start" },
+    { id: "job_1", sessionId: "ses_job_1", state: "done", line: "Checked by a second pair of eyes: One case isn't clear" },
+    { id: "job_2", sessionId: "ses_job_2", state: "done", line: "A step of the work: done" },
+    { id: "job_3", sessionId: "ses_job_3", state: "failed", line: "A step of the work: didn't finish" },
+    { id: "job_4", sessionId: "ses_job_4", state: "running", line: "Trying it on older phones" },
+    { id: "job_5", sessionId: "ses_job_5", state: "queued", line: "A step of the work: waiting to start" },
   ]);
   assert.ok(!JSON.stringify(line).includes("Iris"));
 });
@@ -327,4 +332,77 @@ test("the answer carries the finish sentences it is given, unchanged, and none w
   });
   assert.deepEqual((await read.list(PROJECT)).finishes, finishes);
   assert.deepEqual(asked, [PROJECT]);
+});
+
+test("a run names its conversation; one without a conversation leaves the field out", async (t) => {
+  const w = box(t);
+  const id = w.ask("Slow calendar", { work: "ses_work" });
+  w.run(id);
+  w.run(id, { status: "queued", childSessionID: null });
+  const [first, second] = (await w.line(id)).runs;
+  assert.equal(first.sessionId, "ses_job_1");
+  assert.equal("sessionId" in second, false);
+});
+
+/** `ses_a` was handed off to `ses_b`, then to `ses_c`. */
+const chain = (w) => Object.assign(w.links, { ses_a: { replacedBy: "ses_b" }, ses_b: { replaces: "ses_a", replacedBy: "ses_c" }, ses_c: { replaces: "ses_b" } });
+
+test("find answers the line from the first, a middle and the live conversation of a handoff chain", async (t) => {
+  const w = box(t);
+  chain(w);
+  // whichever link of the chain the ask's record names
+  for (const work of ["ses_a", "ses_b", "ses_c"]) {
+    const id = w.ask(`Line kept at ${work}`, { work, message: `msg_${work}` });
+    for (const sessionId of ["ses_a", "ses_b", "ses_c"]) assert.deepEqual(await w.read.find({ sessionId }), { project: PROJECT, ask: id });
+    w.asks.mark(id, { work_session: null });
+  }
+});
+
+test("find answers the line a merged one went into", async (t) => {
+  const w = box(t);
+  const into = w.ask("Gift cards", { work: "ses_work", message: "msg_1" });
+  const merged = w.ask("Gift card emails", { work: "ses_emails", message: "msg_2" });
+  w.question(merged, "Which name goes on it?");
+  w.asks.mark(merged, { merged_into: into });
+  assert.deepEqual(await w.read.find({ sessionId: "ses_emails" }), { project: PROJECT, ask: into });
+  assert.deepEqual(await w.read.find({ question: "tq_1" }), { project: PROJECT, ask: into });
+});
+
+test("find names the message to open at for a line done on the spot, the same one the list does", async (t) => {
+  const w = box(t);
+  const id = w.ask("Tide times", { message: "msg_7" });
+  w.question(id, "Blue or green?");
+  assert.deepEqual(await w.read.find({ question: "tq_1" }), { project: PROJECT, ask: id, messageId: "msg_7" });
+  const unsaved = w.ask("Opening hours");
+  w.asks.decide("msg_9", unsaved, "ses_main", "opened");
+  w.question(unsaved, "Which days?", { id: "tq_2" });
+  assert.deepEqual(await w.read.find({ question: "tq_2" }), { project: PROJECT, ask: unsaved, messageId: "msg_9" });
+});
+
+test("find answers null for a conversation or a question it doesn't know, or that belongs to no line", async (t) => {
+  const w = box(t);
+  w.ask("Gift cards", { work: "ses_work", message: "msg_1" });
+  w.question("", "A question of no line?", { id: "tq_loose" });
+  for (const input of [{ sessionId: "ses_unknown" }, { sessionId: "ses_main" }, { question: "tq_unknown" }, { question: "tq_loose" }]) {
+    assert.equal(await w.read.find(input), null);
+  }
+});
+
+test("find answers null where side chats are off for the line's project", async (t) => {
+  const w = box(t, { on: false });
+  const id = w.ask("Gift cards", { work: "ses_work", message: "msg_1" });
+  w.question(id, "Which name goes on it?");
+  assert.equal(await w.read.find({ sessionId: "ses_work" }), null);
+  assert.equal(await w.read.find({ question: "tq_1" }), null);
+});
+
+test("find reads no run, card or conversation", async (t) => {
+  const w = box(t);
+  const id = w.ask("Gift cards", { work: "ses_work", message: "msg_1" });
+  w.question(id, "Which name goes on it?");
+  w.runsBroken = true;
+  w.cards = null;
+  await w.read.find({ sessionId: "ses_work" });
+  await w.read.find({ question: "tq_1" });
+  assert.deepEqual(w.sessionReads, []);
 });

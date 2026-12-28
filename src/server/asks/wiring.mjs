@@ -100,7 +100,7 @@ export function createSideChats({
 
   const asksRead = createAsksRead({
     store: createAskStore({ handle }), lineEnabled, publish, runs, card,
-    liveSession: (sid) => handoff.resolveAdmissionTarget(sid).target, readSession: (sid) => oc.readSession(sid),
+    liveSession: (sid) => handoff.resolveAdmissionTarget(sid).target, askOfSession: work.askOfSession, readSession: (sid) => oc.readSession(sid),
     runningSessions, finishes: (project) => work.finishes(project),
   });
 

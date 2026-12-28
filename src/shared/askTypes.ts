@@ -1,4 +1,4 @@
-// The list of asks behind side chats (docs/superpowers/specs/2026-12-27-asks-part-2-build.md): what `asks:list` and `asks:seen` answer, the
+// The list of asks behind side chats (docs/superpowers/specs/2026-12-27-asks-part-2-build.md): what `asks:list`, `asks:find` and `asks:seen` answer, the
 // `asks.changed` event, and the metadata of Manta's and the box's own messages about lines. The box builds these (src/server/asks/read.mjs).
 import type { DelegateJobStatus } from "./types.js";
 
@@ -14,6 +14,8 @@ export type AskState = "running" | "needs" | "stopped" | "waiting" | "done" | "e
 /** A run of the ask's, shown as one folded step inside the line. */
 export interface AskRun {
   id: string;
+  /** The task's conversation. Absent when unknown: the step is shown but doesn't open. */
+  sessionId?: string;
   /** Plain words: what the step is, then its outcome. */
   line: string;
   state: DelegateJobStatus;
@@ -80,6 +82,17 @@ export type AsksList =
       filed: AskFiled[];
       finishes: AskFinish[];
     };
+
+/** What `asks:find` is asked about: a conversation, or a question card. */
+export type AskFindInput = { sessionId: string } | { question: string };
+
+/** The line it belongs to. `asks:find` answers null where side chats are off for that project, or when nothing matches. */
+export interface AskFound {
+  project: string;
+  ask: string;
+  /** For something done on the spot: the message of the main conversation to open at. */
+  messageId?: string;
+}
 
 /** The `asks.changed` event's payload: read the project's list again. */
 export interface AsksChangedHint {

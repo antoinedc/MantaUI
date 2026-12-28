@@ -679,7 +679,7 @@ export function buildHandlers({
   agentReads = null,
   // The topic planner (src/server/topics/wiring.mjs). Null when not wired (tests): `topics:migration` answers 503.
   topics = null,
-  // The list of asks (src/server/asks/read.mjs): `asks:list`, `asks:seen`. Null when not wired (tests): the list is off.
+  // The list of asks (src/server/asks/read.mjs): `asks:list`, `asks:find`, `asks:seen`. Null when not wired (tests): the list is off.
   asksRead = null,
   // The box-wide research sources store (src/server/researchSources.mjs). Null when not wired (tests): the `research:sources-*` channels answer 503.
   researchSources = null,
@@ -1130,7 +1130,7 @@ export function buildHandlers({
   const asksCall = async (failed, value, fn, off) => {
     if (typeof value !== "string" || !value) throw Object.assign(new Error(failed), { rpcStatus: 400 });
     if (!asksRead) {
-      if (off) return off;
+      if (off !== undefined) return off;
       throw Object.assign(new Error("Side chats aren't available on this box."), { rpcStatus: 503 });
     }
     try {
@@ -3036,6 +3036,7 @@ export function buildHandlers({
 
     // ---- the list of asks (side chats; src/server/asks/read.mjs, wire types src/shared/askTypes.ts) ----
     "asks:list": (input) => asksCall("Couldn't load the list. Try again", input?.project, (r, project) => r.list(project), { enabled: false }),
+    "asks:find": (input) => asksCall("Couldn't find that line. Try again", input?.question || input?.sessionId, (r) => r.find(input), null),
     "asks:seen": (input) => asksCall("Couldn't mark that line as seen", input?.ask, (r, ask) => r.seen(ask)),
 
     // ---- research sources (research layer; src/server/researchSources.mjs): the box-wide list agents search ----

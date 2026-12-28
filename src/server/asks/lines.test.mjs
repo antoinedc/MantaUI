@@ -136,6 +136,25 @@ test("asks:seen marks a finished line once and says the list changed; an open li
   await assert.rejects(handlers["asks:seen"]({ ask: "ask_none" }), (e) => e.rpcStatus === 404 && /no longer exists/.test(e.message));
 });
 
+test("asks:find answers the line or null, and null on a box with no list", async (t) => {
+  const { asks, handlers } = channels(t, { on: true });
+  const a = open(asks, "Gift cards");
+  asks.putLink({ kind: "card", ref: "tq_1", askId: a.id, fromSession: "ses_main", how: "asker", at: 1 });
+  assert.deepEqual(await handlers["asks:find"]({ question: "tq_1" }), { project: PROJECT, ask: a.id });
+  assert.equal(await handlers["asks:find"]({ question: "tq_none" }), null);
+  const unwired = buildHandlers({ tmux: {}, oc: {}, pty: {}, bus: { publish() {} }, local: {}, push: {} });
+  assert.equal(await unwired["asks:find"]({ question: "tq_1" }), null);
+  await assert.rejects(handlers["asks:find"]({}), (e) => e.rpcStatus === 400);
+});
+
+test("asks:find gives a safe sentence when the record can't be read", async (t) => {
+  const asksRead = createAsksRead({ store: { link: () => { throw new Error("SQLITE_IOERR: /home/sam/.manta/x.sqlite"); } } });
+  const handlers = buildHandlers({ tmux: {}, oc: {}, pty: {}, bus: { publish() {} }, local: {}, push: {}, asksRead });
+  const warned = t.mock.method(console, "warn", () => {});
+  await assert.rejects(handlers["asks:find"]({ question: "tq_1" }), (e) => e.rpcStatus === 500 && e.message === "Couldn't find that line. Try again");
+  assert.equal(warned.mock.callCount(), 1);
+});
+
 test("asks:seen is refused where side chats are off", async (t) => {
   const { asks, handlers } = channels(t, { on: false });
   const a = open(asks, "Gift cards");
