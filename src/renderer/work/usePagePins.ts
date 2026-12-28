@@ -212,7 +212,7 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
       if (!edit) return;
       const current = edit.note ? live.current.notes.find((n) => n.n === edit.note!.n) : undefined;
       const draft = current && !current.sent ? current : undefined;
-      const n = draft?.n ?? nextNumber(live.current.spots, live.current.notes, edit.anchor.id, live.current.retired);
+      const n = draft?.n ?? nextNumber(live.current.spots, live.current.notes, edit.anchor?.id, live.current.retired);
       putNote(live.current.lineage, { n, version: draft?.version ?? live.current.shown, anchor: edit.anchor, text, voices, sent: null });
       closeEdit();
     },
