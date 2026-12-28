@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // Asks the real voice lookup (src/server/voice/lookup.mjs) some questions on this box and prints each answer and its times. Each question
-// is one paid call to the writer (the box's Summary model). It only reads: nothing is sent or tapped. Answers are printed, never written.
+// is one paid call to the writer a voice call would use (wiring.mjs `answerWriter`: Claude Sonnet 5.5 at low effort, else the Summary
+// model). It only reads: nothing is sent or tapped. Answers are printed, never written.
 //
-//   node scripts/voice/answer-eval.mjs --questions <file outside the repo> [--effort default|low] [--runs 3] [--sandbox]
+//   node scripts/voice/answer-eval.mjs --questions <file outside the repo> [--runs 3] [--sandbox]
 //
-// `low` is what a voice call uses when the model offers it; the effort asked for is printed with each answer.
-// `--sandbox` writes through a throwaway OpenCode running this checkout's Claude plugin (sandboxWriter.mjs), and prints the effort that
-// really went to the model. Nothing of the box's OpenCode is changed or restarted.
+// The model and effort asked for are printed with each answer.
+// `--sandbox` writes through a throwaway OpenCode running this checkout's Claude plugin (sandboxWriter.mjs), and prints the model and
+// effort that really went out. Nothing of the box's OpenCode is changed or restarted.
 //
 // The file: [{ "slug": "harbor", "name": "Harbor", "names": ["Harbor"], "question": "Has Nora replied?", "lookFor": "Nora replied",
 //              "words": "has Nora replied", "language": "en" }]   (`names`, `words`, `language` optional)
@@ -38,17 +39,17 @@ import { createRequestStore } from "../../src/server/requests/store.mjs";
 import { createTrackerEngine } from "../../src/server/tracker/engine.mjs";
 import { createTranscriptIndex } from "../../src/server/transcriptIndex.mjs";
 import { createLookup } from "../../src/server/voice/lookup.mjs";
-import { projectWindowOf } from "../../src/server/voice/window.mjs";
-import { lowEffortWriter } from "../../src/server/voice/wiring.mjs";
+import { projectWindowOf, senderRule } from "../../src/server/voice/window.mjs";
+import { answerWriter } from "../../src/server/voice/wiring.mjs";
 import { createWorkFeed } from "../../src/server/work/feed.mjs";
 import { statePath } from "../../src/shared/paths.mjs";
 import { readStoredSummaryModel } from "../../src/server/summaryModel.mjs";
 import { startSandboxWriter } from "./sandboxWriter.mjs";
 
-const { values } = parseArgs({ options: { questions: { type: "string" }, effort: { type: "string", default: "default" }, runs: { type: "string", default: "1" }, sandbox: { type: "boolean", default: false } } });
+const { values } = parseArgs({ options: { questions: { type: "string" }, runs: { type: "string", default: "1" }, sandbox: { type: "boolean", default: false } } });
 const runs = Number(values.runs);
-if (!values.questions || !["default", "low"].includes(values.effort) || !Number.isInteger(runs) || runs < 1) {
-  console.error("usage: node scripts/voice/answer-eval.mjs --questions <file outside the repo> [--effort default|low] [--runs 3] [--sandbox]");
+if (!values.questions || !Number.isInteger(runs) || runs < 1) {
+  console.error("usage: node scripts/voice/answer-eval.mjs --questions <file outside the repo> [--runs 3] [--sandbox]");
   process.exit(2);
 }
 const repo = realpathSync(fileURLToPath(new URL("../..", import.meta.url)));
@@ -99,6 +100,12 @@ const summaryWriter = async () => ({ providerID: model.providerID, modelID: mode
 const you = (slug) => ({ kind: "you", id: "user", project: slug });
 const sandbox = values.sandbox ? await startSandboxWriter(model) : null;
 
+const hisWords = senderRule({
+  originRecords: (ids) => promptOrigins.getRecords(ids),
+  coverageStart: () => promptOrigins.userSessions().since,
+  commandOf: (id) => commandOrigins.get(id),
+  deliveredPreamble: (sid) => summariesOf(handoffs, sid).asSuccessor,
+});
 const lookup = createLookup({
   workProject: (slug) => rpc("work:project", { project: slug }),
   needsYou: () => rpc("agents:needs-you"),
@@ -114,16 +121,14 @@ const lookup = createLookup({
     sessionsFor: (slug) => sessionMap.sessionsFor(slug),
     internalSessions: internalSessionIds,
     runDbTask,
-    originRecords: (ids) => promptOrigins.getRecords(ids),
-    coverageStart: () => promptOrigins.userSessions().since,
-    commandOf: (id) => commandOrigins.get(id),
-    deliveredPreamble: (sid) => summariesOf(handoffs, sid).asSuccessor,
+    hisWords,
   }),
+  hisWords,
   trackerEvents: (slug, range) => tracker.eventsBetween(you(slug), { project: slug, ...range }),
   sessionProject: (sid) => sessionMap.get(sid)?.slug ?? null,
   internalSessions: internalSessionIds,
   redactor: () => scanner.snapshot(),
-  writer: values.effort === "low" ? lowEffortWriter({ writer: summaryWriter, listModels: () => oc.listModels({}, { strict: true }) }) : summaryWriter,
+  writer: answerWriter({ writer: summaryWriter, listModels: () => oc.listModels({}, { strict: true }) }),
   generate: sandbox ? sandbox.generate : (a) => oc.generateTextStrict(a),
 });
 
@@ -136,7 +141,7 @@ for (const [i, q] of questions.entries()) {
     console.log(`\n#${i + 1}.${run} ${q.question}\n  ${out.say}`);
     if (out.detail) console.log(`  detail: ${out.detail}`);
     console.log(`  total ${seconds(Date.now() - started)} (gather ${seconds(stats.gatherMs)}, write ${seconds(stats.writeMs)}) · ${stats.model} · effort ${stats.effort}`);
-    if (sandbox) console.log(`  effort sent to the model: ${sandbox.effortsSent().join(", then ") || "no request"}`);
+    if (sandbox) console.log(`  sent to the model: ${sandbox.sent().join(", then ") || "no request"}`);
     console.log(`  found ${out.found}${stats.failed ? ` · failed ${stats.failed} ${(stats.refused ?? []).join(",")}` : ""}${stats.unread.length ? ` · unread ${stats.unread.join(",")}` : ""}`);
     console.log(`  readers ${Object.entries(stats.readerMs).map(([name, ms]) => `${name} ${seconds(ms)}`).join(", ")}`);
   }

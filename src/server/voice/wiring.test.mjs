@@ -7,7 +7,7 @@ import WebSocket, { WebSocketServer } from "ws";
 import { MAX_PAYLOAD_BYTES, parseToWindow } from "../../shared/voiceWire.mjs";
 import { authorizationForRequest, queryTokenAllowedForPath } from "../auth.mjs";
 import { buildHandlers, dispatch } from "../rpc.mjs";
-import { createVoice, lowEffortWriter, readVoiceKey } from "./wiring.mjs";
+import { answerWriter, createVoice, readVoiceKey } from "./wiring.mjs";
 
 const HELLO = { t: "hello", v: 1, screen: { view: "home", project: null, page: null } };
 const quiet = { write: async () => {} };
@@ -116,16 +116,20 @@ test("voice:status is an rpc channel; a box without voice says off", async () =>
   assert.deepEqual(await dispatch(bare, "voice:status", []), { available: false, reason: "off" });
 });
 
-test("an answer is written at low effort only when the model lists it", async () => {
+const SUMMARY = { providerID: "p", modelID: "m" };
+const picked = async (listModels, { writer = async () => SUMMARY, warnings = [] } = {}) => answerWriter({ writer, listModels, warn: (w) => warnings.push(w) })("ses_a");
+const listed = (providerID, ...variants) => async () => [{ providerID, id: "claude-sonnet-5-5", variants: variants.map((id) => ({ id })) }];
+
+test("an answer is written by Sonnet 5.5 at low effort when the Summary model's provider lists it", async () => {
+  assert.deepEqual(await picked(listed("p", "low", "high")), { providerID: "p", modelID: "claude-sonnet-5-5", variant: "low" });
+  assert.deepEqual(await picked(listed("p", "high")), { providerID: "p", modelID: "claude-sonnet-5-5" });
+});
+
+test("else by the Summary model as it is, also when the list can't be read", async () => {
+  assert.deepEqual(await picked(listed("another", "low")), SUMMARY);
+  assert.deepEqual(await picked(async () => [{ providerID: "p", id: "m", variants: [{ id: "low" }] }]), SUMMARY);
+  assert.equal(await picked(listed("p", "low"), { writer: async () => null }), null);
   const warnings = [];
-  const writer = async () => ({ providerID: "p", modelID: "m" });
-  const pick = (listModels, of = writer) => lowEffortWriter({ writer: of, listModels, warn: (w) => warnings.push(w) })("ses_a");
-  const listed = (...ids) => async () => [{ providerID: "p", id: "m", variants: ids.map((id) => ({ id })) }];
-  assert.deepEqual(await pick(listed("low", "high")), { providerID: "p", modelID: "m", variant: "low" });
-  assert.deepEqual(await pick(listed("high")), { providerID: "p", modelID: "m" });
-  assert.deepEqual(await pick(async () => [{ providerID: "p", id: "m" }]), { providerID: "p", modelID: "m" });
-  assert.equal(await pick(listed("low"), async () => null), null);
-  assert.deepEqual(warnings, []);
-  assert.deepEqual(await pick(async () => { throw new Error("down"); }), { providerID: "p", modelID: "m" });
+  assert.deepEqual(await picked(async () => { throw new Error("down"); }, { warnings }), SUMMARY);
   assert.equal(warnings.length, 1);
 });

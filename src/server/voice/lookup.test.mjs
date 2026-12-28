@@ -24,6 +24,7 @@ function rig(over = {}, reply = (s) => ({ found: true, happened: "Nora replied."
     searchConversations: async () => ({ hits: [], status: "ok" }),
     sessionProject: (sid) => (sid.startsWith("ses_a") ? "harbor" : "lantern"),
     internalSessions: async () => new Set(),
+    hisWords: () => (_sid, rows) => rows.map((r) => ({ ...r, who: "the user" })),
     projectWindow: async () => ({ newest: "ses_a", complete: true, records: [record("m1", "Nora replied about the invoices.", clock.now() - 60_000)] }),
     trackerEvents: async () => [],
     redactor: () => ({ redact: async (text) => ({ text: text.replaceAll("openSesameValue", "[removed]"), unavailable: false }) }),

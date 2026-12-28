@@ -45,6 +45,7 @@ function rig({ said = [], over = {}, reply } = {}) {
     searchConversations: async () => ({ hits: said.map((s, i) => conversation(s[1], s[0], i)), status: "ok" }),
     sessionProject: (sid) => (sid.startsWith("ses_a") ? "harbor" : "lantern"),
     internalSessions: async () => new Set(),
+    hisWords: () => (_sid, rows) => rows.map((r) => ({ ...r, who: "the user" })),
     projectWindow: windowOf([]),
     trackerEvents: async () => [],
     redactor: () => ({ redact: async (text) => ({ text, unavailable: false }) }),
@@ -324,9 +325,9 @@ test("what happened and what is open are both said, in that order", async () => 
   assert.equal(out.say, "Nora replied. The last one is awaited.");
 });
 
-test("the two together are cut between sentences at 300 characters", async () => {
+test("what is open is cut between sentences to its own room", async () => {
   const out = await written({ happened: "Nora replied.", open: `${"Awaited. ".repeat(60)}` }).ask("Has Nora replied?", "Nora");
-  assert.ok(out.say.length <= 300 && out.say.endsWith("Awaited."), out.say);
+  assert.ok(out.say.length <= "Nora replied. ".length + 160 && out.say.endsWith("Awaited."), out.say);
 });
 
 test("found with nothing under happened is refused", async () => {

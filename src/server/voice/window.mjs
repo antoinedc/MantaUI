@@ -1,5 +1,5 @@
-// The last 48 hours of a project's conversations, for a question asked by voice: what each ended turn closed with, what the running turn
-// has said, and what the user himself wrote. Read from the database by a worker task, so a restart forgets nothing.
+// The last 48 hours of a project's conversations, for a question asked by voice: the replies each ended turn finished, what the running
+// turn has said, and what the user himself wrote. Read from the database by a worker task, so a restart forgets nothing.
 import { splitAttachedFiles } from "../../shared/attachedFiles.mjs";
 import { dropDeliveredPreamble } from "../knowledge/capture.mjs";
 import { createBackgroundClassifier } from "../topics/background.mjs";
@@ -30,41 +30,48 @@ function ownWords(rows, { originRecords, coverageStart, commandOf, delivered }) 
 }
 
 /**
+ * The sender rule, for one read: `(sessionId, rows)` gives of a conversation's `user` rows the ones he wrote or answered, his words
+ * only. Null when the record of who wrote what can't be read: a box note can't then be told from his words.
+ *
  * @param {object} deps
- * @param {(slug: string) => string[]} deps.sessionsFor
- * @param {() => Promise<Iterable<string>>} deps.internalSessions
- * @param {Function} deps.runDbTask
  * @param {(ids: string[]) => Map<string, {origin: string}>} deps.originRecords  who sent each prompt
  * @param {() => number|null} deps.coverageStart  when the box began recording that; throws when the record can't be read
  * @param {(messageId: string) => {name: string, arguments?: string}|null} deps.commandOf
  * @param {(sessionId: string) => object|null} deps.deliveredPreamble  the handoff note delivered into a conversation
+ */
+export const senderRule = ({ originRecords, coverageStart, commandOf, deliveredPreamble, warn = console.warn }) => () => {
+  let since;
+  try {
+    since = coverageStart();
+  } catch (e) {
+    warn(`[voice] couldn't read who wrote the messages: ${e?.code ?? e?.name ?? "error"}`);
+    return null;
+  }
+  return (sessionId, rows) => ownWords(rows, { originRecords, coverageStart: since, commandOf, delivered: deliveredPreamble(sessionId) });
+};
+
+/**
+ * @param {object} deps
+ * @param {(slug: string) => string[]} deps.sessionsFor
+ * @param {() => Promise<Iterable<string>>} deps.internalSessions
+ * @param {Function} deps.runDbTask
+ * @param {ReturnType<typeof senderRule>} deps.hisWords
  * @returns {(slug: string, range: {from: number, to: number}) => Promise<{newest: string|null, complete: boolean, records: object[]}>}
  */
-export const projectWindowOf = ({ sessionsFor, internalSessions, runDbTask, originRecords, coverageStart, commandOf, deliveredPreamble, warn = console.warn }) =>
+export const projectWindowOf = ({ sessionsFor, internalSessions, runDbTask, hisWords }) =>
   async (slug, { from, to }) => {
     const read = await runDbTask(
       "projectWindow",
       { ids: sessionsFor(slug), exclude: [...(await internalSessions())], from, to, budgetMs: BUDGET_MS },
       { lane: "user", timeoutMs: TIMEOUT_MS },
     );
-    let complete = read.complete;
-    let since;
-    let recorded = true;
-    try {
-      since = coverageStart();
-    } catch (e) {
-      // without the record a box note can't be told from his words: none of the user rows is used, and the window says so
-      warn(`[voice] couldn't read who wrote the messages: ${e?.code ?? e?.name ?? "error"}`);
-      recorded = false;
-      complete = false;
-    }
+    const wrote = hisWords();
     const records = [];
     for (const session of read.sessions) {
       records.push(...session.records.filter((r) => r.role === "assistant").map((r) => ({ id: r.id, at: r.at, who: "an agent", text: r.text })));
       const users = session.records.filter((r) => r.role === "user");
-      if (recorded && users.length) {
-        records.push(...ownWords(users, { originRecords, coverageStart: since, commandOf, delivered: deliveredPreamble(session.id) }));
-      }
+      if (wrote && users.length) records.push(...wrote(session.id, users));
     }
-    return { newest: read.newest, complete, records };
+    // without the sender rule none of the user rows is used, and the window says it is not whole
+    return { newest: read.newest, complete: read.complete && !!wrote, records };
   };

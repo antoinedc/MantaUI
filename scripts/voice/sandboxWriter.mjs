@@ -36,7 +36,7 @@ function testUpstream() {
 /**
  * Starts the sandbox and points this process's OpenCode client at it.
  * @param {{ providerID: string, modelID: string }} model  the writer; the sandbox only has the Claude sign-in
- * @returns `generate(a)`, `effortsSent()` (the effort of each model request since the last call, as it left OpenCode), `stop()`
+ * @returns `generate(a)`, `sent()` (the model and effort of each request since the last call, as it left OpenCode), `stop()`
  */
 export async function startSandboxWriter(model) {
   if (model.providerID !== "anthropic") throw new Error(`--sandbox only has the Claude sign-in; the Summary model is on ${model.providerID}`);
@@ -106,7 +106,7 @@ export async function startSandboxWriter(model) {
         process.env.HOME = real;
       }
     },
-    effortsSent() {
+    sent() {
       let lines = [];
       try {
         lines = readFileSync(join(sandbox.projectDir, "../capture.jsonl"), "utf8").split("\n").filter(Boolean);
@@ -115,7 +115,7 @@ export async function startSandboxWriter(model) {
       }
       const requests = lines.slice(read).map((l) => JSON.parse(l)).filter((r) => r.t === "request");
       read = lines.length;
-      return requests.map((r) => r.body?.output_config?.effort ?? "none");
+      return requests.map((r) => `${r.body?.model ?? "no model"} at ${r.body?.output_config?.effort ?? "no"} effort`);
     },
   };
 }

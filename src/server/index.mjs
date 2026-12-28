@@ -318,8 +318,8 @@ import { createRefusals } from "./work/recovery/refusals.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
 import { createNeedsCounts, needsCountsOf } from "./work/needsCounts.mjs";
 import { createSpokenNotes } from "./spokenNotes.mjs";
-import { createVoice, lowEffortWriter } from "./voice/wiring.mjs";
-import { projectWindowOf } from "./voice/window.mjs";
+import { answerWriter, createVoice } from "./voice/wiring.mjs";
+import { projectWindowOf, senderRule } from "./voice/window.mjs";
 import { MAX_PAYLOAD_BYTES as VOICE_MAX_PAYLOAD } from "../shared/voiceWire.mjs";
 import { createReadMemos, inPeopleLane } from "./work/needsMemo.mjs";
 import { createProjectNames, createStatusReads } from "./work/statusReads.mjs";
@@ -4102,6 +4102,13 @@ const projectStart = createProjectStart({
   chatWorkspace: (slug) => agentsEngine.projectChatWorkspace(slug),
   agentsSession: AGENTS_TMUX_SESSION,
 });
+// whose words a `user` row holds, for both reads of conversations a voice question makes
+const voiceHisWords = senderRule({
+  originRecords: (ids) => promptOrigins.getRecords(ids),
+  coverageStart: () => promptOrigins.userSessions().since,
+  commandOf: (id) => commandCorrelator.originOf(id),
+  deliveredPreamble: (sid) => handoffEngine.summariesFor(sid).asSuccessor,
+});
 // Voice mode: a call runs the same handlers as the buttons, so it is given them late (they are built just below).
 const voice = createVoice({
   configGet: () => local.configGet(),
@@ -4121,16 +4128,14 @@ const voice = createVoice({
       sessionsFor: (slug) => knowledgeEngine.sessionMap.sessionsFor(slug),
       internalSessions: () => internalSessionIds(),
       runDbTask: knowledgeRunDbTask,
-      originRecords: (ids) => promptOrigins.getRecords(ids),
-      coverageStart: () => promptOrigins.userSessions().since,
-      commandOf: (id) => commandCorrelator.originOf(id),
-      deliveredPreamble: (sid) => handoffEngine.summariesFor(sid).asSuccessor,
+      hisWords: voiceHisWords,
     }),
+    hisWords: voiceHisWords,
     trackerEvents: (slug, range) => trackerEngine.eventsBetween({ kind: "you", id: "user", project: slug }, { project: slug, ...range }),
     sessionProject: (sid) => knowledgeEngine.sessionMap.get(sid)?.slug ?? null,
     internalSessions: () => internalSessionIds(),
     redactor: () => trialScanner.snapshot(),
-    writer: lowEffortWriter({ writer: (sid) => summaryModel.resolveCheapWriter(sid), listModels: () => oc.listModels({}, { strict: true }) }),
+    writer: answerWriter({ writer: (sid) => summaryModel.resolveCheapWriter(sid), listModels: () => oc.listModels({}, { strict: true }) }),
     generate: (a) => oc.generateTextStrict(a),
   },
 });

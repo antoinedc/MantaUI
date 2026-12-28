@@ -26,18 +26,23 @@ export function readVoiceKey({ load = loadSecretsStrict, warn = console.warn } =
   }
 }
 
+// better at these answers than the Summary model: the user took the longer wait and the higher cost
+const ANSWER_MODEL = "claude-sonnet-5-5";
+
 /**
- * The writer of an answer, asked to think less (`low`) when its model offers that level: the answer is waited for by voice. Any other
- * model, or a model list that can't be read, leaves the writer as it was.
+ * The writer of an answer: Claude Sonnet 5.5, at `low` effort when it offers that level, when the box lists it under the provider of
+ * `writer`'s model. Otherwise, or when the model list can't be read, that model as it is.
  */
-export const lowEffortWriter = ({ writer, listModels, warn = console.warn }) => async (sid) => {
+export const answerWriter = ({ writer, listModels, warn = console.warn }) => async (sid) => {
   const model = await writer(sid);
   if (!model) return model;
   try {
-    const listed = (await listModels()).find((m) => m.providerID === model.providerID && m.id === model.modelID);
-    return listed?.variants?.some((v) => v.id === "low") ? { ...model, variant: "low" } : model;
+    const listed = (await listModels()).find((m) => m.providerID === model.providerID && m.id === ANSWER_MODEL);
+    if (!listed) return model;
+    const low = listed.variants?.some((v) => v.id === "low");
+    return { providerID: model.providerID, modelID: ANSWER_MODEL, ...(low ? { variant: "low" } : {}) };
   } catch (e) {
-    warn(`[voice] couldn't read the model list, writing at the default effort: ${e?.code ?? e?.name ?? "error"}`);
+    warn(`[voice] couldn't read the model list, writing with the Summary model: ${e?.code ?? e?.name ?? "error"}`);
     return model;
   }
 };

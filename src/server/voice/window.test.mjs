@@ -13,7 +13,7 @@ import { createTrackerEngine } from "../tracker/engine.mjs";
 import { unsupportedFacts } from "../work/contextFacts.mjs";
 import { createLookup } from "./lookup.mjs";
 import { fakeCall, fakeClock } from "./testKit.mjs";
-import { projectWindowOf } from "./window.mjs";
+import { projectWindowOf, senderRule } from "./window.mjs";
 
 const at = (day, hour, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
 const NOW = at(12, 9, 10);
@@ -44,6 +44,7 @@ function rig({ records = [], events = [], over = {}, reply } = {}) {
     trackerEvents: async () => events,
     sessionProject: () => "harbor",
     internalSessions: async () => new Set(),
+    hisWords: () => (_sid, rows) => rows.map((r) => ({ ...r, who: "the user" })),
     redactor: () => ({ redact: async (text) => ({ text, unavailable: false }) }),
     writer: async () => ({ providerID: "p", modelID: "m" }),
     generate: async ({ instruction, model }) => {
@@ -120,8 +121,8 @@ test("and still when 250 newer turns push them out of it, older ones by their pa
   inOrder(sources.map((s) => s.text), [...NORA.map((n) => n.text), "Turn 249 on the export."]);
   assert.ok(!sources.some((s) => s.text.startsWith("Turn 0 ")), "the window is full before the oldest of the newer turns");
   const window = sources.filter((s) => s.text.startsWith("Turn "));
-  assert.ok(window.reduce((n, s) => n + s.text.length, 0) > 60_000 - 1000, "the window is filled");
-  assert.ok(sources.reduce((n, s) => n + s.text.length, 0) <= 72_000, "60,000 of window and 12,000 of passages");
+  assert.ok(window.reduce((n, s) => n + s.text.length, 0) > 90_000 - 1000, "the window is filled");
+  assert.ok(sources.reduce((n, s) => n + s.text.length, 0) <= 102_000, "90,000 of window and 12,000 of passages");
 });
 
 // 5
@@ -343,10 +344,7 @@ async function withWindow({ sessions, messages }, deps, run) {
   _setOffloadMode("inline");
   try {
     await withFixtureDb(fixture, async () => {
-      const read = projectWindowOf({
-        sessionsFor: () => sessions.map((s) => s.id),
-        internalSessions: async () => new Set(["ses_hidden"]),
-        runDbTask,
+      const hisWords = senderRule({
         originRecords: (ids) => new Map(ids.map((id) => [id, { origin: "user" }])),
         coverageStart: () => at(1, 0),
         commandOf: () => null,
@@ -354,7 +352,8 @@ async function withWindow({ sessions, messages }, deps, run) {
         warn: () => {},
         ...deps,
       });
-      await run(read);
+      const read = projectWindowOf({ sessionsFor: () => sessions.map((s) => s.id), internalSessions: async () => new Set(["ses_hidden"]), runDbTask, hisWords });
+      await run(read, hisWords);
     });
   } finally {
     _setOffloadMode("worker");
@@ -426,4 +425,93 @@ test("when the record of who wrote what can't be read, no user row is kept and t
     assert.deepEqual(out.records.map((r) => r.text), ["Deployed."]);
     assert.equal(out.complete, false);
   });
+});
+
+const finished = (id, sessionId, when, parts, finish = "stop") => ({ id, sessionId, timeCreated: when, v2: { type: "assistant", data: { content: parts, finish } } });
+const note = (id, sessionId, when) => ({ id, sessionId, timeCreated: when, v2: { type: "synthetic", data: { text: "A background task finished." } } });
+
+test("every reply a turn finished is kept, not the progress between its tool calls", { skip: !hasSqlite }, async () => {
+  const messages = [
+    finished("a1", "ses_a", at(12, 1), [text("Looking at the export.")], "tool-calls"),
+    finished("a2", "ses_a", at(12, 1, 1), [text("The export is done.")]),
+    note("n1", "ses_a", at(12, 1, 2)),
+    finished("a3", "ses_a", at(12, 1, 3), [text("Checking the import.")], "tool-calls"),
+    finished("a4", "ses_a", at(12, 1, 4), [text("The import is done too.")]),
+    user("u1", "ses_a", at(12, 1, 5), "And the backup?"),
+    finished("a5", "ses_a", at(12, 1, 6), [text("The backup is queued.")]),
+    idle("i1", "ses_a", at(12, 1, 7)),
+    // a turn still running: a finished reply further back than the rows a running turn is read from
+    finished("b1", "ses_a", at(12, 2), [text("The report is sent.")]),
+    note("n2", "ses_a", at(12, 2, 1)),
+    ...Array.from({ length: 25 }, (_, i) => finished(`t${i}`, "ses_a", at(12, 2, 2 + i), [tool()], "tool-calls")),
+  ];
+  await withWindow({ sessions: [session("ses_a")], messages }, {}, async (read) => {
+    const out = await read("harbor", range);
+    assert.deepEqual(out.records.map((r) => r.text).sort(), ["And the backup?", "The backup is queued.", "The export is done.", "The import is done too.", "The report is sent."]);
+  });
+});
+
+test("a search hit in a user row is his only when the sender rule says so, without the box's notes", { skip: !hasSqlite }, async () => {
+  const preamble = "## Goal\nCarry on with the export.";
+  const hits = [
+    { ...hit("u_typed", at(9, 1), "Deploy the export tonight"), role: "user" },
+    { ...hit("u_note", at(9, 2), "Background task: export all green"), role: "user" },
+    { ...hit("u_mixed", at(9, 3), `${preamble}\n\n---\n\nAnd merge the export`), role: "user" },
+  ];
+  const origins = { u_typed: "user", u_note: "job", u_mixed: "user" };
+  await withWindow({ sessions: [session("ses_a")], messages: [] }, {
+    originRecords: (ids) => new Map(ids.filter((id) => origins[id]).map((id) => [id, { origin: origins[id] }])),
+    deliveredPreamble: () => ({ text: preamble, disposition: "armed" }),
+  }, async (_read, hisWords) => {
+    const r = rig({ over: { hisWords, searchConversations: async () => ({ status: "ok", hits }) } });
+    await r.ask("Is the export deployed?", "export deployed");
+    assert.deepEqual(r.sources().map((s) => [s.who, s.text]), [["the user", "Deploy the export tonight"], ["the user", "And merge the export"]]);
+  });
+});
+
+test("when the sender rule can't be read, a search hit in a user row is left out and said as not read", async () => {
+  const hits = [{ ...hit("u1", at(9, 1), "Deploy the export"), role: "user" }, hit("a1", at(9, 2), "The export is built.")];
+  const r = rig({ over: { hisWords: () => null, searchConversations: async () => ({ status: "ok", hits }) } });
+  const out = await r.ask("Is the export deployed?", "export deployed");
+  assert.deepEqual(r.sources().map((s) => s.text), ["The export is built."]);
+  assert.deepEqual(out.stats.unread, ["conversations"]);
+});
+
+test("a tracker record of the window is cut to 300 characters between words, after the secret check", async () => {
+  const checked = [];
+  const reason = `${"closed after checks ".repeat(30)}end`;
+  const r = rig({
+    events: [event(1, at(12, 8), 236, "Faster answers", "state-set", { state: "done", reason })],
+    over: { redactor: () => ({ redact: async (t) => (checked.push(t), { text: t, unavailable: false }) }) },
+  });
+  await r.ask("Is it done?", "done");
+  const [source] = r.sources();
+  assert.ok(source.text.length <= 300 && source.text.length > 280, `${source.text.length}`);
+  assert.match(source.text, / (closed|after|checks)$/);
+  assert.ok(checked.some((t) => t.endsWith("end")), "checked whole");
+});
+
+test("the writer is told from when the sources are whole, and nothing when the window wasn't all read", async () => {
+  const whole = rig({ records: NORA_ONE });
+  await whole.ask("Has Nora replied?", "Nora replied");
+  assert.match(whole.prompts[0], /Before 2026-12-10 09:10 the sources are only extracts/);
+  const full = rig({ records: Array.from({ length: 40 }, (_, i) => record(`m${i}`, at(12, 1, i), `Turn ${i}. ${"word ".repeat(700)}`)) });
+  await full.ask("Has Nora replied?", "Nora replied");
+  const oldest = full.sources().filter((s) => s.text.length > 1500).at(0).date;
+  assert.ok(full.prompts[0].includes(`Before ${oldest} the sources are only extracts`), oldest);
+  const part = rig({ over: { projectWindow: async () => ({ newest: "ses_a", complete: false, records: NORA_ONE }) } });
+  await part.ask("Has Nora replied?", "Nora replied");
+  assert.doesNotMatch(part.prompts[0], /only extracts/);
+});
+
+test("a long answer keeps what is still open within 400 spoken characters, and is not cut at a month's dot", async () => {
+  const open = "The review by Nora is still awaited.";
+  const happened = `${"The export went live and was checked. ".repeat(8)}It was confirmed on déc. 12 by the team, and then once more by everyone who looked at it.`;
+  const r = rig({ records: [record("m1", at(12, 8), `${happened} ${open}`)], reply: (s) => ({ found: true, happened, open, sources: [s[0].id] }) });
+  const out = await r.ask("What was done?", "done");
+  assert.ok(out.say.length <= 400, `${out.say.length}`);
+  assert.ok(out.say.endsWith(open), out.say);
+  assert.ok(out.say.length > 300, out.say);
+  // the last sentence that fits ends with the month's dot: the whole sentence goes, not its end
+  assert.doesNotMatch(out.say, /confirmed/);
 });
