@@ -73,7 +73,7 @@ try {
   check("the same commands ask for no new image", (await images.ensure("sample", source)).id === image.id && asked.length === 1);
 
   const slug = `dev-mantaui-task-${Date.now()}`;
-  const vm = await client.createVm({ slug, snapshotId: image.id, ttlSeconds: 3600, autoDeleteSeconds: 0, metadata: { owner: "manta", box: "dev-mantaui-parity", run: "check-d" }, firewall: { rules: [{ action: "allow", to: "0.0.0.0/0" }] } });
+  const vm = await client.createVm({ slug, snapshotId: image.id, ttlSeconds: 3600, autoDeleteSeconds: 0, metadata: { owner: "manta", box: "dev-mantaui-parity", run: "check-d" }, firewall: { rules: [{ action: "allow", source: {}, destination: { public: true } }] } });
   // inside the worker's own service, so its user, groups, PATH and NoNewPrivileges are the ones a task gets
   const inside = [
     "#!/bin/bash",
