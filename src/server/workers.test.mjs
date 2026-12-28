@@ -522,3 +522,50 @@ test("a limit set on the page is saved, in force at once and told to the coordin
   const [entry] = await workers.sandboxes();
   assert.equal(entry.maxRunning, 1);
 });
+
+/** A coordinator that takes settings only while `up`. */
+function settingsLink() {
+  const state = { up: true, hang: false, told: [] };
+  const link = {
+    engine: () => null,
+    capacity: async () => ({ machines: 0, spentUsd: 0 }),
+    prepare: async () => ({ ready: false }),
+    close: async () => {},
+    settings: (s) => {
+      if (state.hang) return new Promise(() => {});
+      if (!state.up) return Promise.reject(new Error("connect ECONNREFUSED"));
+      state.told.push(s);
+      return Promise.resolve({ ok: true });
+    },
+  };
+  return { link, state };
+}
+
+test("a limit the coordinator doesn't accept is saved and said to be not in use yet, and sent again when it is back", async (t) => {
+  const { link, state } = settingsLink();
+  const { workers, seen, settingsFile } = await world(t, { settings: ON, start: (opts) => (seen.starts.push(opts), link) });
+  workers.start();
+  _setWorkerTestOverrides({ publicUrl: "https://box.example", settingsWaitMs: 30 });
+  for (const [how, value] of [[{ up: false }, 1], [{ hang: true }, 2]]) {
+    Object.assign(state, { up: true, hang: false }, how);
+    assert.deepEqual(await workers.setFreestyleLimit("maxMachines", value), { ok: true, notInUse: true });
+    assert.equal(JSON.parse(readFileSync(settingsFile, "utf8")).maxMachines, value);
+  }
+  Object.assign(state, { up: true, hang: false });
+  // the coordinator process started again, with the limits it was first given: the saved ones are sent to it
+  void seen.starts[0].handlers.connected({ reconnect: true });
+  assert.deepEqual(state.told.at(-1), { projects: ON.projects, maxMachines: 2, dailyUsd: 30 });
+  assert.deepEqual(await workers.setFreestyleLimit("maxMachines", 3), { ok: true });
+});
+
+test("with no coordinator running, or Freestyle turned off, a saved limit is a plain success", async (t) => {
+  const idle = await world(t, { settings: ON });
+  assert.deepEqual(await idle.workers.setFreestyleLimit("dailyUsd", 9), { ok: true });
+  assert.equal(idle.seen.starts.length, 0);
+  const { link, state } = settingsLink();
+  const off = await world(t, { settings: ON, start: () => link });
+  off.workers.start();
+  writeFileSync(off.settingsFile, JSON.stringify({ ...ON, enabled: false }));
+  state.up = false;
+  assert.deepEqual(await off.workers.setFreestyleLimit("dailyUsd", 9), { ok: true });
+});

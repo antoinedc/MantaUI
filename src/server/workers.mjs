@@ -31,6 +31,7 @@ const OWN_PLUGIN = fileURLToPath(new URL("../coordinator/runs/ownPlugin.mjs", im
 const ASK_AGAIN_MS = 30_000; // one question reaches the server by its live event and by the link's own event
 const LOGIN_FILE_CHECK_MS = 5000;
 const SERVER_FACTS_MS = 5000;
+const SETTINGS_WAIT_MS = 5000; // how long a save of a limit waits for the coordinator to take it
 
 /** Test seam, as `opencode.mjs`'s `_setApiBase`: the fake Freestyle's plugin, a local forge remote, a public address, a way in once started. */
 let testOverrides = {};
@@ -124,6 +125,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
   let unsubscribe = null;
   let watched = null;
   let sentSettings = "";
+  let sending = Promise.resolve(true); // whether the coordinator took what was sent last
   /** Sessions whose machine launch was refused or given up: they are this box's, whatever the coordinator once said of them. */
   const boxed = new Set();
   const asked = new Map(); // ask id → when it was passed on
@@ -315,7 +317,14 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
     });
     Object.assign(handlers, jobs.handlers, {
       // both: each reads its own part of what the link sends only once
-      connected: (at) => Promise.all([jobs.handlers.connected(at), sessions.connected(at)]),
+      connected: (at) => {
+        // a coordinator started again holds the limits of its first start: the ones in force are sent to it
+        if (withMachines) {
+          sentSettings = "";
+          sendSettings();
+        }
+        return Promise.all([jobs.handlers.connected(at), sessions.connected(at)]);
+      },
       run: ({ key, status }) => local?.ran(key, status),
       account: ({ why }) => onAccountRefused(why),
     });
@@ -323,17 +332,25 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
     return link;
   }
 
-  /** The coordinator reads its limits once at its start: a change of the file is sent before the next placement. */
+  /**
+   * The coordinator reads its limits once at its start: a change of the file is sent before the next placement.
+   * → whether it took them.
+   */
   function sendSettings() {
     const next = limits(read());
     const text = JSON.stringify(next);
-    if (text === sentSettings) return;
+    if (text === sentSettings) return sending;
     sentSettings = text;
-    // not waited for: the placement has 20 seconds; a failure is sent again with the next one
-    link.settings(next).catch((e) => {
-      sentSettings = "";
-      log(`[workers] the new settings did not reach the coordinator: ${e?.message ?? e}`);
-    });
+    // a placement doesn't wait for it (it has 20 seconds); a failure is sent again with the next one
+    sending = link.settings(next).then(
+      () => true,
+      (e) => {
+        sentSettings = "";
+        log(`[workers] the new settings did not reach the coordinator: ${e?.message ?? e}`);
+        return false;
+      },
+    );
+    return sending;
   }
 
   const UNREACHABLE = "this box has no address a machine can reach";
@@ -447,12 +464,19 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
         }),
       ];
     },
-    /** One of Freestyle's limits, as the user sets it: saved, and the coordinator told at once. → `freestyleLimits.mjs`'s `set`. */
+    /**
+     * One of Freestyle's limits, as the user sets it: saved, and the coordinator told at once. → `freestyleLimits.mjs`'s `set`,
+     * with `notInUse` when the coordinator didn't take it in time.
+     */
     async setFreestyleLimit(key, value) {
       const res = await freestyleLimits.set(key, value);
       // (what runs goes on: the limits are only asked when something new starts)
-      if (res.ok && link && withMachines) sendSettings();
-      return res;
+      if (!res.ok || !link || !withMachines) return res;
+      const taken = sendSettings();
+      // (with Freestyle turned off there is nothing to take it into use)
+      if (!enabled()) return res;
+      const inUse = await within(taken, testOverrides.settingsWaitMs ?? SETTINGS_WAIT_MS).catch(() => false);
+      return inUse ? res : { ...res, notInUse: true };
     },
     /** Does a task run, or start, on that server? Throws when that can't be known. */
     async serverBusy(serverId) {

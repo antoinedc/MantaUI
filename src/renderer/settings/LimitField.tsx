@@ -7,7 +7,7 @@ import { LIMITS, limitError } from "../../shared/limits.mjs";
 import { Field } from "../Field";
 import { isUnknownChannelError } from "../chatUtils";
 
-type Said = { phase: "saving" } | { phase: "saved" } | { phase: "failed"; why: string } | null;
+type Said = { phase: "saving" } | { phase: "saved"; notInUse?: true } | { phase: "failed"; why: string } | null;
 
 /** `onSaved`: reads the list again, so the page shows what the box now has. */
 export function LimitField({ id, name, label, value, onSaved }: { id: string; name: LimitKey; label: string; value: number; onSaved: () => Promise<void> }) {
@@ -24,7 +24,7 @@ export function LimitField({ id, name, label, value, onSaved }: { id: string; na
     try {
       const res = await window.api.serversSetLimit(name, next);
       if (!res.ok) return { phase: "failed", why: res.message };
-      return { phase: "saved" };
+      return { phase: "saved", notInUse: res.notInUse };
     } catch (e) {
       console.warn("[servers] a limit was not saved:", e);
       const older = isUnknownChannelError(e instanceof Error ? e.message : String(e));
@@ -63,6 +63,7 @@ export function LimitField({ id, name, label, value, onSaved }: { id: string; na
   };
 
   const failed = said?.phase === "failed";
+  const notInUse = said?.phase === "saved" && !!said.notInUse;
   const statusId = `${id}-status`;
   return (
     <form
@@ -88,8 +89,8 @@ export function LimitField({ id, name, label, value, onSaved }: { id: string; na
         invalid={failed}
         describedBy={statusId}
         footer={
-          <p id={statusId} role="status" className={said ? `text-meta ${failed ? "text-danger" : said.phase === "saved" ? "text-ok" : "text-text-faint"}` : "sr-only"}>
-            {said?.phase === "saving" ? "Saving…" : said?.phase === "saved" ? "Saved" : (said?.why ?? "")}
+          <p id={statusId} role="status" className={said ? `text-meta ${failed ? "text-danger" : notInUse ? "text-warn" : said.phase === "saved" ? "text-ok" : "text-text-faint"}` : "sr-only"}>
+            {said?.phase === "saving" ? "Saving…" : said?.phase === "saved" ? (notInUse ? "Saved, but not in use yet. Your box applies it when it can." : "Saved") : (said?.why ?? "")}
           </p>
         }
       />

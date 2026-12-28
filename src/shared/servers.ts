@@ -109,6 +109,8 @@ export interface ServersAddCommand {
 
 export interface ServersSaved {
   ok: true;
+  /** Saved, but the part of the box that applies it didn't take it in time: it is sent again. */
+  notInUse?: true;
 }
 
 export interface ServersRemoved {

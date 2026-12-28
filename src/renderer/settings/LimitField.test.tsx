@@ -96,6 +96,13 @@ describe("Freestyle's limits", () => {
     expect([input("usd").value, status("usd")]).toEqual(["20", "Your box didn’t save this: its disk is full."]);
   });
 
+  it("says a saved limit that isn’t in use yet", async () => {
+    await open({}, async () => ({ ok: true, notInUse: true }));
+    await type(input("usd"), "20");
+    await leave(input("usd"));
+    expect(status("usd")).toBe("Saved, but not in use yet. Your box applies it when it can.");
+  });
+
   it("a box that doesn't answer is said, never Saved", async () => {
     await open({}, async () => Promise.reject(new Error("Failed to fetch")));
     await type(input("usd"), "20");
