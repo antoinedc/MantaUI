@@ -725,6 +725,10 @@ intuitive is for a person to say: no test with users was run.
 - Modern web guidance, second round: `toolbar` (one Tab stop, arrow keys inside, `aria-pressed`), `tooltip`, `dialog`
   (the Full size view is a `popover="manual"` dialog with the page behind made inert, because a modal's Esc would close it
   and Esc must step out of the selection), `ime-safe-enter-submit` (Enter ends typing only outside composition).
+  Two stated departures: the example's tool names are CSS tips, not `popover="hint"` with `interestfor` (the app's
+  Chromium 126 has neither, and the polyfill is a dependency), so they cannot be dismissed with Esc as WCAG 1.4.13 asks:
+  the build should use the guide's pattern with its fallback. And the Full size view sets `inert` on the page itself, which
+  the guide reserves for the browser's modal: a modal's Esc would close the view, and `closedby="none"` is not in Chromium 126.
 - Modern web guidance: `drag` (handles as buttons, pointer capture, keyboard, a no-drag alternative), `accessibility`,
   `drag-and-drop` (a drop marker instead of live reordering, a keyboard way), `move-dom-element-without-losing-state`
   (`moveBefore` with a fallback), `ime-safe-enter-submit`.
