@@ -2670,3 +2670,93 @@ test("handoff onBox: kept on the job when the lead says so, and verified against
     await f.cleanup();
   }
 });
+
+// ---------------------------------------------------------------------------
+// agent files are parsed only when they changed
+// ---------------------------------------------------------------------------
+
+/** A fixture with Dev installed and one skill, counting every read of an agent.md / SKILL.md that reaches the disk. */
+async function cachedFixture() {
+  const reads = [];
+  const f = await fixture({ readText: (p) => (reads.push(p), readFileSync(p, "utf-8")) });
+  await f.engine.init();
+  const skillFile = join(f.root, "dev", "skills", "deploy", "SKILL.md");
+  await mkdir(join(f.root, "dev", "skills", "deploy"), { recursive: true });
+  await writeFile(skillFile, "---\nname: deploy\ndescription: How we ship\n---\nSteps\n");
+  return { ...f, reads, skillFile, agentFile: join(f.root, "dev", "agent.md"), dev: async () => (await f.engine.scan()).entries.find((e) => e.slug === "dev") };
+}
+
+test("scan: twenty scans of unchanged files read and parse each file once", async () => {
+  const f = await cachedFixture();
+  try {
+    const first = await f.engine.scan();
+    for (let i = 0; i < 19; i++) assert.deepEqual(await f.engine.scan(), first);
+    assert.equal(f.reads.filter((p) => p === f.agentFile).length, 1);
+    assert.equal(f.reads.filter((p) => p === f.skillFile).length, 1);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("scan: an edit, a rename-over, an added skill and a deletion all show on the next scan", async () => {
+  const f = await cachedFixture();
+  try {
+    const before = await f.engine.scan();
+    // a hand edit in place
+    await writeFile(f.agentFile, "---\nname: Dev\ndescription: Edited by hand.\n---\nNew prompt.\n");
+    const edited = await f.engine.scan();
+    assert.equal(edited.entries[0].info.description, "Edited by hand.");
+    assert.equal(edited.entries[0].body, "New prompt.");
+    assert.notEqual(edited.stamp, before.stamp);
+    // a temp file renamed over it
+    await writeFile(`${f.skillFile}.tmp`, "---\nname: release\ndescription: How we release\n---\n");
+    await rename(`${f.skillFile}.tmp`, f.skillFile);
+    assert.deepEqual((await f.dev()).skills.map((s) => s.name), ["release"]);
+    // an added skill
+    await mkdir(join(f.root, "dev", "skills", "test"), { recursive: true });
+    await writeFile(join(f.root, "dev", "skills", "test", "SKILL.md"), "no frontmatter\n");
+    assert.deepEqual((await f.dev()).skills.map((s) => s.name), ["release", "test"]);
+    // deletions
+    await rm(f.skillFile);
+    assert.deepEqual((await f.dev()).skills.map((s) => s.name), ["test"]);
+    await rm(f.agentFile);
+    assert.equal((await f.dev()).info.error, "agent.md is missing");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("scan: a caller can't change what the next scan answers", async () => {
+  const f = await cachedFixture();
+  try {
+    const first = await f.dev();
+    assert.throws(() => (first.meta.name = "Mallory"), TypeError);
+    first.info.name = "Mallory";
+    first.skills[0].name = "mallory";
+    first.skills.push({ name: "extra" });
+    const next = await f.dev();
+    assert.equal(next.meta.name, "Dev");
+    assert.equal(next.info.name, "Dev");
+    assert.deepEqual(next.skills.map((s) => s.name), ["deploy"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("needsYou: the team is listed once per read", async () => {
+  let listings = 0;
+  let root;
+  const counting = { ...fsPromises, readdir: (p, ...a) => (p === root && listings++, fsPromises.readdir(p, ...a)) };
+  const wait = { waitId: "w1", holdSeq: 1, itemId: "itm_1", reason: "duty-conflict", duty: "sort", project: "proj", agents: ["dev"] };
+  const f = await fixture({ fs: counting, trackerFleetView: () => ({ projects: [], waits: [wait] }) });
+  try {
+    root = f.root;
+    await f.engine.init();
+    listings = 0;
+    const n = await f.engine.needsYou();
+    assert.equal(n.itemWaits.length, 1);
+    assert.equal(listings, 1);
+  } finally {
+    await f.cleanup();
+  }
+});
