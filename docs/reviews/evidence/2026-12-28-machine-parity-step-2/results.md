@@ -50,3 +50,7 @@ own service. Box user with Docker and `sudo` is stated by the script.
 | `sudo`, Docker, inside the worker's service | PASS |
 | Box's home and project paths | PASS |
 | Same commands: no new image. Changed list: a new one is asked for | PASS (the second build was refused on purpose once asked) |
+
+## Full check
+
+`npm run typecheck && npm test` on a Freestyle machine at `82a40785`: exit 0 (renderer: 472 files, 7987 passed, 9 skipped).
