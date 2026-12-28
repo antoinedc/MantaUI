@@ -31,9 +31,10 @@ error turns the record off until the next server restart (tmux decides).
   and its chats differ (another version ran in between), tmux's version is taken once, unless tmux has no chats.
 - From `"shadow"`, it switches at the first listing where no chat differs.
 
-**Going back:** set `"shadow"` (or remove the setting); tmux decides again at once. Check `unrepaired=0` first; if not, use Restore
-in Settings afterwards. `topology.json` and `tmux-sessions.json` are written in every mode. Numbers already closed are forgotten
-on going back.
+**Going back:** set `"shadow"` (or remove the setting); tmux decides again at once. Check `unrepaired=0` first. If `unrepaired`
+isn't 0, first put the missing folder back and restart the server while still in `decide`. Otherwise that chat leaves the list; its
+conversation is kept. Restore in Settings can't bring it back. `topology.json` and `tmux-sessions.json` are written in every mode.
+Numbers already closed are forgotten on going back.
 
 ## Log lines (server log, counts and kinds only)
 
