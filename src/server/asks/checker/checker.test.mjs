@@ -176,6 +176,7 @@ test("a merge into another branch leaves the change unmerged, also beside an ear
 
 test("a report newer than the user's last message doesn't hide that message", async (t) => {
   const { w, line } = await merged(t, parts(/it reported|merged into/));
+  await new Promise((r) => setTimeout(r, 20));
   w.asks.decide(w.says("And in blue please", "ses_main", { tell: false }), line, "ses_main", "added");
   w.task(line, { result: "Looked at blue." });
   await w.tick();
