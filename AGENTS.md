@@ -21,6 +21,8 @@ its Electron preload. See "Mobile / web client" below.
 See `README.md` for user-facing intro and `HANDOFF.md` for the most recent
 session-state snapshot.
 
+Work is done when it is merged into main; a later release does not keep it open.
+
 ## Where things live — read the file before you change that area
 
 This file is the short core. The rest of the old AGENTS.md was moved, unchanged, to the files below (`docs/repo-notes/README.md` maps every old section to its new file).

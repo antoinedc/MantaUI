@@ -61,10 +61,16 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
 - `work.mjs`: the working conversations. One has no window: where no workspace holds its folder, its launches use the main conversation's. It works in the main conversation's folder; where that
   conversation isn't in the ask's project (Manta's own chat), in the project's registered folder, and with none it is refused.
 - `read.mjs`: the list's data.
+- `ties.mjs`: what a main conversation makes names no line. `tieLoose(session)` fills the rows that hold none, when an untied task is
+  announced and at each turn end: by the user messages that reply answers (`message`; it waits while one is still being read), else by the
+  task results that started it (`result`). Two or more possible lines: no tie. An existing tie never changes.
+  `onMerged`, called by `agentMerge.mjs` each time it learns a pull request merged, writes an `ask_link` of kind `merge`
+  (`<repo>#<number>@<sha>`), tied through the task that left that commit (`commit`), else its branch (`branch`), else as above. A failure
+  is logged and never affects the merge. A merge made elsewhere while Manta isn't waiting on it is not recorded.
 - `questions.mjs`: an ask's question is one stored card, listed in its main conversation too. `ask_line` `answer` settles it with the
   recommended option (only alone in its call; never a card the box put up).
 - `changes.mjs`: a turn of a working conversation, a task's new status or a card of a line publishes `asks.changed`; it watches the bus. The
-  app also reads the list again after a reconnect.
+  app also reads the list again after a reconnect. It also asks `ties.mjs` to tie.
 - `notes.mjs`: what the user writes in a line's conversation is noted in the main one (`askNote`, one quiet line, no turn). It goes through
   `work.mjs`'s outbox; messages in a row about one ask replace the still-waiting note with one that counts them. `asks:list` has them
   (`notes`) from the moment they are saved, so the screen draws the line before a turn takes the note.

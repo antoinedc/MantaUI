@@ -349,3 +349,28 @@ test("a line started from Manta's own chat works in the project's folder; with n
   assert.equal(refused.message ?? refused.error, "That project has no folder on this box, so nothing was started.");
   assert.equal(w.asks.ask(other).work_session, null);
 });
+
+test("the end of the main conversation's turn ties a task it launched to the line it was answering", async (t) => {
+  const w = box(t);
+  w.says("Sell gift cards");
+  const { results: [{ asks: [{ ask }] }] } = await w.call("ses_main", [{ op: "lines" }]);
+  w.jobs.push({ id: "job_1", status: "running" });
+  await w.engine.link({ kind: "run", ref: "job_1", fromSession: "ses_main", at: ++w.clock });
+  w.bus.publish({ kind: "stream", sub: "turnComplete", sessionId: "ses_main", payload: {} });
+  await flush();
+  assert.equal(w.asks.link("run", "job_1").ask_id, ask);
+});
+
+test("a task announced without a line is tied, and a merge reaches the record", async (t) => {
+  const w = box(t);
+  w.says("Sell gift cards");
+  const { results: [{ asks: [{ ask }] }] } = await w.call("ses_main", [{ op: "lines" }]);
+  w.jobs.push({ id: "job_1", status: "running" });
+  await w.engine.link({ kind: "run", ref: "job_1", fromSession: "ses_main", at: ++w.clock });
+  w.bus.publish({ kind: "delegate.updated", payload: { id: "job_1", status: "running" } });
+  await flush();
+  assert.equal(w.asks.link("run", "job_1").ask_id, ask);
+  const sha = "c".repeat(40);
+  await w.side.onMerged({ project: PROJECT, repo: "acme/shop", number: 7, sha, base: "main", branch: "gift-cards", sessionID: "ses_main", at: ++w.clock });
+  assert.equal(w.asks.link("merge", `acme/shop#7@${sha}`).ask_id, ask);
+});
