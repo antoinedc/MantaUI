@@ -213,19 +213,19 @@ test("asked for with a complete text, the turn still running at the restart: it 
 });
 
 // 7 ---- what the plugin is told
-test("policyFor tells the plugin a subagent can't hand off, looking it up only when over budget", async () => {
+test("policyFor tells the plugin a subagent can't hand off, looking it up only once a note is due", async () => {
   const w = standardWorld();
   let lookups = 0;
   w.addSession("ses_child", { parentID: "ses_p" });
   const read = w.sessions.get.bind(w.sessions);
   w.sessions.get = (id) => (id === "ses_child" && lookups++, read(id));
-  step(w, "ses_child", 200_000);
+  step(w, "ses_child", 160_000);
   assert.equal((await w.engine.policyFor("ses_child")).canHandoff, undefined);
   assert.equal(lookups, 0);
-  step(w, "ses_child", 240_000);
+  step(w, "ses_child", 170_000);
   assert.equal((await w.engine.policyFor("ses_child")).canHandoff, false);
-  step(w, "ses_p", 250_000);
-  assert.equal((await w.engine.policyFor("ses_p")).canHandoff, true);
+  step(w, "ses_p", 170_000);
+  assert.equal((await w.engine.policyFor("ses_p")).canHandoff, true, "known before the budget is crossed");
 });
 
 // 8 ---- one log line
@@ -256,7 +256,12 @@ test("over budget, a new session that hasn't grown is told to hold; one that has
   assert.deepEqual([later.canHandoff, later.hold], [true, undefined]);
 });
 
-test("the new session's first step is read for the policy only over budget, inside the 30 minutes, in auto mode", async () => {
+test("a new session that opened just below the budget is held back from the gentle note too", async () => {
+  const { w, succ } = await successor(225_000);
+  assert.equal((await policyOf(w, succ, 228_000)).hold, true);
+});
+
+test("the new session's first step is read for the policy only once a note is due, inside the 30 minutes, in auto mode", async () => {
   const { w, succ } = await successor(60_000);
   await policyOf(w, succ, 100_000);
   await policyOf(w, "ses_p", 250_000); // made by no handoff

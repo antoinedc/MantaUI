@@ -22,10 +22,11 @@ export function watchSteps(ctx: any, now: () => number = () => Date.now()): (ses
   let iterator: any;
   const folder = String(ctx?.location?.directory ?? "");
   readers.get(folder)?.();
-  readers.set(folder, () => {
+  const stop = () => {
     stopped = true;
     void Promise.resolve(iterator?.return?.()).catch(() => {});
-  });
+  };
+  readers.set(folder, stop);
   void (async () => {
     try {
       const stream = await subscribe.call(ctx.event, { types: EVENT_TYPES });
@@ -44,7 +45,8 @@ export function watchSteps(ctx: any, now: () => number = () => Date.now()): (ses
     } catch {
       /* stream unavailable */
     }
-    if (!stopped) readings.clear(); // a stream that died would leave stale numbers behind
+    if (readers.get(folder) === stop) readers.delete(folder);
+    if (readers.size === 0) readings.clear(); // nobody keeps them current any more
   })();
   return latest;
 }

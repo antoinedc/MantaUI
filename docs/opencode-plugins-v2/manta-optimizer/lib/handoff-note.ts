@@ -8,7 +8,7 @@
 // call, and usage crossed 70% (once) or 90% (once) of the budget since it last
 // sat below 50%. In `auto` mode, from 100% the note is firm and is said again at
 // every further 10% (110, 120, …). The size is that of the latest finished step; the budget and mode are the cached
-// policy's. The firm note needs the server's say-so (`canHandoff`, computed only over budget): until that has arrived
+// policy's. In `auto` mode every note needs the server's say-so (`canHandoff`, computed from 70%): until that has arrived
 // nothing is said, and it is asked for again. Threshold state lives in plugin memory per (sessionID, budget);
 // an opencode restart forgets it (at most one repeat). Fail open: any throw → no note.
 
@@ -27,7 +27,7 @@ export interface HandoffPolicy {
   budget: number;
   measuredAt: number;
   mode: "auto" | "suggest" | "off";
-  /** Present once over budget. false: a subagent or routine run, never told to insist. */
+  /** Present from 70% of the budget. false: a subagent or routine run, never told to insist. */
   canHandoff?: boolean;
   /** A new session still in its cooldown: told nothing, or obeying would loop. */
   hold?: boolean;
@@ -116,8 +116,9 @@ export function createHandoffNote(deps: HandoffNoteDeps) {
         state.delete(key);
         return false;
       }
-      if (h.mode === "auto" && used >= budget && h.canHandoff !== false ? h.canHandoff !== true : h.hold === true) {
-        // the policy predates the budget being crossed, or holds a new session back: ask again after each step
+      const unasked = h.mode === "auto" && ratio >= HANDOFF_FIRST_THRESHOLD && typeof h.canHandoff !== "boolean";
+      if (unasked || h.hold === true) {
+        // the policy predates the first threshold, or holds a new session back: ask again after each step
         if (step) deps.policies.refreshIfAskedBefore?.(sessionID, step.at);
         return false;
       }

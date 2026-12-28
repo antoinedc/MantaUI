@@ -163,7 +163,8 @@ const createRun = (fn) => (over = {}) => {
   const added = fn(ev);
   return { ev, added, appended: ev.messages.length - before };
 };
-const hp = (used, extra = {}) => ({ contextTokens: used, budget: 200_000, measuredAt: T0 - 1_000, mode: "auto", ...extra });
+/** As the server answers: from 70% of the budget it says whether the session may hand off. */
+const hp = (used, extra = {}) => ({ contextTokens: used, budget: 200_000, measuredAt: T0 - 1_000, mode: "auto", ...(used >= 140_000 ? { canHandoff: true } : {}), ...extra });
 
 describe("handoff budget note — gating", () => {
   test("below 70% → no note", () => {
@@ -301,7 +302,7 @@ describe("handoff budget note — thresholds per (sessionID, budget)", () => {
     assert.equal(h.run().appended, 1);
     assert.equal(h.run({ sessionID: "ses_other" }).appended, 1, "another session has its own state");
     assert.equal(h.run().appended, 0);
-    h.state.handoff = hp(75_000, { budget: 100_000 });
+    h.state.handoff = hp(75_000, { budget: 100_000, canHandoff: true });
     assert.equal(h.run().appended, 1, "a different budget (model switch) is a fresh key");
   });
 
@@ -406,6 +407,17 @@ describe("handoff budget note — the size is the latest step's", () => {
     assert.match(n.say(), /used up/);
   });
 
+  test("the answer that came with the 70% reading serves the first request over budget; a held session is told nothing below it either", () => {
+    const n = fresh(150_000);
+    n.state.handoff = hp(150_000, { canHandoff: true });
+    assert.match(n.say(150_000), /natural stopping point/);
+    assert.match(n.say(205_000), /used up/);
+    const held = fresh(100_000);
+    assert.equal(held.say(185_000), null, "not known yet");
+    held.state.handoff = hp(185_000, { canHandoff: false, hold: true });
+    assert.equal(held.say(188_000), null);
+  });
+
   test("a subagent is never told to insist on a stale reading", () => {
     const n = fresh(80_000);
     assert.equal(n.say(210_000), null);
@@ -452,6 +464,25 @@ describe("handoff: the plugin's own step readings", () => {
     await emit("session.compaction.ended", { sessionID: "ses_r" });
     assert.equal(latest("ses_r"), null);
   });
+
+  test("a closed folder leaves no reader behind and doesn't clear what another one keeps current", async () => {
+    const readers = globalThis[Symbol.for("manta.optimizer.step-readers")];
+    const before = readers.size;
+    let close;
+    const open = (directory, until) =>
+      steps.watchSteps({ location: { directory }, event: { subscribe: () => (async function* () {
+        yield { type: "session.step.ended", data: { sessionID: `ses_${directory}`, tokens: { input: 5 } } };
+        await until;
+      })() } }, () => 7);
+    const latest = open("stays", new Promise(() => {}));
+    open("closes", new Promise((r) => (close = r)));
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(readers.size, before + 2);
+    close();
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(readers.size, before + 1);
+    assert.equal(latest("ses_stays").tokens, 5);
+  });
 });
 
 // ------------------------------------------------------- wiring in the plugin
@@ -493,7 +524,7 @@ describe("optimizer plugin `context` hook wiring", () => {
   });
 
   test("cold session: no note; once the policy has landed (authoritative) the note rides after the last message, once", async () => {
-    policyBody = { enabled: false, handoff: { contextTokens: 150_000, budget: 200_000, measuredAt: Date.now(), mode: "auto" } };
+    policyBody = { enabled: false, handoff: { contextTokens: 150_000, budget: 200_000, measuredAt: Date.now(), mode: "auto", canHandoff: true } };
     const run = await boot();
     const cold = event();
     await run(cold);

@@ -55,6 +55,8 @@ export function entryPlan({ mode, trigger, action, unattended = false, start = f
 // ---- §4.3 budget -------------------------------------------------------------
 
 export const WINDOW_FRACTION = 0.6;
+/** From this much of the budget the plugin's note asks for a handoff, so it is told whether this session may (its 70% threshold). */
+export const NOTE_FROM_FRACTION = 0.7;
 /** How long a handoff may pause the composer, from its first pause: two writes of 120 s and 60 s to start. */
 export const PAUSE_MAX_MS = 5 * 60_000;
 export const COOLDOWN_MS = 30 * 60_000;

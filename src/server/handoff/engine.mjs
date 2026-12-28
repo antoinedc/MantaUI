@@ -18,7 +18,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { isTaskChild, jobCompletionOwner, SUBAGENT_HANDOFF_MESSAGE } from "./taskChild.mjs";
-import { COOLDOWN_MS, DEFAULT_HANDOFF_MODE, HANDOFF_MODES, PAUSE_MAX_MS, RETRY_GROWTH_FRACTION, chooseWriter, decideAutoTrigger, entryPlan, estimateRewriteCostUsd, handoffBudget, heldByNewSessionCooldown, normalizeMode } from "./policy.mjs";
+import { COOLDOWN_MS, DEFAULT_HANDOFF_MODE, HANDOFF_MODES, NOTE_FROM_FRACTION, PAUSE_MAX_MS, RETRY_GROWTH_FRACTION, chooseWriter, decideAutoTrigger, entryPlan, estimateRewriteCostUsd, handoffBudget, heldByNewSessionCooldown, normalizeMode } from "./policy.mjs";
 import { buildCondensedPrompt, buildGeneratePrompt, buildReminder, composeHandoffText, estimateTokens, factGroups, missingHeadings, openCardsText } from "./text.mjs";
 import { condenseBudget, condenseTranscript, inputBudget, lastAssistantCompletedAt } from "./condense.mjs";
 import { continuationUnconsumed, emptyState, mintRecordId, normalizeState, pruneLinks, pruneRecords, pruneRelays, publicEvent, publicRecord, relayUnresolved, rewriteBlockedReason } from "./state.mjs";
@@ -2727,9 +2727,10 @@ export function createHandoffEngine(deps = {}) {
     if (budget === null) return null;
     const mode = await modeFor(sessionId);
     const out = { contextTokens: ctx.tokens, budget, measuredAt: ctx.at, mode: mode === "suggest" && isDismissed(sessionId) ? "off" : mode };
-    if (ctx.tokens < budget) return out;
-    // Over budget the plugin insists on a handoff only on `canHandoff`: not to a session whose call is refused or that must
-    // never be replaced. `hold`: a new session still in its cooldown is told nothing, or obeying would loop unattended.
+    if (ctx.tokens < budget * NOTE_FROM_FRACTION) return out;
+    // Answered from the first note on, so it is known before the budget is crossed. The plugin insists only on `canHandoff`:
+    // not to a session whose call is refused or that must never be replaced. `hold`: a new session still in its cooldown is
+    // told nothing, or obeying would loop unattended.
     if ((await isTaskChildSession(sessionId)) || (await isRoutineSession(sessionId))) return { ...out, canHandoff: false };
     const since = { contextTokens: ctx.tokens, budget, now: now(), successorCreatedAt: successorCreatedAt(sessionId), cooldownMs };
     if (mode === "auto" && heldByNewSessionCooldown(since) && heldByNewSessionCooldown({ ...since, startTokens: await firstStepContext(sessionId) })) {
