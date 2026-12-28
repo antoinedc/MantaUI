@@ -36,6 +36,8 @@ import { createSecretScanner } from "./secretScan.mjs";
 import { createQueue, NoteRejected, validateNote } from "./queue.mjs";
 import { createBriefings } from "./briefing.mjs";
 import { createPageIndex, createSearch } from "./search.mjs";
+import { createOffBox } from "./offBox.mjs";
+import { WITHHELD_MESSAGE, createNotesTrial } from "./notesTrial.mjs";
 import { createBudget } from "./budget.mjs";
 import { readBackgroundWork } from "../backgroundBudget.mjs";
 import { createChangeLog } from "./changes.mjs";
@@ -61,6 +63,8 @@ const disabled = (reason = "Shared knowledge is off.") => new KnowledgeError("di
  *   searchTranscripts({query, directories, anyTerms, limit}) → {hits, truncated}   [INTEGRATION: transcriptSearchIndex]
  *   isManagedSession(sessionID) → boolean   a session that is the child of a Manta-owned background job (never inherits its parent's project)
  *   readMessages({sessionID, messageIDs, radius}) → [{id, role, text, at}] | null
+ *   readMessage({sessionID, messageID}) → {id, role, text, at} | null   one message alone (absent → no off-box session snippet)
+ *   isSandboxProject(slug) → boolean         is the project set up for sandbox machines? (absent → none is: no shared page leaves the box)
  *   isUserAuthoredRef(ref, {sessionID}) → boolean                                   [INTEGRATION: prompt origins]
  *   getRepoAccess({kind, host, owner, repo}) → {canPush, isFork, defaultBranch}     [INTEGRATION: forge]
  *   hasForgeLogin(kind) → boolean                                                   [INTEGRATION: forge]
@@ -128,6 +132,17 @@ export function createKnowledgeEngine(deps = {}) {
   const invalidateEnabled = () => {
     enabledMemo = { at: 0, value: null };
   };
+
+  // the shared-knowledge test (notesTrial.mjs); off unless its file says otherwise
+  const notesTrial = createNotesTrial({
+    db: async () => {
+      await registryOpened();
+      return c?.state.db ?? null;
+    },
+    getSession: deps.getSession,
+    slugOf: (sid) => c?.sessionMap.get(sid)?.slug ?? null,
+    now,
+  });
 
   // ---- derived data: page index + briefings, refreshed after every store commit -----------
   function scheduleDerived() {
@@ -215,11 +230,13 @@ export function createKnowledgeEngine(deps = {}) {
         projectRules: deps.projectRules ?? ((slug, o) => rules.projectRulesForBriefing(slug, o)),
         heldRules: (slug) => rules.heldBack(slug),
         onApplied: deps.onBriefingApplied,
+        scanner,
+        withheld: notesTrial.withheld,
         dir: join(dir, ".briefings"),
         now,
       });
       const pageIndex = createPageIndex({ state, store, now });
-      const search = createSearch({ state, store, registry, sessionMap, settings, searchTranscripts: deps.searchTranscripts, readMessages: deps.readMessages, scanner });
+      const search = createSearch({ state, store, registry, sessionMap, settings, searchTranscripts: deps.searchTranscripts, readMessages: deps.readMessages, readMessage: deps.readMessage, scanner, offBox: createOffBox({ scanner, rules, registry, isSandboxProject: deps.isSandboxProject }) });
       const briefingsDir = join(dir, ".briefings");
       // The parts on top of the foundation (capture, corrections, repository writes, skills):
       // built by the composition root's factory from the handles that exist only now.
@@ -232,11 +249,15 @@ export function createKnowledgeEngine(deps = {}) {
           deps.sessionBriefingText ??
           (async (sid) => {
             if (typeof sid !== "string" || !/^[A-Za-z0-9_-]{3,80}$/.test(sid)) return "";
-            try {
-              return await readFile(join(briefingsDir, `${sid}.txt`), "utf8");
-            } catch {
-              return "";
+            // (a session that only ever ran on a sandbox machine was given the off-box variant)
+            for (const name of [`${sid}.txt`, `${sid}.offbox.txt`]) {
+              try {
+                return await readFile(join(briefingsDir, name), "utf8");
+              } catch {
+                /* try the next */
+              }
             }
+            return "";
           }),
       };
       const layer = createCuratorLayer({ store, state, queue, settings, budget, changes, registry, sessionMap, briefings, rules, scanner, git, dir, deps: layerDeps, now, log, estimateTokens });
@@ -348,7 +369,7 @@ export function createKnowledgeEngine(deps = {}) {
 
   // ---- guards ---------------------------------------------------------------------
   async function requireOn({ allowObserveOnly = false } = {}) {
-    await ready();
+    await registryOpened(); // not ready(): the page index is kept on disk, and the notes refresh can outlast a tool call after a restart
     if (!c) throw disabled(initError?.code === "unsupported" ? "Shared knowledge needs the Node 24 runtime and is off on this box." : "Shared knowledge isn't available on this box.");
     const e = await enabledState();
     if (!e.enabled) throw disabled();
@@ -455,8 +476,13 @@ export function createKnowledgeEngine(deps = {}) {
     return r.accepted ? { accepted: true, id: r.id } : { accepted: false, reason: r.reason };
   }
 
-  const search = async (args) => (await requireOn()).search.search(args);
-  const readPage = async (args) => (await requireOn()).search.page(args);
+  async function searchFor(sessionID) {
+    const { search: found } = await requireOn();
+    if (await notesTrial.withheld(sessionID)) throw new KnowledgeError("not-for-task", WITHHELD_MESSAGE, { status: 403 });
+    return found;
+  }
+  const search = async (args) => (await searchFor(args?.sessionID)).search(args);
+  const readPage = async (args) => (await searchFor(args?.sessionID)).page(args);
   // (a task's first request: the briefing is composed on demand when the refresh hasn't reached its project yet)
   const briefing = async (args) => {
     await registryOpened();
@@ -625,6 +651,7 @@ export function createKnowledgeEngine(deps = {}) {
     briefingReset,
     briefingAssign,
     briefingForget,
+    notesTrial,
     settingsGet,
     settingsSet,
     changes: changesList,

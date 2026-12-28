@@ -155,7 +155,7 @@ export function createTaskQuestions({
   defer = (fn) => setImmediate(fn), // (a test seam: an answer is delivered after the response that took it in)
   linkAsk = null, // `asks.link`: which ask a new card belongs to
   linkTimeoutMs = 5_000,
-  askQuestions = null, // side chats (asks/questions.mjs): { shownIn(sessionID), mainFor(cardId) }, or undefined while they aren't built yet
+  askQuestions = null, // side chats (asks/questions.mjs): { shownIn(sessionID), shownBy(cardId) }, or undefined while they aren't built yet
   itemFacts = null, // ({ itemId } | { project, number }) → { id, number, project, state, mergedInto, closedAt } | null (the tracker's read)
   post = null, // (sessionID, text, messageID) → one message of Manta's into a chat (the clearing notes); throws when it can't be sent
   log = console,
@@ -295,12 +295,12 @@ export function createTaskQuestions({
       }
     };
     say(q.parentSessionID);
-    // an ask's card shows in its main conversation too
-    askQuestions?.mainFor(q.id)?.then(
-      (main) => {
-        if (main && main !== q.parentSessionID) say(main);
+    // an ask's card shows in its working and its main conversation too
+    askQuestions?.shownBy(q.id)?.then(
+      (shown) => {
+        for (const sid of shown ?? []) if (sid !== q.parentSessionID) say(sid);
       },
-      (e) => log.warn?.(`[task-questions] couldn't find the main conversation of ${q.id}: ${errorText(e)}`),
+      (e) => log.warn?.(`[task-questions] couldn't find the conversations that show ${q.id}: ${errorText(e)}`),
     );
     // a chat that was handed off lives on in its successor, which only refetches on a hint naming it: say it for the live end too
     sessions?.liveEnd?.(q.parentSessionID).then(
@@ -1348,13 +1348,13 @@ export function createTaskQuestions({
       return { ...wire(round?.parentSessionID ? { ...q, parentSessionID: round.parentSessionID } : q), act };
     });
     if (sessionID === undefined) return out.sort((a, b) => b.askedAt - a.askedAt);
-    // a main conversation also lists its asks' cards, under the ask's title: the same stored question, so one answer settles it
+    // an ask's conversations also list its cards, the main one under the ask's title: the same stored question, so one answer settles it
     const asks = (await askQuestions?.shownIn(sessionID)) ?? new Map();
     return out
       .flatMap((q) => {
         if (q.parentSessionID === sessionID) return [q];
-        const title = asks.get(q.id);
-        return title ? [{ ...q, parentSessionID: sessionID, agentName: title }] : [];
+        const as = asks.get(q.id);
+        return as ? [{ ...q, parentSessionID: sessionID, ...(as.title ? { agentName: as.title } : {}) }] : [];
       })
       .sort((a, b) => b.askedAt - a.askedAt);
   }

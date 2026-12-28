@@ -35,6 +35,14 @@ test("who is asking is written from the run, whatever the machine sends", async 
   ]);
 });
 
+test("a machine can't say whether its knowledge call leaves the box", async () => {
+  const { call, forwarded } = setup();
+  await call("GET", "/api/knowledge/search?query=q&offBox=false", undefined);
+  await call("GET", "/api/knowledge/page?ref=page%3Ax&offBox=false", undefined);
+  await call("GET", "/api/knowledge/briefing?assistantMessages=0&offBox=false", undefined);
+  assert.ok(forwarded.length === 3 && forwarded.every((f) => !f.path.includes("offBox")), forwarded.map((f) => f.path).join());
+});
+
 test("everything not listed is refused with a plain sentence and never reaches the server", async () => {
   const { call, forwarded } = setup();
   for (const [method, path, sentence] of [

@@ -60,7 +60,7 @@ function Command({ id, command, innerRef }: { id?: string; command: string; inne
   );
 }
 
-const PulseDot = () => <span aria-hidden="true" className="inline-block h-[7px] w-[7px] shrink-0 rounded-full bg-accent motion-safe:animate-pulse" />;
+export const PulseDot = () => <span aria-hidden="true" className="inline-block h-[7px] w-[7px] shrink-0 rounded-full bg-accent motion-safe:animate-pulse" />;
 
 export type PanelState =
   | { phase: "loading"; stopped?: string }

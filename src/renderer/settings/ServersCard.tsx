@@ -12,6 +12,7 @@ import { Callout } from "../Callout";
 import { isUnknownChannelError } from "../chatUtils";
 import { UpdateBoxNote } from "../components/UpdateBoxNote";
 import { SandboxSection } from "./SandboxParts";
+import { SandboxTime } from "./SandboxTime";
 import { AddPanel, BoxListRow, CleanupDialog, RemoveDialog, ServerListRow, type PanelState } from "./ServersParts";
 import { WHY_NOT, doneText, follow, serverTime, type Watch } from "./serversView";
 
@@ -325,6 +326,7 @@ export function ServersCard() {
       )}
       {/* (without a list and with an error there is nothing to say about sandboxes) */}
       {!older && (list || !loadError) && <SandboxSection list={list} onSaved={load} />}
+      {!older && (list || !loadError) && <SandboxTime list={list} />}
 
       {asked && <RemoveDialog open={!!askedNow} server={asked} added={addedIfTwin(asked)} onConfirm={() => void remove(asked)} onCancel={() => setAsking(null)} />}
       <CleanupDialog

@@ -3,6 +3,7 @@ import type {
   WorkCounts, WorkHome, WorkProject, WorkActivity, WorkActivityInput, WorkItem, NeedsContext, ArtifactsReady, ArtifactsAll, ArtifactsAllInput, ArtifactGet, ArtifactWrite, ArtifactPageShare, ArtifactFeedbackTarget, ArtifactFeedbackSent,
   WorkChangedHint, ArtifactsChangedHint, NeedsContextHint,
 } from "./workTypes.js";
+import type { Found, PageChange, PageChangesDoc, PageChangesHint, PageChangesWritten } from "./pageChanges.mjs";
 import type { RequestCapabilities, RequestFailure, RequestRead, RequestDetailRead, RequestRef, RequestPage, RequestAnswer, RequestEvidenceItem, RequestListInput, RequestConversationInput, RequestPageInput } from "./requests.js";
 import type {
   FollowupRow,
@@ -18,7 +19,7 @@ import type {
   SendToChatResult,
 } from "./routines.js";
 import type { AsksChangedHint, AsksList } from "./askTypes.js";
-import type { ServersAddCommand, ServersError, ServersList, ServersRemoved, ServersSaved } from "./servers.js";
+import type { SandboxTime, ServersAddCommand, ServersError, ServersList, ServersRemoved, ServersSaved, TimeSteps } from "./servers.js";
 import type { LimitKey } from "./limits.mjs";
 import type {
   AccountsRowStates,
@@ -693,6 +694,8 @@ export interface BudgetPlanStatus {
   windows: BudgetWindow[];
   /** Continuous work (capture, curation), box default model. */
   paused: BudgetPaused | null;
+  /** The same for shared knowledge, which has its own share. Missing from an older server. */
+  knowledgePaused?: BudgetPaused | null;
   /** Larger jobs (weekly passes, trials, overnight, backfill). */
   batchPaused?: BudgetPaused | null;
 }
@@ -1360,6 +1363,9 @@ export interface Api {
   serversRemove(id: string): Promise<ServersRemoved | ServersError>;
   /** Saves one limit the user set on the page. */
   serversSetLimit(key: LimitKey, value: number): Promise<ServersSaved | ServersError>;
+  /** Where sandbox time goes, and one task step by step (`src/server/sandboxTime/`). */
+  serversTime(): Promise<SandboxTime | ServersError>;
+  serversTimeSteps(id: string): Promise<TimeSteps | ServersError>;
   /** The box published `{kind:"servers.changed"}`: read the list again. */
   onServersChanged(cb: () => void): () => void;
 
@@ -1689,6 +1695,16 @@ export interface Api {
   artifactsFeedbackTarget(input: { id: string }): Promise<ArtifactFeedbackTarget>;
   /** Write: the note, to the task that made the page (steered while it runs, a new round once it has finished). `messageId` keeps a retry from making a second message. */
   artifactsSendFeedback(input: { id: string; text: string; messageId?: string }): Promise<ArtifactFeedbackSent>;
+  /** The notes and changes the box keeps on a page, across its versions (capability `page-changes-1`). `id` is any version of the page. */
+  artifactsPageChanges(input: { id: string }): Promise<PageChangesDoc>;
+  /** Write: only the changes touched. A sent change is not altered and a page keeps at most 100 unsent ones: both come back in `refused`. The box gives the numbers. */
+  artifactsPageChangesWrite(input: { id: string; set: PageChange[]; remove: string[] }): Promise<PageChangesWritten>;
+  /** Write: the message with these changes went out. One edited since (another `rev`) stays a draft. */
+  artifactsPageChangesSent(input: { id: string; sent: { id: string; rev: number }[]; line: string }): Promise<PageChangesDoc>;
+  /** Write: what was measured on version `id`. The box decides each outcome. */
+  artifactsPageChangesChecked(input: { id: string; results: Found[] }): Promise<PageChangesDoc>;
+  /** Bus kind `page.changes`: a page's kept changes moved. A hint: refetch when `rev` is higher. */
+  onPageChanges(cb: (p: PageChangesHint) => void): () => void;
   /** Bus kind `work.changed`: an item, run, mark or status of these projects (none = all) changed. A hint: refetch. */
   onWorkChanged(cb: (p: WorkChangedHint) => void): () => void;
   /** Bus kind `artifacts.changed`: an artifact of this project arrived, was seen or dismissed. A hint: refetch. */

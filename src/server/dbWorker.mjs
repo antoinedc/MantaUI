@@ -1,8 +1,8 @@
 // dbWorker.mjs — the worker_thread side of dbOffload.mjs. Owns its OWN read-only
 // DatabaseSync, so a multi-second synchronous query blocks only this thread.
-// Protocol: parent → {id, task, path, storePath, args}; worker → {id, ok, result} | {id, ok:false, error}.
-// Read-only is a hard invariant: the handle is opened { readOnly: true } and no
-// task here writes.
+// Protocol: parent → {id, task, path, storePath, storeOnly, args}; worker → {id, ok, result} | {id, ok:false, error}.
+// Read-only is a hard invariant: every database handle is opened { readOnly: true }. No task writes to a database; the sandbox time
+// report's writes its own summary file (sandboxTime/task.mjs).
 
 import { parentPort } from "node:worker_threads";
 import { TASKS, runOverFiles } from "./dbTasks.mjs";
@@ -45,12 +45,19 @@ function drop() {
 }
 
 parentPort.on("message", async (msg) => {
-  const { id, task, path, storePath, args } = msg ?? {};
+  const { id, task, path, storePath, storeOnly, args } = msg ?? {};
   try {
     const fn = TASKS[task];
     if (typeof fn !== "function") throw new Error(`unknown db task: ${task}`);
     let result;
-    if (storePath) {
+    if (storeOnly) {
+      const store = openStoreReader(storePath, { abandoned: true });
+      try {
+        result = fn(store, args ?? {});
+      } finally {
+        store.close();
+      }
+    } else if (storePath) {
       // the file is opened here and a failure handed on: the store still answers when OpenCode's database can't
       const engine = await openFor(path).then((db) => () => db, (e) => () => {
         throw e;

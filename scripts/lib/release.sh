@@ -898,7 +898,8 @@ ensure_server_kill_policy() {
 # manta-server drains on SIGTERM (src/server/drain.mjs): it stops accepting, lets the requests in flight finish for up to
 # 6 s, closes its sockets (1 s), flushes its stores (3 s), then exits (10 s at most). Two unit settings have to agree with that, and both are patched
 # into an INSTALLED unit here (self-update never re-renders units), before the restart the update already does:
-#   * TimeoutStopSec 20 s gives the drain (6 s) + sockets (1 s) + flush (3 s) margin. A unit left at the old 10 s still fits it exactly.
+#   * TimeoutStopSec 20 s gives the drain (6 s) + sockets (1 s) + flush (3 s) margin. A unit left at the old 10 s still fits those exactly
+#     (not the 3 s a restart during a voice call may first spend sending its waiting notifications).
 #   * the Cloudflare tunnel unit must not `Requires=` the server: a Requires= propagates every `systemctl restart
 #     manta-server` to the tunnel, which drops and re-establishes its connections on each deploy. Wants= keeps the start
 #     ordering (After= stays) and the tunnel survives a server restart.

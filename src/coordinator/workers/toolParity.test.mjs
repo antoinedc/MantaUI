@@ -25,6 +25,8 @@ const ROUTES = {
   research_search: "POST /api/research/search",
   research_library_find: "POST /api/research-library/find",
   research_library_save: "POST /api/research-library/save",
+  knowledge_search: "GET /api/knowledge/search",
+  knowledge_read: "GET /api/knowledge/page",
   question_withdraw: "POST /api/agent/question-withdraw",
   git_publish: "POST /api/agent/publish",
   ...Object.fromEntries(TRACKER_TOOLS.map((t) => [t, t === "tracker_read" ? "POST /api/tracker/read" : `POST /api/tracker/${t.slice("tracker_".length)}`])),

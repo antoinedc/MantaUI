@@ -6,6 +6,7 @@ import { askStores } from "../fixtures/askStores.mjs";
 import { createAsksEngine } from "./engine.mjs";
 import { createAskStore } from "./store.mjs";
 import { createTies } from "./ties.mjs";
+import { askOfSession } from "./work.mjs";
 
 const PROJECT = "acme-shop";
 const MAIN = "ses_main";
@@ -21,7 +22,7 @@ function box(t) {
     handle, configGet: async () => config, facts: async () => ({ led: true, project: PROJECT, own: false }), thread: () => ({ parts: [] }),
     timeline: async () => w.records, runs: async () => w.jobs, card: async () => null, userStarted: () => true, commandOf: () => null,
   });
-  const ties = createTies({ store, lineProjects: engine.lineProjects, timeline: async (_sid, o) => w.records.slice(-o.maxPages * (o.limit ?? 200)), publish: (e) => w.events.push(e) });
+  const ties = createTies({ store, lineProjects: engine.lineProjects, timeline: async (_sid, o) => w.records.slice(-o.maxPages * (o.limit ?? 200)), publish: (e) => w.events.push(e), askOfSession: (sid) => askOfSession(store, () => ({ parts: [{ sessionId: sid }] }), sid) });
   w.ties = ties;
   w.engine = engine;
   w.handle = handle;
@@ -152,6 +153,24 @@ test("without a task, a merge is tied by the message being answered", async (t) 
   const { w, emails } = await mergedAfterTask(t, {});
   await w.ties.onMerged(merge(w));
   assert.deepEqual([w.lineOf("merge", REF), w.store.link("merge", REF).how], [emails.ask, "message"]);
+});
+
+test("without a task, a merge made in a line's own conversation is that line's, also once it ended", async (t) => {
+  for (const state of ["open", "done"]) {
+    const w = box(t);
+    const cards = w.line("Gift cards");
+    w.store.mark(cards.ask, { work_session: "ses_cards" });
+    if (state === "done") w.store.update(cards.ask, { state });
+    await w.ties.onMerged(merge(w, { sessionID: "ses_cards" }));
+    assert.deepEqual([w.lineOf("merge", REF), w.store.link("merge", REF).how], [cards.ask, "work"], state);
+  }
+});
+
+test("a merge of another line's task stays that line's, whichever conversation made it", async (t) => {
+  const { w, cards, emails } = await mergedAfterTask(t, { commit: SHA });
+  w.store.mark(emails.ask, { work_session: "ses_emails" });
+  await w.ties.onMerged(merge(w, { sessionID: "ses_emails" }));
+  assert.equal(w.lineOf("merge", REF), cards.ask);
 });
 
 test("the same merge twice leaves one record, with its first tie", async (t) => {

@@ -13,7 +13,7 @@ import { createSessionHost } from "../coordinator/link/sessionHost.mjs";
 import { createLocalWorker } from "./localWorker.mjs";
 import { createRemoteJobs, within } from "../coordinator/runs/remoteJobs.mjs";
 import { createStartTracker, serverState } from "../coordinator/runs/serverState.mjs";
-import { createWorkerSettings, OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
+import { createWorkerSettings, OWN_ACCOUNT, recipeOf } from "../coordinator/runs/settings.mjs";
 import { serverOnlyRoot, statePath } from "../shared/paths.mjs";
 import { describeBuild } from "../cli/manta.mjs";
 import { CREDENTIALS_PATH } from "./claudeAuth.mjs";
@@ -87,6 +87,21 @@ export async function agentDefinition(agent, { readConfig = readOpencodeConfig }
   return { description: block.description, mode: block.mode, permission: block.permission, prompt };
 }
 
+const without = (o, keys) => (o && typeof o === "object" ? Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k))) : o);
+const FOLDER_FIELDS = ["location", "directory"];
+
+/**
+ * A machine's event without the folders it wrote itself: a session's folder, and so the project whose knowledge it may see, comes from the
+ * coordinator's record. (A tool's own `location` stays: a running command's output is asked for with it, of the machine.)
+ */
+function withoutFolders({ location, properties, ...evt }) {
+  if (evt.data && typeof evt.data === "object") {
+    evt.data = without(evt.data, FOLDER_FIELDS);
+    for (const k of ["info", "session"]) if (evt.data[k]) evt.data[k] = without(evt.data[k], FOLDER_FIELDS);
+  }
+  return location && String(evt.type).startsWith("session.tool.") ? { ...evt, location } : evt;
+}
+
 /**
  * deps, all read at call time: oc (opencode.mjs), engine() (the delegate engine), records() (the job records), git(args, opts),
  * copiesDir, registry() (the knowledge registry, opened), seats() (the seat assigner), onAccounts(listener) → unsubscribe,
@@ -158,7 +173,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
     const d = evt.data;
     if (boxed.has(d?.sessionID ?? d?.form?.sessionID ?? d?.info?.metadata?.sessionID)) return;
     if ((evt.type === "form.created" && isQuestionForm(d?.form)) || evt.type === "permission.asked") return; // `question` brings it once it is stored
-    onEvent(evt);
+    onEvent(withoutFolders(evt));
   }
 
   /** What was missed for these sessions is read again: the chats, then the questions nobody heard. */
@@ -520,6 +535,8 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
     },
     /** The coordinator's own calls of the server's API for a machine's tools: its token, the allowlisted routes, this machine only. */
     authorizes: fromMachine,
+    /** Is this project listed for sandbox machines in the box's own settings? Shared knowledge sends a common page out only if so. */
+    setUpForSandboxes: (projectId) => Boolean(recipeOf(read(), projectId)),
     /** The uploaded copy a machine's tool call names, to be read in place of the path in the call. Only on the coordinator's own call. */
     fileOf: (req) => (req.headers[FILE_HEADER] && fromMachine(req) ? decodeURIComponent(req.headers[FILE_HEADER]) : undefined),
     /** The sessions whose hosted pages a machine's call covers; undefined for the box's own calls, which cover all. */
