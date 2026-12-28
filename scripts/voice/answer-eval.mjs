@@ -136,7 +136,7 @@ const seconds = (ms) => `${(ms / 1000).toFixed(1)} s`;
 for (const [i, q] of questions.entries()) {
   for (let run = 1; run <= runs; run++) {
     const started = Date.now();
-    const out = await lookup({ slug: q.slug, name: q.name, names: q.names ?? [q.name], question: q.question, words: q.words ?? q.question, lookFor: q.lookFor, previous: q.previous ?? null, again: q.again === true, language: q.language ?? "en" });
+    const out = await lookup({ slug: q.slug, name: q.name, names: q.names ?? [q.name], others: q.others ?? [], question: q.question, words: q.words ?? q.question, lookFor: q.lookFor, previous: q.previous ?? null, again: q.again === true, language: q.language ?? "en" });
     const { stats } = out;
     console.log(`\n#${i + 1}.${run} ${q.question}\n  ${out.say}`);
     if (out.detail) console.log(`  detail: ${out.detail}`);
