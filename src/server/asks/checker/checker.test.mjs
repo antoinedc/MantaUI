@@ -543,3 +543,17 @@ test("a question that is over without an answer doesn't read as open at a past m
   assert.equal(await stateAt({ state: "lapsed", answeredAt: null, lapsedAt: at + 1 }), "open");
   assert.equal(await stateAt({ state: "open", answeredAt: null }), "open");
 });
+
+test("at a past moment, a task that went on in a new session later still counts as running then", async (t) => {
+  const w = checked(t, { on: false });
+  const line = w.line();
+  const id = w.task(line);
+  w.jobs.find((j) => j.id === id).supersededBy = "job_next";
+  const { created_at: started, ended_at: ended } = w.handle.get("SELECT created_at,ended_at FROM item_run WHERE job_id=?", id);
+  w.handle.run("UPDATE ask_link SET at=? WHERE ref=?", started, id);
+  const { factsOf } = createFacts({ handle: w.handle, store: w.asks, runs: async () => w.jobs, card: async () => null, landed: async () => false, folderOf: async () => null });
+  const tasksAt = async (at) => (await factsOf(line, { at })).facts.tasks.map((x) => [x.status, x.superseded]);
+  assert.deepEqual(await tasksAt(ended - 0.5), [["running", false]]);
+  assert.deepEqual(await tasksAt(ended), []);
+  assert.deepEqual(await tasksAt(null), []);
+});
