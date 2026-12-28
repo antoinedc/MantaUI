@@ -8,11 +8,14 @@ import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
+import { Worker } from "node:worker_threads";
 import { DatabaseSync } from "node:sqlite";
 import { runDbTask, closeDbWorkers, _setWorkerFactory, _setOffloadMode, _stats } from "./dbOffload.mjs";
 import { _resetDbHandle } from "./opencodeDb.mjs";
 import { WINDOW_TOKEN } from "./dbTasks.mjs";
 import { buildHandlers } from "./rpc.mjs";
+import { createSqliteStore } from "../coordinator/store/sqliteStore.mjs";
+import { statePath } from "../shared/paths.mjs";
 
 const IDS = Array.from({ length: 60 }, (_, i) => `ses_${i}`);
 
@@ -297,4 +300,30 @@ test("the reads a person waits on are wired to the user lane", () => {
   const search = line(source("./rpc.mjs"), "searchMessages(input");
   assert.match(search, /searchMessages\(/);
   assert.doesNotMatch(search, /lane/, "text search takes seconds: never the user lane");
+});
+
+// (`store: "only"`: the sandbox time report's reads; they never touch OpenCode's database, and run in the worker on a read-only handle)
+test("a store-only read runs in the worker, without OpenCode's database, on a read-only handle", async () => {
+  const store = statePath("coordinator.sqlite");
+  const posted = [];
+  // (OpenCode's database is there and readable: the read still leaves it alone)
+  await withDb(async () => {
+    try {
+      assert.equal(await runDbTask("sandboxTimeSteps", { id: "j", now: 1 }, { store: "only" }), null, "no store file: nothing");
+      createSqliteStore(store).close();
+      _setWorkerFactory(() => {
+        const worker = new Worker(new URL("./dbWorker.mjs", import.meta.url));
+        const post = worker.postMessage.bind(worker);
+        worker.postMessage = (m) => (posted.push(m), post(m));
+        return worker;
+      });
+      assert.deepEqual(await runDbTask("sandboxTime", { file: null, now: 1 }, { store: "only" }), { reading: false, older: false, tasks: [] });
+      assert.deepEqual(posted.map((m) => [m.path, m.storeOnly, m.storePath]), [[null, true, store]]);
+      await assert.rejects(runDbTask("allRows", { sql: "DELETE FROM main.conv", params: [] }, { store: "only" }), /readonly/);
+    } finally {
+      await closeDbWorkers();
+      _setWorkerFactory(null);
+      for (const suffix of ["", "-wal", "-shm"]) rmSync(`${store}${suffix}`, { force: true });
+    }
+  });
 });

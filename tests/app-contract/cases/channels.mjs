@@ -18,7 +18,7 @@ export const cases = [
       "rpc:accounts:endpoint-probe", "rpc:background:status", "rpc:summary-model:status", "rpc:summary-model:search", "rpc:opencode:get-providers", "rpc:opencode:get-subagents", "rpc:opencode:claude-cli-status",
       "rpc:agents:approved-models", "rpc:agents:history", "rpc:agents:profile", "rpc:agents:fleet-seen", "rpc:agents:project-summary-seen",
       "rpc:knowledge:settings-get", "rpc:knowledge:changes", "rpc:research:sources-list", "rpc:forge:status", "rpc:forge:probe", "rpc:forge:repos", "rpc:forge:inbox", "rpc:handoff:list", "rpc:handoff:get",
-      "rpc:work:counts", "rpc:work:home", "rpc:work:project", "rpc:work:activity", "rpc:work:item", "rpc:artifacts:all", "rpc:artifacts:ready", "rpc:artifacts:get", "rpc:artifacts:feedback-target", "rpc:needs:context", "rpc:agents:tracker-item", "rpc:voice:list-notes", "rpc:claude:login-cancel", "rpc:server:changelog",
+      "rpc:work:counts", "rpc:work:home", "rpc:work:project", "rpc:work:activity", "rpc:work:item", "rpc:artifacts:all", "rpc:artifacts:ready", "rpc:artifacts:get", "rpc:artifacts:feedback-target", "rpc:artifacts:page-changes", "rpc:needs:context", "rpc:agents:tracker-item", "rpc:voice:list-notes", "rpc:claude:login-cancel", "rpc:server:changelog",
       "rpc:agents:change-for", "rpc:agents:changes-for-job", "rpc:agents:task-research", "rpc:agents:trial-transcript", "rpc:accounts:seat-status", "rpc:accounts:resign-status",
       "rpc:clipboard:write-text", "rpc:clipboard:read-image", "rpc:usage-stopped:stamp-last-looked", "rpc:routing:choose", "rpc:model-prefs:seed",
     ],
@@ -37,7 +37,7 @@ export const cases = [
         ["knowledge:settings-get"], ["knowledge:changes", [{}], none], ["research:sources-list"], ["forge:status"], ["forge:probe", [], none], ["forge:repos", [], none], ["forge:inbox", [], none],
         ["handoff:list", [{ sessionId: sid }], none], ["handoff:get", [{ id: "nope" }], { exact: true }],
         ["work:counts", [], none], ["work:home", [], none], ["work:project", [{ project: "alpha" }], none], ["work:activity", [{ project: "alpha" }], none], ["work:item", [{ item: "no-such" }], none],
-        ["artifacts:all", [{}], none], ["artifacts:ready", [{}], none], ["artifacts:get", [{ id: "no-such" }], none], ["artifacts:feedback-target", [{ id: "no-such" }], none], ["needs:context", [{ key: "no-such" }], none], ["agents:tracker-item", [{ item: "no-such" }], none],
+        ["artifacts:all", [{}], none], ["artifacts:ready", [{}], none], ["artifacts:get", [{ id: "no-such" }], none], ["artifacts:feedback-target", [{ id: "no-such" }], none], ["artifacts:page-changes", [{ id: "no-such" }], none], ["needs:context", [{ key: "no-such" }], none], ["agents:tracker-item", [{ item: "no-such" }], none],
         ["voice:list-notes", [sid]], ["claude:login-cancel"], ["server:changelog", [], none],
         ["clipboard:write-text", ["x"], none], ["clipboard:read-image", [], none], ["routing:choose", [{ sessionId: sid, text: "hi" }], none], ["model-prefs:seed", [{ sessions: {} }], none],
       ]);
@@ -56,11 +56,11 @@ export const cases = [
   {
     id: "channels-servers",
     area: "settings",
-    title: "the user's own servers: the list, an add command, removing one that isn't there (no server joins) and a limit out of bounds",
-    surfaces: ["rpc:servers:list", "rpc:servers:addCommand", "rpc:servers:remove", "rpc:servers:setLimit"],
+    title: "the user's own servers: the list, an add command, removing one that isn't there (no server joins), a limit out of bounds, the sandbox time report and the steps of a task that isn't there",
+    surfaces: ["rpc:servers:list", "rpc:servers:addCommand", "rpc:servers:remove", "rpc:servers:setLimit", "rpc:servers:time", "rpc:servers:timeSteps"],
     async run(ctx) {
       await fixture(ctx);
-      await sweep(ctx, [["servers:list"], ["servers:addCommand", [], { mode: "status" }], ["servers:remove", [{ id: "no-such-server" }], { exact: true }], ["servers:setLimit", [{ key: "maxMachines", value: 0 }], { exact: true }]]);
+      await sweep(ctx, [["servers:list"], ["servers:addCommand", [], { mode: "status" }], ["servers:remove", [{ id: "no-such-server" }], { exact: true }], ["servers:setLimit", [{ key: "maxMachines", value: 0 }], { exact: true }], ["servers:time", [], { mode: "schema" }], ["servers:timeSteps", [{ id: "no-such-task" }], { exact: true }]]);
     },
   },
   {
@@ -75,7 +75,7 @@ export const cases = [
       "rpc:agents:create", "rpc:agents:delete-conversation", "rpc:agents:dispatch", "rpc:agents:open-chat", "rpc:agents:open-project-chat", "rpc:agents:refresh-set",
       "rpc:agents:review-done", "rpc:agents:seat-add", "rpc:agents:seat-remove", "rpc:agents:seat-set", "rpc:agents:change-apply", "rpc:agents:change-discard", "rpc:agents:change-file", "rpc:agents:change-restore", "rpc:agents:change-undo",
       "rpc:agents:learned-undo", "rpc:agents:project-summary-refresh", "rpc:agents:trial", "rpc:handoff:create", "rpc:handoff:start", "rpc:handoff:retry", "rpc:handoff:rewrite", "rpc:handoff:dismiss", "rpc:handoff:set-mode", "rpc:handoff:draft-consumed",
-      "rpc:knowledge:settings-set", "rpc:knowledge:undo", "rpc:research:sources-save", "rpc:research:sources-test", "rpc:work:looked", "rpc:work:resume", "rpc:work:run-again", "rpc:work:drop", "rpc:artifacts:seen", "rpc:artifacts:dismiss", "rpc:artifacts:send-feedback", "rpc:artifacts:share-page", "rpc:agents:item-wait-answer", "rpc:agents:item-wait-dismiss", "rpc:agents:open-session-chat", "rpc:routines:send-to-chat", "rpc:delegate:approve", "rpc:forge:clone-cancel", "rpc:forge:clone-status", "rpc:forge:device-cancel",
+      "rpc:knowledge:settings-set", "rpc:knowledge:undo", "rpc:research:sources-save", "rpc:research:sources-test", "rpc:work:looked", "rpc:work:resume", "rpc:work:run-again", "rpc:work:drop", "rpc:artifacts:seen", "rpc:artifacts:dismiss", "rpc:artifacts:send-feedback", "rpc:artifacts:share-page", "rpc:artifacts:page-changes-write", "rpc:artifacts:page-changes-sent", "rpc:artifacts:page-changes-checked", "rpc:agents:item-wait-answer", "rpc:agents:item-wait-dismiss", "rpc:agents:open-session-chat", "rpc:routines:send-to-chat", "rpc:delegate:approve", "rpc:forge:clone-cancel", "rpc:forge:clone-status", "rpc:forge:device-cancel",
       "rpc:forge:disconnect", "rpc:forge:draft-comment", "rpc:forge:draft-get", "rpc:forge:draft-submit", "rpc:forge:merge", "rpc:forge:pull-request", "rpc:forge:ship", "rpc:forge:ship-preview", "rpc:forge:thread-reply", "rpc:forge:diff",
       "rpc:routines:run-get",
     ],
@@ -105,6 +105,7 @@ export const cases = [
         ["knowledge:settings-set", [{ enabled: "no-such" }], refused], ["knowledge:undo", [{ id: "no-such" }], refused], ["research:sources-save", [{ id: "no-such" }], refused], ["research:sources-test", [{ id: "no-such" }], refused],
         ["work:looked", [{ project: "no-such", at: 1 }], refused], ["work:resume", [{ item: "no-such", project: "no-such" }], refused], ["work:run-again", [{ item: "no-such", project: "no-such" }], refused], ["work:drop", [{ item: "no-such", project: "no-such" }], refused],
         ["artifacts:seen", [{ id: "no-such" }], refused], ["artifacts:dismiss", [{ id: "no-such" }], refused], ["artifacts:send-feedback", [{ id: "no-such" }], refused], ["artifacts:share-page", [{ id: "no-such" }], refused],
+        ["artifacts:page-changes-write", [{ id: "no-such", set: [], remove: [] }], refused], ["artifacts:page-changes-sent", [{ id: "no-such", sent: [], line: "" }], refused], ["artifacts:page-changes-checked", [{ id: "no-such", results: [] }], refused],
         ["agents:item-wait-answer", [{ id: "no-such" }], refused], ["agents:item-wait-dismiss", [{ id: "no-such" }], refused], ["agents:open-session-chat", [{ sessionId: "ses_no_such" }], refused], ["routines:send-to-chat", [{ id: "no-such" }], refused],
         ["delegate:approve", [{ id: "00000000" }], refused],
         ["forge:clone-cancel", [{ id: "no-such" }], refused], ["forge:clone-status", [{ id: "no-such" }], refused], ["forge:device-cancel", [{ grantId: "no-such" }], refused], ["forge:disconnect", [], refused],

@@ -2,97 +2,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { mapTimeline } from "../../shared/opencodeV2.mjs";
-import { askStores } from "../fixtures/askStores.mjs";
-import { createBus } from "../events.mjs";
 import { startPoller } from "../startPoller.mjs";
-import { createThreadResolver } from "../handoff/thread.mjs";
-import { createAsksEngine, createSessionFacts } from "./engine.mjs";
-import { createAsksRoute } from "./routes.mjs";
+import { box, DIR, flush, PROJECT } from "../fixtures/sideChatsBox.mjs";
 import { part } from "./reader/examples.fixture.mjs";
+import { createAsksRoute } from "./routes.mjs";
 import { createAskStore } from "./store.mjs";
-import { createSideChats } from "./wiring.mjs";
 
-const PROJECT = "acme-shop";
-const DIR = "/home/sam/acme-shop";
-const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
-const oneLine = JSON.stringify({ parts: [part([1], "request", "Sell gift cards", { title: "Gift cards" })] });
-
-function box(t, { lines = [PROJECT], trial = [] } = {}) {
-  const { store, origins } = askStores(t, "asks-wired-");
-  const w = { clock: Date.now(), sessions: {}, events: [], generated: [], classified: [], warnings: [], cards: {}, jobs: [], folders: [DIR], running: [], commands: new Map(), answer: oneLine };
-  const session = (id) => (w.sessions[id] ??= { id, records: [], calls: [], inbox: [], time: { updated: w.clock } });
-  const thread = (sid) => createThreadResolver({ records: {}, links: {} })(sid);
-  const classifySession = async (sid) => {
-    w.classified.push(sid);
-    return "led";
-  };
-  // Manta's own chat reaches everything; a conversation created for a line reaches what its folder belongs to
-  const projectScope = async (sid) => {
-    const folder = w.sessions[sid]?.created?.directory ?? w.sessions[sid]?.folder ?? DIR;
-    return sid === "ses_own" || folder !== DIR ? { kind: "all" } : { kind: "project", project: PROJECT };
-  };
-  w.projectScope = projectScope;
-  const messages = (sid) => [...mapTimeline(session(sid).records.filter((r) => r.type === "user"), { sessionID: sid }), ...session(sid).calls];
-  const oc = {
-    getMessage: async (sid, id) => messages(sid).find((m) => m.info.id === id) ?? null,
-    readMessageStrict: async (sid, id) => ({ state: session(sid).records.some((r) => r.id === id) ? "found" : "missing" }),
-    listInbox: async (sid) => session(sid).inbox,
-    readSession: async (sid) => (w.sessions[sid] ? { state: "found", session: { directory: w.sessions[sid].folder ?? DIR, time: w.sessions[sid].time } } : { state: "missing" }),
-    createSession: async (args) => void Object.assign(session(args.id), { created: args }),
-    getSessionStatus: async () => "idle",
-    generateTextStrict: async (a) => {
-      w.generated.push(a);
-      return w.answer;
-    },
-    listMessages: async (sid) => messages(sid),
-    listRawTimeline: async (sid) => session(sid).records,
-    listModels: async () => [{ providerID: "anthropic", id: "claude-opus-5-6" }],
-    lastUsedModel: async () => null,
-  };
-  const handoff = {
-    thread,
-    resolveAdmissionTarget: (sid) => ({ target: sid }),
-    admitPrompt: async (args) => void session(args.sessionId).records.push({ id: args.messageID, type: "user", text: args.text, time: { created: ++w.clock } }),
-    // posted to an idle conversation with `resume`, it is promoted at once and starts a reply
-    admitSynthetic: async (sid, body) => void session(sid)[body.resume ? "records" : "inbox"].push({ type: "synthetic", ...body }),
-  };
-  const config = { asks: { lineProjects: lines, trialProjects: trial } };
-  const correlator = { originOf: (id) => w.commands.get(id) ?? null, isUserCommand: (_sid, id) => w.commands.has(id) };
-  const card = async (id) => w.cards[id] ?? null;
-  w.bus = createBus();
-  const publish = (e) => w.events.push(e);
-  w.engine = createAsksEngine({
-    handle: store.trackerHandle(), configGet: async () => config, facts: createSessionFacts({ classifySession, projectScope }),
-    listMessages: oc.listMessages, timeline: oc.listRawTimeline, userStarted: () => true, commandOf: correlator.originOf, thread,
-    runs: async () => w.jobs, card, publish,
-  });
-  w.side = createSideChats({
-    handle: store.trackerHandle(), asks: w.engine, oc, handoff, delegate: { loadRecordsStrict: async () => w.jobs, repointSessions: async () => 0 },
-    agents: { classifySession, projectScope, registeredFoldersOf: async () => w.folders }, promptOrigins: origins, correlator, card, runningSessions: () => w.running, publish, subscribe: (fn) => w.bus.subscribe(fn),
-    readJsonBody: async () => ({}), respondJson: () => {}, warn: (...a) => w.warnings.push(a.join(" ")),
-  });
-  w.asks = createAskStore({ handle: store.trackerHandle() });
-  w.session = session;
-  let n = 0;
-  /** The user sends a message: recorded as theirs and in the conversation. `tell`: opencode's send hook tells the reader. */
-  w.says = (text, sid = "ses_main", { tell = true } = {}) => {
-    const id = `msg_user${++n}`;
-    session(sid).records.push({ id, type: "user", text, time: { created: ++w.clock } });
-    origins.record({ messageID: id, sessionID: sid, origin: "user" });
-    if (tell) w.side.reader.noteAccepted({ sessionId: sid, messageId: id, text });
-    return id;
-  };
-  /** One `ask_line` call of the reply that answers the conversation's newest message. */
-  w.call = async (sid, ops) => {
-    const messageID = `msg_reply${++n}`;
-    const callID = `call_${n}`;
-    session(sid).records.push({ id: messageID, type: "assistant", content: [], time: { created: ++w.clock } });
-    session(sid).calls.push({ info: { id: messageID, role: "assistant" }, parts: [{ type: "tool", tool: "ask_line", callID, state: { status: "running", input: { ops } } }] });
-    return w.side.lineTool.apply({ sessionID: sid, messageID, callID, ops });
-  };
-  return w;
-}
 const keep = { status: "ok", keep: [] };
 
 test("with no side-chat project nothing is read, offered or listed, and no conversation is looked up", async (t) => {
@@ -394,23 +309,26 @@ test("a new wish written in a side chat gets its own line from there: open, then
   assert.equal(w.generated.length, 0);
 });
 
-test("the end of the main conversation's turn ties a task it launched to the line it was answering", async (t) => {
+/** A line opened from the main conversation, and a task launched while answering it. */
+async function launched(t, text = "Sell gift cards", parts = []) {
   const w = box(t);
-  w.says("Sell gift cards");
+  if (parts.length) w.answer = JSON.stringify({ parts });
+  const message = w.says(text);
   const { results: [{ asks: [{ ask }] }] } = await w.call("ses_main", [{ op: "lines" }]);
   w.jobs.push({ id: "job_1", status: "running" });
   await w.engine.link({ kind: "run", ref: "job_1", fromSession: "ses_main", at: ++w.clock });
+  return { w, ask, message };
+}
+
+test("the end of the main conversation's turn ties a task it launched to the line it was answering", async (t) => {
+  const { w, ask } = await launched(t);
   w.bus.publish({ kind: "stream", sub: "turnComplete", sessionId: "ses_main", payload: {} });
   await flush();
   assert.equal(w.asks.link("run", "job_1").ask_id, ask);
 });
 
 test("a task announced without a line is tied, and a merge reaches the record", async (t) => {
-  const w = box(t);
-  w.says("Sell gift cards");
-  const { results: [{ asks: [{ ask }] }] } = await w.call("ses_main", [{ op: "lines" }]);
-  w.jobs.push({ id: "job_1", status: "running" });
-  await w.engine.link({ kind: "run", ref: "job_1", fromSession: "ses_main", at: ++w.clock });
+  const { w, ask } = await launched(t);
   w.bus.publish({ kind: "delegate.updated", payload: { id: "job_1", status: "running" } });
   await flush();
   assert.equal(w.asks.link("run", "job_1").ask_id, ask);
@@ -421,12 +339,8 @@ test("a task announced without a line is tied, and a merge reaches the record", 
 
 /** A message the reader files in part: one line opened, and a part of `kind` left over. A task is launched while it is answered. */
 async function leftOver(t, kind) {
-  const w = box(t);
-  w.answer = JSON.stringify({ parts: [part([1], "request", "Sell gift cards", { title: "Gift cards" }), part([2], kind, "How long they last", { owed: false })] });
-  const message = w.says("Sell gift cards. How long do they last?");
-  const { results: [{ asks: [{ ask }] }] } = await w.call("ses_main", [{ op: "lines" }]);
-  w.jobs.push({ id: "job_1", status: "running" });
-  await w.engine.link({ kind: "run", ref: "job_1", fromSession: "ses_main", at: ++w.clock });
+  const parts = [part([1], "request", "Sell gift cards", { title: "Gift cards" }), part([2], kind, "How long they last", { owed: false })];
+  const { w, ask, message } = await launched(t, "Sell gift cards. How long do they last?", parts);
   const turnEnds = async (running) => {
     w.bus.publish({ kind: "stream", sub: "running", sessionId: "ses_main", payload: { running } });
     await flush();

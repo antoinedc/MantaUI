@@ -91,3 +91,19 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
 - `notes.mjs`: what the user writes in a line's conversation is noted in the main one (`askNote`, no turn). The note is for its agent only:
   clients are given no message and no list of notes for it, since a row there read as the message being in the main conversation too. It
   goes through `work.mjs`'s outbox; messages in a row about one ask replace the still-waiting note with one that holds them all.
+- `checker/`: lines sort themselves (spec `2026-12-28-lines-sort-themselves` §2.3 to §2.8). OFF: `CHECKER_ON = false` in `checker/index.mjs`,
+  and while it is false there is no model call and no write.
+  - Events only name candidate lines (`checker.note`, `noteSession`: a turn's end, a task's status, a card, a merge). The asks poller runs
+    `checker.tick` after the sweep, so there is no other timer: a line is looked at 60 s after its last event, while its leading conversation
+    is idle with nothing queued. Every 2 hours (and at boot) every open line is compared, and older untied records are tied.
+  - `packet.mjs` `factsOf`: the recorded facts and their hash. The same hash as the last check: nothing happens. No call either while a
+    question is open, a task runs, the last task didn't finish, a wait is still due, or `needs` has no newer fact.
+  - One call at a time per project, not again for a line within 10 minutes (except a merge, an answer, a date or an ended wait), at most 150 a
+    box a day, retries included. A failed check leaves the line unchanged; 3 tries per hash.
+  - `method.mjs` `closeProblems`: the box closes a line only when every asked part has a closing fact (a merge into the default branch, a
+    change found in it, a closed item, a delivered file), for code the project's rules say in quoted words that merged is done, no change is
+    outside the default branch, the user's words were all read (none cut or unreadable), the user wrote nothing newer, and (checked while writing) nothing changed during the call. It writes through
+    `finish` and keeps an `ask_event` `closed` with the quoted rule words. Else the line's conversation is asked through `pickUp`, and offered again until it is taken.
+  - A wait said by the checker may hold a reference (`ask.wait_ref`: `task:`, `line:`, `merge:`); the reference ending, or the date, makes
+    the line a candidate.
+  - `scripts/asks-check-replay.mjs` replays it over lines the box holds, before it is turned on.

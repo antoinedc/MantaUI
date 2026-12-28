@@ -38,8 +38,9 @@ function replyAt(records, at) {
  * @param {() => Promise<string[]>} deps.lineProjects  the projects with side chats on
  * @param {(sessionID: string, opts: object) => Promise<object[]>} deps.timeline  the newest raw records, oldest first
  * @param {(event: {kind: string, payload: object}) => void} deps.publish
+ * @param {(sessionID: string) => object|null} deps.askOfSession  the line a conversation is the working one of
  */
-export function createTies({ store, lineProjects, timeline, publish }) {
+export function createTies({ store, lineProjects, timeline, publish, askOfSession }) {
   /** The lines among these ask ids, each once, in the projects with side chats on. */
   const lines = (ids, on) => [...new Set(ids.map((id) => (id ? store.survivor(id) : null)).filter((a) => a && on.includes(a.project_slug)).map((a) => a.id))];
   const ofRuns = (jobIds, on) => lines(jobIds.map((id) => store.link("run", id)?.ask_id), on);
@@ -54,6 +55,12 @@ export function createTies({ store, lineProjects, timeline, publish }) {
     if (committed.length) return { found: ofRuns(committed, on), how: "commit" };
     const onBranch = branch ? store.runsOfBranch(project, branch) : [];
     return onBranch.length ? { found: ofRuns(onBranch, on), how: "branch" } : null;
+  }
+
+  /** What a line's own conversation merges is that line's. */
+  function byWork(row, on) {
+    const found = lines([askOfSession(row.from_session)?.id], on);
+    return found.length ? { found, how: "work" } : null;
   }
 
   /**
@@ -102,7 +109,7 @@ export function createTies({ store, lineProjects, timeline, publish }) {
       // tasks first: a merge is tied through them
       for (const row of loose().sort((x, y) => (x.kind === "merge") - (y.kind === "merge") || x.at - y.at)) {
         // a merge of a known task goes by that task or not at all
-        let hit = row.kind === "merge" ? byMergedWork(row, on) : null;
+        let hit = row.kind === "merge" ? (byMergedWork(row, on) ?? byWork(row, on)) : null;
         if (!hit) {
           const reply = replyAt(records, row.at);
           if (reply) hit = byReply(reply, on);
@@ -120,11 +127,12 @@ export function createTies({ store, lineProjects, timeline, publish }) {
    * Manta learned that a pull request merged: a lasting record of it, then its tie. `sessionID` and `at`: the conversation that asked for
    * the merge, and when. Safe to repeat: the pull request and commit are the record's key.
    */
-  async function onMerged({ project, repo, number, sha, branch, sessionID, at }) {
+  async function onMerged({ project, repo, number, sha, base, branch, sessionID, at }) {
     const on = await lineProjects();
     if (project ? !on.includes(project) : !on.length) return;
-    store.putLink({ kind: "merge", ref: `${repo}#${number}@${sha}`, askId: "", fromSession: sessionID, how: "none", wanted: JSON.stringify({ project, branch }), at });
+    store.putLink({ kind: "merge", ref: `${repo}#${number}@${sha}`, askId: "", fromSession: sessionID, how: "none", wanted: JSON.stringify({ project, branch, base }), at });
     await tieLoose(sessionID);
+    return store.link("merge", `${repo}#${number}@${sha}`)?.ask_id || null;
   }
 
   return { tieLoose, onMerged };

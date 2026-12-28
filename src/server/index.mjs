@@ -70,6 +70,7 @@ import { isPrivateServerUrl } from "../shared/transport.mjs";
 import { checkKey } from "../coordinator/machines/freestyle.mjs";
 import { createOwnServers } from "./ownServers.mjs";
 import { createServersApi, readBox } from "./serversApi.mjs";
+import { createSandboxTime } from "./sandboxTime/api.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
@@ -174,7 +175,7 @@ import { createKnowledgeParts } from "./knowledge/wiring.mjs";
 import { createShellCommandReader as createKnowledgeShellReader } from "./knowledge/readers.mjs";
 import { runDbTask as knowledgeRunDbTask } from "./dbOffload.mjs";
 import { createListPrices as createKnowledgeListPrices } from "./knowledge/pricing.mjs";
-import { createMessageReader as createKnowledgeMessageReader } from "./knowledge/search.mjs";
+import { createMessageReader as createKnowledgeMessageReader, createSingleMessageReader as createKnowledgeSingleMessageReader } from "./knowledge/search.mjs";
 import { createPromptOrigins } from "./promptOrigins.mjs";
 import { createRoutineRunPersonReader } from "./routineRunPerson.mjs";
 import { createTopicsLeadRoutes } from "./topics/leadRoutes.mjs"; // topics lead (phase 3c)
@@ -255,6 +256,7 @@ import { createRequestsRoute } from "./requests/routes.mjs";
 import { createAsksEngine, createSessionFacts } from "./asks/engine.mjs";
 import { createAskStore } from "./asks/store.mjs";
 import { createAsksRoute } from "./asks/routes.mjs";
+import { RULES_MAX as CHECKER_RULES_MAX } from "./asks/checker/packet.mjs";
 import { createSideChats } from "./asks/wiring.mjs";
 import { strictCard } from "./asks/questions.mjs";
 import { createHiddenEventFilter } from "./hiddenAsk.mjs";
@@ -927,8 +929,16 @@ const workers = await createWorkers({
   onAccountRefused: (why) => void ownFreestyleKey.refused(why),
   ownServers,
 });
+// Where sandbox time goes (sandboxTime/): nothing is read until the page asks. (`openedRegistry` is made below; it is read at a call.)
+const sandboxTime = createSandboxTime({
+  projects: async () => {
+    const registry = await openedRegistry();
+    if (!registry) throw new Error("the project registry isn't ready yet");
+    return registry.list();
+  },
+});
 // The app's calls about them. Its address is the one the box really has, Tailscale included: a server, unlike a machine, can use that.
-const serversApi = createServersApi({ ownServers, views: () => workers.servers(), sandboxes: () => workers.sandboxes(), setFreestyleLimit: (key, value) => workers.setFreestyleLimit(key, value), setTaskLimit: (value) => local.setTaskLimit(value), box: () => readBox({ runningTasks: () => delegateEngine.runningJobCount(), places: maxRunningJobs(), limits: local.taskLimitState }), address: () => publicBaseUrl(), publish: () => bus.publish({ kind: "servers.changed" }) });
+const serversApi = createServersApi({ ownServers, views: () => workers.servers(), sandboxes: () => workers.sandboxes(), setFreestyleLimit: (key, value) => workers.setFreestyleLimit(key, value), setTaskLimit: (value) => local.setTaskLimit(value), sandboxTime, box: () => readBox({ runningTasks: () => delegateEngine.runningJobCount(), places: maxRunningJobs(), limits: local.taskLimitState }), address: () => publicBaseUrl(), publish: () => bus.publish({ kind: "servers.changed" }) });
 const boxTimeZone = createBoxTimeZone({
   loadStored: async () => (await local.configGet())?.boxTimeZone ?? null,
   saveStored: async (tz) => void (await local.configUpdate({ boxTimeZone: tz })),
@@ -1761,8 +1771,20 @@ const delegateEngine = createDelegateEngine({
   bindRun: (job, ctx) => runItemSink?.bindRun(job, ctx),
   seatOf: (sessionId) => seatAssigner.sessionAssignment(sessionId)?.assignment?.seatId ?? null,
   workSweep: (records) => runItemSink?.sweep(records),
-  dropRun: (jobId) => runItemSink?.dropRun(jobId),
+  dropRun: (jobId) => {
+    runItemSink?.dropRun(jobId);
+    void knowledgeEngine.notesTrial.roundDropped(jobId); // never rejects
+  },
+  // the shared-knowledge test (knowledge/notesTrial.mjs): a piece of work whose item already had a run before the test stays out
+  notesTrial: {
+    roundStarted: (job) =>
+      knowledgeEngine.notesTrial.roundStarted(job, {
+        startedBefore: (unit, at) => !!trackerEngine.workSeam.get("SELECT 1 AS x FROM item_run WHERE item_id=? AND created_at<? LIMIT 1", unit, at),
+      }),
+    roundEnded: (job) => knowledgeEngine.notesTrial.roundEnded(job),
+  },
   afterJobEnded: async (job) => {
+    await knowledgeEngine.notesTrial.roundEnded(job);
     bus.publish({ kind: "agentFleet", payload: {} });
     try { runItemSink?.runEnded(job); } catch (e) { console.warn("[work] recording the end of a run failed (the sweep settles it):", e?.message ?? e); }
     withQuestionContext((c) => c.raiseReview(job)); // a task that ended on a decision for the user: its context text is queued (guarded: never throws)
@@ -2644,6 +2666,7 @@ const knowledgeRunner = createKnowledgeRunner({
 });
 const knowledgePathsOnBox = knowledgePaths();
 const knowledgeEngine = createKnowledgeEngine({
+  isSandboxProject: (slug) => workers.setUpForSandboxes(slug), // what may leave the box for a task on a sandbox machine
   // Manta's own folders belong to no project (a folder outside any repository is otherwise a project of its own); `dir` is a real path
   isBoxFolder: (dir) => [homedir(), realpathSync(homedir())].some((h) => isInsideMantaFolders(dir, h)),
   // the knowledge briefing a task actually received (its size) goes to the context report of whichever task owns the session
@@ -2692,6 +2715,7 @@ const knowledgeEngine = createKnowledgeEngine({
   // A child session of a Manta-owned background job carries its own directory: it never inherits its parent's project.
   isManagedSession: createKnowledgeIsManagedSession({ loadJobs: loadDelegateJobsShared, completionOwnerOf: delegateCompletionOwnerOf }),
   readMessages: createKnowledgeMessageReader({ listMessages: forwardKnowledgeListMessages(oc) }),
+  readMessage: createKnowledgeSingleMessageReader({ getMessage: oc.getMessage }),
   searchTranscripts: knowledgeTranscripts.searchTranscripts,
   promptOrigins,
   isUserAuthoredRef: createKnowledgeIsUserAuthoredRef(promptOrigins, {
@@ -3543,11 +3567,12 @@ const sideChats = createSideChats({
   // read strictly: an unreadable question store must fail the list, not look like "no question"
   promptOrigins, correlator: commandCorrelator, card: strictCard(taskQuestions), answerRecommended: (id, messageID) => taskQuestions.answerRecommended(id, messageID), itemWaits: () => trackerEngine.fleetView({ only: "waits" }).waits, runningSessions: () => sessionStatus.runningSessionIds(),
   publish: BUS_PUBLISH_DEPS.publish, subscribe: (listener) => bus.subscribe(listener), readJsonBody: (req) => readJsonBody(req), respondJson,
+  landed: agentsEngine.trackerHost.landed, rules: (project) => checkerRulesFor(project), // (built below; asked long after boot)
 });
 sideChatsRef = sideChats;
 oc.setAskReader(sideChats.reader);
 void sideChats.reader.start(); // (catches and logs its own failures)
-startPoller(() => sideChats.work.sweep(), { intervalMs: 60_000, label: "asks-sweep", skip: backoffWhileOcQueued("asks-sweep") });
+startPoller(() => sideChats.work.sweep().then(() => sideChats.checker.tick()), { intervalMs: 60_000, label: "asks-sweep", skip: backoffWhileOcQueued("asks-sweep") });
 // Consolidated work, phase 2: the topic planner. It reads (tmux, the stores, the history database in the db worker) and PLANS: it applies nothing,
 // posts nothing and writes only its own store (`topics/state.sqlite`) and report. First plan two minutes after boot; the 60 s sweep carries an
 // unfinished run on. The migration is applied ONCE: after that the planner starts no run (no daily re-plan, no model spend).
@@ -3629,13 +3654,16 @@ process.once("exit", () => topicsEngine.stop());
 const trackerHost = agentsEngine.trackerHost;
 const trackerAsk = makeTrackerAsk(knowledgeRunner);
 // the project's written rules for agents, as the settle check reads them (spec 2026-12-15 §5.3 line 6): see projectRules.mjs
-const projectRulesFor = createProjectRules({
+const rulesSources = {
   folderOf: (project) => trackerHost.folderOf(project), // throws when the project's folder can't be established: its rules are then unknown, not absent
   readBrief: async (project) => {
     if (!knowledgeEngine.store) throw new Error("the knowledge store isn't available, so Manta's brief for the project can't be read"); // (a missing page is "no brief"; no store is unknown)
     return readProjectBriefing(project);
   },
-});
+};
+const projectRulesFor = createProjectRules(rulesSources);
+// the line checker reads further in: a delivery rule often sits past the settle check's cut
+const checkerRulesFor = createProjectRules({ ...rulesSources, max: CHECKER_RULES_MAX });
 // the per-project version of the work-modes reads: every writer names the projects it touched; `work.changed {projects, version}` goes out coalesced (src/server/work/versions.mjs)
 const workVersions = createWorkVersions({ publish: BUS_PUBLISH_DEPS.publish });
 const trackerEngine = createTrackerEngine({
@@ -4159,6 +4187,8 @@ const secretAccess = createSecretAccess({
     routinesEngine.isRunSession(sid) || ((await delegateEngine.loadRecordsStrict()) ?? []).some((j) => j.childSessionID === sid),
   publish: BUS_PUBLISH_DEPS.publish,
 });
+// Secrets filed under Manta's shared workspace no longer reach projects: nor may the copies already written (secretAccess.mjs).
+secretAccess.removeSharedWorkspaceFiles().catch((e) => console.warn(`[secrets] couldn't remove the old shared-workspace files: ${e?.message ?? e}`));
 
 rpcHandlers = buildHandlers({
   secretAccess,
@@ -5604,7 +5634,7 @@ const handleRequest = async (req, res) => {
   // GET /api/knowledge/briefing | POST /api/knowledge/briefing/ack | POST /api/knowledge/briefing/reset.
   // Consumer is the model (class-2 errors); the desktop card uses the `knowledge:*` rpc channels. Spec §11.2.
   if (path.startsWith("/api/knowledge/")) {
-    await handleKnowledgeRoute({ engine: knowledgeEngine, req, res, path, url, readJsonBody, respondJson });
+    await handleKnowledgeRoute({ engine: knowledgeEngine, req, res, path, url, readJsonBody, respondJson, offBox: workers.authorizes(req) });
     return;
   }
 

@@ -1,12 +1,13 @@
 // The window's side of the call's commands (spec §3, §5.2): `open_project`, `open_home`, `open_page`, `go_back`, done through the same functions the clicks use. App registers how (`setWindowHost`)
-// and tells what is on screen (`noteScreen`); a command answers ok only once the screen it asked for has been drawn.
+// and tells what is on screen (`noteScreen`); a command answers ok only once the screen it asked for has been drawn. The page panel registers the same way for its notes (`show_note`, `leave_note`,
+// `send_notes`: `setPageHost`) and tells what they are (`notePageNotes`).
 
 import type { ArtifactRow } from "../../shared/workTypes";
-import type { DidCode } from "../../shared/voiceWire.mjs";
+import { NOTE_TEXT_MAX, NOTES_MAX, type DidCode, type Screen } from "../../shared/voiceWire.mjs";
 import type { WmView } from "../shell/wmView";
 import { voiceText } from "./availability";
 
-export type DidResult = { ok: true } | { ok: false; code: DidCode; message: string };
+export type DidResult = { ok: true; data?: object } | { ok: false; code: DidCode; message: string };
 
 /** One screen: the shell's page (null: a conversation), the page panel over it, and for a conversation or a draft which one. */
 export type Place = {
@@ -25,6 +26,15 @@ export type WindowHost = {
   clearOverlays(): void;
 };
 
+/** What the page panel does with its notes. */
+export type PageHost = {
+  show(which: string): Promise<DidResult>;
+  leave(text: string): Promise<DidResult>;
+  send(which: "all" | number[]): Promise<DidResult>;
+};
+
+export type PageOnScreen = Pick<NonNullable<Screen["page"]>, "current" | "notes">;
+
 export const BACK_MAX = 20;
 /** Under the box's 5 s, so that a late screen is reported as a failure and not as nothing. */
 export const SCREEN_WAIT_MS = 4500;
@@ -33,6 +43,40 @@ let host: WindowHost | null = null;
 let place: Place | null = null;
 let back: Place[] = [];
 const waiters = new Set<() => void>();
+let pageHost: PageHost | null = null;
+let pageNotes: PageOnScreen | null = null;
+const pageNotesListeners = new Set<() => void>();
+
+export function setPageHost(next: PageHost | null): void {
+  pageHost = next;
+}
+
+export function notePageNotes(next: PageOnScreen | null): void {
+  if (JSON.stringify(next) === JSON.stringify(pageNotes)) return;
+  pageNotes = next;
+  for (const l of [...pageNotesListeners]) l();
+}
+export const getPageNotesOnScreen = (): PageOnScreen | null => pageNotes;
+export const subscribePageNotes = (l: () => void): (() => void) => {
+  pageNotesListeners.add(l);
+  return () => void pageNotesListeners.delete(l);
+};
+
+// A note longer than the wire allows is cut at a word, and the words with digits or "@" at the cut go too: half a number or an address would pass the box's removal of them.
+function shortNote(text: string): string {
+  if (text.length <= NOTE_TEXT_MAX) return text;
+  const words = text.slice(0, NOTE_TEXT_MAX - 1).replace(/\S*$/, "").split(/\s+/).filter(Boolean);
+  while (words.length && /[\d@]/.test(words[words.length - 1])) words.pop();
+  return `${words.join(" ")}…`;
+}
+
+/** The notes as the box is told of them: the newest ones, in order. */
+export function screenNotes(notes: readonly { n: number; text: string; sent: unknown }[]): PageOnScreen["notes"] {
+  return [...notes]
+    .sort((a, b) => a.n - b.n)
+    .slice(-NOTES_MAX)
+    .map((note) => ({ n: note.n, text: shortNote(note.text), sent: note.sent != null }));
+}
 
 export function setWindowHost(next: WindowHost | null): void {
   host = next;
@@ -49,6 +93,8 @@ export function resetWindowCommands(): void {
   place = null;
   back = [];
   waiters.clear();
+  pageHost = null;
+  pageNotes = null;
 }
 
 /** The same screen (a page panel is compared by its page, a conversation by its window). */
@@ -86,8 +132,14 @@ async function go(act: (h: WindowHost) => void, arrived: (p: Place) => boolean):
   return { ok: true };
 }
 
+async function onPage(act: (h: PageHost) => Promise<DidResult>): Promise<DidResult> {
+  if (!place?.page) return failed(voiceText().noPageOpen);
+  if (!pageHost) return failed(voiceText().pageNotReady);
+  return act(pageHost);
+}
+
 export async function runWindowCommand(name: string, args: object): Promise<DidResult> {
-  const a = args as { project?: unknown; row?: unknown };
+  const a = args as { project?: unknown; row?: unknown; which?: unknown; text?: unknown };
   switch (name) {
     case "open_project": {
       const slug = a.project;
@@ -119,6 +171,18 @@ export async function runWindowCommand(name: string, args: object): Promise<DidR
       if (await until((p) => samePlace(p, target))) return { ok: true };
       back.push(target);
       return failed(voiceText().previousDidNotOpen);
+    }
+    case "show_note":
+      return onPage((h) => h.show(String(a.which)));
+    case "leave_note": {
+      const text = typeof a.text === "string" ? a.text.trim() : "";
+      if (!text) return failed(voiceText().noWords);
+      return onPage((h) => h.leave(text));
+    }
+    case "send_notes": {
+      const which = a.which;
+      if (which !== "all" && !(Array.isArray(which) && which.length && which.every((n) => Number.isInteger(n)))) return failed(voiceText().cannot);
+      return onPage((h) => h.send(which as "all" | number[]));
     }
     default:
       return failed(voiceText().cannot);

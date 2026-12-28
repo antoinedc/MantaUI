@@ -388,6 +388,15 @@ test("the line's conversation is told of the question without a card id, and ans
   assert.equal((await mine()).openQuestions, undefined);
 });
 
+test("taking the recommendation is refused while a card and an item question are both open", async (t) => {
+  const w = await box(t);
+  const { ask, work } = await w.line();
+  const card = await w.asked(work);
+  await heldItem(w, work);
+  await assert.rejects(w.call(MAIN, [{ op: "answer", ask, messages: [w.says(TAKE)] }]), /has 2 open questions/);
+  assert.equal(await w.state(card), "open");
+});
+
 test("an item of no line, of a line with no conversation, or of a dropped line shows in no line", async (t) => {
   const w = await box(t);
   const { ask, work } = await w.line();

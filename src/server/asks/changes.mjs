@@ -10,10 +10,11 @@
  * @param {(project: string) => Promise<boolean>} deps.lineEnabled
  * @param {(event: {kind: string, payload: object}) => void} deps.publish
  * @param {(sessionID: string) => Promise<unknown>} deps.tieLoose
+ * @param {ReturnType<import("./checker/queue.mjs").createChecker>} deps.checker  told what may have changed
  * @param {() => Map<string, object[]>} [deps.held]  ask id → the tracker's questions on its items
  * @returns {(event: object) => Promise<void>}
  */
-export function createListChanges({ store, askOfSession, lineProjects, lineEnabled, publish, tieLoose, held = () => new Map() }) {
+export function createListChanges({ store, askOfSession, lineProjects, lineEnabled, publish, tieLoose, checker, held = () => new Map() }) {
   const last = new Map(); // what each conversation, task and card was last: these are said again and again
 
   const askOfLink = (kind, ref) => {
@@ -63,6 +64,10 @@ export function createListChanges({ store, askOfSession, lineProjects, lineEnabl
     const project = fact.ask()?.project_slug;
     if (project && (await lineEnabled(project))) publish({ kind: "asks.changed", payload: { project } });
     const session = fact.loose?.();
-    if (session) await tieLoose(session);
+    const tied = session ? await tieLoose(session) : [];
+    checker.note((tied ?? []).map((t) => t.ask));
+    if (evt.kind === "taskQuestion") checker.note([fact.ask()?.id], evt.payload.state === "open" ? "question" : "answer");
+    else if (evt.kind === "delegate.updated") checker.note([fact.ask()?.id], "task");
+    else if (!evt.payload?.running) await checker.noteSession(evt.sessionId);
   };
 }
