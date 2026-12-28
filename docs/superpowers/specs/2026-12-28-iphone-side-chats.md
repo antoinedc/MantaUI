@@ -1,6 +1,6 @@
 # Side chats on the iPhone: technical spec
 
-28 December 2026. Code read at `2cc6fce3`. Spec only; nothing is built until the user approves it and the mockup. Screens and layout rules: `docs/screens/iphone-side-chats/` (`mockup.html`, `decisions.md`); on layout they win.
+28 December 2026. Code read at `2cc6fce3`. **Approved by the user on 28 December 2026, with the mockup.** No iPhone release without the user's word. Screens and layout rules: `docs/screens/iphone-side-chats/` (`mockup.html`, `decisions.md`); on layout they win.
 This is part "E (iPhone) later" of `2026-12-27-asks-part-2-build.md`. "iPhone app" is the native app in `mobile/native/`, not the mobile web page.
 
 **In one paragraph.** The box already sends almost everything: the list, the change event, "seen", the question cards and the marks on passed-on messages. The phone ignores all of it. The phone gets one new store that reads the list, and opens a line in the chat screen it already has, without a window. The box gets three small additions: a capability id, a read that says which line a conversation or question belongs to, and the conversation of each internal step. A line is known by its ask id everywhere, because that id survives handoffs and merges are resolved by the box. No push-service change.
@@ -126,7 +126,7 @@ Chosen: port `src/renderer/asks/model.ts` to one Foundation-only Swift file, tes
 - Hiding side chats from Sessions.
 - Any merge, split or move control: said in words, as on desktop.
 
-One proposal, not on desktop and built only if the user approves it: on a Home question, the line's name opens its side chat (it uses `asks:find`).
+One addition that desktop doesn't have, approved by the user on 28 December: on a Home question, the line's name opens its side chat (it uses `asks:find`; no match or no answer from the box: no link). Built in P2.
 
 ## 13. Libraries considered
 GitHub API, read 28 December 2026.
@@ -154,6 +154,7 @@ Hand-written: the word port (must equal desktop's) and `asks:find` (reads the bo
 11. Ten change events during one read cause exactly one more read.
 12. **Independent case:** a search hit in a side chat of another project opens that line under its own project.
 13. Clear, fork, delete and rename are absent in a line. VoiceOver reads a row as state, title, sentence. Largest text wraps without cutting.
+14. A Home question that belongs to a line shows the line's name, and pressing it opens that line with Back named Home. A question with no line shows no link.
 
 ## 15. Risks
 - **Transcript rows** (section 11): highest. Reviewed first, on its own branch.
@@ -188,7 +189,7 @@ The last three states come from the brief; only `main` was visible here.
 | **B1 box** | S | Section 2 contract | `asks/read.mjs`, `asks/questions.mjs`, `asks/wiring.mjs`, `rpc.mjs`, `boxCapabilities.mjs`, `askTypes.ts`, `src/shared/api.ts`, `httpApi.ts`, `asks/README.md`, tests | Approval |
 | **B2 fixture** | S | `askWords.fixture.json` and the desktop test that reads it | `src/shared/askWords.fixture.json`, new `src/renderer/asks/askWords.fixture.test.ts` | Approval |
 | **P1 phone: words and store** | M | Types, word port, `AsksStore`, API calls, visit rule (1, 7, 9, 11) | New `AskModels`, `AskWords`, `AsksStore`, `MantaAPIClient+Asks`, tests; `BoxCapabilities`, `Package.swift` | B1's contract, B2 |
-| **P2 phone: list, line, routes** | L | List on the project page, line screen, lookup from every door (2 to 5, 12, 13) | New `AskListView`, `LineScreen`; `ProjectScreens`, `HomeNavigation`, `SessionListView`, `ChatScreen`, `ComposerView`, tests | P1, B1; right-chat fix |
+| **P2 phone: list, line, routes** | L | List on the project page, line screen, lookup from every door, the line's name on a Home question (2 to 5, 12 to 14) | New `AskListView`, `LineScreen`; `ProjectScreens`, `NeedsCards`, `HomeNavigation`, `SessionListView`, `ChatScreen`, `ComposerView`, tests | P1, B1; right-chat fix |
 | **P3 phone: inside the transcript** | M | Section 11 except P0's row; the question card in a line and in the main chat (6, 10) | `ChatModels`, `TranscriptRow`, `TranscriptComponents`, `ChatSessionStore`, new `LineParts`, `LineQuestion` | P0, P2; question-card fix |
 
 - **Parallel:** P0, B1 and B2 together; P1 may start on B1's contract with fake data. Then P2, then P3. No two briefs running together share a file.

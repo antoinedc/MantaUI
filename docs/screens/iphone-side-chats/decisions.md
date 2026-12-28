@@ -1,6 +1,6 @@
 # Side chats on the iPhone: decisions
 
-28 December 2026. **Proposal, nothing built.** Mockup: `mockup.html` here (invented data, canned replies). Desktop design: `../asks/`; where the shipped desktop code differs, the code wins.
+28 December 2026. **Approved by the user on 28 December 2026.** Mockup: `mockup.html` here (invented data, canned replies). Desktop design: `../asks/`; where the shipped desktop code differs, the code wins.
 
 **Problem.** Away from the desk, someone who gave Manta several things to do can't see where each one stands, or write to just one of them. It worked if they find the third thing they asked for, and answer it, without scrolling the main chat.
 
@@ -65,7 +65,7 @@ Spec: `docs/superpowers/specs/2026-12-28-iphone-side-chats.md`, section 17.
 New, because nothing fits: the line's title with its state; the "Following" link; the "It stopped here" card. All three exist on desktop.
 Running uses the desktop's blue pulsing dot; `HomeStatusLogo` uses green today.
 
-## Proposals, need approval
+## Beyond desktop, approved by the user on 28 December 2026
 1. **The line's name on a Home question opens its side chat** (dashed in the mockup). Why: the card alone lacks context, and otherwise it takes two more presses.
 
 New concepts beyond desktop: only this one.
