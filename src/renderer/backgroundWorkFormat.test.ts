@@ -410,6 +410,29 @@ describe("summaryLine", () => {
   it("no providers → null", () => {
     expect(summaryLine(status({ plans: [] }), "Knowledge", NOW, FMT)).toBeNull();
   });
+
+  const shareUsed = paused({ reason: "level-cap", windowKey: "claude:session", value: 10, resumesAt: at(17, 14) });
+  const ownShareUsed = paused({ reason: "level-cap", windowKey: "claude:weekly", value: 5, resumesAt: at(23, 9) });
+
+  it("Knowledge shows no pause when only the other background work is paused, which the background work card still says", () => {
+    const s = status({ plans: [plan({ paused: shareUsed, knowledgePaused: null })] });
+    expect(summaryLine(s, "Knowledge", NOW, FMT)?.id).toBe("usage");
+    expect(statusRows(s, NOW, FMT).find((r) => r.id === "plan-claude-paused")?.text).toContain("Background work has used its share of your 5-hour window (10%).");
+  });
+  it("Knowledge's own limit, with knowledge's window and resume time", () => {
+    const s = status({ plans: [plan({ paused: shareUsed, knowledgePaused: ownShareUsed })] });
+    expect(summaryLine(s, "Knowledge", NOW, FMT)?.text).toBe("Knowledge has used its share of your Claude week (5%). It resumes Mon 09:00 when the week resets.");
+  });
+  it("a plan that is busy or used up still shows on Knowledge", () => {
+    for (const reason of ["window-busy", "exhausted"] as const) {
+      const p = paused({ reason, windowKey: "claude:weekly", resumesAt: at(23, 9) });
+      expect(summaryLine(status({ plans: [plan({ paused: p, knowledgePaused: p })] }), "Knowledge", NOW, FMT)?.id).toBe("plan-claude-paused");
+    }
+  });
+  it("an older server that doesn't report knowledge's pause: the plan's general pause, as before", () => {
+    const s = status({ plans: [plan({ paused: shareUsed })] });
+    expect(summaryLine(s, "Knowledge", NOW, FMT)?.text).toContain("Knowledge has used its share of your 5-hour window (10%).");
+  });
 });
 
 describe("work type lists", () => {
