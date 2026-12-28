@@ -197,6 +197,7 @@ test("clearing the side chat a box is stuck on never makes the new chat the main
     line("ses_side", "ses_main");
     pointAt(live, "ses_side");
     await clear("ses_side", "ses_cleared");
+    assert.equal(live.threads()[0].liveSessionId, "ses_side", "the clear doesn't make the new chat the main chat");
     assert.equal(w.engine.liveChatOf("envie"), null);
     assert.equal(w.engine.projectChatOf("ses_cleared"), null);
     w.restart();

@@ -359,6 +359,7 @@ export function createTopicsLive(d) {
 
   /** A conversation continued in a successor (handoff, /clear): the project chat follows when the replaced conversation is the project chat now. */
   function onConversationReplaced(pred, succ) {
+    if (maybeSideChat(succ)) return; // a project chat stuck on a side chat that is cleared doesn't move to the new one
     for (const t of live.threads()) if (isMainChat(t, pred) || isMainChat(t, succ)) live.setLiveSession(t.key, core.endOfChain(succ));
   }
 
