@@ -16,7 +16,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ensureBinary } from "./fetch-binary.mjs";
 import { freePort, startSandbox } from "./sandbox.mjs";
-import { decide, startMockAnthropic } from "./mock-anthropic.mjs";
+import { startMockAnthropic } from "./mock-anthropic.mjs";
 
 const ROOT = resolve(process.env.MANTA_E2E_ROOT ?? join(dirname(fileURLToPath(import.meta.url)), "..", ".."));
 const from = (rel) => import(pathToFileURL(join(ROOT, rel)).href);
@@ -177,7 +177,7 @@ async function handedOff(sid, ms = 45_000) {
 const results = [];
 const check = (name, ok, detail = "") => {
   results.push(!!ok);
-  console.log(`${ok ? "  ok " : "FAIL "} ${name}${detail ? ` — ${detail}` : ""}`);
+  console.log(`${ok ? "  ok " : "FAIL "} ${name}${detail ? ` — ${ok ? detail.slice(0, 40) : detail}` : ""}`);
 };
 const describeState = async (sid) => `records: ${JSON.stringify((await state(sid)).records.map((r) => [r.trigger, r.state, r.reason]))}, compactions: ${await compactions(sid)}`;
 async function expectHandoff(label, sid) {
