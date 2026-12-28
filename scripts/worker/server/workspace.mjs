@@ -360,6 +360,8 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       `Environment=PATH=${HOME}/.local/bin:${HOME}/bin:/usr/local/bin:/usr/bin:/bin:${rel}/node/bin`,
       // the box's home path leads here too (under /home, which the walls leave empty, so nothing is replaced)
       ...(rec.boxHome ? [`BindPaths=${join(homes, rec.name)}:${rec.boxHome}`] : []),
+      // and the memory folder of the service over `.manta-secrets` there too: it is mounted on the worker's home only
+      ...(rec.boxHome ? [`BindPaths=/run/manta-secrets-%N:${rec.boxHome}/.manta-secrets`] : []),
       `Environment=MANTA_OPENCODE_BIN=${rel}/opencode/opencode`,
       `Environment=MANTA_WORKER_LOOPBACK_PORT=${rec.port}`,
       `Environment=MANTA_CLAUDE_LOGIN_PROXY=http://127.0.0.1:${config.proxyPort}`,

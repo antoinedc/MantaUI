@@ -606,6 +606,14 @@ test("full disk: rest stops the processes and reports it; remove still removes",
 const SPEC = (install) => JSON.stringify({ ref: "refs/remotes/origin/main", download: "d1", sha256: "a".repeat(64), install });
 const unitFile = (w, name) => w.calls.includes(`systemctl start manta-ws@${name}.service`);
 
+test("the box's home path leads to a workspace's home, its in-memory secrets folder included", async (t) => {
+  const w = world(t);
+  await w.call("prepare p --image web", JSON.stringify({ ...JSON.parse(SPEC("")), home: "/home/nina" }));
+  await w.call("make a --image web --limit-ms 60000 --keep-ms 5000");
+  const binds = w.dropIn("a").split("\n").filter((l) => l.startsWith("BindPaths="));
+  assert.deepEqual(binds, [`BindPaths=${join(w.paths.state, "homes/a")}:/home/nina`, "BindPaths=/run/manta-secrets-%N:/home/nina/.manta-secrets"]);
+});
+
 test("a task's setup keeps the worker's PATH after a login profile that replaces it, and says when the install failed", async (t) => {
   const w = world(t);
   const home = mkdtempSync(join(tmpdir(), "manta-home-"));
