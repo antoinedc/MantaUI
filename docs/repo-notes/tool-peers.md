@@ -17,6 +17,10 @@ schedule/serve-page (`docs/manta-tools-scheduler.md`). Key facts:
   directory)` (pure) finds the caller's window — by sessionID first, falling
   back to a `paneCurrentPath === directory` match (covers subagent children
   whose window isn't stamped). `selectPeers` returns the sibling windows.
+  A directory match gives the peers code the **workspace only** (side chat,
+  voice line, subagent): no window is "self", so every window is a peer, and a
+  message is signed with the caller's conversation title and offers no reply
+  target (`peers_message` reaches windows only).
 - **Global opencode tool**, `docs/opencode-tools/peers.ts`, **COPIED** (not
   symlinked — same `@opencode-ai/plugin` gotcha) to
   `~/.config/opencode/tools/peers.ts`, **plus the shared `manta-auth.ts` module
