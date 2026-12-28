@@ -501,11 +501,10 @@ export function canvasFrame(window, document, parent) {
         return;
       }
     }
-    var middle = e.button === 1;
-    if (e.button !== 0 && !middle) return;
+    if (e.button !== 0) return;
     var el = element(e);
     var free = space || tool === "hand";
-    if (middle || (!free && (control(el) || onScrollbar(e, el)))) return;
+    if (!free && (control(el) || onScrollbar(e, el))) return;
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, zx: z.x, zy: z.y, free: free, moved: false };
     if (free) stopIt(e);
   }
