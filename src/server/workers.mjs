@@ -87,6 +87,21 @@ export async function agentDefinition(agent, { readConfig = readOpencodeConfig }
   return { description: block.description, mode: block.mode, permission: block.permission, prompt };
 }
 
+const without = (o, keys) => (o && typeof o === "object" ? Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k))) : o);
+const FOLDER_FIELDS = ["location", "directory"];
+
+/**
+ * A machine's event without the folders it wrote itself: a session's folder, and so the project whose knowledge it may see, comes from the
+ * coordinator's record. (A tool's own `location` stays: a running command's output is asked for with it, of the machine.)
+ */
+function withoutFolders({ location, properties, ...evt }) {
+  if (evt.data && typeof evt.data === "object") {
+    evt.data = without(evt.data, FOLDER_FIELDS);
+    for (const k of ["info", "session"]) if (evt.data[k]) evt.data[k] = without(evt.data[k], FOLDER_FIELDS);
+  }
+  return location && String(evt.type).startsWith("session.tool.") ? { ...evt, location } : evt;
+}
+
 /**
  * deps, all read at call time: oc (opencode.mjs), engine() (the delegate engine), records() (the job records), git(args, opts),
  * copiesDir, registry() (the knowledge registry, opened), seats() (the seat assigner), onAccounts(listener) → unsubscribe,
@@ -158,7 +173,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
     const d = evt.data;
     if (boxed.has(d?.sessionID ?? d?.form?.sessionID ?? d?.info?.metadata?.sessionID)) return;
     if ((evt.type === "form.created" && isQuestionForm(d?.form)) || evt.type === "permission.asked") return; // `question` brings it once it is stored
-    onEvent(evt);
+    onEvent(withoutFolders(evt));
   }
 
   /** What was missed for these sessions is read again: the chats, then the questions nobody heard. */

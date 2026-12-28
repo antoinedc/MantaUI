@@ -62,6 +62,7 @@ const disabled = (reason = "Shared knowledge is off.") => new KnowledgeError("di
  *   searchTranscripts({query, directories, anyTerms, limit}) → {hits, truncated}   [INTEGRATION: transcriptSearchIndex]
  *   isManagedSession(sessionID) → boolean   a session that is the child of a Manta-owned background job (never inherits its parent's project)
  *   readMessages({sessionID, messageIDs, radius}) → [{id, role, text, at}] | null
+ *   readMessage({sessionID, messageID}) → {id, role, text, at} | null   one message alone (absent → no off-box session snippet)
  *   isSandboxProject(slug) → boolean         is the project set up for sandbox machines? (absent → none is: no shared page leaves the box)
  *   isUserAuthoredRef(ref, {sessionID}) → boolean                                   [INTEGRATION: prompt origins]
  *   getRepoAccess({kind, host, owner, repo}) → {canPush, isFork, defaultBranch}     [INTEGRATION: forge]
@@ -222,7 +223,7 @@ export function createKnowledgeEngine(deps = {}) {
         now,
       });
       const pageIndex = createPageIndex({ state, store, now });
-      const search = createSearch({ state, store, registry, sessionMap, settings, searchTranscripts: deps.searchTranscripts, readMessages: deps.readMessages, scanner, offBox: createOffBox({ scanner, rules, registry, isSandboxProject: deps.isSandboxProject }) });
+      const search = createSearch({ state, store, registry, sessionMap, settings, searchTranscripts: deps.searchTranscripts, readMessages: deps.readMessages, readMessage: deps.readMessage, scanner, offBox: createOffBox({ scanner, rules, registry, isSandboxProject: deps.isSandboxProject }) });
       const briefingsDir = join(dir, ".briefings");
       // The parts on top of the foundation (capture, corrections, repository writes, skills):
       // built by the composition root's factory from the handles that exist only now.

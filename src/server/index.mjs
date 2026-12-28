@@ -174,7 +174,7 @@ import { createKnowledgeParts } from "./knowledge/wiring.mjs";
 import { createShellCommandReader as createKnowledgeShellReader } from "./knowledge/readers.mjs";
 import { runDbTask as knowledgeRunDbTask } from "./dbOffload.mjs";
 import { createListPrices as createKnowledgeListPrices } from "./knowledge/pricing.mjs";
-import { createMessageReader as createKnowledgeMessageReader } from "./knowledge/search.mjs";
+import { createMessageReader as createKnowledgeMessageReader, createSingleMessageReader as createKnowledgeSingleMessageReader } from "./knowledge/search.mjs";
 import { createPromptOrigins } from "./promptOrigins.mjs";
 import { createRoutineRunPersonReader } from "./routineRunPerson.mjs";
 import { createTopicsLeadRoutes } from "./topics/leadRoutes.mjs"; // topics lead (phase 3c)
@@ -2693,6 +2693,7 @@ const knowledgeEngine = createKnowledgeEngine({
   // A child session of a Manta-owned background job carries its own directory: it never inherits its parent's project.
   isManagedSession: createKnowledgeIsManagedSession({ loadJobs: loadDelegateJobsShared, completionOwnerOf: delegateCompletionOwnerOf }),
   readMessages: createKnowledgeMessageReader({ listMessages: forwardKnowledgeListMessages(oc) }),
+  readMessage: createKnowledgeSingleMessageReader({ getMessage: oc.getMessage }),
   searchTranscripts: knowledgeTranscripts.searchTranscripts,
   promptOrigins,
   isUserAuthoredRef: createKnowledgeIsUserAuthoredRef(promptOrigins, {

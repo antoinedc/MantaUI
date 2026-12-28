@@ -13,6 +13,8 @@ import { publicBaseUrl } from "./gatewayRegister.mjs";
 import { gitRun } from "./gitExec.mjs";
 import { createOwnFreestyleKey } from "./ownFreestyleKey.mjs";
 import { createOwnServers } from "./ownServers.mjs";
+import { createKnowledgeEngine } from "./knowledge/engine.mjs";
+import { makeRepo } from "./knowledge/testHelpers.mjs";
 import { _setWorkerTestOverrides, agentDefinition, createForgeFetch, createWorkers } from "./workers.mjs";
 
 const temp = (t) => {
@@ -578,4 +580,59 @@ test("with no coordinator running, or Freestyle turned off, a saved limit is a p
   writeFileSync(off.settingsFile, JSON.stringify({ ...ON, enabled: false }));
   state.up = false;
   assert.deepEqual(await off.workers.setFreestyleLimit("dailyUsd", 9), { ok: true });
+});
+
+// Shared knowledge takes a session's project as the boundary of what may leave the box, so a folder a machine writes must not set it.
+test("a folder a machine names in an event moves no session to another project: main session and subagent, mapped or not", async (t) => {
+  const own = await makeRepo({ remote: "https://github.com/acme/own.git" });
+  const other = await makeRepo({ remote: "https://github.com/acme/other.git" });
+  const { workers, seen } = await world(t, { settings: ON });
+  workers.start();
+  await workers.remote().free();
+  let cfg = {};
+  const engine = createKnowledgeEngine({
+    dir: temp(t),
+    config: { get: async () => cfg, update: async (p) => (cfg = { ...cfg, ...p }) },
+    getSession: async () => ({ directory: own }), // the coordinator's record: the task's folder
+    listSessionsPage: async () => [],
+    loadLint: async () => ({ preset: { meta: { id: "p" } }, lintSource: async () => ({ messages: [] }) }),
+    secretValues: () => [],
+    searchTranscripts: async () => ({ hits: [], truncated: false }),
+    readMessages: async () => [{ id: "msg_1", role: "user", text: "private zebra", at: 1 }],
+    maintenanceMs: 3_600_000,
+    log: () => {},
+  });
+  t.after(() => engine.stop());
+  await engine.start();
+  await engine.pinSession({ sessionID: "ses_other", directory: other, force: true });
+  const otherSlug = engine.sessionMap.get("ses_other").slug;
+  await engine.store.commit({ path: `projects/${otherSlug}/runbooks/b.md`, content: "---\ntitle: B only\n---\nzebra of the other project\n", message: "b" });
+  await engine.refreshDerived();
+
+  const ids = { main: "ses_main", sub: "ses_sub" };
+  await engine.pinSession({ sessionID: "ses_main", directory: own, force: true });
+  const ownSlug = engine.sessionMap.get("ses_main").slug;
+  let n = 0;
+  for (const [sessionID, mapped] of [[ids.main, true], ["ses_main_new", false], [ids.sub, true], ["ses_sub_new", false]]) {
+    if (sessionID === ids.sub) await engine.sessionMap.inheritFromParent(sessionID, ids.main);
+    for (const data of [
+      { sessionID, location: { directory: other } },
+      { sessionID, directory: other },
+      { sessionID, info: { id: sessionID, directory: other, location: { directory: other } } },
+    ]) {
+      seen.events.length = 0;
+      seen.starts[0].handlers.conv({ kind: "event", event: { event: { type: "session.execution.started", location: { directory: other }, data: { ...data } } } });
+      assert.equal(seen.events.length, 1);
+      await engine.observeRaw(seen.events[0]);
+    }
+    const why = `${sessionID}, ${mapped ? "mapped" : "not mapped"} before (${++n})`;
+    assert.equal(engine.sessionMap.get(sessionID)?.slug, ownSlug, why);
+    assert.equal((await engine.chatOrigin(sessionID)).slug, ownSlug, why);
+    const found = await engine.search({ sessionID, query: "zebra", offBox: true });
+    assert.deepEqual(found.hits, [], why);
+    await assert.rejects(engine.readPage({ sessionID, ref: `page:projects/${otherSlug}/runbooks/b.md`, offBox: true }), { code: "not-shared" }, why);
+    await assert.rejects(engine.readPage({ sessionID, ref: "msg:ses_other/msg_1", offBox: true }), { code: "not-shared" }, why);
+    const notes = await engine.briefing({ sessionID, directory: own, offBox: true });
+    assert.ok(!notes.text.includes("B only"), why);
+  }
 });

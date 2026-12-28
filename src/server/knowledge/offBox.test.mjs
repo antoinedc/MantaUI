@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createBriefings } from "./briefing.mjs";
-import { createPageIndex, createSearch } from "./search.mjs";
+import { createPageIndex, createSearch, createSingleMessageReader } from "./search.mjs";
 import { createOffBox } from "./offBox.mjs";
 import { createSecretScanner } from "./secretScan.mjs";
 import { createSettings } from "./settings.mjs";
@@ -62,8 +62,11 @@ async function rig({ stored, down = false, bullets = {}, values = [SECRET] } = {
   };
   const offBox = createOffBox({ scanner, rules, registry, isSandboxProject: (slug) => slug === A || slug === B });
   const messages = [{ id: "msg_1", role: "user", text: `yak ${across(1990)}`, at: 5 }];
+  const read = []; // which conversations were read whole
+  const single = createSingleMessageReader({ getMessage: async (sessionID, id) => ({ info: { id, role: "user", time: { created: 5 } }, parts: [{ type: "text", text: messages[0].text }] }) });
   const search = createSearch({
     state, store, registry, sessionMap, settings, scanner, offBox,
+    readMessage: single,
     searchTranscripts: async () => ({
       hits: [
         // the index's own snippet is already cut through the secret
@@ -72,7 +75,7 @@ async function rig({ stored, down = false, bullets = {}, values = [SECRET] } = {
       ],
       truncated: false,
     }),
-    readMessages: async () => messages,
+    readMessages: async ({ sessionID }) => (read.push(sessionID), messages),
   });
   await createPageIndex({ state, store }).rebuild();
   const briefings = createBriefings({
@@ -82,7 +85,7 @@ async function rig({ stored, down = false, bullets = {}, values = [SECRET] } = {
     projectRules: async () => [`Always pass ${SECRET} to the deploy`],
     dir: join(dir, ".briefings"),
   });
-  return { search, briefings, reads, dir: join(dir, ".briefings") };
+  return { search, briefings, reads, read, dir: join(dir, ".briefings") };
 }
 
 const refs = (r) => r.hits.map((h) => h.ref).sort();
@@ -152,6 +155,13 @@ test("off the box a secret is redacted in snippets, titles, pages and messages, 
   assert.equal(page.body.trim(), "release the alpha with [REDACTED]");
   const msg = await search.page({ sessionID: "ses_a", ref: "msg:ses_a2/msg_1", offBox: true });
   assert.ok(!JSON.stringify(msg).includes("made-u"), msg.messages[0].text.slice(-60));
+});
+
+test("off the box a session hit is redacted from its one message, without reading the conversation", async () => {
+  const { search, read } = await rig();
+  const r = await search.search({ sessionID: "ses_a", query: "yak", sources: ["sessions"], offBox: true });
+  assert.ok(r.hits[0].snippet.startsWith("yak"), r.hits[0].snippet);
+  assert.deepEqual(read, []);
 });
 
 test("off the box nothing is sent when the scanner is unavailable", async () => {

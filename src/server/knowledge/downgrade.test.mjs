@@ -4,6 +4,8 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { curatorRig } from "./curatorRig.mjs";
 import { PREFERENCES_PATH } from "./globalBlock.mjs";
+import { createOffBox } from "./offBox.mjs";
+import { effectiveFor } from "./settings.mjs";
 import { tmpDir } from "./testHelpers.mjs";
 
 const changesOf = async (engine) => (await engine.changes({ limit: 200 })).items;
@@ -259,4 +261,51 @@ test("N5: source text is secret-redacted before the rewrite call; if it can't be
   assert.ok((await changesOf(b.r.engine)).some((i) => i.kind === "waiting" && /is waiting/.test(i.summary)));
   void h;
   await b.r.engine.stop();
+});
+
+// What may leave the box (offBox.mjs) reads the contributor table: it must keep a project whose text is still on the page.
+test("a mixed page stays off sandbox machines from the moment a project stops sharing until it is rewritten, also when the rewrite is given up", async () => {
+  for (const outcome of ["rewritten", "given up"]) {
+    const { h, r, w } = await mixedRig();
+    const g = await r.slugOf("ses_g");
+    const rules = r.engine.layer.rules;
+    const page = "commons/howto/two.md";
+    const offBox = createOffBox({ rules, registry: r.engine.registry, isSandboxProject: () => true });
+    const mayLeave = async () => {
+      const s = await r.engine.settings.get();
+      const modeOf = (slug) => effectiveFor(s, slug).sharing;
+      return (await offBox.pageCheck({ callerSlug: g, callerMode: modeOf(g), modeOf }))(page);
+    };
+    assert.equal(await mayLeave(), true);
+    h.mode = "down";
+    await r.engine.settingsSet({ projects: { [w]: { sharing: "private" } } });
+    assert.equal(await mayLeave(), false, "pending");
+    if (outcome === "rewritten") {
+      h.mode = "rewrite";
+      r.clock.t += 16 * 60_000;
+      assert.equal(await r.engine.layer.downgrade.retryPending(), 1);
+      assert.equal(await mayLeave(), true, "rewritten");
+      assert.deepEqual([...new Set(rules.contribs(page).map((c) => c.slug))], [g]);
+    } else {
+      for (let i = 0; i < 10; i++) {
+        r.clock.t += 25 * 3600_000;
+        await r.engine.layer.downgrade.retryPending();
+        assert.equal(await mayLeave(), false, `try ${i + 2}`);
+      }
+      assert.ok((await changesOf(r.engine)).some((c) => /Gave up rewriting/.test(c.summary)));
+    }
+    await r.engine.stop();
+  }
+});
+
+// Even with the row of a stopped project still there, the page is refused: the off-box check looks at who shares now.
+test("off the box a page with a contributor that no longer shares is refused", async () => {
+  const { r, w } = await mixedRig();
+  const g = await r.slugOf("ses_g");
+  const offBox = createOffBox({ rules: r.engine.layer.rules, registry: r.engine.registry, isSandboxProject: () => true });
+  const check = async (mode) => (await offBox.pageCheck({ callerSlug: g, callerMode: "share-and-read", modeOf: (slug) => (slug === w ? mode : "share-and-read") }))("commons/howto/two.md");
+  assert.equal(await check("share-and-read"), true);
+  assert.equal(await check("read-only"), false);
+  assert.equal(await check("private"), false);
+  await r.engine.stop();
 });

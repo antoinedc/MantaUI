@@ -115,7 +115,7 @@ export function createPageIndex({ state, store, now = Date.now } = {}) {
 
 /**
  * deps: state, store, registry, sessionMap, settings, searchTranscripts, readMessages({sessionID, messageIDs, radius}) →
- * [{id, role, text, at}] | null, scanner {redact(text) → {text, unavailable?}}.
+ * [{id, role, text, at}] | null, readMessage({sessionID, messageID}) → {id, role, text, at} | null (off-box snippets), scanner {redact(text) → {text, unavailable?}}.
  *
  * Transcript text that leaves a project is secret-redacted: a snippet or message of a session that belongs to
  * a project OTHER than the caller's goes through `scanner.redact`; with no scanner, or one that is unavailable,
@@ -123,7 +123,7 @@ export function createPageIndex({ state, store, now = Date.now } = {}) {
  *
  * `offBox: true` (set by the server, never taken from a request) applies the rules of offBox.mjs to search and read.
  */
-export function createSearch({ state, store, registry, sessionMap, settings, searchTranscripts, readMessages, scanner, offBox } = {}) {
+export function createSearch({ state, store, registry, sessionMap, settings, searchTranscripts, readMessages, readMessage, scanner, offBox } = {}) {
   const db = state.db;
 
   async function callerContext(sessionID) {
@@ -212,7 +212,6 @@ export function createSearch({ state, store, registry, sessionMap, settings, sea
   /** The hits as they may leave the box: titles and snippets cut again here, from the whole text once it is redacted. */
   async function leaving(hits, q, redact) {
     const terms = significantTerms(q.split(/\s+/));
-    const conversations = new Map(); // sessionID → its hits' messages, read once
     const out = [];
     for (const { raw, ...hit } of hits) {
       if (hit.source === "wiki") {
@@ -223,11 +222,7 @@ export function createSearch({ state, store, registry, sessionMap, settings, sea
         out.push({ ...hit, title: pageTitle(safe, path), snippet: excerpt(parsePage(safe).body, terms) });
         continue;
       }
-      if (!conversations.has(raw.sessionID)) {
-        const messageIDs = hits.filter((h) => h.raw?.sessionID === raw.sessionID).map((h) => h.raw.messageID);
-        conversations.set(raw.sessionID, (await readMessages?.({ sessionID: raw.sessionID, messageIDs, radius: Number.MAX_SAFE_INTEGER })) ?? []);
-      }
-      const message = conversations.get(raw.sessionID).find((m) => m.id === raw.messageID);
+      const message = await readMessage?.({ sessionID: raw.sessionID, messageID: raw.messageID });
       const title = Buffer.byteLength(raw.title ?? "") < WHOLE_TITLE_BYTES ? await redact(raw.title ?? "") : "";
       out.push({ ...hit, title: clip(title || "Session", 80), snippet: message ? excerpt(await redact(String(message.text ?? "")), terms) : "" });
     }
@@ -298,6 +293,24 @@ export function createSearch({ state, store, registry, sessionMap, settings, sea
   return { search, page };
 }
 
+/** A stored message as search shows it: its text parts only. */
+function asText(message) {
+  const info = message.info ?? message;
+  const text = (message.parts ?? [])
+    .filter((p) => p?.type === "text" && typeof p.text === "string")
+    .map((p) => p.text)
+    .join("\n");
+  return { id: info.id, role: info.role === "user" ? "user" : "assistant", text, at: info.time?.created ?? null };
+}
+
+/** A `readMessage` for `createSearch`: one message, without reading its conversation (`getMessage(sessionID, messageID)`). */
+export function createSingleMessageReader({ getMessage }) {
+  return async function readMessage({ sessionID, messageID }) {
+    const message = await getMessage(sessionID, messageID);
+    return message ? asText(message) : null;
+  };
+}
+
 /**
  * A `readMessages` for `createSearch`, over the box's transcript reader
  * (`listMessages(sessionID) → [{info:{id, role, time:{created}}, parts:[{type, text}]}]`):
@@ -308,13 +321,6 @@ export function createMessageReader({ listMessages }) {
     const all = (await listMessages(sessionID)) ?? [];
     const i = all.findIndex((m) => messageIDs.includes(m?.info?.id ?? m?.id));
     if (i < 0) return null;
-    return all.slice(Math.max(0, i - radius), i + radius + 1).map((m) => {
-      const info = m.info ?? m;
-      const text = (m.parts ?? [])
-        .filter((p) => p?.type === "text" && typeof p.text === "string")
-        .map((p) => p.text)
-        .join("\n");
-      return { id: info.id, role: info.role === "user" ? "user" : "assistant", text, at: info.time?.created ?? null };
-    });
+    return all.slice(Math.max(0, i - radius), i + radius + 1).map(asText);
   };
 }

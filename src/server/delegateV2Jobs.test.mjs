@@ -367,6 +367,18 @@ test("C1 startJob: a non-repository job (no worktree) is NOT moved", async () =>
   assert.doesNotMatch(w.calls.send[0].text, /isolated git worktree/);
 });
 
+/** Fill every running place of `engine`: → the tasks' ids, and `launch(i, extra)` for the next one. */
+async function fillBox(engine) {
+  const launch = async (i, extra = {}) => {
+    const res = await engine.startJob(input({ prompt: `task number ${i}`, name: `task ${i}`, queueIfFull: true, ...extra }));
+    assert.equal(res.ok, true, JSON.stringify(res));
+    return res;
+  };
+  const ids = [];
+  for (let i = 0; i < DEFAULT_MAX_RUNNING_JOBS; i++) ids.push((await launch(i)).job.id);
+  return { launch, ids };
+}
+
 // ---- agent jobs (agents phase 1): `agent`, `isolation`, `agentName`, `request` ----
 
 const READ_ONLY_KEYS = ["read", "glob", "grep", "list", "webfetch", "websearch", "todowrite", "progress_report", "external_directory", "research_fetch", "research_read", "research_search", "research_library_find", "research_library_save", "knowledge_search", "knowledge_read", "question", "question_withdraw"];
@@ -1685,13 +1697,7 @@ test("on the real store: queue start, pause at the next step, stop and continue 
   delete w.deps.save;
   const engine = createDelegateEngine(w.deps);
   const record = async (id) => (await loadJobs()).find((j) => j.id === id);
-  const launch = async (i) => {
-    const res = await engine.startJob(input({ prompt: `task number ${i}`, name: `task ${i}`, queueIfFull: true }));
-    assert.equal(res.ok, true, JSON.stringify(res));
-    return res;
-  };
-  const ids = [];
-  for (let i = 0; i < DEFAULT_MAX_RUNNING_JOBS; i++) ids.push((await launch(i)).job.id);
+  const { launch, ids } = await fillBox(engine);
   const queued = await launch(DEFAULT_MAX_RUNNING_JOBS);
   assert.equal(queued.queued, true);
 
@@ -7754,13 +7760,7 @@ test("routine run that waited in the queue: its chat's window was closed meanwhi
   w.windows.push({ index: 0, opencodeSessionId: PARENT, paneCurrentPath: REPO });
   const engine = createDelegateEngine(w.deps);
   const record = async (id) => (await loadJobs()).find((j) => j.id === id);
-  const launch = async (i, extra = {}) => {
-    const res = await engine.startJob(input({ prompt: `task number ${i}`, name: `task ${i}`, queueIfFull: true, ...extra }));
-    assert.equal(res.ok, true, JSON.stringify(res));
-    return res;
-  };
-  const ids = [];
-  for (let i = 0; i < DEFAULT_MAX_RUNNING_JOBS; i++) ids.push((await launch(i)).job.id);
+  const { launch, ids } = await fillBox(engine);
   const queued = await launch(DEFAULT_MAX_RUNNING_JOBS, { routine: ROUTINE });
   assert.equal(queued.queued, true);
   w.windows.splice(w.windows.findIndex((x) => x.opencodeSessionId === PARENT), 1);
