@@ -194,8 +194,10 @@ setInterval(() => { // the mover's own lines, stamped as they arrive
 }, 500);
 const dels = () => { try { return readFileSync(DELS, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((d) => idx.has(d[3])).map(([at, ms, status, s]) => ({ at, ms, status, n: S[idx.get(s)][1], i: idx.get(s) })); } catch { return []; } };
 const size = (f) => { try { return statSync(f).size; } catch { return 0; } }, free = () => { const s = statfsSync(R); return s.bavail * s.bsize; };
+// Manta's own search index (at most 1 GB) is built from nothing here and exists already on a box: its size is taken out of the disk figures
+const INDEX = `${HOME}/.manta/knowledge/search-index.sqlite`;
 const samples = [];
-const sample = () => samples.push([Date.now(), size(DB), size(`${DB}-wal`), size(ARCH), size(`${ARCH}-wal`) + size(`${ARCH}.partial`), free(), moved.conv]);
+const sample = () => samples.push([Date.now(), size(DB), size(`${DB}-wal`), size(ARCH), size(`${ARCH}-wal`) + size(`${ARCH}.partial`), free() + size(INDEX) + size(`${INDEX}-wal`), moved.conv]);
 sample();
 setInterval(sample, 1000);
 const pr = [], pm = [];
