@@ -502,7 +502,67 @@ test("a task that just ended counts as a change", async (t) => {
   assert.deepEqual(await staleTitles(w), []);
 });
 
-test("at most 8 lines are named, the longest idle first", async (t) => {
+test("a line the user has just written about isn't named until two hours after his message", async (t) => {
+  const w = box(t);
+  const id = await handled(w, "Home page");
+  w.clock += 3 * HOUR;
+  w.reads(w.says("still slow"), { joined: [id] });
+  w.answered();
+  w.clock += 2 * HOUR - 60_000;
+  assert.deepEqual(await staleTitles(w), []);
+  w.clock += 2 * 60_000;
+  assert.deepEqual(await staleTitles(w), ["Home page"]);
+});
+
+test("no line is named while a message of the user's is still being read: it may be about that line", async (t) => {
+  const w = box(t);
+  await handled(w, "Home page");
+  w.clock += 3 * HOUR;
+  const message = w.says("still slow");
+  w.reads(message, { state: "pending" });
+  assert.deepEqual(await staleTitles(w), []);
+  w.asks.moveReading(message, "pending", { state: "done", decided: { opened: [], joined: [], unfiled: [] } });
+  assert.deepEqual(await staleTitles(w), ["Home page"], "read, and not about it");
+});
+
+test("what the user writes in a line's own conversation counts as a change of that line", async (t) => {
+  const w = box(t);
+  const a = await w.started("Slow calendar");
+  w.clock += 3 * HOUR;
+  w.asks.decide(w.says("still slow", a.sid), a.ask, a.sid, "inside"); // as the reader's queue records it
+  assert.equal(await w.tool.noteFor(a.sid), "");
+  w.clock += 2 * HOUR + 60_000;
+  assert.deepEqual(await staleTitles(w, a.sid), ["Slow calendar"]);
+});
+
+test("a line with a paused task isn't named, in the main conversation or in its own", async (t) => {
+  const w = box(t);
+  const id = await handled(w, "Home page");
+  const a = await w.started("Slow calendar");
+  for (const [ref, askId] of [["job_1", id], ["job_2", a.ask]]) {
+    w.asks.putLink({ kind: "run", ref, askId, fromSession: "ses_main", how: "named", at: w.clock });
+    w.jobs.push({ id: ref, status: "paused", createdAt: w.clock });
+  }
+  w.clock += 3 * HOUR;
+  assert.deepEqual([await staleTitles(w), await staleTitles(w, a.sid)], [[], []]);
+  for (const job of w.jobs) job.status = "stopped";
+  assert.deepEqual([await staleTitles(w), await staleTitles(w, a.sid)], [["Home page"], ["Slow calendar"]]);
+});
+
+test("ten idle lines that nobody touches are all named within a few replies", async (t) => {
+  const w = box(t);
+  const titles = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
+  for (const title of titles) await handled(w, title);
+  w.clock += 3 * HOUR;
+  const named = new Set();
+  for (let reply = 0; reply < 2; reply++) {
+    for (const title of await staleTitles(w)) named.add(title);
+    w.clock += 60_000;
+  }
+  assert.deepEqual([...named].sort(), [...titles].sort());
+});
+
+test("at most 8 lines are named, the least recently named first, then the longest idle", async (t) => {
   const w = box(t);
   const titles = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
   const ids = [];
@@ -510,7 +570,8 @@ test("at most 8 lines are named, the longest idle first", async (t) => {
   w.clock += 3 * HOUR;
   assert.deepEqual(await staleTitles(w), titles.slice(0, 8));
   await w.call([{ op: "finish", ask: ids[0], result: "Done." }, { op: "finish", ask: ids[1], result: "Done." }]);
-  assert.deepEqual(await staleTitles(w), titles.slice(2, 10));
+  // Nine and Ten were never named, so they come before the six that were
+  assert.deepEqual(await staleTitles(w), ["Nine", "Ten", ...titles.slice(2, 8)]);
 });
 
 test("a line updated after it was named stays out for 24 hours", async (t) => {
