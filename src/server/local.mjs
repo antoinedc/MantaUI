@@ -27,6 +27,7 @@ import { detectForge, repoKey } from "../shared/forge.mjs";
 import { runLoginShell } from "./launchers.mjs";
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { dropRetiredLogKeys, migrateCacheTtlChoice, migrateCacheTtlDefault, migrateHandoffModeDefault } from "../shared/configMigration.mjs";
+import { withHandSetLimit } from "./jobLimit.mjs";
 
 // ============================================================
 // Config persistence (real implementation — renderer depends on it)
@@ -104,7 +105,7 @@ const DEFAULT_CONFIG = {
 let _config = null;
 
 async function getConfig() {
-  if (_config) return _config;
+  if (_config) return withHandSetLimit(_config);
   const parsed = readJsonSync(CONFIG_PATH, null);
   if (parsed) {
     // Migrate old project shape (id/name) → { tmuxSession, defaultCwd }

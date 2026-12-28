@@ -11,6 +11,8 @@ const KEEP_SECONDS = { saved: 4 * HOUR, unsaved: 7 * 24 * HOUR }; // every pause
 const RUN_MARGIN_SECONDS = 900;
 const UNKNOWN_RUN_GRACE_MS = 300000; // between acquire and the run's submission
 export const SWEEP_MS = 600000;
+/** How long making or waking a machine may take. Most are ready in under 10 s; the slow ones on a loaded account pass 30 s (Dec 2026). */
+export const ACQUIRE_MS = 90000;
 const PROBE_MS = 30000; // how often the provider is asked about a machine whose link is silent
 const NAMED_FILES = 3;
 /** The steps of making and of waking a machine, in order: each one's name once done, and what a time-out says while it runs. */
@@ -69,7 +71,7 @@ export function assertAffordable(state, run, dailyUsd, { at = run.since, open = 
 
 export function createMachines({
   provider, core, state, settings, enrol, lookup, images,
-  acquireMs = 30000, probeMs = PROBE_MS, now = Date.now, ulid = newUlid, log = () => {},
+  acquireMs = ACQUIRE_MS, probeMs = PROBE_MS, now = Date.now, ulid = newUlid, log = () => {},
   // the account's part (`account.mjs`), and whether any run of a job is live
   refused = () => {}, stamp = () => null, settle = () => {}, jobLive = () => false,
 }) {

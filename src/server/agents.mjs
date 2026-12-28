@@ -44,7 +44,8 @@ import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { agentOfDirectory, buildAgentConversations } from "./agentConversations.mjs";
-import { WORKTREE_AGENT_GRANTS, CAP_ERROR, ALREADY_RUNNING, rootJobOf, countsTowardCap, queuedInOrder, MAX_RUNNING_JOBS, resolveDirectoryOwner, completionOwnerOf } from "./delegate.mjs";
+import { maxRunningJobs } from "./jobLimit.mjs";
+import { WORKTREE_AGENT_GRANTS, CAP_ERROR, ALREADY_RUNNING, rootJobOf, countsTowardCap, queuedInOrder, resolveDirectoryOwner, completionOwnerOf } from "./delegate.mjs";
 import { renderRunningWork } from "./runningWork.mjs";
 import { jobEventsOf, recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
 import { jobModelOf } from "./jobModel.mjs";
@@ -8215,7 +8216,7 @@ export function createAgentsEngine({
       proposalWaiting: (job) => proposals.has(rootJobOf(job)),
       stillNeedsYou: (job) => isOpenDecision(job, reviewed),
       boxRunning,
-      cap: MAX_RUNNING_JOBS,
+      cap: maxRunningJobs(),
       queueOrder,
     };
     let shaped;

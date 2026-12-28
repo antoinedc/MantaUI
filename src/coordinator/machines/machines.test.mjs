@@ -717,7 +717,7 @@ test("the second make after a full account is 'making it' again", async () => {
   await assert.rejects(w.acquire("job-1:1"), { message: "no machine within 0.1 s (making it)" });
 });
 
-test("a new machine has 30 s: a hello at 25 s gives the task its machine, one still missing at 30 s is refused once and the machine deleted", async (t) => {
+test("a new machine has 90 s: a hello at 25 s gives the task its machine, one still missing at 90 s is refused once and the machine deleted", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   for (const late of [false, true]) {
     const w = world({ hello: false, acquireMs: undefined });
@@ -727,10 +727,10 @@ test("a new machine has 30 s: a hello at 25 s gives the task its machine, one st
     await settle();
     assert.equal(run.done, false);
     if (!late) online(w);
-    else t.mock.timers.tick(5_000);
+    else t.mock.timers.tick(65_000);
     await settle();
     assert.equal(run.done, true);
-    assert.equal(run.error, late ? "no machine within 30 s (waiting for its worker)" : undefined);
+    assert.equal(run.error, late ? "no machine within 90 s (waiting for its worker)" : undefined);
     assert.equal(w.f.vms.size, late ? 0 : 1);
     assert.equal(w.f.calls.filter(([n]) => n === "deleteVm").length, late ? 1 : 0);
   }
@@ -762,11 +762,37 @@ test("a new machine that is ready writes one line with each step's time, and one
   slowSteps(t, failed);
   const late = started(failed.acquire());
   await settle();
-  t.mock.timers.tick(27_800);
+  t.mock.timers.tick(87_800);
   await settle();
-  assert.equal(late.error, "no machine within 30 s (waiting for its worker)");
-  assert.deepEqual(timing(failed), ["warn run job-1:1: no machine after 30.0 s (account 0.3, made 0.6, checked 0.2, started 1.1)"]);
+  assert.equal(late.error, "no machine within 90 s (waiting for its worker)");
+  assert.deepEqual(timing(failed), ["warn run job-1:1: no machine after 90.0 s (account 0.3, made 0.6, checked 0.2, started 1.1)"]);
   assert.doesNotMatch([...w.logs, ...failed.logs].join("\n"), /MARKER|box\.example/);
+});
+
+test("a machine that is ready after 40 s is used; one made after 90 s is deleted the moment it arrives", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const w = world({ hello: false, acquireMs: undefined });
+  const run = started(w.acquire());
+  await settle();
+  t.mock.timers.tick(40_000);
+  await settle();
+  assert.equal(run.done, false, "still waiting for it");
+  online(w);
+  await settle();
+  assert.equal(run.error, undefined);
+  assert.equal(w.f.vms.size, 1);
+
+  const slow = world({ acquireMs: undefined });
+  let release;
+  slow.f.hooks.createVm = () => new Promise((r) => (release = r));
+  const late = started(slow.acquire());
+  await settle();
+  t.mock.timers.tick(90_000);
+  await settle();
+  assert.match(late.error, /no machine within 90 s \(making it\)/);
+  release();
+  await settle();
+  assert.equal(slow.f.vms.size, 0);
 });
 
 test("a wake writes one line with its own steps, ready or not", async (t) => {
@@ -790,10 +816,10 @@ test("a wake writes one line with its own steps, ready or not", async (t) => {
   w.logs.length = 0;
   const late = started(w.m.resume("job-1:2", { runKey: "job-1:3", login: LOGIN, limitMs: HOUR }));
   await settle();
-  t.mock.timers.tick(28_700);
+  t.mock.timers.tick(88_700);
   await settle();
-  assert.equal(late.error, "no machine within 30 s (waiting for its worker)");
-  assert.deepEqual(timing(w), ["warn run job-1:3: no machine after 30.0 s (prepared 0.4, started 0.9)"]);
+  assert.equal(late.error, "no machine within 90 s (waiting for its worker)");
+  assert.deepEqual(timing(w), ["warn run job-1:3: no machine after 90.0 s (prepared 0.4, started 0.9)"]);
 });
 
 // The provider's usage ledger (usage.mjs), as the machines write it.

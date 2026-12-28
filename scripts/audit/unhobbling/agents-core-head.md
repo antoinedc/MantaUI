@@ -12,4 +12,4 @@ A reference to a section "above" or "below" in a moved text means that heading o
 - The V1 tool and the V2 plugin tool share one implementation (`docs/opencode-tools/INSTALL.md`); a V2-only tool is listed in `V2_ONLY` in `scripts/opencode-v2/plugin-pack.test.mjs`.
 - Editing `docs/opencode-tools/GUIDANCE.md` needs `node scripts/release/guidance-history.mjs` and the regenerated `GUIDANCE.history`; do not name any other file under `docs/` `AGENTS.md` unless it is meant to be loaded → `docs/repo-notes/guidance-sync.md`.
 - A release is one human tag push per target, one tag per `git push` (never more than three at once); an agent never pushes a tag or deploys → `docs/repo-notes/release-pipeline.md`.
-- The box runs at most ten background jobs at once (`MAX_RUNNING_JOBS`) → `docs/repo-notes/tool-delegate.md`.
+- A box limits how many background jobs run at once (its own setting, default 10; read only through `maxRunningJobs()`) → `docs/repo-notes/tool-delegate.md`.

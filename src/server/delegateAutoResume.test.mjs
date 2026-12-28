@@ -1,10 +1,11 @@
 // A handed-over task cut off because opencode stopped is resumed once, by the box (failed-tasks design, brief 3): the real lost-run judge, terminal
 // write, continuation, queue and `handedActions` (Resume). Only opencode, tmux and git are fakes. The transcript shapes are opencode 2.0.30's own.
+import { DEFAULT_MAX_RUNNING_JOBS } from "../shared/jobLimit.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { roundWorld, handedActionsOf, failedTask, CHILD, T0 } from "./fixtures/delegateRoundWorld.mjs";
 import {
-  settleV2Job, stopJob, continueJob, sweepDelegateJobs, _resetLostRuns, LOST_RUN_GRACE_MS, LOST_RUN_MESSAGE, MAX_RUNNING_JOBS, UNCERTAIN_RESEND_UNTIL_MS,
+  settleV2Job, stopJob, continueJob, sweepDelegateJobs, _resetLostRuns, LOST_RUN_GRACE_MS, LOST_RUN_MESSAGE, UNCERTAIN_RESEND_UNTIL_MS,
 } from "./delegate.mjs";
 
 beforeEach(() => _resetLostRuns());
@@ -286,7 +287,7 @@ test("a box restart between the end and the resume: the sweep resumes exactly on
 
 test("a full box queues the resume; a queued resume the user cancels stays cancelled and leaves the failure", async () => {
   const w = cutWorld();
-  w.jobs.push(...Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => failedTask({ id: `busy${i}`, childSessionID: `ses_busy${i}`, status: "running", worktree: null, branch: null })));
+  w.jobs.push(...Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) => failedTask({ id: `busy${i}`, childSessionID: `ses_busy${i}`, status: "running", worktree: null, branch: null })));
   await cutOff(w);
   const [queued] = w.rounds();
   assert.equal(queued.status, "queued");
@@ -324,7 +325,7 @@ test("a box restart after the continuation was made: no second one", async () =>
 
 test("a queued resume cancelled right after a box restart stays cancelled", async () => {
   const w = cutWorld();
-  w.jobs.push(...Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => failedTask({ id: `busy${i}`, childSessionID: `ses_busy${i}`, status: "running", worktree: null, branch: null })));
+  w.jobs.push(...Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) => failedTask({ id: `busy${i}`, childSessionID: `ses_busy${i}`, status: "running", worktree: null, branch: null })));
   await diesAfterResuming(w);
   await stopJob(w.rounds()[0].id, w.deps);
   await w.sweep();
