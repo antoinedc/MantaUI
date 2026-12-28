@@ -614,8 +614,8 @@ describe("pinned feedback in the page panel", () => {
       expect(setPageCommentMode).toHaveBeenLastCalledWith(true);
       const told = setPageCommentMode.mock.invocationCallOrder[0];
       const posted = (frame().contentWindow!.postMessage as unknown as { mock: { invocationCallOrder: number[]; calls: unknown[][] } }).mock;
-      expect(posted.calls.findIndex((c) => (c[0] as { mantaPins: { mode: boolean } }).mantaPins.mode === true)).toBeGreaterThanOrEqual(0);
-      expect(told).toBeLessThan(posted.invocationCallOrder[posted.calls.findIndex((c) => (c[0] as { mantaPins: { mode: boolean } }).mantaPins.mode === true)]);
+      expect(posted.calls.findIndex((c) => (c[0] as { mantaPins?: { mode: boolean } }).mantaPins?.mode === true)).toBeGreaterThanOrEqual(0);
+      expect(told).toBeLessThan(posted.invocationCallOrder[posted.calls.findIndex((c) => (c[0] as { mantaPins?: { mode: boolean } }).mantaPins?.mode === true)]);
       await done();
       expect(setPageCommentMode).toHaveBeenLastCalledWith(false);
       await startAdding();

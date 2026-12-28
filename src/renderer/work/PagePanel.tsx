@@ -18,6 +18,8 @@ import { nowMs } from "../clock";
 import { useNarrow } from "../shell/WmNarrow";
 import { closeArtifactPage, usePageRow } from "./pagePanelStore";
 import { PageComposer } from "./PageComposer";
+import { PageToolsHead } from "./PageToolsHead";
+import { usePageCanvas } from "./usePageCanvas";
 import { PageFrame, type PageFrameHandle } from "./PageFrame";
 import type { FrameMessage } from "./pagePins";
 import { hasPopover, NoteEditor, NotesButton, popoverOpen } from "./PageNotes";
@@ -178,6 +180,8 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
   const pins = usePagePins({ page, frameRef, loaded });
   const [float, setFloat] = useState<HTMLDivElement | null>(null);
   const room = usePageEndSpace({ frameRef, float, loaded, src });
+  // the composer covers none of the frame when the panel had to keep the frame above it
+  const boards = usePageCanvas({ frameRef, loaded, src, latest: page?.versions[0]?.version ?? page?.version ?? null, foot: room.noRoom ? 0 : room.height });
   const { trigger: notesTrigger, pop: notesPop } = usePopoverUnder<HTMLDialogElement>();
   const focusAdd = useRef(false);
   const showList = useCallback(() => {
@@ -268,6 +272,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
                 props={{ groups: pins.groups, hasSpots: pins.spots.length > 0, shown: pins.shown, latest: pins.latest, sentLine: pins.sentLine, onJumpNote: pins.jumpToNote, onJumpAsk: pins.jumpToAsk, onAttach: pins.attach, onRemove: pins.remove }}
               />
             )}
+            <PageToolsHead canvas={boards.canvas} onFull={boards.toggleFull} />
             {page && hasPopover() && <ShareLink rowId={shownId} version={page.version} />}
           </div>,
           bar,
@@ -298,7 +303,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
         ) : (
           src && (
             <>
-              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? fromFrame : undefined} onEndSpace={room.onApplied} linksOff={adding} />
+              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? fromFrame : undefined} onEndSpace={room.onApplied} onCanvas={boards.onCanvas} linksOff={adding} />
               {!loaded && (
                 <div className="wm-pload">
                   <DelayedLoader pending label="Opening the page" />
