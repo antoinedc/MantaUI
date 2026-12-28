@@ -356,7 +356,7 @@ export function createKnowledgeEngine(deps = {}) {
 
   // ---- guards ---------------------------------------------------------------------
   async function requireOn({ allowObserveOnly = false } = {}) {
-    await ready();
+    await registryOpened(); // not ready(): the page index is kept on disk, and the notes refresh can outlast a tool call after a restart
     if (!c) throw disabled(initError?.code === "unsupported" ? "Shared knowledge needs the Node 24 runtime and is off on this box." : "Shared knowledge isn't available on this box.");
     const e = await enabledState();
     if (!e.enabled) throw disabled();
