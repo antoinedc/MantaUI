@@ -188,3 +188,91 @@ test("a non-breaking space in an option or a button value reopens: the script re
   assert.deepEqual(f.kit.screen([sp]), { sp: "Sold out" });
   assert.equal(await f.press({ name: "tab", values: [["b c", "s-tab"]] }, "b c"), "done");
 });
+
+// ---- a note on another screen ("away") -----------------------------------------------------------------------------------------------------------------------------------
+/** The limit line is built by the page only on its own screen; the hidden section holds a marked spot with no screen of its own. */
+const AWAY = `<!doctype html><html><head><style>.off{display:none} #r:checked ~ .panel{display:none}</style></head><body>
+<select id="state" data-manta-control="state"><option value="ok">Usual</option><option value="full">Full</option></select>
+<section data-result="s-ok"><p id="usual">Usual screen</p></section>
+<section data-result="s-full" class="off"><p id="limit" data-feedback="limit">Sandbox limit reached here</p></section>
+<div id="built"></div>
+<script>
+  var $ = (id) => document.getElementById(id);
+  $("state").addEventListener("change", (e) => {
+    for (const s of document.querySelectorAll("section[data-result]")) s.classList.toggle("off", s.dataset.result !== "s-" + e.target.value);
+    $("built").innerHTML = e.target.value === "full" ? '<p id="only">Only here</p>' : "";
+  });
+</script></body></html>`;
+const STATE = [{ name: "state", values: [["ok", "s-ok"], ["full", "s-full"]] }];
+
+function bootAway(html = AWAY) {
+  const { window } = new JSDOM(html, { runScripts: "dangerously", pretendToBeVisual: true });
+  let shadow = null;
+  const attach = window.Element.prototype.attachShadow;
+  window.Element.prototype.attachShadow = function (init) { return (shadow = attach.call(this, { ...init, mode: "open" })); };
+  const told = [];
+  const app = { postMessage: (m) => told.push(m) };
+  new Function("window", "document", "parent", SOURCE)(window, window.document, app);
+  const send = (mantaPins) => { const e = new window.Event("message"); e.data = { mantaPins }; e.source = app; window.dispatchEvent(e); };
+  const $ = (id) => window.document.getElementById(id);
+  const choose = (value) => { $("state").value = value; $("state").dispatchEvent(new window.Event("change", { bubbles: true })); };
+  const placed = () => Object.fromEntries(told.filter((m) => m.placed).at(-1).placed.results.map((r) => [r.key, r.how]));
+  const buttons = () => [...(shadow?.querySelectorAll("button") ?? [])].map((b) => b.getAttribute("data-key"));
+  const spot = async () => {
+    for (let i = 0; i < 100; i++) { const f = told.filter((m) => m.spot).at(-1); if (f) return f.spot; await new Promise((r) => setTimeout(r, 20)); }
+    throw new Error("no spot said");
+  };
+  return { window, $, told, send, choose, placed, buttons, spot };
+}
+const at = (key, path, screen) => ({ key, n: 1, state: "draft", fresh: true, label: key, ...(screen ? { screen } : {}), anchor: { id: "", path, ox: 0.5, oy: 0.5, quote: null } });
+const FULL = { state: "full" };
+const marksOf = () => [at("hidden", "#limit", FULL), at("built", "#only", FULL), at("usual", "#usual", { state: "ok" })];
+
+test("a note made on another screen is 'away', not 'not placed', and draws no marker until its screen is showing", async () => {
+  const f = bootAway();
+  f.send({ mode: false, show: true, views: STATE, marks: marksOf() });
+  assert.deepEqual(f.placed(), { hidden: "away", built: "away", usual: "path" });
+  assert.deepEqual(f.buttons(), ["usual"]);
+  f.choose("full");
+  await new Promise((r) => setTimeout(r, 120));
+  assert.deepEqual(f.buttons().sort(), ["built", "hidden"]);
+});
+
+test("on its own screen a note whose element is gone is 'not placed' as before", () => {
+  const f = bootAway();
+  f.send({ mode: false, show: true, views: STATE, marks: [at("gone", "#nothing", { state: "ok" })] });
+  assert.deepEqual(f.placed(), { gone: "none" });
+});
+
+test("opening an away note builds its screen, then says where it is; one whose element is gone there is then 'not placed' and still opens", async () => {
+  const f = bootAway();
+  f.send({ mode: false, show: true, views: STATE, marks: [at("built", "#only", FULL)], reveal: { key: "built", seq: 1 } });
+  assert.equal((await f.spot()).key, "built");
+  assert.deepEqual(f.placed(), { built: "path" });
+  const g = bootAway();
+  g.send({ mode: false, show: true, views: STATE, marks: [at("gone", "#nothing", FULL)], reveal: { key: "gone", seq: 1 } });
+  assert.equal((await g.spot()).key, "gone");
+  assert.deepEqual(g.placed(), { gone: "none" });
+});
+
+test("on a declared page a marked spot that is not displayed is not drawn, and pressing for it records no screen; an undeclared page draws it as before", () => {
+  const ask = { key: "ask:limit", n: 2, state: "ask", fresh: true, label: "Asked 2", anchor: { id: "limit", path: "", ox: 0, oy: 0, quote: null } };
+  const f = bootAway();
+  f.send({ mode: false, show: true, views: STATE, marks: [ask], reveal: { key: "ask:limit", seq: 1 } });
+  assert.deepEqual(f.buttons(), []);
+  assert.equal("screen" in f.told.filter((m) => m.pin).at(-1).pin, false);
+  const g = bootAway();
+  g.send({ mode: false, show: true, marks: [ask] });
+  assert.deepEqual(g.buttons(), ["ask:limit"]);
+});
+
+test("a screen switched by a radio and CSS alone is followed: the markers are drawn again on change", async () => {
+  const html = `<!doctype html><html><head><style>#r2:checked ~ #r2-out{display:none}</style></head><body>
+<input type="radio" name="s" id="r1" data-manta-control="state" data-manta-value="ok" checked><input type="radio" name="s" id="r2" data-manta-control="state" data-manta-value="full"><p id="r2-out">Here</p></body></html>`;
+  const f = bootAway(html);
+  f.send({ mode: false, show: true, views: [{ name: "state", values: [["ok", ""], ["full", ""]] }], marks: [at("note", "#r2-out", { state: "ok" })] });
+  assert.deepEqual(f.buttons(), ["note"]);
+  f.$("r2").click();
+  await new Promise((r) => setTimeout(r, 120));
+  assert.deepEqual(f.buttons(), []);
+});
