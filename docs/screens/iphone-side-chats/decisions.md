@@ -44,12 +44,11 @@ Spec: `docs/superpowers/specs/2026-12-28-iphone-side-chats.md`, section 17.
 5. **Seen:** only rows really on screen, or a line you opened. Folded rows don't count. A finished line stays in place until the page is left, also after opening another line and coming back.
 6. **Internal step:** the existing pushed read-only screen (`ChatSubagentScreen`). It exists, a long transcript inside another scrolls badly on a phone, and the transcript list is where the app crashes. "What Manta passed on" is short and unfolds in place.
 
-**Where this differs from the spec, and why**
-- **The question also shows in the main chat.** The spec's P3 draws it only in a line. Desktop lists it in both, so P3 should too.
-- **In a line the card has no "Say something else":** the text box under it does that.
-- **One proposal exists** (below); the spec says none.
-- **Agreed, with a limit to know:** a line that needs an action only the user can do (no question card) shows on the project page, not on Home or in the badge. The spec assumes desktop counts the same; it is not checked.
-- **On a step's screen** desktop's note ends after "to read only": "Write below" would be wrong, there is no text box.
+**Also in the spec now**
+- The question shows in the main chat too, as on desktop.
+- Where the text box is under the card (a line, the main chat), the card has no "Say something else".
+- A line that needs an action only the user can do (no question card) shows on the project page, not on Home or in the badge. Desktop's count works the same way.
+- On a step's screen desktop's note ends after "to read only": "Write below" would be wrong, there is no text box.
 
 ## Reuse
 | Part | Swift |

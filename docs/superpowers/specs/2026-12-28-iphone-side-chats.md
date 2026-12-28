@@ -1,6 +1,6 @@
 # Side chats on the iPhone: technical spec
 
-28 December 2026. Code read at `2cc6fce3`. Spec only; nothing is built until the user approves it and the mockup. Screens: `docs/screens/iphone-side-chats/` (in progress; where they differ on layout, they win).
+28 December 2026. Code read at `2cc6fce3`. Spec only; nothing is built until the user approves it and the mockup. Screens and layout rules: `docs/screens/iphone-side-chats/` (`mockup.html`, `decisions.md`); on layout they win.
 This is part "E (iPhone) later" of `2026-12-27-asks-part-2-build.md`. "iPhone app" is the native app in `mobile/native/`, not the mobile web page.
 
 **In one paragraph.** The box already sends almost everything: the list, the change event, "seen", the question cards and the marks on passed-on messages. The phone ignores all of it. The phone gets one new store that reads the list, and opens a line in the chat screen it already has, without a window. The box gets three small additions: a capability id, a read that says which line a conversation or question belongs to, and the conversation of each internal step. A line is known by its ask id everywhere, because that id survives handoffs and merges are resolved by the box. No push-service change.
@@ -74,9 +74,9 @@ Marks: **[code]** traced, **[assumed]** not verified.
 - An alert for the line on screen shows silently, as for any chat on screen (`visibleSessionID`).
 
 ## 6. Questions and the badge
-- One stored card, one answer path: `AnswerSender` and its saved record (`2026-12-25-iphone-answers-one-record.md`). The line shows the **same card** as Home, matched by `question.id` with the decisions of `agents:needs-you`. Two cards, one record: an answer in either settles both, offline included.
+- One stored card, one answer path: `AnswerSender` and its saved record (`2026-12-25-iphone-answers-one-record.md`). The line and the main chat show the **same card** as Home, matched by `question.id` with the decisions of `agents:needs-you`; desktop also lists it in both chats. Several cards, one record: an answer in any settles all, offline included. On the project page a line's question is only its row, which opens the line; a question with no line keeps today's card there. Inside a line and the main chat the card has no "Say something else": the text box does that.
 - Answered on desktop: `taskQuestion` and `asks.changed` arrive, both re-read, the card goes.
-- **Badge:** unchanged, the box's own count (`box.needs`). A line in Needs you **without** a card (an action only the user can do) isn't in that count on desktop [assumed], so it isn't on the phone either. The phone never adds its own lines to the badge.
+- **Badge:** unchanged, the box's own count (`box.needs`). A line in Needs you **without** a card (an action only the user can do) isn't in that count on desktop (`needsCounts.mjs` counts cards, changes, reviews, chat questions and tracker holds) [code], so it isn't on the phone either. The phone never adds its own lines to the badge.
 
 ## 7. Seen
 - A done line counts as seen when its row has been on screen with the app in front, or when it is opened. Sent once per visit; a failure is retried next time it is visible.
@@ -99,7 +99,7 @@ Marks: **[code]** traced, **[assumed]** not verified.
 - **Re-read** on opening the page, `asks.changed` for that project, reconnect, and return to the foreground. One read at a time; events during a read cause one more, as `HomeModel.load` does.
 - **Size:** 295 bytes a line, 66 per filed message, 179 per finish, measured on the invented example in `askTypes.ts`. At the caps (200 recent lines, 200 filed): about 72 KB plus finishes, before compression. Real lines with many steps are larger.
 - **Frequency:** one event per turn start and end, task status and card change of a line. Assumed 5 lines at 20 turns an hour: about 200 reads an hour with the page open, 14 MB at the cap. Acceptable on a page someone is looking at; the phone reads nothing when the page isn't in the stack.
-- **Not measured on a real project:** this task's machine holds no box data. The lead measures one `asks:list` answer before P2 starts. Over 200 KB, add a 2-second minimum between reads; no new box contract.
+- **Measured on a real project** (28 December, 36 lines, 81 filed, 13 finishes, 36 steps): 32 KB, 8 KB compressed, answered in 0.9 s on a busy box. Well under the 200 KB at which a minimum time between reads would be needed, so none is built. The page shows its last list while a read runs.
 
 ## 10. Words and grouping: a Swift port, held by a shared fixture
 Chosen: port `src/renderer/asks/model.ts` to one Foundation-only Swift file, tested on `src/shared/askWords.fixture.json`, which desktop tests also read. It covers groups and order, state words, dates in a line, closing words, the text box's words, unknown states, held done lines, and which reply gets "Following" and which gets a step.
@@ -113,6 +113,7 @@ Chosen: port `src/renderer/asks/model.ts` to one Foundation-only Swift file, tes
 | "Show in the conversation" | Under the user's passed-on message | `info.askFrom`; opens the main chat with the existing jump |
 | "Following …", "Added to …" | Under Manta's reply, main chat | `filed` |
 | Finish sentence, opens its line | Main chat | `info.askDone` |
+| A line's question card | End of the line and of the main chat | `agents:needs-you`, by `question.id` |
 | Internal step, folded, read only | Under the reply that started it, else at the end | `runs`; opens the existing read-only subagent screen |
 | "It stopped here", Run again, Drop | End of a stopped line | Sends the same two sentences as desktop |
 
@@ -125,7 +126,7 @@ Chosen: port `src/renderer/asks/model.ts` to one Foundation-only Swift file, tes
 - Hiding side chats from Sessions.
 - Any merge, split or move control: said in words, as on desktop.
 
-No new control, setting or phone-only text is proposed.
+One proposal, not on desktop and built only if the user approves it: on a Home question, the line's name opens its side chat (it uses `asks:find`).
 
 ## 13. Libraries considered
 GitHub API, read 28 December 2026.
@@ -145,7 +146,7 @@ Hand-written: the word port (must equal desktop's) and `asks:find` (reads the bo
 3. Text typed in a line, a handoff commits, and the list names the new session: same screen, text and cursor kept, next message goes to the new session.
 4. After opening three lines and returning, Conversation still opens the main chat.
 5. A tap on a side chat's notification opens the line; the same with an alert delivered before a handoff; and with the box unreachable, today's destination.
-6. One question, answered in the line: gone from Home, the project page and desktop, and the badge drops by one. Answered on desktop: gone in the open line.
+6. One question, answered in the line: gone from Home, the project page, the main chat and desktop, and the badge drops by one. Answered on desktop: gone in the open line.
 7. A done line seen on the phone moves to Done earlier on the next visit, not during it, also after opening another line. Desktop agrees.
 8. Manta's brief is never drawn as the user's message, with side chats on or off.
 9. Older box: no `asks:*` call is made. Side chats off: the project page is unchanged.
@@ -156,7 +157,7 @@ Hand-written: the word port (must equal desktop's) and `asks:find` (reads the bo
 
 ## 15. Risks
 - **Transcript rows** (section 11): highest. Reviewed first, on its own branch.
-- **Two lists on the project page:** "Now" lists tasks, and a line's tasks would appear there too. Design decides; the data supports either.
+- **Two lists on the project page:** "Now" lists tasks, and a line's tasks would appear there too. So a Now row whose task id is among a line's `runs` is left out (section 17).
 - **Desktop still changing words:** the fixture turns a change into a failing test instead of a silent difference.
 
 ## 16. What the build waits for
@@ -170,13 +171,13 @@ Hand-written: the word port (must equal desktop's) and `asks:find` (reads the bo
 
 The last three states come from the brief; only `main` was visible here.
 
-## 17. Points to align with the design
-1. Does the list replace "Now" and Earlier on a project with side chats on? Recommended: yes, else the same work shows twice.
-2. A line's question: on its row, as a card above the list, or both?
-3. Where the main conversation is reached from the page, and what the talk bar talks to.
-4. Back's name when the line was opened from a notification or search.
-5. Is a collapsed list "on screen" for seen? Assumed: only visible rows count.
-6. Where an internal step opens: pushed read-only screen (assumed, exists) or in place.
+## 17. Agreed with the design
+1. The list replaces Now, Waiting, Next, Earlier and the status sentence where side chats are on. Running work with no line stays in a small "Now" under the list.
+2. A line's question on the project page is only its row, which opens the line at the card. Questions with no line keep today's card.
+3. The main chat is reached with "Conversation", as today. Home's talk bar talks to Manta's own chat, never to a side chat.
+4. After a notification or search hit, Back shows the project's name: the line opens over its project page.
+5. Only rows really on screen, or an opened line, count as seen. Folded rows don't.
+6. An internal step opens the existing read-only screen. "What Manta passed on" unfolds in place.
 
 ## 18. Briefs for @dev
 **Common.** Base `origin/main`, one branch each. Read this file, `mobile/native/AGENTS.md`, `src/server/asks/README.md` and the approved mockup. Invented data only. No control or text beyond the mockup. No `.pbxproj` edits by hand, no tags, no merge. Swift can't be compiled on this box: the lead runs `ios-mantaui` with `action: test-unit` on the branch, then `simulator` for pictures, light and dark, normal and largest text. Foundation-only files also run with `swift test` on Linux where a toolchain exists. **On return: send the branch to @tech-lead for owner review.**
@@ -188,7 +189,7 @@ The last three states come from the brief; only `main` was visible here.
 | **B2 fixture** | S | `askWords.fixture.json` and the desktop test that reads it | `src/shared/askWords.fixture.json`, new `src/renderer/asks/askWords.fixture.test.ts` | Approval |
 | **P1 phone: words and store** | M | Types, word port, `AsksStore`, API calls, visit rule (1, 7, 9, 11) | New `AskModels`, `AskWords`, `AsksStore`, `MantaAPIClient+Asks`, tests; `BoxCapabilities`, `Package.swift` | B1's contract, B2 |
 | **P2 phone: list, line, routes** | L | List on the project page, line screen, lookup from every door (2 to 5, 12, 13) | New `AskListView`, `LineScreen`; `ProjectScreens`, `HomeNavigation`, `SessionListView`, `ChatScreen`, `ComposerView`, tests | P1, B1; right-chat fix |
-| **P3 phone: inside the transcript** | M | Section 11 except P0's row; the question card in a line (6, 10) | `ChatModels`, `TranscriptRow`, `TranscriptComponents`, `ChatSessionStore`, new `LineParts`, `LineQuestion` | P0, P2; question-card fix |
+| **P3 phone: inside the transcript** | M | Section 11 except P0's row; the question card in a line and in the main chat (6, 10) | `ChatModels`, `TranscriptRow`, `TranscriptComponents`, `ChatSessionStore`, new `LineParts`, `LineQuestion` | P0, P2; question-card fix |
 
 - **Parallel:** P0, B1 and B2 together; P1 may start on B1's contract with fake data. Then P2, then P3. No two briefs running together share a file.
 - **Box checks:** `npm run test:file -- src/server/asks/read.test.mjs`, the same for `questions` and `wiring`; `npx vitest run src/renderer/asks`; at the end `npm run typecheck && npm test` once, on a separate machine.
@@ -201,4 +202,4 @@ The last three states come from the brief; only `main` was visible here.
 **Live check:** on one project, open a line from a notification, answer its question there, hand it off mid-draft, return. The badge matches desktop, the draft survived, and Conversation opens the main chat.
 
 ## 19. Not verified
-Real list size and frequency; whether a permission prompt in a side chat always notifies; whether desktop's Sessions hides side chats; the needs count for a line without a card; the three unmerged desktop branches. No Swift was compiled or run.
+How often the list is re-read in a normal day; whether a permission prompt in a side chat always notifies; whether desktop's Sessions hides side chats; the three unmerged desktop branches. No Swift was compiled or run.
