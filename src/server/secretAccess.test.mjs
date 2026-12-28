@@ -41,6 +41,7 @@ const WORKSPACES = [
   },
   { tmuxSession: "loose", startPath: "/w/loose", windows: [win("ses_loose_task", "/w/elsewhere-job")] },
 ];
+const alsoOrchard = (...names) => [...WORKSPACES, ...names.map((tmuxSession) => ({ tmuxSession, startPath: "/w/orchard-app", windows: [] }))];
 const FOLDERS = { "/w/orchard-app": ORCHARD, "/w/harbor": HARBOR };
 
 const old = (project, key, value, updatedAt = 1) => ({ id: `${project}:${key}`, key, value, scope: "project", sessionID: null, project, hint: "", updatedAt });
@@ -153,18 +154,30 @@ test("a chat in a workspace that is no project keeps saving for that workspace",
   assert.equal(await b.value("ses_home", "SCRATCH"), "v");
 });
 
-test("old entries under a workspace's name, in any capitals, reach the project's chats only", async (t) => {
-  const b = await box(t, { secrets: [old("Orchard", "BY_WORKSPACE", "a"), old("orchard", "BY_SPELLING", "b")] });
-  for (const sid of ["ses_side", "ses_main", "ses_plain"]) {
-    assert.deepEqual(await b.keys(sid), ["BY_SPELLING", "BY_WORKSPACE"], sid);
-    assert.equal(await b.value(sid, "BY_SPELLING"), "b", sid);
-  }
+test("an old entry under exactly a workspace's name reaches the project's chats only, and a save replaces it", async (t) => {
+  const b = await box(t, { secrets: [old("Orchard", "K", "a")] });
+  for (const sid of ["ses_side", "ses_main", "ses_plain"]) assert.equal(await b.value(sid, "K"), "a", sid);
   for (const sid of HARBOR_CHATS) assert.deepEqual(await b.keys(sid, { byDirectory: true }), [], sid);
+  await save(b.access, "ses_side", "K", "new");
+  assert.equal(b.store.secrets.length, 1);
+  assert.equal(await b.value("ses_main", "K"), "new");
+});
+
+test("an old entry under another spelling of a workspace's name is kept, listed in Settings and offered to no chat", async (t) => {
+  const b = await box(t, { secrets: [old("orchard", "K", "v")] });
+  for (const sid of ORCHARD_CHATS) {
+    for (const byDirectory of [false, true]) assert.equal(await b.value(sid, "K", { byDirectory }), null, sid);
+  }
+  await save(b.access, "ses_side", "K", "new");
+  await b.access.set({ key: "K", value: "newer", scope: "project", sessionID: null, project: "Orchard" });
+  assert.deepEqual(b.store.secrets[0], old("orchard", "K", "v"));
+  assert.equal(b.store.secrets.length, 2);
+  assert.ok((await b.access.list({ all: true })).some((m) => m.id === "orchard:K"));
 });
 
 test("the stored workspace link counts when no live workspace has the name", async (t) => {
   const workspaces = WORKSPACES.filter((w) => w.tmuxSession !== "harbor");
-  const b = await box(t, { secrets: [old("harbor-old", "H", "h")], workspaces, config: { projects: [{ tmuxSession: "Harbor-Old", defaultCwd: "/w/harbor" }] } });
+  const b = await box(t, { secrets: [old("harbor-old", "H", "h")], workspaces, config: { projects: [{ tmuxSession: "harbor-old", defaultCwd: "/w/harbor" }] } });
   assert.equal(await b.value("ses_harbor_side", "H"), "h");
   assert.equal(await b.value("ses_side", "H"), null);
 });
@@ -185,8 +198,9 @@ test("entries under manta-agents stay readable by main chats only and are not mo
 });
 
 test("precedence: conversation, then project, then shared; a new save replaces the old ones", async (t) => {
-  const b = await box(t, { secrets: [shared("K", "shared"), old("orchard", "K", "older", 1), old("Orchard", "K", "newer", 2)] });
-  assert.equal(await b.value("ses_plain", "K"), "newer"); // its own workspace's spelling
+  const secrets = [shared("K", "shared"), old("orchard-two", "K", "older", 1), old("Orchard", "K", "newer", 2)];
+  const b = await box(t, { secrets, workspaces: alsoOrchard("orchard-two") });
+  assert.equal(await b.value("ses_plain", "K"), "newer"); // its own workspace's
   assert.equal(await b.value("ses_side", "K"), "newer"); // else the latest change
   assert.equal(await b.value("ses_harbor_side", "K"), "shared");
   await save(b.access, "ses_side", "K", "saved-now");
@@ -334,7 +348,8 @@ const replaced = async (t, { secrets, ...over }, sessionID = "ses_side") => {
   await save(b.access, sessionID, "K", "new");
   return b;
 };
-const OLD_SPELLINGS = () => [old("orchard", "K", "older"), old("Orchard", "K", "old"), old("ORCHARD", "K", "oldest")];
+const OLD_NAMES = ["Orchard", "orchard-two", "orchard-three"];
+const OLD_COPIES = () => ({ workspaces: alsoOrchard(...OLD_NAMES.slice(1)), secrets: OLD_NAMES.map((name) => old(name, "K", "old")) });
 
 for (const [how, end] of [
   ["deleted", async (b) => { b.store.secrets = b.store.secrets.filter((s) => !s.registered); }],
@@ -344,7 +359,7 @@ for (const [how, end] of [
   }],
 ]) {
   test(`replaced then ${how}: the earlier value never comes back to the project's chats`, async (t) => {
-    const b = await replaced(t, { secrets: OLD_SPELLINGS() });
+    const b = await replaced(t, OLD_COPIES());
     assert.equal(b.store.secrets.length, 1);
     await end(b);
     for (const sid of ORCHARD_CHATS) assert.equal(await b.value(sid, "K"), how === "shared" ? "new" : null, sid);
@@ -352,11 +367,11 @@ for (const [how, end] of [
 }
 
 test("a replace from Settings retires the old entry too, and removes its file", async (t) => {
-  const b = await box(t, { secrets: [old("orchard", "K", "old")] });
+  const b = await box(t, { secrets: [old("Orchard", "K", "old")] });
   assert.equal(await b.value("ses_side", "K"), "old"); // writes the file
   await b.access.set({ key: "K", value: "new", scope: "project", sessionID: null, project: "Orchard" });
   assert.equal(b.store.secrets.length, 1);
-  await assert.rejects(readFile(join(b.dir, "projects", "orchard", "K")), { code: "ENOENT" });
+  await assert.rejects(readFile(join(b.dir, "projects", "Orchard", "K")), { code: "ENOENT" });
 });
 
 test("a replace leaves alone what may be in use by another project", async (t) => {
@@ -370,7 +385,7 @@ test("a replace leaves alone what may be in use by another project", async (t) =
 
 test("Settings is told which workspace picks would replace each entry", async (t) => {
   const workspaces = [...WORKSPACES, { tmuxSession: "orchard-two", startPath: "/w/orchard-app", windows: [] }];
-  const b = await box(t, { workspaces, secrets: [old("orchard", "OLD", "v"), old("manta-agents", "LEAD", "v"), old("scratch", "SCRATCH", "v")] });
+  const b = await box(t, { workspaces, secrets: [old("Orchard", "OLD", "v"), old("manta-agents", "LEAD", "v"), old("scratch", "SCRATCH", "v")] });
   await save(b.access, "ses_side", "NEW", "v");
   const by = Object.fromEntries((await b.access.list({ all: true })).map((m) => [m.key, m.replaceableFrom]));
   assert.deepEqual(by, { LEAD: [], NEW: ["Orchard", "orchard-two"], OLD: ["Orchard", "orchard-two"], SCRATCH: ["scratch"] });
@@ -378,31 +393,32 @@ test("Settings is told which workspace picks would replace each entry", async (t
 
 test("a task's subagent counts as a task", async (t) => {
   const sessions = { ...SESSIONS, ses_task_sub: { directory: "/w/orchard-app-job", slug: ORCHARD, parentID: "ses_task" } };
-  const b = await box(t, { sessions, secrets: [old("orchard", "BY_SPELLING", "b")] });
+  const b = await box(t, { sessions, workspaces: alsoOrchard("orchard-two"), secrets: [old("orchard-two", "ELSEWHERE", "b")] });
   assert.deepEqual(await b.keys("ses_task_sub"), []);
 });
 
 test("an unreadable session or a failed check counts as a task", async (t) => {
-  const secrets = [old("orchard", "BY_SPELLING", "b")];
-  const failing = await box(t, { secrets, isJob: async () => { throw new Error("no records"); } });
+  const over = { workspaces: alsoOrchard("orchard-two"), secrets: [old("orchard-two", "ELSEWHERE", "b")] };
+  const failing = await box(t, { ...over, isJob: async () => { throw new Error("no records"); } });
   assert.deepEqual(await failing.keys("ses_side"), []);
   // the parent of this subagent can't be read
   const sessions = { ...SESSIONS, ses_orphan: { directory: "/w/orchard-app", slug: ORCHARD, parentID: "ses_nowhere" } };
-  const unread = await box(t, { secrets, sessions });
+  const unread = await box(t, { ...over, sessions });
   assert.deepEqual(await unread.keys("ses_orphan"), []);
-  assert.deepEqual(await unread.keys("ses_side"), ["BY_SPELLING"]);
+  assert.deepEqual(await unread.keys("ses_side"), ["ELSEWHERE"]);
 });
 
 test("a name also used by a workspace with no project is not certain", async (t) => {
-  const workspaces = [...WORKSPACES, { tmuxSession: "Orchard-App", startPath: HOME, windows: [] }];
-  const b = await box(t, { workspaces, secrets: [old("orchard-app", "BY_FOLDER", "f")] });
+  const workspaces = [...WORKSPACES, { tmuxSession: "ORCHARD", startPath: HOME, windows: [] }];
+  const b = await box(t, { workspaces, secrets: [old("Orchard", "K", "v")] });
   assert.deepEqual(await b.keys("ses_side"), []);
 });
 
 // The agent's tools also look for a window in the chat's folder; the secrets card doesn't. They must still pick the same one.
 for (const [order, at] of [["last", 2], ["first", 1]]) {
-  test(`one key under two spellings, the workspace's changed ${order}: a side chat's agent and card agree on its entry`, async (t) => {
-    const b = await box(t, { secrets: [old("orchard", "K", "other-spelling", 3 - at), old("Orchard", "K", "workspaces", at)] });
+  test(`one key under two workspaces spelled alike, the folder's changed ${order}: a side chat's agent and card agree on its entry`, async (t) => {
+    const secrets = [old("orchard", "K", "other-workspaces", 3 - at), old("Orchard", "K", "workspaces", at)];
+    const b = await box(t, { secrets, workspaces: alsoOrchard("orchard") });
     const picked = async (opts) => (await b.access.list({ sessionID: "ses_side", ...opts })).map((m) => m.id);
     assert.deepEqual(await picked(), ["Orchard:K"]);
     assert.deepEqual(await picked({ byDirectory: true }), ["Orchard:K"]);
@@ -412,7 +428,7 @@ for (const [order, at] of [["last", 2], ["first", 1]]) {
 
 test("a manta-agents entry found by folder stays behind the project's own old entry", async (t) => {
   const workspaces = WORKSPACES.filter((w) => w.tmuxSession === "manta-agents").concat(WORKSPACES.filter((w) => w.tmuxSession !== "manta-agents"));
-  const b = await box(t, { workspaces, secrets: [old("manta-agents", "K", "lead", 9), old("orchard", "K", "projects", 1)] });
+  const b = await box(t, { workspaces, secrets: [old("manta-agents", "K", "lead", 9), old("Orchard", "K", "projects", 1)] });
   assert.equal(await b.value("ses_side", "K", { byDirectory: true }), "projects");
 });
 
@@ -447,6 +463,30 @@ for (const [what, over] of [
 // e.g. a second checkout: the registry knows whose it is, but its path is none of that project's recorded folders
 test("another project's workspace folder of the same name keeps an old entry from being certain", async (t) => {
   const workspaces = [...WORKSPACES, { tmuxSession: "harbor-copy", startPath: "/w/copies/orchard", windows: [] }];
-  const b = await box(t, { workspaces, folders: { ...FOLDERS, "/w/copies/orchard": HARBOR }, secrets: [old("orchard", "K", "v")] });
+  const b = await box(t, { workspaces, folders: { ...FOLDERS, "/w/copies/orchard": HARBOR }, secrets: [old("Orchard", "K", "v")] });
   for (const sid of ["ses_side", "ses_main"]) assert.equal(await b.value(sid, "K"), null, sid);
+});
+
+// North's closed workspace was "app", unlike its folder; South then opens "App".
+test("another project's workspace spelled in other capitals doesn't get or overwrite a closed one's secret", async (t) => {
+  const sessions = Object.fromEntries(["side", "plain", "main"].map((kind) => [`ses_south_${kind}`, { directory: "/w/south/repo", slug: SOUTH }]));
+  const b = await box(t, {
+    sessions,
+    folders: { "/w/south/repo": SOUTH },
+    records: [record(NORTH, "north", "/w/north/north-dir"), record(SOUTH, "south", "/w/south/repo")],
+    workspaces: [
+      { tmuxSession: "App", startPath: "/w/south/repo", windows: [win("ses_south_plain", "/w/south/repo")] },
+      { tmuxSession: "manta-agents", startPath: `${HOME}/.manta`, windows: [win("ses_south_main", "/w/south/repo")] },
+    ],
+    secrets: [old("app", "NORTH_TOKEN", "v")],
+  });
+  for (const sid of Object.keys(sessions)) {
+    for (const byDirectory of [false, true]) {
+      assert.deepEqual(await b.keys(sid, { byDirectory }), [], sid);
+      assert.equal(await b.value(sid, "NORTH_TOKEN", { byDirectory }), null, sid);
+    }
+    assert.match((await b.access.find(b.store.secrets, { key: "NORTH_TOKEN", project: null, sessionID: sid })).error, /No project or conversation secret/);
+  }
+  for (const sid of Object.keys(sessions)) await save(b.access, sid, "NORTH_TOKEN", "souths");
+  assert.deepEqual(b.store.secrets[0], old("app", "NORTH_TOKEN", "v"));
 });

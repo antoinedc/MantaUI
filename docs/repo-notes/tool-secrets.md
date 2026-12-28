@@ -26,10 +26,10 @@ peers/notify. Key facts:
   project secret is filed under the registry slug (`registered: true`), shown by its
   workspace's name. Older entries are filed under a workspace name: still readable in
   that workspace's windows (`manta-agents` included, which takes no new ones), and by a
-  project's chats only when a workspace that exists now (live or stored) has the name,
-  ignoring case, and is linked to the project, and no other workspace, workspace folder or
-  project folder (removed projects too; one with no folder kept makes every name uncertain)
-  claims it. A folder's name alone is never enough: such an entry stays stored and listed in
+  project's chats only when a workspace that exists now (live or stored) has exactly the name,
+  capitals included, and is linked to the project, and no other workspace, workspace folder or
+  project folder, in any capitals (removed projects too; one with no folder kept makes every
+  name uncertain), claims it. A folder's name alone is never enough: such an entry stays stored and listed in
   Settings. Saving a name again in the project retires only those certain entries. Among certain ones of one name, the workspace
   with a window in the chat's folder comes first (for the card too, so it shows what the agent gets), then the latest change.
   Background tasks get the entries of the workspace they run in, plus their project's when

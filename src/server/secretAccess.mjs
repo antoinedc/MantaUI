@@ -6,9 +6,9 @@
 //
 // Entries saved before that are filed under a workspace (tmux session) name. They stay readable where they were (that
 // workspace's windows, `manta-agents` included), and a project's chats also get them when the name is certainly that
-// project's: a workspace that exists now (live or stored) has it, ignoring case, and is linked to the project, and nothing
-// else claims it (every other workspace, workspace folder and project folder, removed projects too). A folder's name alone
-// is never enough. Only such a certain entry is retired when the project saves the same name again.
+// project's: a workspace that exists now (live or stored) has exactly that name, capitals included, and is linked to the
+// project, and nothing else claims it, in any capitals (every other workspace, workspace folder and project folder, removed
+// projects too). A folder's name alone is never enough. Only such a certain entry is retired when the project saves the same name again.
 //
 // One name, several entries, best first: the conversation's own window's workspace; else the project's registered one; of
 // certain old ones, that of the workspace with a window in the chat's folder, then the latest changed; last, the other
@@ -80,8 +80,8 @@ export function createSecretAccess({
   }
 
   /**
-   * `certain(name, slug)`: can `name` only mean that project? It must be a workspace's name; folder names only count
-   * against. Closing a workspace or removing a project doesn't end its claim on a name: every project folder the registry
+   * `certain(name, slug)`: can `name` only mean that project? It must be exactly a workspace's name; other spellings and
+   * folder names only count against. Closing a workspace or removing a project doesn't end its claim on a name: every project folder the registry
    * knows counts. A project whose folders aren't known could be meant by any name, so then nothing is certain.
    */
   async function certainty(linked) {
@@ -94,7 +94,7 @@ export function createSecretAccess({
       claim(l.name, l.slug);
       if (l.folder && l.folder !== home) claim(basename(l.folder), l.slug);
     }
-    const workspaces = new Set(linked.map((l) => l.name.toLowerCase()));
+    const workspaces = new Set(linked.map((l) => l.name));
     let untold = false;
     for (const p of [...(await registry.list()), ...(await registry.removed())]) {
       if (p.canonicalId === BOX_ID) continue;
@@ -104,9 +104,8 @@ export function createSecretAccess({
       for (const folder of folders) claim(basename(folder), p.slug);
     }
     return (name, slug) => {
-      const at = String(name).toLowerCase();
-      const of = claims.get(at);
-      return !untold && !isAgents(name) && workspaces.has(at) && of?.size === 1 && of.has(slug);
+      const of = claims.get(String(name).toLowerCase());
+      return !untold && !isAgents(name) && workspaces.has(name) && of?.size === 1 && of.has(slug);
     };
   }
 
