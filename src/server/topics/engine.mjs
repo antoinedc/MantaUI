@@ -43,6 +43,8 @@ export class TopicsError extends Error {
  * @param {() => { running: Set<string>, asks: Map<string, string> }} [d.liveFacts]   running sessions; pending asks (session → "question" | "permission")
  * @param {(sessionId: string) => Promise<{ slug: string }|null>} [d.projectOfSession]   a led chat of a registered project (the first-send and project-chat rule); `undefined` = the box doesn't list the chat yet
  * @param {() => Promise<unknown>|unknown} [d.onMainChanged]   a project chat moved to another chat: the session list reads it again
+ * @param {(sessionId: string) => { home_session: string }|null} [d.lineOf]   the line whose working conversation (a side chat) this is, through handoffs, ended lines included; throws when that can't be told
+ * @param {(sessionId: string) => Promise<string|null|undefined>} [d.projectOfMain]   the project of an existing conversation a project chat can go back to; null = none or gone, undefined = couldn't be read
  * @param {(slug: string) => string|null} [d.projectName]
  * @param {(sessionId: string) => string|null} [d.sessionTitle]
  * @param {(sessionId: string, messageId: string) => Promise<boolean>} [d.isUserMessage]
@@ -260,6 +262,50 @@ export function createTopicsLive(d) {
   const decided = new Map();
   const isMainChat = (thread, sessionId) => core.chainOf(core.effectiveLive(thread)).includes(sessionId);
 
+  // ---------- a side chat is never a project's chat ----------
+
+  /** Throws when it can't be told. */
+  const isSideChat = (sessionId) => !!d.lineOf?.(sessionId);
+  /** `isSideChat`, but true (with a log) when it can't be told: the project chat then stays where it is. */
+  function maybeSideChat(sessionId) {
+    try {
+      return isSideChat(sessionId);
+    } catch (e) {
+      log("[topics] couldn't tell whether this is a side chat, so the project chat stays where it is:", e?.message ?? e);
+      return true;
+    }
+  }
+
+  /**
+   * A box that moved a project chat to a side chat goes back to the conversation that line was opened from (through handoffs, and through a home that
+   * is itself a side chat). Only rows pointing at a side chat are written; one with nowhere to go is left as it is. Never throws.
+   */
+  async function repairMainChats() {
+    try {
+      for (const t of live.threads()) {
+        const at = core.effectiveLive(t);
+        const seen = new Set();
+        let to = at;
+        for (let line = d.lineOf?.(to); line && !seen.has(to); line = d.lineOf(to)) {
+          seen.add(to);
+          to = core.endOfChain(line.home_session);
+        }
+        if (!seen.size) continue;
+        const project = seen.has(to) ? null : await d.projectOfMain?.(to);
+        if (project !== t.project) {
+          core.warnOnce(`repair:${at}:${project}`, `[topics] the main chat of ${t.project} is the side chat ${at} and there is no conversation to go back to; left as it is`);
+          continue;
+        }
+        if (core.effectiveLive(live.threadByKey(t.key)) !== at) continue; // moved while we looked
+        live.switchMain(t.key, to);
+        log(`[topics] the main chat of ${t.project} was the side chat ${at}; it is ${to} again`);
+        await d.onMainChanged?.();
+      }
+    } catch (e) {
+      core.warnOnce(`repair:${e?.message}`, "[topics] a project chat pointing at a side chat couldn't be repaired:", e?.message ?? e);
+    }
+  }
+
   /** The project chat is the chat the person last wrote in. `seq` is the send's place in line. */
   async function followUser(sessionId, seq) {
     let thread = live.threads().find((t) => isMainChat(t, sessionId));
@@ -282,7 +328,8 @@ export function createTopicsLive(d) {
     const seq = ++sends; // taken before anything is awaited: the order the person sent in
     if (topicId) topicId = live.follow(topicId); // a topic the re-sort replaced: the send lands in the topic that now holds its first message
     let where = core.threadOfSession(sessionId);
-    if (!where && !topicId) {
+    const aside = maybeSideChat(sessionId);
+    if (!where && !topicId && !aside) {
       const cand = await projectCandidate(sessionId);
       if (cand?.slug) {
         live.createThread({ project: cand.slug, key: core.rootOfChain(sessionId), liveSessionId: sessionId, createdBy: "first-send" });
@@ -290,7 +337,7 @@ export function createTopicsLive(d) {
       }
     }
     if (topicId) validateSend({ sessionId, topicId });
-    if (!cardAnswer) {
+    if (!cardAnswer && !aside) {
       try {
         await followUser(sessionId, seq);
       } catch (e) {
@@ -359,6 +406,7 @@ export function createTopicsLive(d) {
     sweeping = (async () => {
       await null; // the guard is set before this body can finish
       try {
+        await repairMainChats();
         await apply.applyLatest();
         await floor.sweep();
         await outcome.pump();
@@ -380,7 +428,9 @@ export function createTopicsLive(d) {
   const topicOfScheduleJob = (id) => live.scheduleTopic(id);
   const projectChatOf = (sessionId) => {
     const where = core.threadOfSession(sessionId);
-    return where ? { slug: where.thread.project, liveSessionId: core.effectiveLive(where.thread) } : null;
+    if (!where || isSideChat(sessionId)) return null;
+    const liveSessionId = core.effectiveLive(where.thread);
+    return isSideChat(liveSessionId) ? null : { slug: where.thread.project, liveSessionId };
   };
   /** Every session of the project chat that `sessionId` is part of (its parts after a handoff, the sessions a clear left behind), the session itself included; `[]` for any other session (another chat, a topic's old source, no project chat). */
   const lineageOf = (sessionId) => {
@@ -391,8 +441,15 @@ export function createTopicsLive(d) {
   /** The live session of a project's chat (its newest part after a handoff), or null when the project has no project chat. */
   const liveChatOf = (slug) => {
     const thread = live.threads().find((t) => t.project === slug);
-    return thread ? core.effectiveLive(thread) : null;
+    const sid = thread ? core.effectiveLive(thread) : null;
+    return sid && !isSideChat(sid) ? sid : null;
   };
+  /** `apply.roleFacts()` without a project chat that is a side chat (one the repair couldn't move). */
+  function roleFacts() {
+    const facts = apply.roleFacts();
+    const threads = facts.threads.filter((t) => !maybeSideChat(t.liveSessionId));
+    return { ...facts, threads, projectChats: new Set(threads.map((t) => t.liveSessionId)) };
+  }
   /** A short text about a topic for a background prompt: ≤ 2 KB in all. */
   async function topicBrief(topicId) {
     const topic = live.topic(topicId);
@@ -445,12 +502,12 @@ export function createTopicsLive(d) {
     clearHold: (a) => live.clearHold(a),
     onLiveCardChange,
     // the box's own use
-    onConversationReplaced, noteLiveChange, sweep, stop,
-    roleFacts: () => apply.roleFacts(),
+    onConversationReplaced, noteLiveChange, sweep, stop, repairMainChats,
+    roleFacts,
     /** `roleFacts()` once every project chat has a status: the first read runs the live check (the same pass the sweep runs), later reads are in memory. */
     roleFactsNow: async () => {
       if (live.threads().some((t) => !threadStatus.has(t.key))) await checkLive();
-      return apply.roleFacts();
+      return roleFacts();
     },
     applyLatest: () => apply.applyLatest(),
     /** A verified copy of the store, made before a re-sort writes anything (resort.mjs). */

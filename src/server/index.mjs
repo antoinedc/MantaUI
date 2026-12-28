@@ -2054,6 +2054,14 @@ const sessionStatus = createSessionStatus({
   loadAgentHomes: async () => (agentsEngineRef.current ? agentsEngineRef.current.agentHomeRoots() : null), // null = not built yet: asked again on the next pass
   loadLedChats: async (slugs) => (agentsEngineRef.current ? agentsEngineRef.current.ledChatsByProject(slugs) : null),
   loadTopicRoles: async () => (topicsEngineRef.current ? topicsEngineRef.current.live.roleFactsNow() : null), // phase 3a; null = not built yet
+  isSideChat: (sid) => {
+    try {
+      return !!sideChatsRef?.work.askOfSession(sid);
+    } catch (e) {
+      console.warn("[asks] couldn't tell whether this is a side chat, so it isn't shown as a workspace's conversation:", e?.message ?? e);
+      return true;
+    }
+  },
   // The workspace's one conversation (live feedback, phase 3; contract C1): Manta's, and the registry project of a workspace's folder (read-only lookup).
   loadMantaConversation: async () => (agentsEngineRef.current ? agentsEngineRef.current.leadConversation() : null), // null = not built yet
   projectOfFolder: async (folder) => {
@@ -3609,6 +3617,15 @@ const topicsEngine = createTopicsEngine({
       projectOfFolder: async (directory) => (await openedRegistry())?.lookup(directory) ?? null,
       check: topicContainers,
     }),
+  // a side chat (a line's working conversation) is never a project's chat
+  lineOf: (sid) => sideChats.work.askOfSession(sid),
+  projectOfMain: async (sid) => {
+    const read = await oc.readSession(sid);
+    if (read.state !== "found") return read.state === "missing" ? null : undefined;
+    const registry = await openedRegistry();
+    if (!registry) return undefined;
+    return (await registry.lookup(read.session?.directory))?.slug ?? null;
+  },
   // the sidebar's and the Conversation tab's facts are read again now rather than at their next minute
   onMainChanged: async () => {
     await sessionStatus.refreshRoleFacts();
@@ -3639,6 +3656,7 @@ const topicsEngine = createTopicsEngine({
 // it is assigned to `topicsLeadRef.current` on the next line (phase 3c), phase 4a takes its optional deps from it.
 topicsEngineRef.current = topicsEngine;
 topicsLeadRef.current = topicsEngine.live; // topics lead (phase 3c): Manta's four topic tools and the per-reply topic line read and write through the real engine
+void topicsEngine.live.repairMainChats(); // a box whose project chat moved to a side chat: put back now; the sweep tries again (it catches and logs)
 // (both start at once: the topic hook takes the order the person sent in before anything is awaited)
 oc.setTopicSendHook((fact) => Promise.all([
   topicsEngine.live.beforeSend(fact),
