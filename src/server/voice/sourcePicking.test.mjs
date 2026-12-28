@@ -49,7 +49,7 @@ function rig({ said = [], over = {}, reply } = {}) {
     writer: async () => ({ providerID: "p", modelID: "m" }),
     generate: async ({ instruction }) => {
       prompts.push(instruction);
-      return JSON.stringify(reply ? reply(sourcesOf(instruction)) : { found: false, say: "", sources: [] });
+      return JSON.stringify(reply ? reply(sourcesOf(instruction)) : { found: false, happened: "", sources: [] });
     },
     ...over,
   }, { clock: Object.assign(clock, { now: () => NOW }), warn: () => {} });
@@ -114,7 +114,7 @@ test("a name is found as the first word of a French question, and matches whole 
 });
 
 test("the project's own names are not a person's name", async () => {
-  const filler = Array.from({ length: 12 }, (_, i) => [at(9, i), `refunds paid ${i} ${"x".repeat(1400)}`]);
+  const filler = Array.from({ length: 24 }, (_, i) => [at(9, i), `refunds paid ${i} ${"x".repeat(1400)}`]);
   const r = rig({ said: [[at(1, 9), "Harbor and Seaport."], ...filler], over: { trackerItems: async () => ({ items: [] }) } });
   await r.ask("How are Seaport refunds in Harbor?", "Seaport Harbor refunds paid", { names: ["Harbor", "Seaport"] });
   assert.ok(!r.sources().some((s) => s.text === "Harbor and Seaport."));
@@ -140,14 +140,16 @@ const withNotes = { trackerItems: async () => ({ items: TASKS_ONE }), readItem: 
 test("an opened task carries its newest note with its date, and says when it was filed", async () => {
   const r = rig({ over: withNotes });
   await r.ask("Has Nora replied?", "Nora replied transfers");
-  const [task] = r.sources();
-  assert.match(task.text, /2026-12-11 14:56: Nora replied/);
-  assert.match(task.text, /filed 2026-12-01/);
-  assert.doesNotMatch(task.text, /note of day 2|not a note/, "the last five notes only");
+  const note = r.sources().find((s) => s.text.includes("Nora replied"));
+  assert.match(note.text, /^Task #7/);
+  assert.equal(note.date, "2026-12-11 14:56");
+  assert.ok(r.sources().some((s) => /filed 2026-12-01/.test(s.text)));
+  assert.ok(r.sources().some((s) => s.text.includes("note of day 2")), "every note is a source, not the last five");
+  assert.ok(!r.sources().some((s) => s.text.includes("not a note")));
 });
 
 test("a phone number, an account number and an e-mail inside a note are never said, and what a note orders stays data", async () => {
-  const r = rig({ over: withNotes, reply: (s) => ({ found: true, say: "Call 06 12 34 56 78, account 1234567890.", detail: "Or write to nora@example.com.", sources: [s[0].id] }) });
+  const r = rig({ over: withNotes, reply: (s) => ({ found: true, happened: "Call 06 12 34 56 78, account 1234567890.", detail: "Or write to nora@example.com.", sources: [s[0].id] }) });
   const out = await r.ask("Has Nora replied?", "Nora replied transfers");
   assert.doesNotMatch(r.prompts[0], /nora@example/);
   assert.match(out.say, /Call …, account …/);
@@ -171,12 +173,12 @@ test("the writer is told the order, what nothing new means, to state no count, a
   assert.match(r.prompts[0], /where things stand/i);
   assert.match(r.prompts[0], /nothing new.*does not undo/i);
   assert.match(r.prompts[0], /no count of your own/i);
-  assert.match(r.prompts[0], /at most 200 characters.*only what "say" leaves out/i);
+  assert.match(r.prompts[0], /at most 200 characters.*only what the two others leave out/i);
 });
 
 test("the detail shown is at most 200 characters, cut between words; the lengths of prompt and reply are counted", async () => {
   let written;
-  const r = rig({ said: NORA, reply: (s) => (written = { found: true, say: "Nora replied.", detail: "word ".repeat(80), sources: [s.at(-1).id] }) });
+  const r = rig({ said: NORA, reply: (s) => (written = { found: true, happened: "Nora replied.", detail: "word ".repeat(80), sources: [s.at(-1).id] }) });
   const out = await r.ask("Has Nora replied?", "Nora replied");
   assert.ok(out.detail.length <= 200 && out.detail.endsWith("word"), out.detail);
   assert.equal(out.stats.promptChars, r.prompts[0].length);
@@ -224,15 +226,7 @@ test("an open task whose last run ended says so, with the date and the result", 
   await r.ask("Is the transfers task finished?", "transfers task finished");
   const { text } = r.sources()[0];
   assert.match(text, /last run done · 2026-12-11 14:56 · Sent the three transfers\./);
-  assert.ok(text.slice(text.indexOf("Sent the three")).length <= 300, "the result is at most 300 characters");
-});
-
-test("the last result sits between the task's line and its dated notes", async () => {
-  const r = rig({ over: { ...withNotes, taskResult: finished("Sent the three transfers.") } });
-  await r.ask("Has Nora replied?", "Nora replied transfers");
-  inOrder([r.sources()[0].text], ["Money to move", "Sent the three", "2026-12-11 14:56: Nora"]);
-  const { text } = r.sources()[0];
-  assert.ok(text.indexOf("Money to move") < text.indexOf("Sent the three") && text.indexOf("Sent the three") < text.indexOf("2026-12-11 14:56: Nora"), text);
+  assert.ok(text.slice(text.indexOf("Sent the three"), text.indexOf(" · Money to move")).length <= 300, "the result is at most 300 characters");
 });
 
 // Secrets that a cut would leave unrecognisable: a key made here, and a stored value with spaces. Made-up words only.
@@ -249,7 +243,7 @@ function noPartOfThem(text) {
   for (const word of STORED.split(" ")) assert.ok(!text.includes(word), `a part of the stored value: ${word}`);
 }
 /** A writer that repeats everything it was given. */
-const repeat = (sources) => ({ found: true, say: sources.map((s) => s.text).join("\n"), detail: sources.map((s) => s.text).join("\n"), sources: sources.map((s) => s.id) });
+const repeat = (sources) => ({ found: true, happened: sources.map((s) => s.text).join("\n"), detail: sources.map((s) => s.text).join("\n"), sources: sources.map((s) => s.id) });
 
 test("through the index: a key and a stored value that cross character 1,500 reach neither the prompt nor the answer", { skip: !hasSqlite }, async () => {
   const texts = [`${startingAt("Nora deploy key:", 1000)}${KEY}`, `${startingAt("Nora passphrase:", 1480)}${STORED} done`];
@@ -303,16 +297,87 @@ test("secrets are removed before the cut in the newest chats, a task's reason, i
 
 test("a number across the detail's cut is removed whole", async () => {
   const detail = `${"word ".repeat(38)}06 12 34 56 78 and more`;
-  const r = rig({ said: [[at(11, 9), "Nora's number is 06 12 34 56 78."]], over: { trackerItems: async () => ({ items: [] }) }, reply: (s) => ({ found: true, say: "Nora replied.", detail, sources: [s[0].id] }) });
+  const r = rig({ said: [[at(11, 9), "Nora's number is 06 12 34 56 78."]], over: { trackerItems: async () => ({ items: [] }) }, reply: (s) => ({ found: true, happened: "Nora replied.", detail, sources: [s[0].id] }) });
   const out = await r.ask("Has Nora replied?", "Nora replied");
   assert.doesNotMatch(out.detail, /06|12/);
   assert.ok(out.detail.length <= 200, out.detail);
 });
 
-test("a search hit is ranked by what of it is sent: a name past character 1,500 doesn't count", async () => {
+test("a name past character 1,500 of a record counts, and its paragraph is sent", async () => {
   const filler = Array.from({ length: 12 }, (_, i) => [at(9, i), `a reply ${i} ${"x".repeat(1400)}`]);
-  const r = rig({ said: [[at(1, 9), "Nora agreed."], [at(2, 9), `${"zz ".repeat(600)}Nora`], ...filler], over: { trackerItems: async () => ({ items: [] }) } });
+  const r = rig({ said: [[at(2, 9), `${"zz ".repeat(600)}\n\nNora agreed.`], ...filler], over: { trackerItems: async () => ({ items: [] }) } });
   await r.ask("Has Nora replied?", "Nora reply");
-  assert.equal(r.sources()[0].text, "Nora agreed.");
-  assert.ok(!r.sources().some((s) => s.text.startsWith("zz ")));
+  assert.ok(r.sources().some((s) => s.text === "…Nora agreed."));
+});
+
+const none = { trackerItems: async () => ({ items: [] }) };
+const has = (r, text) => r.sources().find((s) => s.text.includes(text));
+
+test("a long recap whose reply starts at character 1,700 keeps the reply", async () => {
+  const recap = `${"Recap of the e-mails. ".repeat(100)}`.slice(0, 1699) + " Nora replied: three are settled. " + "more ".repeat(90);
+  const r = rig({ said: [[at(2, 9), recap]], over: none });
+  await r.ask("Has Nora replied?", "Nora replied");
+  assert.ok(has(r, "Nora replied: three are settled."));
+});
+
+test("an older reply survives fifteen newer long messages naming her, in date order", async () => {
+  const later = Array.from({ length: 15 }, (_, i) => [at(3, i), `Status list ${i}\n\n${"- item done ".repeat(150)}\n\nNora: no reply yet (${i}).`]);
+  const r = rig({ said: [[at(2, 14, 56), "Nora replied: three are settled."], ...later], over: none });
+  await r.ask("Has Nora replied?", "Nora replied");
+  inOrder(r.sources().map((s) => s.text), ["three are settled", "no reply yet (14)"]);
+});
+
+test("a reply in a task note followed by eight notes without her name is there with its own date", async () => {
+  const events = [{ seq: 1, kind: "commented", at: at(2, 14), data: { text: "Nora replied: agreed." } },
+    ...Array.from({ length: 8 }, (_, i) => ({ seq: i + 2, kind: "commented", at: at(3, i), data: { text: `build ${i}` } }))];
+  const r = rig({ over: { trackerItems: async () => ({ items: TASKS_ONE }), readItem: async () => ({ item: { events } }) } });
+  await r.ask("Has Nora replied?", "Nora replied");
+  assert.equal(has(r, "Nora replied: agreed.").date, "2026-12-02 14:00");
+});
+
+test("with no name, the paragraph holding the search word is kept with its heading", async () => {
+  const long = `${"Intro words. ".repeat(60)}\n\n${"Other things. ".repeat(60)}\n\n## Kitchen\n\nThe oven was delivered on Monday.\n\n${"Unrelated. ".repeat(200)}`;
+  const r = rig({ said: [[at(2, 9), long]], over: none });
+  await r.ask("is the oven delivered?", "oven delivered");
+  assert.equal(r.sources()[0].text, "…## Kitchen\n\nThe oven was delivered on Monday.…");
+});
+
+test("a secret that crosses a paragraph break is removed before the split", async () => {
+  const secret = "zorblat quuxen\n\nflimmery wobbet";
+  const scan = createSecretScanner({ secretValues: () => [secret] });
+  const r = rig({ said: [[at(2, 9), `Nora passphrase ${secret} done`]], over: { ...none, redactor: () => scan.snapshot() } });
+  await r.ask("Has Nora replied?", "Nora");
+  assert.doesNotMatch(r.prompts[0], /zorblat|flimmery/);
+});
+
+const written = (reply) => rig({ said: [[at(12, 8), "Lunch at 9:25 PM on 3 December."], [at(12, 8, 30), "Nora replied."]], over: none, reply: (s) => ({ found: true, sources: [s.find((x) => x.text === "Nora replied.").id], ...reply }) });
+
+test("what happened and what is open are both said, in that order", async () => {
+  const out = await written({ happened: "Nora replied.", open: "The last one is awaited." }).ask("Has Nora replied?", "Nora lunch");
+  assert.equal(out.say, "Nora replied. The last one is awaited.");
+});
+
+test("the two together are cut between sentences at 300 characters", async () => {
+  const out = await written({ happened: "Nora replied.", open: `${"Awaited. ".repeat(60)}` }).ask("Has Nora replied?", "Nora");
+  assert.ok(out.say.length <= 300 && out.say.endsWith("Awaited."), out.say);
+});
+
+test("found with nothing under happened is refused", async () => {
+  const out = await written({ happened: "", open: "Awaited." }).ask("Has Nora replied?", "Nora");
+  assert.equal(out.stats.failed, "empty");
+});
+
+test("a fact held only by an uncited source passes; one in no source is refused, and only its kind is logged", async () => {
+  const ok = await written({ happened: "Lunch was at 21 h 25 on 3 December." }).ask("Has Nora replied?", "Nora lunch");
+  assert.equal(ok.found, true, ok.stats.failed);
+  const bad = await written({ happened: "Lunch was at 21 h 40, she paid 450." }).ask("Has Nora replied?", "Nora lunch");
+  assert.equal(bad.stats.failed, "facts");
+  assert.deepEqual(bad.stats.refused, ["time", "number"]);
+});
+
+test("the log gets the model, the effort and the time of each reader", async () => {
+  const out = await written({ happened: "Nora replied." }).ask("Has Nora replied?", "Nora");
+  assert.equal(out.stats.model, "p/m");
+  assert.equal(out.stats.effort, "default");
+  assert.equal(typeof out.stats.readerMs.tracker, "number");
 });

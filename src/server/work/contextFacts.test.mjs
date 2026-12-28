@@ -41,3 +41,12 @@ test("a number that is not in the sources is unsupported; the parts of a date or
 test("a reply with no figures at all has nothing unsupported", () => {
   assert.deepEqual(unsupportedFacts("Paste it into App Store Connect. Nothing else waits on it.", "no figures here"), []);
 });
+
+test("9:25 PM, 21:25, 21 h 25 and 21h25 are one time", () => {
+  for (const written of ["9:25 PM", "21:25", "21 h 25", "21h25"]) {
+    for (const source of ["9:25 PM", "21:25", "21h25"]) assert.deepEqual(unsupportedFacts(`at ${written}`, `at ${source}`), [], `${written} / ${source}`);
+  }
+  assert.deepEqual(unsupportedFacts("at 21 h 40", "at 9:25 PM"), ["21 h 40"]);
+  assert.deepEqual(unsupportedFacts("at 9:25", "at 9:25 PM"), []);
+  assert.deepEqual(unsupportedFacts("at 9:25 AM", "at 21:25"), ["9:25 AM"]);
+});

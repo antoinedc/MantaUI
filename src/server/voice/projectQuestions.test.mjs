@@ -24,7 +24,7 @@ function replay({ harbor, lantern, choices, language, ...more }) {
     // sources come oldest first: the newest is looked at first
     const hits = sources.filter((s) => words.some((w) => s.text.toLowerCase().includes(w))).reverse();
     const hit = wrong ? hits.find((s) => !wrong.includes(s.text)) ?? hits[0] : hits[0];
-    return JSON.stringify(hit ? { found: true, say: `${wrong ? "Looked again: " : ""}${instruction.includes("in French") ? "En bref : " : ""}${hit.text}`, detail: "More on screen.", sources: [hit.id] } : { found: false, say: "", sources: [] });
+    return JSON.stringify(hit ? { found: true, happened: `${wrong ? "Looked again: " : ""}${instruction.includes("in French") ? "En bref : " : ""}${hit.text}`, detail: "More on screen.", sources: [hit.id] } : { found: false, happened: "", sources: [] });
   };
   const slugs = { [`ses_${harbor}`]: harbor, [`ses_${lantern}`]: lantern };
   const lookup = createLookup({

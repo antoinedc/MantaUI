@@ -9,7 +9,7 @@ const DAY = 24 * 60 * 60_000;
 const msg = (id, text, at, role = "assistant", extra = []) => ({ info: { id, role, time: { created: at } }, parts: [{ type: "text", text }, ...extra] });
 
 /** Readers over nothing; `over` replaces some. `reply(sources)` is the writer: it gets the sources of the prompt. */
-function rig(over = {}, reply = (s) => ({ found: true, say: "Nora replied.", sources: [s[0].id] }), options = {}) {
+function rig(over = {}, reply = (s) => ({ found: true, happened: "Nora replied.", sources: [s[0].id] }), options = {}) {
   const clock = fakeClock();
   const seen = { prompts: [], warnings: [] };
   const sourcesOf = (prompt) => JSON.parse(prompt.match(/^<data>(.*)<\/data>$/m)[1]).sources;
@@ -67,7 +67,7 @@ test("another project's conversation in a shared folder, an internal session and
 test("a secret, an address and a path are gone before the model reads, and again before anything is said or shown", async () => {
   const r = rig(
     { messages: async () => [msg("m1", "Nora replied: openSesameValue nora@example.com /home/x/y", 1)] },
-    (s) => ({ found: true, say: "Nora replied with openSesameValue.", detail: "Write to nora@example.com or call 06 12 34 56 78, account 1234567890.", sources: [s[0].id] }),
+    (s) => ({ found: true, happened: "Nora replied with openSesameValue.", detail: "Write to nora@example.com or call 06 12 34 56 78, account 1234567890.", sources: [s[0].id] }),
   );
   r.readers.redactor = () => ({ redact: async (text) => ({ text: text.replaceAll("openSesameValue", "[removed]"), unavailable: false }) });
   // the numbers must be in the source, or the facts check rejects the answer before anything is cleaned
@@ -87,11 +87,11 @@ test("when secrets can't be checked nothing goes to the model", async () => {
 });
 
 for (const [name, reply, failed] of [
-  ["a source id that doesn't exist", { found: true, say: "Yes.", sources: ["s9"] }, "sources"],
-  ["no source", { found: true, say: "Yes.", sources: [] }, "sources"],
-  ["a number that isn't in the cited sources", { found: true, say: "She paid 450.", sources: ["s1"] }, "facts"],
+  ["a source id that doesn't exist", { found: true, happened: "Yes.", sources: ["s9"] }, "sources"],
+  ["no source", { found: true, happened: "Yes.", sources: [] }, "sources"],
+  ["a number that isn't in any source", { found: true, happened: "She paid 450.", sources: ["s1"] }, "facts"],
   ["a reply that isn't JSON", "Nora replied, I think.", "json"],
-  ["the writer finding nothing", { found: false, say: "", sources: [] }, null],
+  ["the writer finding nothing", { found: false, happened: "", sources: [] }, null],
 ]) {
   test(`${name} is "not found"`, async () => {
     const out = await rig({}, () => reply).ask();
@@ -153,7 +153,7 @@ test("an abort while the writer runs drops the answer", async () => {
   const controller = new AbortController();
   const r = rig({}, (s) => {
     controller.abort();
-    return { found: true, say: "Nora replied.", sources: [s[0].id] };
+    return { found: true, happened: "Nora replied.", sources: [s[0].id] };
   });
   assert.equal((await r.ask({ signal: controller.signal })).aborted, true);
 });
