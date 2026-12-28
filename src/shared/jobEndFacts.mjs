@@ -61,7 +61,7 @@ const CREDENTIAL_FORMS = [
   new RegExp(String.raw`(\b(?:proxy-)?authorization\s*[:=]\s*["']?(?:(?:bearer|basic|token)\s+)?)[^\s"']+`, "gi"),
   /(\bbearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi,
   // a header named for a secret (X-Api-Key: …, api-key: …, X-Auth-Token: …)
-  new RegExp(String.raw`((?<![\w-])(?:(?:[A-Za-z0-9]+-)+(?:key|token|secret|password|auth)|api-?key)[ \t]*:[ \t]*)(?!\[REDACTED\])(?:${VALUE})`, "gi"),
+  new RegExp(String.raw`((?<![\w-])(?:(?:[A-Za-z0-9]+-)+(?:key|token|secret|password|auth)|api-?key)[ \t]*:=?[ \t]*(?:(?:bearer|basic|token)[ \t]+)?)(?!\[REDACTED\])(?:${VALUE})`, "gi"),
   // mysql's password is written against its flag (-pSECRET); with a space, the next word is a database
   new RegExp(String.raw`(\b(?:mysql|mysqldump|mysqladmin|mariadb(?:-dump|-admin)?)\b[^\n|;&]{0,200}?[ \t]-p)(?!\[REDACTED\])(?:${VALUE})`, "g"),
   new RegExp(String.raw`(--(?:password|passwd|token|secret|api-?key|access-?key|auth-?token)(?:=|\s+))(?:${VALUE})`, "gi"),
@@ -69,11 +69,14 @@ const CREDENTIAL_FORMS = [
   /(\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+(@)/gi,
   // a JSON-style field with a secret name and a text value, escaped or not (counts such as "max_tokens": 4 stay)
   /(\\?["'][A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*\\?["']\s*:\s*)(?:\\"(?:(?!\\").)*\\"|"(?:\\.|[^"\\])*"|'[^']*')/gi,
+  // sshpass -p and docker login -p take the password as the next word
+  new RegExp(String.raw`(\bsshpass[ \t]+-p[ \t]*)(?:${VALUE})`, "g"),
+  new RegExp(String.raw`(\bdocker[ \t]+login\b[^\n|;&]{0,200}?[ \t]-p[ \t]*)(?:${VALUE})`, "g"),
 ];
 // curl -u / --user / -U user:password (a uid:gid pair stays)
 const CURL_USER = new RegExp(String.raw`((?<!\S)(?:-[A-Za-z]*?[uU]|--(?:proxy-)?user)(?:=|[ \t]+)?)(${VALUE})`, "g");
 
-/** A command line with the values of credential forms (an Authorization or key header, Bearer text, --token flags, SECRET=… variables, user:pass@ in a URL, curl -u, mysql -p) replaced. */
+/** A command line with the values of credential forms (an Authorization or key header, Bearer text, --token flags, SECRET=… variables, user:pass@ in a URL, curl -u, mysql -p, sshpass -p, docker login -p) replaced. */
 export function redactCommandSecrets(command) {
   let out = String(command ?? "");
   for (const re of CREDENTIAL_FORMS) out = out.replace(re, (_m, pre, post) => `${pre}${REDACTED}${typeof post === "string" ? post : ""}`);

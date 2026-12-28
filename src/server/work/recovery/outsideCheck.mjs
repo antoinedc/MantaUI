@@ -42,8 +42,6 @@ const NAMED_VALUE = new RegExp(String.raw`((?<![\w.-])${NAMED}(?:\\*["'])?[ \t]*
 const JSON_AUTH = /(\\*["'](?:proxy-)?(?:authorization|auth)\\*["']\s*:\s*\\*["'](?:(?:basic|bearer|token)\s+)?)(?!\[REDACTED\]|(?:basic|bearer|token)\s)[^"'\\\s]+/gi;
 // the user part of a URL with no password after it (`https://token@host`), and the password of one with no user (`redis://:pw@host`)
 const URL_USER = /(:\/\/:?)[^\s/:@?#"'`<>]+(?=@)/g;
-const SSHPASS = new RegExp(String.raw`(\bsshpass[ \t]+-p[ \t]*)(?:${VALUE})`, "g");
-const DOCKER_LOGIN = new RegExp(String.raw`(\bdocker[ \t]+login\b[^\n|;&]{0,200}?[ \t]-p[ \t]*)(?:${VALUE})`, "g");
 
 // A private key: from its BEGIN line to its END line. Half a key takes the rest of its text with it (no begin line: everything before).
 // The project's scanner only knows a whole block with nothing but base64 in it, so it can't do this.
@@ -92,7 +90,7 @@ const cutSpans = (text) => cutBlocks(cutKeys(text));
 
 const scrub = (text) => {
   let out = redactCommandSecrets(text);
-  for (const re of [URL_USER, SSHPASS, DOCKER_LOGIN, NAMED_VALUE, JSON_AUTH]) out = out.replace(re, `$1${REDACTED}`);
+  for (const re of [URL_USER, NAMED_VALUE, JSON_AUTH]) out = out.replace(re, `$1${REDACTED}`);
   return out;
 };
 
