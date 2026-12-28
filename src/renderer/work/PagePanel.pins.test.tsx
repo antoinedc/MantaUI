@@ -1129,7 +1129,7 @@ describe("pinned feedback in the page panel", () => {
       await fromFrame({ placed: { results: [{ key: "note:4", how: "away" }] } });
       expect(headings()).not.toContain("Not placed");
       await press(byText(notesList(), /up there/));
-      expect(lastPins().reveal ?? pinsSaid().findLast((m) => m.reveal)!.reveal).toMatchObject({ key: "note:4" });
+      expect(pinsSaid().filter((m) => m.reveal).pop()!.reveal).toMatchObject({ key: "note:4" });
       await fromFrame({ spot: { key: "note:4", x: 5, y: 5, failed: ["state", "made-up"] } });
       expect(editor()!.querySelector("textarea")!.value).toBe("up there");
       expect(editor()!.querySelector("[role=status]")!.textContent).toBe("Couldn’t switch the page back to “Sandbox limit reached”.");
