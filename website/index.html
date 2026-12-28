@@ -71,7 +71,6 @@ h1 .grad{background:var(--gradient-brand);-webkit-background-clip:text;backgroun
 .agentrow{display:flex;flex-wrap:wrap;gap:9px;justify-content:center;margin-top:16px}
 .agentrow span{font-size:13px;font-weight:600;color:var(--text-tertiary);padding:6px 13px;
   border-radius:var(--radius-full);border:1px solid var(--border-default);background:var(--fill-subtle)}
-.agentrow span.more{border-style:dashed;color:var(--slate-500);font-weight:500}
 
 /* ---- hero screenshot ---- */
 .hero-shot{margin-top:52px;max-width:1000px;margin-left:auto;margin-right:auto}
@@ -246,7 +245,7 @@ html[data-theme="light"] .hero-shot .shot-light{display:block}
       "name": "Does the agent keep running if I close my laptop?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes. Agents live in tmux sessions on the box as system services. Clients are disposable; close them all and the work continues, with full history when you reconnect."
+        "text": "Yes. Agents run on the box as a system service. Clients are disposable; close them all and the work continues, with full history when you reconnect."
       }
     },
     {
@@ -348,7 +347,7 @@ html[data-theme="light"] .hero-shot .shot-light{display:block}
       <div class="cap">Bring your own subscriptions</div>
       <div class="agentrow">
         <span>Claude Code</span><span>Codex</span><span>opencode</span>
-        <span>Kimi</span><span class="more">+ any CLI agent</span>
+        <span>Kimi</span>
       </div>
     </div>
   </div>
@@ -459,8 +458,8 @@ html[data-theme="light"] .hero-shot .shot-light{display:block}
         <p>When an agent asks to run something, you get a button: on whichever device you happen to be holding.</p></div>
       <div class="bx"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15.5v-4.6a6 6 0 1 0-12 0v4.6L4.6 17.6h14.8zM10 20.4a2.1 2.1 0 0 0 4 0"/></svg></span><h3>Notifications that find you</h3>
         <p>Desktop while you are at the machine, phone push once you walk away. Never both, never for something you are watching.</p></div>
-      <div class="bx"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M9 4.5V19.5M3 9.5h6"/></svg></span><h3>Real tmux underneath</h3>
-        <p>Every session is a genuine tmux window. SSH in alongside Manta whenever you want; it is the same box.</p></div>
+      <div class="bx"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M9 4.5V19.5M3 9.5h6"/></svg></span><h3>Runs on your box</h3>
+        <p>Agents run on your server, not inside the app. SSH in alongside Manta whenever you want; it is the same box.</p></div>
       <div class="bx"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5v6a3 3 0 0 0 3 3h9M18 12.5l-3-3m3 3-3 3"/><path d="M6 14.5v6"/></svg></span><h3>Parallel worktrees</h3>
         <p>Delegate long jobs to background agents, each in its own git worktree and branch. They never touch your checkout.</p></div>
       <div class="bx"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.8" cy="10.8" r="6.3"/><path d="M15.5 15.5 20.5 20.5"/></svg></span><h3>Search every session</h3>
@@ -525,7 +524,7 @@ html[data-theme="light"] .hero-shot .shot-light{display:block}
     <div class="faq">
       <div class="q"><h3>Can I use my existing Claude and Codex subscriptions?</h3><p>Yes. You log each agent CLI into your own plan once on the server, and Manta runs them side by side. No Manta account, no proxy, no per-seat fee.</p></div>
       <div class="q"><h3>How long does setup actually take?</h3><p>About two minutes. Point the desktop app at a server and it installs the runtime, starts the service, gets a certificate and shows a six-digit pairing code for your other devices.</p></div>
-      <div class="q"><h3>Does the agent keep running if I close my laptop?</h3><p>Yes. Agents live in tmux sessions on the box as system services. Clients are disposable; close them all and the work continues, with full history when you reconnect.</p></div>
+      <div class="q"><h3>Does the agent keep running if I close my laptop?</h3><p>Yes. Agents run on the box as a system service. Clients are disposable; close them all and the work continues, with full history when you reconnect.</p></div>
       <div class="q"><h3>What kind of server do I need?</h3><p>Any always-on Linux box or Apple Silicon Mac. A five dollar VPS is enough. The installer touches no system packages and brings its own runtime.</p></div>
       <div class="q"><h3>Does my code leave my box?</h3><p>No. Transcripts, uploads, secrets and config stay on the machine. The only outbound traffic is your agent talking to its own provider.</p></div>
       <div class="q"><h3>Do I need Tailscale, a VPN or port forwarding?</h3><p>No. If Tailscale is already running, devices connect over your tailnet. If not, the box gets its own hostname and certificate. Either way, nothing to port-forward.</p></div>

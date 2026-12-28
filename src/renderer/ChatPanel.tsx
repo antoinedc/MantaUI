@@ -83,7 +83,7 @@ import { crossesBoundary, shouldSwitch, boundaryPhrase, BOUNDARY } from "../shar
 // only for the /clear model carry-forward.
 import { readSessionAuto, sessionBoxSelection, setSessionChoice } from "./modelPrefs";
 import { copySessionPrefs } from "./handoffCarry";
-import { PAUSED_WHY, handoffAnnouncement, type HandoffRowState } from "./handoff";
+import { HANDING_OFF_NOW, PAUSED_WHY, handoffAnnouncement, type HandoffRowState } from "./handoff";
 import { useShallow } from "zustand/react/shallow";
 import { MantaLoader } from "./MantaLoader";
 import { MeasureColumn } from "./MeasureColumn";
@@ -578,10 +578,21 @@ export function ChatPanel({
 
   // ===== Handoff pause (spec 2026-12-25-handoff-one-conversation.md §4) =====
   // The box says when typing is paused; the app never works it out or times it. An older box is never paused.
+  // A box with `handoff-queue-1` keeps what is sent during a handoff, so nothing pauses; without it (or before that is
+  // known) the composer pauses when the box says so.
   const runCapability = useBoxCapability("handoff-run-1");
-  const paused = runCapability === true && thread.handoff?.paused === true;
+  const queueCapability = useBoxCapability("handoff-queue-1");
+  const paused = runCapability === true && queueCapability !== true && thread.handoff?.paused === true;
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const handingOff = queueCapability === true && thread.handoff?.state === "running";
+  const handingOffRef = useRef(handingOff);
+  handingOffRef.current = handingOff;
+  // (the box still reports `paused`, for older apps)
+  const handoffBoxRow = useMemo(
+    () => (queueCapability === true && thread.handoff?.paused ? { ...thread.handoff, paused: false } : thread.handoff),
+    [queueCapability, thread.handoff],
+  );
 
   // Said once each, politely: the start, the end and a failure (the row itself is not a live region).
   const [handoffNews, setHandoffNews] = useState("");
@@ -906,15 +917,15 @@ export function ChatPanel({
     interactive: !jobOwnership,
     sessionChoice,
     setSendError,
-    boxRow: thread.handoff,
+    boxRow: handoffBoxRow,
   });
   const handoffRef = useRef(handoff);
   handoffRef.current = handoff;
   useEffect(() => {
-    const news = handoffAnnouncement(announcedHandoffRef.current, handoff.row, !!inputRef.current?.value.trim());
+    const news = handoffAnnouncement(announcedHandoffRef.current, handoff.row, !!inputRef.current?.value.trim(), queueCapability !== true);
     announcedHandoffRef.current = handoff.row?.state ?? null;
     if (news !== null) setHandoffNews(news);
-  }, [handoff.row, inputRef]);
+  }, [handoff.row, inputRef, queueCapability]);
   // The model and plan choice follow the conversation into its new session (never over a choice that one already has).
   const prefsRef = useRef({ sid: sessionId, choice: sessionChoice });
   useLayoutEffect(() => {
@@ -1923,6 +1934,11 @@ export function ChatPanel({
       return;
     }
     const appCommand = MANTA_BUILTIN_NAMES.has(/^\/(\S+)/.exec(text)?.[1] ?? "");
+    // A compaction would throw away the handoff text being written.
+    if (handingOffRef.current && /^\/compact(\s|$)/.test(text)) {
+      setSendError(HANDING_OFF_NOW);
+      return;
+    }
     // "@agent …" (Agents Phase 1): the request becomes a task for that agent,
     // NOT a prompt to this chat's model. Decided before the busy branch and
     // before any optimistic row, so none of those paths ever sees it. Slash
@@ -1990,8 +2006,8 @@ export function ChatPanel({
       return;
     }
     // The AI is already working: deliver into the running turn (steer). Its own
-    // path — see sendWhileBusy.
-    if (running) {
+    // path — see sendWhileBusy. The same during a handoff: the box keeps the message and lists it as waiting.
+    if (running || (handingOffRef.current && !appCommand)) {
       await sendWhileBusy({
         text,
         draft: textOverride === undefined ? input : null,
@@ -2219,7 +2235,7 @@ export function ChatPanel({
         const resolvedMentions = resolveAgentMentions(text, agentMentions);
         // Same `messageID` on every attempt: a retry after a request that did
         // reach the box never makes a second message (see sendRetry.ts).
-        await sendWithRetry(() => window.api.opencodePrompt(
+        const reply = await sendWithRetry(() => window.api.opencodePrompt(
           sessionId,
           text,
           sendModel ?? undefined,
@@ -2228,6 +2244,14 @@ export function ChatPanel({
           planAgent,
           { messageID: optimisticUserId },
         ));
+        // A handoff this panel didn't know of yet: the box keeps the message, so it is a waiting one, not a turn.
+        if (reply?.held) {
+          idleSendWindowRef.current = null;
+          setIdleHiddenIds((prev) => new Set([...prev].filter((id) => id !== optimisticUserId)));
+          setMessages((prev) => prev?.filter((m) => m.info.id !== optimisticUserId) ?? prev);
+          setRunning(false);
+          refreshInbox();
+        }
       }
       if (!opts?.keepDraft) {
         setAttachments([]);
@@ -2259,7 +2283,7 @@ export function ChatPanel({
     // (clear/fork/compact) are read via their ref mirror below (declared after
     // submit in this file — the established commandsRef pattern) so submit
     // always sees their current value without them re-rotating this callback.
-  }, [input, running, sessionId, cwd, modelOverride, attachments, agentMentions, tmuxSession, windowIndex, plan, autoActive, models, applyRouted, sendWhileBusy, sendBackgroundCommand, canStartNew, runCapability]);
+  }, [input, running, sessionId, cwd, modelOverride, attachments, agentMentions, tmuxSession, windowIndex, plan, autoActive, models, applyRouted, sendWhileBusy, sendBackgroundCommand, canStartNew, runCapability, refreshInbox]);
 
   // Always-current ref to submit — lets the queued-message effect call the
   // latest version without adding submit to the effect's dependency array
@@ -3615,6 +3639,7 @@ export function ChatPanel({
           <PendingMessagesCard
             items={cardItems}
             running={running}
+            handingOff={handingOff}
             busyIds={inboxBusyIds}
             onSendNow={sendInboxNow}
             onWait={waitInboxItem}
@@ -3685,7 +3710,7 @@ export function ChatPanel({
         </div>));
     }
     return list;
-  }, [viewOnly, permissions, pendingApproval, approvalError, decideApproval, retryInfo, compactionState, compactionNotice, sendError, authReconnect, verdictReset, verdictResetBusy, resetVerdictHealth, running, cardItems, inboxBusyIds, inboxActionsEnabled, inboxGateNote, sendInboxNow, waitInboxItem, cancelInboxRow, editLastInboxItem, openPanel, schedules, scheduleError, setConvertJob, secretError, secrets, webhooks, webhookError, closePanel, setSchedules, refreshSchedules, setScheduleError, setSendError, setPendingApproval, setSecrets, refreshSecrets, setSecretError, setWebhooks, refreshWebhooks, setWebhookError, sessionId, replyPermission, shipProposal, shipBusy, shipError, liveProgress]);
+  }, [viewOnly, handingOff, permissions, pendingApproval, approvalError, decideApproval, retryInfo, compactionState, compactionNotice, sendError, authReconnect, verdictReset, verdictResetBusy, resetVerdictHealth, running, cardItems, inboxBusyIds, inboxActionsEnabled, inboxGateNote, sendInboxNow, waitInboxItem, cancelInboxRow, editLastInboxItem, openPanel, schedules, scheduleError, setConvertJob, secretError, secrets, webhooks, webhookError, closePanel, setSchedules, refreshSchedules, setScheduleError, setSendError, setPendingApproval, setSecrets, refreshSecrets, setSecretError, setWebhooks, refreshWebhooks, setWebhookError, sessionId, replyPermission, shipProposal, shipBusy, shipError, liveProgress]);
 
 
   // Previous sessions (spec §9): the chosen older session shown read-only in THIS
@@ -3823,7 +3848,7 @@ export function ChatPanel({
         }}
         onFork={() => void forkSession()}
         onCompact={() => void compactSession()}
-        compactBlocked={paused ? PAUSED_WHY : undefined}
+        compactBlocked={paused ? PAUSED_WHY : handingOff ? HANDING_OFF_NOW : undefined}
         onClear={() => void clearSession()}
         onDelete={() => void deleteSession()}
         breadcrumb={projectName ? { project: projectName, window: winName } : null}

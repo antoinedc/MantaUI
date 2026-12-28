@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Claude Code remote: run it on a server you own</title>
-<meta name="description" content="Run Claude Code on a VPS or home server. Real tmux, push notifications, and the work outlives the laptop.">
+<meta name="description" content="Run Claude Code on a VPS or home server. Self-hosted, push notifications, and the work outlives the laptop.">
 <meta name="theme-color" content="#0B0C0E">
 <script>
 /* Stamp the theme before first paint so a light-mode visitor never sees a dark
@@ -46,7 +46,7 @@ document.documentElement.setAttribute("data-theme","dark")}})();
 <!-- BEGIN:head-meta -->
 <link rel="canonical" href="https://mantaui.com/claude-code-remote">
 <meta property="og:title" content="Claude Code remote: run it on a server you own">
-<meta property="og:description" content="Run Claude Code on a VPS or home server. Real tmux, push notifications, and the work outlives the laptop.">
+<meta property="og:description" content="Run Claude Code on a VPS or home server. Self-hosted, push notifications, and the work outlives the laptop.">
 <meta property="og:url" content="https://mantaui.com/claude-code-remote">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://mantaui.com/og.png">
@@ -55,7 +55,7 @@ document.documentElement.setAttribute("data-theme","dark")}})();
 <meta property="og:site_name" content="Manta UI">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Claude Code remote: run it on a server you own">
-<meta name="twitter:description" content="Run Claude Code on a VPS or home server. Real tmux, push notifications, and the work outlives the laptop.">
+<meta name="twitter:description" content="Run Claude Code on a VPS or home server. Self-hosted, push notifications, and the work outlives the laptop.">
 <meta name="twitter:image" content="https://mantaui.com/og.png">
 <meta name="twitter:site" content="@mantaui">
 <!-- END:head-meta -->
@@ -91,7 +91,7 @@ document.documentElement.setAttribute("data-theme","dark")}})();
       "name": "Can I run Claude Code on a VPS?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes. The installer runs on Debian, Ubuntu and the usual Linux suspects, with Caddy and a Let's Encrypt certificate when you need public ingress. The agent runs in a real tmux session on the box, so it outlives every device that connects to it."
+        "text": "Yes. The installer runs on Debian, Ubuntu and the usual Linux suspects, with Caddy and a Let's Encrypt certificate when you need public ingress. The agent runs as a service on the box, so it outlives every device that connects to it."
       }
     },
     {
@@ -107,7 +107,7 @@ document.documentElement.setAttribute("data-theme","dark")}})();
       "name": "What happens when I close my laptop?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "The agent keeps running, because it lives in a tmux session on the box. The box is a system service. When you pair your phone again, the same session is there with the full history. The mobile page covers what the phone sees when this happens."
+        "text": "The agent keeps running, because it runs on the box, not on your laptop. The box is a system service. When you pair your phone again, the same session is there with the full history. The mobile page covers what the phone sees when this happens."
       }
     },
     {
@@ -156,7 +156,7 @@ document.documentElement.setAttribute("data-theme","dark")}})();
 <div class="hero-comp">
   <div class="wrap">
     <h1>Run Claude Code on a server you control</h1>
-    <p class="lede">Manta runs Claude Code on your own VPS, home server or Mac. The agent outlives the laptop because it lives in real tmux on the box, and you reach it from any device with the same session on every one.</p>
+    <p class="lede">Manta runs Claude Code on your own VPS, home server or Mac. The agent outlives the laptop because it runs on the box, and you reach it from any device with the same session on every one.</p>
 
     <div class="hostmock">
       <div class="top"><div class="dots"><span class="r"></span><span class="y"></span><span class="g"></span></div><b>box-fra-1</b><span>· manta-server · systemd --user</span></div>
@@ -172,9 +172,8 @@ document.documentElement.setAttribute("data-theme","dark")}})();
                 │
         <span class="gr">YOUR BOX (VPS / Mac)</span>
    manta-server ── <span class="dm">owns tmux, files, secrets</span>
-        ├── <span class="hl">tmux</span> ── your sessions
-        │       <span class="dm">(keep running with 0 clients)</span>
-        └── opencode ── chat + agent tools</pre>
+        └── <span class="hl">opencode</span> ── chats + agent tools
+                <span class="dm">(keep running with 0 clients)</span></pre>
         </div>
         <div class="modes">
           <h3>How the box reaches you</h3>
@@ -245,7 +244,7 @@ document.documentElement.setAttribute("data-theme","dark")}})();
       <p>The whole point of running Claude Code on a server is that the work keeps going when you are not there. Manta is built around that. Close every client, lose the network, reboot the laptop. When you come back, the session is exactly where you left it.</p>
     </div>
     <ul class="checks">
-      <li><span class="ck">✓</span><span><b>Real tmux underneath.</b> The server owns tmux and the agent runs in a tmux session. The chat panel talks to tmux. You can SSH in and attach to the same window, any time.</span></li>
+      <li><span class="ck">✓</span><span><b>The work stays on the box.</b> The agent runs in a server process, not inside the app. You can SSH into the same box any time, and you continue the chat from the desktop or iPhone app.</span></li>
       <li><span class="ck">✓</span><span><b>A system service.</b> The server runs as a systemd user unit. Reboots do not kill it. There is nothing to keep alive by hand.</span></li>
       <li><span class="ck">✓</span><span><b>A worktree per session.</b> New sessions in a git repo branch their own sibling worktree, so several agents work in parallel without standing on each other.</span></li>
       <li><span class="ck">✓</span><span><b>Schedules between turns.</b> The agent can schedule a recurring task, wake on a webhook, and use a secret by file path. The box is a long-running environment, not a request handler.</span></li>
@@ -262,9 +261,9 @@ document.documentElement.setAttribute("data-theme","dark")}})();
       <p>Five questions, answered in full.</p>
     </div>
     <div class="faq">
-      <div class="q"><h3>Can I run Claude Code on a VPS?</h3><p>Yes. The installer runs on Debian, Ubuntu and the usual Linux suspects, with Caddy and a Let's Encrypt certificate when you need public ingress. The agent runs in a real tmux session on the box, so it outlives every device that connects to it.</p></div>
+      <div class="q"><h3>Can I run Claude Code on a VPS?</h3><p>Yes. The installer runs on Debian, Ubuntu and the usual Linux suspects, with Caddy and a Let's Encrypt certificate when you need public ingress. The agent runs as a service on the box, so it outlives every device that connects to it.</p></div>
       <div class="q"><h3>Do I have to forward a port?</h3><p>No. If Tailscale is already running on the box, devices connect over your tailnet and nothing is published to the internet. If Tailscale is not running, the installer provisions a hostname and a certificate, which is the only public surface. You never forward a port by hand.</p></div>
-      <div class="q"><h3>What happens when I close my laptop?</h3><p>The agent keeps running, because it lives in a tmux session on the box. The box is a system service. When you pair your phone again, the same session is there with the full history. <a href="/claude-code-mobile">The mobile page</a> covers what the phone sees when this happens.</p></div>
+      <div class="q"><h3>What happens when I close my laptop?</h3><p>The agent keeps running, because it runs on the box, not on your laptop. The box is a system service. When you pair your phone again, the same session is there with the full history. <a href="/claude-code-mobile">The mobile page</a> covers what the phone sees when this happens.</p></div>
       <div class="q"><h3>Does this work without a public DNS record?</h3><p>Yes. Pick the tailnet path at install time and the box has no public DNS, no certificate, and no open port. Devices reach it over your tailnet at a private IPv4.</p></div>
       <div class="q"><h3>Is this self-hosted Claude Code?</h3><p>Yes, and the install script is auditable before you pipe it into bash. The repository is MIT licensed and the server runs on hardware you control. <a href="/open-source">The open source page</a> covers what that means in practice.</p></div>
     </div>

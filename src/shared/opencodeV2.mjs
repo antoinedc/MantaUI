@@ -495,21 +495,11 @@ function mapAskDone(m, { sessionID }) {
   };
 }
 
-/** A note that the user wrote in a side chat (`metadata.askNote`): one quiet line in the main conversation. */
-function mapAskNote(m, { sessionID }) {
-  const note = m.metadata?.askNote;
-  if (typeof note?.ask !== "string" || typeof note.title !== "string") return null;
-  return {
-    info: { id: m.id, sessionID, role: "assistant", time: { created: m.time?.created, completed: m.time?.created }, background: true, askNote: { ask: note.ask, title: note.title, count: note.count ?? 1 } },
-    parts: [{ id: `${m.id}:text:0`, messageID: m.id, sessionID, type: "text", text: note.title }],
-  };
-}
-
 /**
  * V2 timeline records (CHRONOLOGICAL) → the `{info, parts}[]` shape every
  * client reads (src/shared/types.ts OpencodeMessage). Records that are not
  * conversation (idle, agent/model/location switches, system, skill, shell,
- * other synthetic input) are dropped; a background child's result (synthetic,
+ * other synthetic input, the note that the user wrote in a side chat among it: `metadata.askNote` is for the model only) are dropped; a background child's result (synthetic,
  * metadata.source "subagent") becomes a `background-result` message. `directory` (the session's) lets file tools' card
  * titles show paths relative to it. A completed compaction becomes a `summary:true`
  * assistant message holding the summary text.
@@ -532,7 +522,7 @@ export function mapTimeline(items, { sessionID, directory } = {}) {
       const mapped = mapBackgroundResult(m, { sessionID });
       if (mapped) out.push(mapped);
     } else if (m.type === "synthetic" && m.metadata?.source === "manta") {
-      const mapped = mapTopicOutcome(m, { sessionID }) ?? mapAskDone(m, { sessionID }) ?? mapAskNote(m, { sessionID });
+      const mapped = mapTopicOutcome(m, { sessionID }) ?? mapAskDone(m, { sessionID });
       if (mapped) out.push(mapped);
       // the box's pick-up of open lines is not drawn: the reply it starts is still not part of the turn before it
       if (m.metadata.manta?.kind === "pick-up") startsTurn = true;

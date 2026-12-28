@@ -4,6 +4,11 @@ Read this on demand: sending while the agent works, pending card, Stop. Moved ou
 
 <!-- from "## Patterns worth knowing" -->
 
+- **Messages sent during a handoff (`handoff-queue-1`).** The composer is not paused: they wait on the box
+  (`src/server/handoff/AGENTS.md`), are listed in the same `inbox` frame after OpenCode's own items, and run after the
+  handoff. `opencode:prompt` answers `{held: true}`. × / Wait / Send now use the same channels; while a row is held the box
+  answers them itself. On a box without the capability the app pauses as before.
+
 - **Messages sent while the agent is working — native steer + the server
   inbox (no abort, no client queue).** When the user submits while `running`
   is true, the message is delivered INTO the running turn by opencode itself:

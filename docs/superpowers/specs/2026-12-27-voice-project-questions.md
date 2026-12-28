@@ -55,6 +55,10 @@ Cause (CONFIRMED, code and call log): only `project_status` takes a question abo
 `detail` goes on the bar only. The bar already scrolls: raise the limit of the *shown* text to 700 characters; spoken stays 300.
 A newer question or the end of the call aborts the lookup.
 
+**Changed 28 Dec 2026** (`docs/reviews/2026-12-28-fix-design-voice-answers-2.md`): sources are passages (700 per paragraph, 1,500 per record) and every tracker note is one; the reply is `{found, happened, open, detail, sources}`; the facts check reads every source sent. Where this differs from the text above, this holds.
+
+**Changed 28 Dec 2026, after the paid trial** (holds over everything above): Claude Sonnet 5.5 at low effort writes the answer when the box lists it under the Summary model's provider, else the Summary model; the user accepted the longer wait and higher cost. The last 48 hours go newest first up to 90,000 characters, each tracker record at 300; every reply a turn finished counts. Spoken: 400 characters, what is still open keeping its room. The writer is told from when the sources are whole, never calculates a figure and says local time.
+
 ## 3. The command and the three small fixes
 
 `ask_project { question, look_for, project?, again? }`, runs on the box, `sends: false`, `ack: "check"`. `look_for`: 3 to 8 search words, names as heard plus nouns in English and in his language. The chooser already runs, so this adds no call.

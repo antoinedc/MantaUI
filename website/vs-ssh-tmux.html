@@ -67,7 +67,7 @@ document.documentElement.setAttribute("data-theme","dark")}})();
       "name": "Does Manta replace SSH?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "No. SSH still works on the same box. You can ssh into the box, attach to the same tmux session Manta is steering, and continue from the terminal."
+        "text": "No. SSH still works on the same box, alongside Manta. Manta chats are not terminal sessions: attaching to tmux does not show them, so you continue a chat in the desktop or iPhone app."
       }
     },
     {
@@ -83,7 +83,7 @@ document.documentElement.setAttribute("data-theme","dark")}})();
       "name": "Does Manta work alongside Claude Code?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes. Manta runs Claude Code in a tmux session on the box. The same session can be attached from Termius or steered from Manta's chat panel. The model provider stays the same."
+        "text": "Yes. Claude Code in your own terminal keeps working over SSH on the same box. Manta's chats are separate from it and are continued in the desktop or iPhone app, not from Termius. The model provider stays the same."
       }
     },
     {
@@ -139,7 +139,7 @@ document.documentElement.setAttribute("data-theme","dark")}})();
       <ul>
         <li><span class="vtag">Keep SSH</span><span><b>If Termius, iTerm or Blink already gets you a tmux window on the box, your agent runs there, and the only thing you wish was different is smaller.</b> You are using a battle-tested stack that costs nothing and runs anywhere.</span></li>
         <li><span class="vtag">Add Manta</span><span><b>For the parts SSH does not cover.</b> A readable transcript on a phone instead of a terminal UI on a phone keyboard, one-tap approvals instead of typing into a TUI, a push the moment the agent blocks, dictation, file upload, and tools the agent can use to act between turns.</span></li>
-        <li><span class="vtag">Overlap</span><span>Both share the box, the tmux session and the SSH transport. Manta adds a UI layer and a server process. Termius stays.</span></li>
+        <li><span class="vtag">Overlap</span><span>Both run on the same box. Manta adds a UI layer and a server process, reached over HTTPS rather than SSH. Termius stays.</span></li>
       </ul>
     </div>
   </div>
@@ -162,7 +162,7 @@ document.documentElement.setAttribute("data-theme","dark")}})();
         </tr></thead>
         <tbody>
           <tr><td>Agents run on</td><td class="mid">Your VPS</td><td class="us mid">Your VPS (same box)</td></tr>
-          <tr><td>Architecture</td><td class="mid">Terminal + tmux on the box</td><td class="us on">Server + clients, real tmux underneath</td></tr>
+          <tr><td>Architecture</td><td class="mid">Terminal + tmux on the box</td><td class="us on">Server + clients</td></tr>
           <tr><td>Keeps running with every client closed</td><td class="on">Yes, that is the point of tmux</td><td class="us on">Yes</td></tr>
           <tr><td>Phone client</td><td class="mid">Termius app shows terminal</td><td class="us on">The full app, with a transcript</td></tr>
           <tr><td>Approve a command from your phone</td><td class="mid">Type into the TUI</td><td class="us on">One tap</td></tr>
@@ -171,10 +171,10 @@ document.documentElement.setAttribute("data-theme","dark")}})();
           <tr><td>Platforms (the box)</td><td class="on">Anywhere SSH runs</td><td class="us mid">Linux or macOS</td></tr>
           <tr><td>Permissions model</td><td class="mid">Approve at the terminal</td><td class="us on">Permission cards in the chat panel</td></tr>
           <tr><td>Diff review / inline annotation</td><td class="mid">Your normal git host</td><td class="us off">No</td></tr>
-          <tr><td>Built-in code editor</td><td class="on">Your editor over SSH</td><td class="us mid">Terminal + chat only</td></tr>
-          <tr><td>Agent runtimes supported</td><td class="on">Anything that runs in a terminal</td><td class="us mid">Claude Code, Codex, Kimi, opencode, plus any CLI agent</td></tr>
+          <tr><td>Built-in code editor</td><td class="on">Your editor over SSH</td><td class="us mid">No, file viewer only</td></tr>
+          <tr><td>Agent runtimes supported</td><td class="on">Anything that runs in a terminal</td><td class="us mid">Claude Code, Codex, Kimi, opencode</td></tr>
           <tr><td>Git worktree per session</td><td class="mid">By hand</td><td class="us mid">Bg jobs, opt-in per session</td></tr>
-          <tr><td>Real tmux underneath</td><td class="on">Yes</td><td class="us on">Yes</td></tr>
+          <tr><td>Attach to the agent from a terminal</td><td class="on">Yes, with tmux</td><td class="us off">No, use the apps</td></tr>
           <tr><td>Agent scheduling, webhooks, secrets</td><td class="off">No</td><td class="us on">Yes</td></tr>
           <tr><td>Account required</td><td class="mid">Termius sync is account-bound; SSH itself is not</td><td class="us on">No</td></tr>
           <tr><td>Licence</td><td class="mid">Termius: proprietary. Claude Code: proprietary</td><td class="us on">MIT</td></tr>
@@ -233,7 +233,7 @@ document.documentElement.setAttribute("data-theme","dark")}})();
     <div class="sec-head">
       <div class="eyebrow">Architecture</div>
       <h2>The same box, one extra process</h2>
-      <p>Manta installs a server on the same box. SSH still works. tmux still works. The agent still lives in tmux.</p>
+      <p>Manta installs a server on the same box. SSH still works. tmux still works. Manta's chats run in its own server process, not in your tmux sessions.</p>
     </div>
     <div class="arch-compare">
       <div class="arch-card">
@@ -250,10 +250,11 @@ document.documentElement.setAttribute("data-theme","dark")}})();
   a terminal window.</span></pre>
       </div>
       <div class="arch-card">
-        <h3>Manta: server + clients, tmux still underneath</h3>
+        <h3>Manta: server + clients, next to tmux</h3>
 <pre>   <span class="hl">Your VPS</span>          <span class="dm">← owns the work</span>
    <span class="gr">  ├── manta-server ── chat, schedules, secrets</span>
-   <span class="dm">  ├── tmux ── agent sessions (same)</span>
+   <span class="gr">  ├── opencode ── Manta's agents</span>
+   <span class="dm">  ├── tmux ── your own sessions</span>
    <span class="dm">  └── sshd ── still there</span>
 
         │      │
@@ -276,7 +277,7 @@ document.documentElement.setAttribute("data-theme","dark")}})();
       <p>Yes. This is the page's whole point.</p>
     </div>
     <p style="max-width:720px;margin:0 auto;text-align:center;color:var(--text-tertiary);font-size:16px;line-height:1.6">
-      Manta installs on the same box and does not take SSH away. The same tmux session that Termius attaches to is the one Manta's chat panel talks to. SSH still works, tmux still works, Termius still works. The chat panel and the phone client are the parts that change. Most setups we expect are exactly that: Termius for terminal-heavy work, Manta for chat and phone.
+      Manta installs on the same box and does not take SSH away. SSH still works, tmux still works, Termius still works. Manta's chats are not terminal sessions, so you continue them in the desktop or iPhone app. The chat panel and the phone client are the parts that change. Most setups we expect are exactly that: Termius for terminal-heavy work, Manta for chat and phone.
     </p>
   </div>
 </section>
@@ -290,9 +291,9 @@ document.documentElement.setAttribute("data-theme","dark")}})();
       <p>Five questions, answered in full.</p>
     </div>
     <div class="faq">
-      <div class="q"><h3>Does Manta replace SSH?</h3><p>No. SSH still works on the same box. You can ssh into the box, attach to the same tmux session Manta is steering, and continue from the terminal.</p></div>
+      <div class="q"><h3>Does Manta replace SSH?</h3><p>No. SSH still works on the same box, alongside Manta. Manta chats are not terminal sessions: attaching to tmux does not show them, so you continue a chat in the desktop or iPhone app.</p></div>
       <div class="q"><h3>Do I need to give up Termius?</h3><p>No. Termius keeps connecting to the same box. The chat panel and the phone client are the parts that change. Most people we expect to talk to run both: Termius for editor-heavy work, Manta for chat and phone.</p></div>
-      <div class="q"><h3>Does Manta work alongside Claude Code?</h3><p>Yes. Manta runs Claude Code in a tmux session on the box. The same session can be attached from Termius or steered from Manta's chat panel. The model provider stays the same.</p></div>
+      <div class="q"><h3>Does Manta work alongside Claude Code?</h3><p>Yes. Claude Code in your own terminal keeps working over SSH on the same box. Manta's chats are separate from it and are continued in the desktop or iPhone app, not from Termius. The model provider stays the same.</p></div>
       <div class="q"><h3>Will Manta's installer break my existing SSH setup?</h3><p>No. The installer adds a system service (manta-server) and either opens no public port (Tailscale path) or one HTTPS port (Caddy + LE on a per-box hostname). It does not change your SSH config, your authorized keys, or your sshd settings.</p></div>
       <div class="q"><h3>Should I add Manta or stick with my current setup?</h3><p>If your current setup covers your needs, keep it. Manta is for the cases SSH does not cover: a phone app that can actually approve a command, a notification when the agent gets stuck, dictation, file upload, and tools the agent can use between turns.</p></div>
     </div>

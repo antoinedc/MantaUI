@@ -49,8 +49,7 @@ It worked if they can find the third thing they asked for, its state and its res
 
 **What the main conversation shows**
 - That an ask started, that it needs the user, and its result in one sentence with a link.
-- When the user writes in a line: one quiet line ("Slow calendar on phones · You added a message"). Several in a row become one. Manta gets the message as a note and doesn't reply to it.
-- Why show it at all: otherwise the result of a reopened ask appears with no visible cause.
+- When the user writes in a line: nothing shows in the main conversation (changed 28 Dec 2026; it was one quiet line, "… · You added a message", which read as the message being there too). Manta gets the message as a hidden note and doesn't reply to it.
 
 ## How to write a line
 **Subject:** two to five everyday words, the user's own where possible. At most 32 characters, so it is never cut off. Name the thing, not the activity. It changes only when the ask changes.

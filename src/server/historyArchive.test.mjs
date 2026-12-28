@@ -33,7 +33,7 @@ const seed = () => ({
 function engine(dbPath, { importStatus = null, answerAfterImport = 200, alter = (m) => m } = {}) {
   const calls = [];
   const sql = (fn) => {
-    const db = new DatabaseSync(dbPath);
+    const db = new DatabaseSync(dbPath, { timeout: 5000 });
     try {
       return fn(db);
     } finally {
@@ -92,7 +92,7 @@ async function world(fn, { archived = ["ses_root", "ses_sub", "ses_other"], engi
   }
 }
 const archivedIds = (fx) => {
-  const db = new DatabaseSync(archivePath(fx.dbPath), { readOnly: true });
+  const db = new DatabaseSync(archivePath(fx.dbPath), { readOnly: true, timeout: 5000 });
   try {
     return db.prepare("SELECT id FROM session_v2 ORDER BY id").all().map((r) => r.id);
   } finally {
@@ -211,7 +211,7 @@ test("a change that finds the conversation live while it is still being brought 
         const res = await oc.forward(url, init);
         if (url.endsWith("/import")) imported.open();
         if (url.endsWith("/prompt")) {
-          const db = new DatabaseSync(fx.dbPath);
+          const db = new DatabaseSync(fx.dbPath, { timeout: 5000 });
           db.prepare("INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, 'ses_other', 'user', ?, 99, 99, '{}')").run(`msg_${JSON.parse(init.body).text}`, ++seq);
           db.close();
         }
@@ -338,7 +338,7 @@ test("an archived conversation's kept files survive the move's own 'deleted'; de
 test("deleting a conversation that is in both files drops the copy first, then asks OpenCode", () =>
   world(
     async ({ fx, oc, ask, history, deleted }) => {
-      const w = new DatabaseSync(fx.dbPath);
+      const w = new DatabaseSync(fx.dbPath, { timeout: 5000 });
       w.exec("INSERT INTO session_v2 (id, directory) VALUES ('ses_other', '/repo')");
       w.close();
       await ask("DELETE", "/api/session/ses_other");
@@ -403,7 +403,7 @@ const strictly = (fx, oc) => async (url, init) => {
   if (!id) return res;
   if (!oc.live(id)) return new Response("{}", { status: 404 });
   if (init?.method === "DELETE") {
-    const db = new DatabaseSync(fx.dbPath);
+    const db = new DatabaseSync(fx.dbPath, { timeout: 5000 });
     db.prepare("DELETE FROM session_v2 WHERE id = ? OR parent_id = ?").run(id, id);
     db.close();
   }

@@ -158,13 +158,6 @@ describe("useAsks", () => {
     await waitFor(() => expect(h.result.current.finishes).toEqual(EXAMPLE_ASKS_LIST.finishes));
   });
 
-  it("passes the quiet notes on for the main conversation", async () => {
-    const note = { ask: "ask_1b2c3d4e5f6a", title: "Slow calendar on phones", count: 2, messageId: "msg_n", sessionId: "ses_main", at: 1 };
-    list = { ...EXAMPLE_ASKS_LIST, notes: [note] };
-    const h = hook();
-    await waitFor(() => expect(h.result.current.main?.notes).toEqual([note]));
-  });
-
   // criterion 16
   it("lists a line in a state it doesn't know (an older box's) under Waiting, with Waiting's words and mark", async () => {
     list = { ...EXAMPLE_ASKS_LIST, asks: [{ ...line(CALENDAR), state: "notmoving" as never, line: "Nothing has moved" }] };

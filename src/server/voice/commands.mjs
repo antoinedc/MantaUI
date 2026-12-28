@@ -47,6 +47,7 @@ export function projectOf(ctx, name) {
 /** Looks up `asked` for at most `LOOKUP_MS`. A newer question or the end of the call stops it: then nothing is said. */
 async function lookUp(ctx, asked) {
   const { talk, clock } = ctx;
+  const stats = {}; // filled as the lookup goes, so one that is cut off says how far it got
   talk.lookup?.abort();
   const controller = (talk.lookup = new AbortController());
   let slow = false;
@@ -57,8 +58,8 @@ async function lookUp(ctx, asked) {
   // raced, so a reader or a writer that doesn't stop can't be heard after the cut-off
   const stopped = new Promise((resolve) => controller.signal.addEventListener("abort", () => resolve({ aborted: true }), { once: true }));
   try {
-    const result = await Promise.race([ctx.lookup({ ...asked, language: ctx.language, signal: controller.signal }), stopped]);
-    return controller.signal.aborted ? { aborted: true, slow, stats: result.stats } : result;
+    const result = await Promise.race([ctx.lookup({ ...asked, stats, language: ctx.language, signal: controller.signal }), stopped]);
+    return controller.signal.aborted ? { aborted: true, slow, stats } : result;
   } finally {
     clock.clearTimeout(timer);
     if (talk.lookup === controller) talk.lookup = null;
@@ -142,7 +143,7 @@ export const COMMANDS = [
   },
   {
     name: "whats_new",
-    description: "Say what is new and what waits for the user, across all projects.",
+    description: "Say whether anything new waits for the user, across all projects (\"what's new?\", \"is anything waiting for me?\"). Not what was done, merged or put live: that is ask_project.",
     input: object(),
     runs: "box",
     sends: false,
@@ -156,7 +157,7 @@ export const COMMANDS = [
   },
   {
     name: "ask_project",
-    description: "Answer a question about a project (what happened, where something stands, whether someone replied, what was decided), looked up in its conversations, tasks, open questions and tracker. Never to tell or ask the project's chat something.",
+    description: "Answer a question about a project (what happened, what was done or went live, where something stands, whether someone replied, what was decided), looked up in its conversations, tasks, open questions and tracker. Never to tell or ask the project's chat something.",
     input: object({
       question: { type: "string", description: "The question, complete, in his words" },
       look_for: { type: "string", description: "3 to 8 search words: names as heard, plus nouns in English and in his language" },
@@ -169,27 +170,31 @@ export const COMMANDS = [
     async run(ctx, args) {
       const { talk } = ctx;
       // "that's not what I asked": the box, not the model, says which question that was
-      const last = args.again === true ? talk.last : null;
-      if (args.again === true && !last) return { say: ctx.t.whatToLookUp, plain: true };
-      const p = last && args.project === undefined ? { slug: last.slug, name: nameOf(ctx, last.slug) } : projectOf(ctx, args.project);
+      const again = args.again === true;
+      const last = talk.last;
+      if (again && !last) return { say: ctx.t.whatToLookUp, plain: true };
+      const p = again && args.project === undefined ? { slug: last.slug, name: nameOf(ctx, last.slug) } : projectOf(ctx, args.project);
       if (p.ask) return { say: p.ask, plain: true, ask: true };
+      const same = last?.slug === p.slug ? last : null;
       const asked = {
         slug: p.slug,
         name: p.name,
         names: namesOf(ctx.projects.find((one) => one.slug === p.slug) ?? p),
-        question: last?.question ?? args.question,
-        words: last?.words ?? ctx.words,
-        lookFor: last?.lookFor || args.look_for,
-        previous: last?.answer ?? null,
+        question: again ? last.question : args.question,
+        words: ctx.words, // as he said them: an objection says what to look at
+        lookFor: [...new Set(`${args.look_for} ${same?.lookFor ?? ""}`.split(/\s+/).filter(Boolean))].join(" "),
+        previous: same?.answer ? { question: same.question, answer: same.answer } : null,
+        again,
       };
-      const kept = { slug: p.slug, question: asked.question, words: asked.words, lookFor: asked.lookFor, answer: asked.previous };
+      const kept = { slug: p.slug, question: asked.question, lookFor: again ? last.lookFor || args.look_for : args.look_for, answer: same?.answer ?? null };
       talk.last = kept;
       talk.project = p.slug;
       const startedAt = ctx.clock.now();
       const result = await lookUp(ctx, asked);
       logLookup(ctx, result, ctx.clock.now() - startedAt);
       if (result.aborted) return result.slow ? { say: ctx.t.lookupSlow, plain: true } : {};
-      kept.answer = result.say;
+      // a failed second look leaves him with the answer he heard before
+      if (result.found || !again) kept.answer = result.say;
       const say = result.found && args.project === undefined ? ctx.t.aboutProject(p.name, result.say) : result.say;
       return { say, detail: result.detail, plain: true, remember: result.found ? `(answered about ${p.name})` : null };
     },
@@ -206,7 +211,7 @@ export const COMMANDS = [
       if (p.ask) return { say: p.ask, plain: true, ask: true };
       const summary = await ctx.summaryOf(p.slug);
       // so "that's not what I asked" looks his question up
-      if (ctx.talk) ctx.talk.last = { slug: p.slug, question: ctx.words, words: ctx.words, lookFor: "", answer: summary };
+      if (ctx.talk) ctx.talk.last = { slug: p.slug, question: ctx.words, lookFor: "", answer: summary };
       if (!summary) return { say: ctx.t.noSummary(p.name) };
       if (!ctx.translate) return { say: summary };
       // stored in English: it is said in French or not at all
