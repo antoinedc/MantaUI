@@ -311,7 +311,12 @@ enum ChatTranscriptMapper {
                     let files = TranscriptUserFiles(messageID: msg.info.id, refs: refs)
                     own.append(.file(TranscriptAttachment(kind: .userFiles(files))))
                 }
-                if msg.view?.handoff == true {
+                if msg.info.askManta != nil {
+                    // Manta's or the box's words, not the user's: folded, never the user's band.
+                    if !text.isEmpty {
+                        own.append(.passedOn(TranscriptPassedOn(messageID: msg.info.id, text: text)))
+                    }
+                } else if msg.view?.handoff == true {
                     // The handoff text the box sent to open this part: a thin row, the text behind it.
                     own.append(.handoffRow(TranscriptHandoffRow(sessionId: msg.info.sessionID, text: text)))
                 } else if !text.isEmpty {
@@ -758,7 +763,7 @@ enum ChatTranscriptMapper {
     static func buildVoiceNoteMap(messages: [OpencodeMessage], notes: [VoiceNote]) -> [String: VoiceNote] {
         var map: [String: VoiceNote] = [:]
         guard !notes.isEmpty else { return map }
-        let users = messages.filter { $0.info.role.rawValue == "user" }
+        let users = messages.filter { $0.info.role.rawValue == "user" && $0.info.askManta == nil }
         var claimed = Set<String>()
         for note in notes {
             let transcript = note.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -791,13 +796,13 @@ enum ChatTranscriptMapper {
     }
 
     /// The chronological user-turn texts for composer history recall
-    /// (BET-1305): filter role == "user", map `concatUserMessageText`, trim
+    /// (BET-1305): filter role == "user" (Manta's own messages left out), map `concatUserMessageText`, trim
     /// whitespace+newlines, skip empties. Order preserved (chronological).
     /// Desktop parity for `useInputHistory`'s transcript derivation — no
     /// duplicated part-filtering logic anywhere else.
     static func userTurnTexts(from messages: [OpencodeMessage]) -> [String] {
         messages
-            .filter { $0.info.role.rawValue == "user" && $0.view?.handoff != true }
+            .filter { $0.info.role.rawValue == "user" && $0.view?.handoff != true && $0.info.askManta == nil }
             .map { concatUserMessageText($0).trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
     }

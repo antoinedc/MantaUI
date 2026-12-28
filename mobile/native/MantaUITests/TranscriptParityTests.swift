@@ -7,6 +7,58 @@ import XCTest
 
 final class TranscriptParityTests: XCTestCase {
 
+    // MARK: - Side chat marks
+
+    private func decodedInfo(_ marks: String, role: String = "user") throws -> OpencodeMessageInfo {
+        let json = """
+        {"info":{"id":"msg_1","sessionID":"ses","role":"\(role)"\(marks)},"parts":[{"type":"text","id":"msg_1:text:0","messageID":"msg_1","text":"go"}]}
+        """
+        return try JSONDecoder().decode(OpencodeMessage.self, from: Data(json.utf8)).info
+    }
+
+    func testTheSideChatMarksDecode() throws {
+        XCTAssertEqual(try decodedInfo(#","askManta":{"ask":"ask_1"}"#).askManta, OpencodeAskManta(ask: "ask_1"))
+        XCTAssertEqual(try decodedInfo(#","askFrom":{"sessionId":"ses_main","messageId":"msg_0"}"#).askFrom,
+                       OpencodeAskFrom(sessionId: "ses_main", messageId: "msg_0"))
+        XCTAssertEqual(try decodedInfo(#","askDone":{"ask":"ask_1","title":"Sign-up"}"#, role: "assistant").askDone,
+                       OpencodeAskDone(ask: "ask_1", title: "Sign-up"))
+    }
+
+    func testAnOrdinaryMessageHasNoMarks() throws {
+        let info = try decodedInfo("")
+        XCTAssertNil(info.askManta)
+        XCTAssertNil(info.askFrom)
+        XCTAssertNil(info.askDone)
+    }
+
+    func testAMalformedMarkNeverStopsAMessageFromLoading() throws {
+        for bad in [#""yes""#, "5", "true", "[]", "null"] {
+            let info = try decodedInfo(",\"askManta\":\(bad),\"askFrom\":\(bad),\"askDone\":\(bad)")
+            XCTAssertEqual(info.id, "msg_1", bad)
+            XCTAssertNil(info.askManta, bad)
+            XCTAssertNil(info.askFrom, bad)
+            XCTAssertNil(info.askDone, bad)
+        }
+        let halves = try decodedInfo(#","askFrom":{"sessionId":"ses_main"},"askDone":{"ask":"ask_1","title":7}"#)
+        XCTAssertNil(halves.askFrom)
+        XCTAssertNil(halves.askDone)
+    }
+
+    /// The mark itself says "not the user's words": a mark with no usable ask id still counts.
+    func testAMantaMarkWithoutAnAskIdIsStillAMark() throws {
+        for marks in [#","askManta":{}"#, #","askManta":{"ask":5}"#] {
+            let info = try decodedInfo(marks)
+            XCTAssertNotNil(info.askManta, marks)
+            XCTAssertNil(info.askManta?.ask, marks)
+        }
+    }
+
+    func testTheMarksSurviveARewrite() throws {
+        let info = try decodedInfo(#","askManta":{"ask":"ask_1"},"askFrom":{"sessionId":"s","messageId":"m"},"askDone":{"ask":"a","title":"t"}"#)
+        let again = try JSONDecoder().decode(OpencodeMessageInfo.self, from: JSONEncoder().encode(info))
+        XCTAssertEqual(again, info)
+    }
+
     // MARK: - Fixtures
 
     private func message(

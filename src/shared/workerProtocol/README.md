@@ -46,7 +46,7 @@ An exception out of the coordinator core's `onFrame` (a store that cannot write;
 - **D18 A newer worker can talk to an older server.** A frame of an unknown type with a `seq` is counted and skipped. An unknown word becomes the nearest known one: end code → `other` (the word goes to `endReason`), outcome → `failed`, task state → `running`, conversation state → `busy`, question kind → `question`. A tool call with a method this server doesn't know is answered `unsupported`. A new *required* meaning still needs the build range (`accept`).
 
 ## Changed against Appendix A
-Added: `conv.child`, `attachments`, `git.uncommitted`, `tokens.reasoning` (not part of `output`), `tool.call.run`, `ack`, `tool.call`, `conv.resync`, `conv.event` (replaces `conv.delta`: the engine's event as it came), `prev`, `endCode`, `complete`, `stoppedCommands`, `waiting`, typed `error` codes, `messageSeq` + `ordinal`, `workdir.source`, `params.pack`, `session.title/parentId`.
+Added: `machine.health` (not journaled: each holds the whole truth so far; sent only to a server whose `welcome` says `health`), `job.result.machine`, `conv.child`, `attachments`, `git.uncommitted`, `tokens.reasoning` (not part of `output`), `tool.call.run`, `ack`, `tool.call`, `conv.resync`, `conv.event` (replaces `conv.delta`: the engine's event as it came), `prev`, `endCode`, `complete`, `stoppedCommands`, `waiting`, typed `error` codes, `messageSeq` + `ordinal`, `workdir.source`, `params.pack`, `session.title/parentId`.
 Removed: `prepare` (snapshots are built through the provider, no daemon needed). Renamed: `git.pushed` → `git.delivered`.
 Parts are keyed by (conversation, part, revision), not by part alone.
 

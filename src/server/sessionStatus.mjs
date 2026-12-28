@@ -2066,6 +2066,23 @@ export function createSessionStatus(d) {
     flush,
     /** Sessions the box believes are running a turn, from the event stream and the connect-time read (no opencode request). */
     runningSessionIds: () => [...running],
+    /**
+     * Is a subagent of one of these conversations running a turn, at any depth? A task's own session is not one: tasks are judged by their
+     * records. `active`: the sessions running a turn, when the caller has read them.
+     */
+    subagentRunning(sessionIds, active = running) {
+      const wanted = new Set(sessionIds);
+      const tasks = new Set(jobs.filter((j) => j?.childSessionID && completionOwnerOf(j) === "manta").map((j) => j.childSessionID));
+      for (const id of active) {
+        let cur = id;
+        for (let depth = 0; depth < MAX_DEPTH && !wanted.has(cur) && !tasks.has(cur); depth++) {
+          cur = parentOf.get(cur);
+          if (!cur) break;
+          if (wanted.has(cur)) return true;
+        }
+      }
+      return false;
+    },
     /** The connect snapshot: the CURRENT payload of every windowed session (a full replacement for the client). */
     snapshotFrames() {
       const out = [];

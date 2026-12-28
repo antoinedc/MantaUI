@@ -93,6 +93,7 @@ async function box(t, { lines = [PROJECT] } = {}) {
     handle: store.trackerHandle(), asks: w.engine, oc, handoff, delegate: { loadRecordsStrict: async () => w.jobs, repointSessions: async () => 0 },
     agents: { classifySession, projectScope }, promptOrigins: origins, correlator, card: strictCard(w.questions),
     answerRecommended: (id, messageID) => w.questions.answerRecommended(id, messageID), runningSessions: () => [], publish: (e) => w.events.push(e), subscribe: (fn) => bus.subscribe(fn),
+    conversationWork: { background: async () => false, completedSince: async () => false, observe: () => null },
     readJsonBody: async () => ({}), respondJson: () => {}, warn: () => {},
   });
   w.asks = createAskStore({ handle: store.trackerHandle() });
@@ -386,6 +387,15 @@ test("the line's conversation is told of the question without a card id, and ans
   await assert.rejects(w.call(MAIN, [{ op: "answer", ask, messages: [w.says(TAKE)] }]), /held on a work item/);
   await answerItem(w, id);
   assert.equal((await mine()).openQuestions, undefined);
+});
+
+test("the chat supervisor is told the line waits for the user while a question is held on its item", async (t) => {
+  const w = await box(t);
+  const { work } = await w.line();
+  const { id } = await heldItem(w, work);
+  assert.equal((await w.side.openLine(work)).asking, true);
+  await answerItem(w, id);
+  assert.equal((await w.side.openLine(work)).asking, false);
 });
 
 test("taking the recommendation is refused while a card and an item question are both open", async (t) => {

@@ -362,3 +362,33 @@ test("a remark left over doesn't delay the tie", async (t) => {
   const { w, ask } = await leftOver(t, "remark");
   assert.equal(w.asks.link("run", "job_1").ask_id, ask);
 });
+
+test("a side chat of an open line is supervised, and its list is read again when a command of its starts or ends", async (t) => {
+  const w = box(t);
+  w.says("Sell gift cards");
+  await flush();
+  const [line] = w.asks.openAsks(PROJECT, -1);
+  await w.call("ses_main", [{ op: "start", ask: line.id, brief: "Sell gift cards." }]);
+  const sid = w.asks.ask(line.id).work_session;
+  assert.deepEqual(await w.side.supervisedChat(sid), { kind: "side", project: PROJECT });
+  assert.deepEqual(await w.side.openLine(sid), { title: "Gift cards", asking: false });
+  assert.equal(await w.side.supervisedChat("ses_main"), null);
+
+  const changed = () => w.events.filter((e) => e.kind === "asks.changed").length;
+  const before = changed();
+  w.bus.publish({ kind: "opencode", payload: { type: "shell.created", location: { directory: DIR }, data: { info: { id: "sh_1", metadata: { sessionID: sid } } } } });
+  await flush();
+  assert.equal(changed(), before + 1);
+  w.bus.publish({ kind: "opencode", payload: { type: "shell.exited", location: { directory: DIR }, data: { id: "sh_1" } } });
+  await flush();
+  assert.equal(changed(), before + 2);
+
+  w.asks.putLink({ kind: "card", ref: "tq_1", askId: line.id, fromSession: sid, how: "named", at: w.clock });
+  w.cards.tq_1 = { state: "open" };
+  assert.deepEqual(await w.side.openLine(sid), { title: "Gift cards", asking: true });
+  w.cards.tq_1 = { state: "answered" };
+  w.asks.update(line.id, { needs_text: "Sign in to the card provider" });
+  assert.deepEqual(await w.side.openLine(sid), { title: "Gift cards", asking: true });
+  w.asks.update(line.id, { state: "done", result: "Sold." });
+  assert.equal(await w.side.supervisedChat(sid), null);
+});

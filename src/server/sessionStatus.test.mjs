@@ -2238,3 +2238,19 @@ test("every window holding a conversation carries its threadId (handoff-thread-1
   assert.equal(p.windows[0].threadId, "first-of-ses_a");
   assert.equal("threadId" in p.windows[1], false);
 });
+
+test("a subagent of a conversation that runs a turn is told, at any depth; a task's own session is not one", async () => {
+  const jobs = [{ id: "job_1", childSessionID: "ses_task", parentSessionID: "ses_work", status: "running" }];
+  const status = createSessionStatus({ publish: () => {}, windowedSessionIds: () => [], loadJobs: async () => jobs, listActiveSessionIds: async () => [], getSessionParent: async () => ({ status: "error" }), schedule: () => {} });
+  status.observe({ kind: "delegate.updated" });
+  await new Promise((r) => setImmediate(r));
+  const child = (childSessionId, parentSessionId) => status.observe({ kind: "stream", sub: "childSession", payload: { childSessionId, parentSessionId } });
+  child("ses_sub", "ses_work");
+  child("ses_deeper", "ses_sub");
+  child("ses_task", "ses_work");
+  assert.equal(status.subagentRunning(["ses_work"]), false);
+  assert.equal(status.subagentRunning(["ses_work"], ["ses_task", "ses_work"]), false);
+  assert.equal(status.subagentRunning(["ses_work"], ["ses_deeper"]), true);
+  status.observe({ kind: "stream", sub: "running", sessionId: "ses_sub", payload: { running: true } });
+  assert.equal(status.subagentRunning(["ses_work"]), true);
+});

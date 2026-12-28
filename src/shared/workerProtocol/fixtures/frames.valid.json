@@ -274,6 +274,19 @@
    "endCode": "completed"
   }
  },
+ "machine.health": {
+  "v": 1,
+  "type": "machine.health",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGGX",
+  "body": {
+   "jobId": "job-1",
+   "attempt": 1,
+   "epoch": 2,
+   "health": {
+    "v": 1
+   }
+  }
+ },
  "job.cancel": {
   "v": 1,
   "type": "job.cancel",

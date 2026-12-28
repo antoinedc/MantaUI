@@ -112,6 +112,68 @@ final class TranscriptMapperTests: XCTestCase {
 
     private let t0 = Date(timeIntervalSince1970: 1_000)
 
+    // MARK: - What Manta passed on
+
+    private func brief(_ id: String, _ body: String = "Find why the calendar is slow", created: Double = 0) -> OpencodeMessage {
+        var message = msg(id, "user", created: created, parts: [text(id, body)])
+        message.info.askManta = OpencodeAskManta(ask: "ask_1")
+        return message
+    }
+
+    func testAMantaMessageIsAPassedOnRowAndNeverTheUsersBand() {
+        let blocks = map([brief("u1")])
+        XCTAssertEqual(blocks, [.passedOn(TranscriptPassedOn(messageID: "u1", text: "Find why the calendar is slow"))])
+        XCTAssertEqual(uniqueTranscriptRows(blocks).map(\.id), ["ask-passed:u1"])
+    }
+
+    func testAMantaMessageWinsOverCommandAndHandoff() {
+        var command = brief("u1")
+        command.info.command = OpencodeCommandOrigin(name: "review", arguments: nil)
+        var handoff = brief("u2")
+        handoff.view = TranscriptMessageView(handoff: true)
+        // Mapped without the fixture's stamping, which drops a view that only says "handoff".
+        let blocks = ChatTranscriptMapper.blocks(from: [command, handoff], voiceNotes: [], widgets: [], options: TranscriptMapOptions())
+        XCTAssertEqual(uniqueTranscriptRows(blocks).map(\.id), ["ask-passed:u1", "ask-passed:u2"])
+    }
+
+    func testAnOrdinaryAndACopiedUserMessageStayTheUsersBand() {
+        var copied = user("u2", "and on old phones")
+        copied.info.askFrom = OpencodeAskFrom(sessionId: "ses_main", messageId: "msg_more")
+        let blocks = map([user("u1", "plain"), copied])
+        XCTAssertEqual(blocks.count, 2)
+        for block in blocks {
+            guard case .user = block else { return XCTFail("expected .user, got \(block)") }
+        }
+    }
+
+    func testPassedOnRowIdsSurviveAReReadAndMovedNoOtherRow() {
+        let answer = assistant("a1", parts: [text("a1", "Looking")])
+        let first = uniqueTranscriptRows(map([brief("u1"), answer, user("u2", "plain")])).map(\.id)
+        let again = uniqueTranscriptRows(map([brief("u1"), answer, user("u2", "plain")])).map(\.id)
+        XCTAssertEqual(first, again)
+        // The same conversation without the mark: every other row keeps its id.
+        let unmarked = uniqueTranscriptRows(map([user("u1", "Find why the calendar is slow"), answer, user("u2", "plain")])).map(\.id)
+        XCTAssertEqual(Array(first.dropFirst()), Array(unmarked.dropFirst()))
+        // Load earlier: older messages arrive above and the row keeps its id.
+        let earlier = uniqueTranscriptRows(map([user("u0", "older"), brief("u1"), answer])).map(\.id)
+        XCTAssertEqual(earlier.filter { $0.hasPrefix("ask-passed:") }, ["ask-passed:u1"])
+    }
+
+    func testTwoBriefsWithTheSameWordsHaveDifferentRows() {
+        XCTAssertEqual(uniqueTranscriptRows(map([brief("u1"), brief("u2")])).map(\.id), ["ask-passed:u1", "ask-passed:u2"])
+    }
+
+    func testAMantaMessageIsNotRecalledAsSomethingTheUserTyped() {
+        XCTAssertEqual(ChatTranscriptMapper.userTurnTexts(from: [brief("u1"), user("u2", "mine")]), ["mine"])
+    }
+
+    func testAMantaMessageNeverClaimsAVoiceNote() {
+        let note = VoiceNote(id: "v1", sessionId: "ses", transcript: "say it", mime: "audio/mp4", durationMs: 1_000, peaks: [],
+                             createdAt: 0, expiresAt: nil, audioAvailable: true)
+        let map = ChatTranscriptMapper.buildVoiceNoteMap(messages: [brief("u1", "say it"), user("u2", "say it")], notes: [note])
+        XCTAssertEqual(Array(map.keys), ["u2"])
+    }
+
     // MARK: - F1 user files
 
     func testAUserMessageWithOnlyAFilePartProducesAFilesRowAndNoTextRow() {

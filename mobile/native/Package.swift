@@ -128,6 +128,9 @@ let package = Package(
                 "TaskWords.swift",
                 "StepWords.swift",
                 "TaskPills.swift",
+                "AskModels.swift",
+                "AskWords.swift",
+                "AsksStore.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
@@ -199,6 +202,8 @@ let package = Package(
                 "ReplyCardTests.swift",
                 "TaskWordsTests.swift",
                 "StepWordsTests.swift",
+                "AskWordsTests.swift",
+                "AsksStoreTests.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         )

@@ -86,7 +86,7 @@ const quoted = (text) => text.split("\n").map((l) => `> ${l}`).join("\n");
 
 export function createAskWork({
   handle, lineEnabled, lineProjects, thread, userStarted, commandOf, readMessage, readMessageStrict, listInbox, readSession, createSession,
-  send, postSynthetic, noteBody, isRunning, runs, repointSessions, card, publish, inProject, projectFolder, held = () => new Map(), now = Date.now, warn = console.warn,
+  send, postSynthetic, noteBody, isRunning, inBackground = async () => false, runs, repointSessions, card, publish, inProject, projectFolder, held = () => new Map(), now = Date.now, warn = console.warn,
 }) {
   const store = createAskStore({ handle, now });
   const changed = (project) => publish({ kind: "asks.changed", payload: { project } });
@@ -564,7 +564,10 @@ export function createAskWork({
     if (mine.some((j) => RUN_LIVE.has(j.status) || j.status === "paused")) return true;
     for (const l of links) if (l.kind === "card" && (await card(l.ref))?.state === "open") return true;
     if (held().has(a.id)) return true; // a question on one of its work items
-    return !!a.work_session && (await isRunning(live(a.work_session)));
+    if (!a.work_session) return false;
+    const work = live(a.work_session);
+    // (between turns it may wait for a command of its own; what couldn't be read is left to the next sweep)
+    return (await isRunning(work)) || (await inBackground(work)) !== false;
   }
 
   /** Is the line still as `a` was read? Asked inside the writing transaction: reading cards and conversations took a while. */

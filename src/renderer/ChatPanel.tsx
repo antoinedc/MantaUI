@@ -958,7 +958,7 @@ export function ChatPanel({
   //     card (no "pending" flash on an ordinary send).
   const [localPending, setLocalPending] = useState<Array<PendingCardItem & { settledAt?: number }>>([]);
   const [idleHiddenIds, setIdleHiddenIds] = useState<ReadonlySet<string>>(() => new Set());
-  // The timers that drop a settled "sending…" row; cleared with the panel so none fires into an unmounted tree.
+  // Delayed updates started outside their own effect; cleared with the panel so none fires into an unmounted tree.
   const lingerTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   useEffect(() => {
     const timers = lingerTimersRef.current;
@@ -984,13 +984,16 @@ export function ChatPanel({
         setIdleHiddenIds((prev) => new Set([...prev, ...fresh]));
         // Never hidden for long: an item still pending after this really is
         // waiting, and the card should say so.
-        setTimeout(() => {
+        const lingerTimers = lingerTimersRef.current;
+        const hideId = setTimeout(() => {
+          lingerTimers.delete(hideId);
           setIdleHiddenIds((prev) => {
             const next = new Set(prev);
             for (const id of fresh) next.delete(id);
             return next;
           });
         }, IDLE_SEND_HIDE_MS);
+        lingerTimers.add(hideId);
       }
     }
     // A sent row the box now lists itself (same id) has done its job; a sent
@@ -1974,7 +1977,12 @@ export function ChatPanel({
           const { jobId } = await window.api.agentsDispatch({ sessionId, directory: cwd ?? "", slug: pick.slug, ...agentTaskRequest(text, media) });
           setPendingAgentTasks((list) => list.map((p) => (p.key === key ? { ...p, jobId } : p)));
           // Backstop: never leave a "starting" card if the job never reaches the store.
-          setTimeout(() => setPendingAgentTasks((list) => list.filter((p) => p.key !== key)), 15_000);
+          const lingerTimers = lingerTimersRef.current;
+          const backstopId = setTimeout(() => {
+            lingerTimers.delete(backstopId);
+            setPendingAgentTasks((list) => list.filter((p) => p.key !== key));
+          }, 15_000);
+          lingerTimers.add(backstopId);
         } catch (e) {
           setPendingAgentTasks((list) => list.filter((p) => p.key !== key));
           // Not started: the files go back, the text too if the composer is still empty, and the reason is shown.

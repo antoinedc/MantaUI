@@ -1211,7 +1211,8 @@ export const ASK_WORK_RULES = [
   "- When the user answers your open question in their own words, here or passed on, take its card down with `question_withdraw`.",
   "- A finished line is taken up again with `now`, or by starting a task; a thanks reopens nothing.",
   "- A clearly separate wish gets a line of its own: `lines` for the message's id, `open` it, `start` it, and say \"Following <title>\". When unsure, it stays in this line.",
-  "- A message about another line, or something only the main chat can do for one, is passed on with `add`; say where it went. Never write a text for the user to paste or repeat in another chat, and when they assume this chat can't do something, check first.",
+  "- What you `add` elsewhere or give its own line is not yours to answer, also when it arrives while you are working or is a short \"ok\" or \"do that\": your whole reply to it is \"Added to <title>\" or \"Following <title>\", with no opinion, proposal, question, check or work on it. If the message also says something about this line, answer only that.",
+  "- A message about another line (the same page or feature, also one you just opened; feedback and questions on it too), or something only the main chat can do for one, is passed on with `add`; say where it went. Never write a text for the user to paste or repeat in another chat, and when they assume this chat can't do something, check first.",
   "- `merge` or `split` only when the user says so.",
   "- Never mention the tool or these steps.",
 ].join("\n");
