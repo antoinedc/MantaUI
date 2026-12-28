@@ -1,6 +1,11 @@
 // The list of asks behind side chats (`asks:list`): what each line says and which group it is in. Invented data.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { createRequestStore } from "../requests/store.mjs";
 import { askStores } from "../fixtures/askStores.mjs";
 import { createAsksRead } from "./read.mjs";
 import { createAskStore } from "./store.mjs";
@@ -119,6 +124,24 @@ test("a line Manta couldn't get going needs the user, with a plain question; a f
   assert.deepEqual([line.state, line.line], ["needs", "Manta couldn't get this going. Continue it or drop it?"]);
   w.run(id, { status: "failed" });
   assert.equal((await w.line(id)).state, "stopped");
+});
+
+test("a store made before these facts opens, and its idle lines are waiting", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "asks-old-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "state.sqlite");
+  const old = new DatabaseSync(path);
+  old.exec(`CREATE TABLE ask (id TEXT PRIMARY KEY, project_slug TEXT NOT NULL, title TEXT NOT NULL, state TEXT NOT NULL, now_text TEXT, now_at INTEGER, result TEXT, link TEXT, reason TEXT, home_session TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ended_at INTEGER, work_session TEXT, opening TEXT, merged_into TEXT, seen_at INTEGER, opened_message TEXT);
+    INSERT INTO ask(id,project_slug,title,state,now_text,home_session,created_at,updated_at) VALUES ('ask_000000000001','${PROJECT}','Old line','open','Ready for you to try','ses_main',1,1)`);
+  old.close();
+  const store = createRequestStore({ path });
+  t.after(() => store.close());
+  const read = createAsksRead({
+    store: createAskStore({ handle: store.trackerHandle() }), lineEnabled: async () => true, publish: () => {}, runs: async () => [],
+    card: async () => null, liveSession: (sid) => sid, readSession: async () => ({ state: "found", session: { directory: DIR } }),
+  });
+  const [line] = (await read.list(PROJECT)).asks;
+  assert.deepEqual([line.state, line.line], ["waiting", "Manta is picking this up"]);
 });
 
 test("an open question makes the line need the user, also while work runs; an answered one doesn't", async (t) => {

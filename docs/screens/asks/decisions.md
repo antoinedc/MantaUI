@@ -3,7 +3,7 @@
 26 December 2026. **Proposal, no production code.** Mockup: `mockup.html` in this folder (one design, invented data).
 The user chose option A of version 1, the list beside the conversation. Version 1, with the two other options and the history, is in git.
 
-**28 December 2026, decided by the user:** the "Not moving" group is gone. It suggested something was wrong when the work was
+**28 December 2026, decided by the user:** the group for lines where nothing was moving is gone. Its name suggested something was wrong when the work was
 usually ready and waiting to be tried. Finished work is Done, what only the user can do is in Needs you, the rest of what is idle
 is in a folded "Waiting" with its reason, and Manta itself picks up lines nobody explained.
 
