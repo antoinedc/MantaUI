@@ -84,6 +84,13 @@ test("workspace: no project chat → the newest chat (live first, then latest ac
   assert.equal(decide({ ...base, chats: [{ sessionId: "a", windowIndex: 1, activity: 5 }, { sessionId: "b", windowIndex: 2, activity: 5 }] }).sessionId, "b");
 });
 
+test("workspace: a side chat is never the workspace's conversation, however recent", () => {
+  const base = { windows: [], threads: [], folderProject: null, chatsReady: true, isSideChat: (sid) => sid.startsWith("side") };
+  const chats = [{ sessionId: "side", windowIndex: 2, live: true, activity: 9 }, { sessionId: "main", windowIndex: 1, activity: 1 }];
+  assert.equal(decide({ ...base, chats }).sessionId, "main");
+  assert.equal(decide({ ...base, chats: [chats[0]] }), null);
+});
+
 test("workspace: a project with no thread yet is a workspace conversation too; a window-less chat has windowIndex null", () => {
   const got = decide({ windows: [], threads: [thread("other", "x")], folderProject: "noThread", chatsReady: true, chats: [{ sessionId: "v", windowIndex: null, activity: 1 }] });
   assert.deepEqual(got, { sessionId: "v", windowIndex: null, kind: "workspace", dot: "idle" });
