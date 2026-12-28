@@ -423,16 +423,68 @@ final class TranscriptViewTests: XCTestCase {
         XCTAssertEqual(WorkingLine.status(elapsed: nil, tokens: 0), "running")
     }
 
-    func testLiveTokensAreThisTurnsReadStepsPlusTheOnesEndedSince() {
-        let messages = [msg("u0", "user"), msg("a0", "assistant", output: 999, finished: true),
-                        msg("u1", "user"), msg("a1", "assistant", output: 100)]
-        XCTAssertEqual(WorkingLine.tokens(messages: messages, steps: ["a0": 999, "a1": 100, "a2": 40]), 140)
+    private func steps(_ ids: ClosedRange<Int>, connGen: Int = 1) -> [LiveStep] {
+        ids.map { LiveStep(id: "a\($0)", tokens: 100, connGen: connGen) }
+    }
+
+    private func replies(_ ids: ClosedRange<Int>) -> [OpencodeMessage] {
+        ids.map { msg("a\($0)", "assistant", output: 100) }
+    }
+
+    private func count(_ messages: [OpencodeMessage], _ steps: [LiveStep], seenFrom: Int? = nil, read: Int? = 1,
+                       live: Int? = 1) -> Double {
+        var older: Set<String> = []
+        return WorkingLine.tokens(messages: messages, steps: steps, startConnGen: seenFrom, readConnGen: read,
+                                  liveConnGen: live, older: &older)
+    }
+
+    func testAChatOpenedAtStep50HasNoNumber() {
+        XCTAssertEqual(count(replies(21...50), []), 0)
+        XCTAssertEqual(count(replies(22...51), steps(51...51)), 0)
+    }
+
+    func testStepsMissedWhileLockedLeaveNoNumber() {
+        let seen = steps(1...10) + steps(41...50, connGen: 2)
+        XCTAssertEqual(count(replies(21...50), seen, seenFrom: 1, read: 2, live: 2), 0)
+    }
+
+    func testAMessageSentAfter40StepsCountsOnlyWhatFollowsIt() {
+        let window = replies(12...40) + [msg("u2", "user")]
+        var older: Set<String> = []
+        func tokens(_ messages: [OpencodeMessage], _ seen: [LiveStep]) -> Double {
+            WorkingLine.tokens(messages: messages, steps: seen, startConnGen: 1, readConnGen: 1, liveConnGen: 1, older: &older)
+        }
+        XCTAssertEqual(tokens(window + [msg("a41", "assistant")], steps(1...40)), 0)
+        XCTAssertEqual(tokens(window + replies(41...41), steps(1...41)), 100)
+        // The message has since left the loaded window: what preceded it stays out.
+        XCTAssertEqual(tokens(replies(42...71), steps(1...71)), 3_100)
+    }
+
+    func testATwentyStepTurnShowsItsTotal() {
+        let window = [msg("u1", "user")] + replies(1...20)
+        XCTAssertEqual(count(window, []), 2_000, "opened mid-turn, the start loaded")
+        XCTAssertEqual(count(window, steps(1...20), seenFrom: 1), 2_000, "seen live")
+    }
+
+    func testATurnSeenLiveFromItsStartNeedsNoLoadedStart() {
+        XCTAssertEqual(count(replies(6...35), steps(1...35), seenFrom: 1), 3_500)
+    }
+
+    func testStepsNewerThanTheReadAreAddedAndOlderOnesThanTheWindowAreNot() {
+        let window = [msg("u1", "user")] + replies(1...2)
+        XCTAssertEqual(count(window, [LiveStep(id: "a0", tokens: 900, connGen: 1)] + steps(1...3)), 300)
+    }
+
+    func testAReadFromBeforeAReconnectOrNoConnectionHasNoNumber() {
+        let window = [msg("u1", "user")] + replies(1...2)
+        XCTAssertEqual(count(window, steps(3...3, connGen: 2), read: 1, live: 2), 0)
+        XCTAssertEqual(count(window, [], live: nil), 0)
     }
 
     func testAFinishedTurnsTokensAreNotTheNewTurns() {
         let messages = [msg("u0", "user"), msg("a0", "assistant", output: 999, finished: true)]
-        XCTAssertEqual(WorkingLine.tokens(messages: messages, steps: [:]), 0)
-        XCTAssertEqual(WorkingLine.tokens(messages: messages, steps: ["a1": 7]), 7)
+        XCTAssertEqual(count(messages, []), 0)
+        XCTAssertEqual(count(messages, [LiveStep(id: "a1", tokens: 7, connGen: 1)], seenFrom: 1), 7)
     }
 
     func testHasRunCommandsBeforeAndAfterTheFirstOne() {

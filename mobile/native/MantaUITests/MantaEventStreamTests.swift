@@ -789,18 +789,21 @@ final class MantaEventStreamRouterTests: XCTestCase {
         XCTAssertEqual(state.runningTools.count, 0)
     }
 
-    /// Each ended step leaves its output+reasoning tokens for the working line; a new turn starts from nothing.
+    /// Each ended step leaves its output+reasoning tokens for the working line, with the connection it arrived on; a new
+    /// turn starts from nothing and remembers the connection that saw its start.
     func testStepEndedRecordsTokensAndANewTurnClearsThem() throws {
         let step = try MantaStreamFrame.parse(#"{"kind":"stream","sub":"stepEnded","sessionId":"ses_1","payload":{"messageID":"m1","tokens":{"input":9,"output":30,"reasoning":12,"cache":{"read":0,"write":0}}}}"#)
         let running = try MantaStreamFrame.parse(#"{"kind":"stream","sub":"running","sessionId":"ses_1","payload":{"running":true}}"#)
-        var state = MantaStreamRouter.applying(running, to: nil)
-        state = MantaStreamRouter.applying(step, to: state)
-        XCTAssertEqual(state.stepTokens, ["m1": 42])
-        state = MantaStreamRouter.applying(running, to: state)
-        XCTAssertEqual(state.stepTokens, ["m1": 42], "a repeated running frame is the same turn")
+        var state = MantaStreamRouter.applying(running, to: nil, connGen: 1)
+        state = MantaStreamRouter.applying(step, to: state, connGen: 1)
+        XCTAssertEqual(state.steps, [LiveStep(id: "m1", tokens: 42, connGen: 1)])
+        state = MantaStreamRouter.applying(running, to: state, connGen: 2)
+        XCTAssertEqual(state.steps.count, 1, "a repeated running frame is the same turn")
+        XCTAssertEqual(state.turnStartConnGen, 1)
         state.running = false
-        state = MantaStreamRouter.applying(running, to: state)
-        XCTAssertEqual(state.stepTokens, [:])
+        state = MantaStreamRouter.applying(running, to: state, connGen: 2)
+        XCTAssertEqual(state.steps, [])
+        XCTAssertEqual(state.turnStartConnGen, 2)
     }
 
     // MARK: - This turn's ended tools stay (activity-parity live fix)

@@ -60,6 +60,13 @@ enum TranscriptTurns {
 //
 // The line of a running turn says a word and the turn's tokens, nothing else; the Activity sheet says the rest.
 
+/// One finished step of the running turn, as the live stream reported it.
+struct LiveStep: Equatable, Sendable {
+    var id: String
+    var tokens: Double
+    var connGen: Int
+}
+
 enum WorkingLine {
     static func text(verb: String, tokens: Double) -> String {
         tokens > 0 ? "\(verb)… \(TranscriptTurnFormat.tokens(tokens))" : "\(verb)…"
@@ -73,24 +80,43 @@ enum WorkingLine {
         return parts.joined(separator: " · ")
     }
 
-    /// Output + reasoning tokens of the running turn: what the last transcript read holds, plus the steps that ended since.
-    static func tokens(messages: [OpencodeMessage], steps: [String: Double]) -> Double {
-        let turn = runningTurn(messages)
-        var byID: [String: Double] = [:]
-        for m in turn {
-            byID[m.info.id] = (m.info.tokens?.output ?? 0) + (m.info.tokens?.reasoning ?? 0)
+    /// Output + reasoning tokens of the running turn, or 0 (the word alone) when the full count can't be known. The window
+    /// read from the box holds one message per step and may not reach the turn's start, so the count is shown only when:
+    ///  - the start is loaded and the read is from the live connection: the turn's messages, plus the steps ended since;
+    ///  - or the live connection saw the turn start: every step since then has arrived.
+    /// A `connGen` numbers a connection: frames are only missed between two of them. `older` collects the steps that a
+    /// loaded start showed to precede it (a message sent mid-turn), so they stay out once it leaves the window.
+    static func tokens(messages: [OpencodeMessage], steps: [LiveStep], startConnGen: Int?, readConnGen: Int?,
+                       liveConnGen: Int?, older: inout Set<String>) -> Double {
+        guard let live = liveConnGen else { return 0 }
+        let (turn, startLoaded) = runningTurn(messages)
+        let seenFromStart = startConnGen == live
+        let turnIDs = Set(turn.map(\.info.id))
+        if startLoaded && readConnGen == live {
+            let known = Set(messages.map(\.info.id))
+            let firstUnread = steps.lastIndex { known.contains($0.id) }.map { $0 + 1 } ?? 0
+            let newer = steps[firstUnread...].filter { $0.connGen == live }
+            older.formUnion(Set(steps.map(\.id)).subtracting(turnIDs).subtracting(newer.map(\.id)))
+            // A turn seen live none of whose steps the read holds: the read may still end with the turn before it.
+            if !seenFromStart || steps.contains(where: { turnIDs.contains($0.id) }) {
+                var byID: [String: Double] = [:]
+                for m in turn {
+                    byID[m.info.id] = (m.info.tokens?.output ?? 0) + (m.info.tokens?.reasoning ?? 0)
+                }
+                for step in steps where turnIDs.contains(step.id) || newer.contains(step) {
+                    byID[step.id] = max(byID[step.id] ?? 0, step.tokens)
+                }
+                return byID.values.reduce(0, +)
+            }
         }
-        let known = Set(messages.map(\.info.id))
-        for (id, n) in steps where byID[id] != nil || !known.contains(id) {
-            byID[id] = max(byID[id] ?? 0, n)
-        }
-        return byID.values.reduce(0, +)
+        guard seenFromStart else { return 0 }
+        return steps.filter { !older.contains($0.id) }.reduce(0) { $0 + $1.tokens }
     }
 
     /// Whether the running turn has run any command, in the last transcript read or since (`liveCallMessageIDs`: the
     /// messages that own the live ledger's calls).
     static func hasRunCommands(messages: [OpencodeMessage], liveCallMessageIDs: [String]) -> Bool {
-        let turn = runningTurn(messages)
+        let turn = runningTurn(messages).turn
         let inTranscript = turn.contains { m in
             m.parts.contains { p in
                 if p.type == "patch" { return true }
@@ -105,16 +131,16 @@ enum WorkingLine {
         return liveCallMessageIDs.contains { current.contains($0) || !known.contains($0) }
     }
 
-    /// The assistant messages of the turn at the tail. Empty when the tail is a FINISHED turn (the box stamped it): the new
-    /// turn's own messages have not been read yet.
-    private static func runningTurn(_ messages: [OpencodeMessage]) -> [OpencodeMessage] {
-        var start = 0
+    /// The assistant messages of the turn at the tail, and whether the message that started it is loaded. Neither when the
+    /// tail is a FINISHED turn (the box stamped it): the new turn's own messages have not been read yet.
+    private static func runningTurn(_ messages: [OpencodeMessage]) -> (turn: [OpencodeMessage], startLoaded: Bool) {
+        var start: Int?
         for i in messages.indices.reversed() {
             if messages[i].info.role.rawValue == "user" { start = i + 1; break }
             if TranscriptTurns.isBackgroundResult(messages[i]) { start = i; break }
         }
-        let turn = messages[start...].filter { $0.info.role.rawValue == "assistant" }
-        return turn.contains { $0.view?.turn != nil } ? [] : turn
+        let turn = messages[(start ?? 0)...].filter { $0.info.role.rawValue == "assistant" }
+        return turn.contains { $0.view?.turn != nil } ? ([], false) : (turn, start != nil)
     }
 }
 

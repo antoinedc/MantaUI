@@ -319,13 +319,10 @@ export function WorkingIndicator({
 }) {
   const [open, setOpen] = useState(false);
   if (!running && open) setOpen(false);
-  // The run's open state is shared (by its id) with where the run settles, so a list opened here stays open there.
-  const groupId = toolGroup?.id ?? null;
-  useEffect(() => {
-    if (open && groupId) setGroupExpanded(groupId, true);
-  }, [open, groupId]);
+  // A press also opens or closes the run it lists where that run settles (shared by id). Runs that arrive later are left
+  // alone, so an open line doesn't unfold the finished reply's whole step list.
   const toggle = () => {
-    if (open && groupId) setGroupExpanded(groupId, false);
+    if (toolGroup) setGroupExpanded(toolGroup.id, !open);
     setOpen(!open);
   };
   const verb = liveTurn ? presentVerbFor(liveTurn.verbSeedId) : "Working";

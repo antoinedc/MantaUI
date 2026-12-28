@@ -118,7 +118,21 @@ describe("WorkingIndicator", () => {
     expect(detail()).toBe("1m43s");
   });
 
-  it("stays open when the first command arrives, and that run stays open where it settles", () => {
+  it("three groups, opened once on the first: the line stays open, and only the first is left expanded for the finished reply", () => {
+    const first = group(tool("bash", { command: "ls" }));
+    const second = group(tool("bash", { command: "pwd" }));
+    const third = group(tool("bash", { command: "id" }));
+    const at = (g: ToolGroup | null) => <WorkingIndicator running liveTurn={makeLiveTurn()} toolGroup={g} turnRan />;
+    h = mount(at(first));
+    press();
+    for (const g of [null, second, null, third]) {
+      h.rerender(at(g));
+      expect(line().getAttribute("aria-expanded")).toBe("true");
+    }
+    expect([first, second, third].map((g) => isGroupExpanded(g.id))).toEqual([true, false, false]);
+  });
+
+  it("stays open when the first command arrives, without marking it expanded", () => {
     pinDemoClock(T0);
     h = mount(<WorkingIndicator running liveTurn={makeLiveTurn()} />);
     press();
@@ -126,6 +140,13 @@ describe("WorkingIndicator", () => {
     h.rerender(<WorkingIndicator running liveTurn={makeLiveTurn()} toolGroup={g} turnRan />);
     expect(line().getAttribute("aria-expanded")).toBe("true");
     expect(detail()).toBe("1m43s · 1 command");
+    expect(isGroupExpanded(g.id)).toBe(false);
+  });
+
+  it("closing the line closes the run it lists", () => {
+    const g = group(tool("bash", { command: "ls" }));
+    h = mount(<WorkingIndicator running liveTurn={makeLiveTurn()} toolGroup={g} turnRan />);
+    press();
     expect(isGroupExpanded(g.id)).toBe(true);
     press();
     expect(isGroupExpanded(g.id)).toBe(false);

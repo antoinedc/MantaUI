@@ -197,6 +197,9 @@ final class ChatSessionStore: ObservableObject {
     @Published private(set) var trailingRun: ToolRun?
     /// The running turn's output+reasoning tokens (the working line and its sheet).
     @Published private(set) var liveTurnTokens: Double = 0
+    /// The connection the loaded transcript was read on, and the steps known to precede the running turn (`WorkingLine`).
+    private var transcriptConnGen: Int?
+    private var preTurnSteps: Set<String> = []
     /// Whether the running turn has run any command yet, including ones that have since left the working line.
     @Published private(set) var turnRan = false
     /// Whether the transcript's todo card is expanded. Kept per session for the
@@ -1023,6 +1026,8 @@ final class ChatSessionStore: ObservableObject {
         let connected = state == .connected
         let wasDisconnected = wasConnected == false
         wasConnected = connected
+        // A dropped or new connection can leave the count unknown: don't keep showing the last one.
+        updateLiveTurnTokens(sendingNewTurn: false)
         if connected && wasDisconnected {
             scheduleRefetch()
             // Anything asked of the box before the reconnect may be a dead
@@ -1143,6 +1148,15 @@ final class ChatSessionStore: ObservableObject {
         return true
     }
 
+    private func updateLiveTurnTokens(sendingNewTurn: Bool) {
+        let state = eventStore.sessionStates[sessionId]
+        let tokens = sendingNewTurn ? 0 : WorkingLine.tokens(
+            messages: messages, steps: state?.steps ?? [], startConnGen: state?.turnStartConnGen,
+            readConnGen: transcriptConnGen,
+            liveConnGen: eventStore.connectionState == .connected ? eventStore.connGen : nil, older: &preTurnSteps)
+        if liveTurnTokens != tokens { liveTurnTokens = tokens }
+    }
+
     // MARK: - Activity + todo card
 
     /// The run with this id — the live trailing run (drawn by the working line)
@@ -1233,9 +1247,7 @@ final class ChatSessionStore: ObservableObject {
         // frame: only publish a real change so the working line is not re-drawn
         // for nothing.
         if trailingRun != tail.trailing { trailingRun = tail.trailing }
-        let turnTokens = sendingNewTurn
-            ? 0 : WorkingLine.tokens(messages: messages, steps: streamState?.stepTokens ?? [:])
-        if liveTurnTokens != turnTokens { liveTurnTokens = turnTokens }
+        updateLiveTurnTokens(sendingNewTurn: sendingNewTurn)
         let ran = !sendingNewTurn
             && WorkingLine.hasRunCommands(messages: messages, liveCallMessageIDs: liveRuns.parts.map(\.messageID))
         if turnRan != ran { turnRan = ran }
@@ -1445,6 +1457,7 @@ final class ChatSessionStore: ObservableObject {
                     // just-hydrated transcript to blank. Assign to the PROPERTY
                     // (self.messages), not the shadowed local.
                     self.messages = loaded
+                    if !didFail { transcriptConnGen = issued }
                     // The run views this answer carries join the run values by revision (WS11 D11) BEFORE the transcript is
                     // mapped; an answer that carries a membership a canonical rebuild has retired asks for one more read.
                     if !didFail {
@@ -2741,6 +2754,8 @@ extension ChatSessionStore {
         inProgressText = ""
         trailingRun = nil
         liveTurnTokens = 0
+        transcriptConnGen = nil
+        preTurnSteps = []
         turnRan = false
         running = false
         turnComplete = false
