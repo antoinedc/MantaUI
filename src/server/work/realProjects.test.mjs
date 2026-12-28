@@ -2,10 +2,10 @@
 // a file); the store is the work tests' own. Expected values come from the rule as written in realProjects.mjs's header.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { classify, createRealProjects, folderOf, inspectFolder, REAL_WINDOW_DAYS, SQL, workspaceFoldersOf } from "./realProjects.mjs";
+import { classify, createRealProjects, folderOf, inspectFolder, REAL_WINDOW_DAYS, SQL, temporaryRootsOf, workspaceFoldersOf } from "./realProjects.mjs";
 import { planOf } from "./queryPlan.mjs";
 import { createStatusReads } from "./statusReads.mjs";
 import { BOX_ID, slugFor } from "../knowledge/identity.mjs";
@@ -198,4 +198,77 @@ test("a project whose workspace just opened is listed at once, not when the kept
   assert.deepEqual(await listed(), []);
   folders = ["/p/one"]; // no write, no hint and no time passes
   assert.deepEqual(await listed(), [P]);
+});
+
+/** A status world over real folders on disk: `paths` is slug → the folders recorded for it, `open` the folders the person has a chat in. The temporary folders are the real ones unless `over` says. */
+function diskWorld(t, paths, open = [], over = {}) {
+  const w = realWorld(t, {
+    list: async () => Object.entries(paths).map(([slug, p]) => ({ slug, name: slug, paths: p })),
+    inspect: inspectFolder,
+    workspaceFolders: async () => open,
+    slugOfFolder: async (f) => Object.keys(paths).find((slug) => paths[slug].includes(f)) ?? null,
+    ...over,
+  });
+  w.listed = async () => (await w.readsOver(undefined, { projects: w.real }).home()).projects.map((p) => p.slug);
+  return w;
+}
+
+test("a project whose folders are all in the temporary folder is never listed, open chats or not, also when the workspaces can't be read", async (t) => {
+  const d = tmp(t);
+  const w = diskWorld(t, { [P]: [d] }, [d]);
+  assert.deepEqual(await w.realOf(), { [P]: [false, "temporary"] });
+  assert.deepEqual(await w.listed(), []);
+  const blind = diskWorld(t, { [P]: [d], [Q]: ["/p/two"] }, [], { workspaceFolders: async () => { throw new Error("tmux is down"); }, inspect: async () => ({ state: "folder" }) });
+  assert.deepEqual(await blind.realOf(), { [P]: [false, "temporary"], [Q]: [true, "workspaces-unknown"] });
+  const gone = diskWorld(t, { [P]: [join(d, "gone")] });
+  assert.deepEqual(await gone.realOf(), { [P]: [false, "temporary"] }, "also once the folder is deleted");
+});
+
+test("`/tmpfoo` is not in `/tmp`; a mixed project is classified on its folders outside the temporary one", async (t) => {
+  const d = tmp(t);
+  const roots = { temporaryRoots: async () => ["/tmp"], inspect: async (path) => (path === "/p/gone" ? { state: "missing" } : { state: "folder" }) };
+  const w = diskWorld(t, { near: ["/tmpfoo/app"], mixed: ["/tmp/x", "/p/app"], mixedGone: ["/tmp/x", "/p/gone"], root: ["/tmp"] }, ["/tmpfoo/app", "/p/app", "/tmp/x"], roots);
+  assert.deepEqual(await w.realOf(), { near: [true, "workspace"], mixed: [true, "workspace"], mixedGone: [false, "folder-missing"], root: [false, "temporary"] });
+  assert.ok(d);
+});
+
+test("a task copy placed under the temporary folder doesn't hide the project it belongs to", async (t) => {
+  const d = tmp(t);
+  const copy = join(d, "worktrees/app-task");
+  mkdirSync(copy, { recursive: true });
+  writeFileSync(join(copy, ".git"), "gitdir: /p/app/.git/worktrees/app-task\n");
+  const w = diskWorld(t, { [P]: ["/p/app", copy] }, ["/p/app"], { inspect: async (path) => (path === copy ? inspectFolder(path) : { state: "folder" }) });
+  assert.deepEqual(await w.realOf(), { [P]: [true, "workspace"] });
+});
+
+test("the temporary folders are TMPDIR and /tmp, as written and with links resolved; one that holds the home folder is left out", async (t) => {
+  const d = realpathSync(tmp(t));
+  mkdirSync(join(d, "real-tmp"));
+  symlinkSync(join(d, "real-tmp"), join(d, "link"));
+  const before = process.env.TMPDIR;
+  t.after(() => { if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before; });
+  process.env.TMPDIR = join(d, "link");
+  const roots = await temporaryRootsOf({ home: "/home/someone" });
+  for (const root of [join(d, "link"), join(d, "real-tmp"), "/tmp"]) assert.ok(roots.includes(root), root);
+  const w = diskWorld(t, { viaLink: [join(d, "link/a")], viaReal: [join(d, "real-tmp/a")] }, [], { temporaryRoots: () => temporaryRootsOf({ home: "/home/someone" }) });
+  assert.deepEqual(await w.realOf(), { viaLink: [false, "temporary"], viaReal: [false, "temporary"] });
+  const same = async (p) => p;
+  assert.deepEqual(await temporaryRootsOf({ tmp: "/home", home: "/home/someone", realpath: same }), ["/tmp"]);
+  assert.deepEqual(await temporaryRootsOf({ tmp: "/var/t", home: "/tmp/home", realpath: same }), ["/var/t"]);
+});
+
+test("a temporary project stays hidden while something waits or failed in it; the box's totals still count it, and a real project is still listed", async (t) => {
+  const { w, home } = hiddenWorld(t);
+  w.projectList = [{ slug: P, name: "One", real: true }, { slug: "junk", name: "Junk", real: false, why: "temporary" }, { slug: Q, name: "Two", real: false, why: "temporary" }];
+  await w.run({}, Q); // only running, nothing waiting: still in the box's figures
+  w.askYou("junk", 1);
+  w.ready = { byProject: { junk: 1 }, total: 1 };
+  await w.ended("failed", { project: "junk" });
+  await w.run({}, "junk");
+  w.versions.bump("junk");
+  assert.deepEqual(await home(), [P]);
+  assert.deepEqual(Object.keys((await w.reads.counts()).projects), [P]);
+  const { box } = await w.reads.home();
+  assert.deepEqual([box.needs, box.ready, box.facts.failedOpen, box.facts.running], [1, 1, 1, 2]);
+  assert.equal(await w.reads.statusOf("junk"), null);
 });
