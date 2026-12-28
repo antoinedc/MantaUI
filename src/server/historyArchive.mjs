@@ -41,6 +41,8 @@ function decode(cursor) {
   }
 }
 
+const isDelete = (t) => t.method === "DELETE" && t.rest === "" && !t.experimental;
+
 /** What a request is about, or null when it is none of the archive's business. */
 function parse(url, init) {
   const { pathname, searchParams } = new URL(url);
@@ -69,6 +71,8 @@ function parse(url, init) {
 export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, write = runArchiveWrite, chainOf = (id) => [id], onDeleted = () => {}, now = Date.now, log = console } = {}) {
   const ids = new Set();
   let parents = new Set(); // parents of archived conversations
+  let parentOf = new Map(); // archived id → its parent
+  const userDeletes = new Map(); // id → deletes of it, sent to OpenCode, that have not failed
   let loading = null;
   let loaded = false;
   const returning = new Map(); // id → until when its import's `session.created` is swallowed
@@ -87,6 +91,7 @@ export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, 
       if (mine !== asked) return loading;
       ids.clear();
       for (const r of rows) ids.add(r.id);
+      parentOf = new Map(rows.map((r) => [r.id, r.parentID]));
       parents = new Set(rows.map((r) => r.parentID).filter(Boolean));
       loaded = true;
     })().catch((e) => {
@@ -267,6 +272,35 @@ export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, 
     return live ? forward(url, init) : new Response(null, { status: 204 });
   }
 
+  // ---- a user's delete under way ----
+
+  /** Is the user deleting this conversation, or one above it (OpenCode deletes and announces the subagents too)? */
+  function userDeleting(id) {
+    const seen = new Set();
+    for (let at = id; at && !seen.has(at); at = parentOf.get(at)) {
+      if (userDeletes.has(at)) return true;
+      seen.add(at);
+    }
+    return false;
+  }
+
+  /** Counts `send`, a delete of `sid`, from the start; one that failed announces nothing and stops counting. */
+  async function countDelete(sid, send) {
+    userDeletes.set(sid, (userDeletes.get(sid) ?? 0) + 1);
+    let ok = false;
+    try {
+      const res = await send();
+      ok = res.ok;
+      return res;
+    } finally {
+      if (!ok) {
+        const left = userDeletes.get(sid) - 1;
+        if (left) userDeletes.set(sid, left);
+        else userDeletes.delete(sid);
+      }
+    }
+  }
+
   // ---- the seam ----
 
   async function handle(t, url, init, forward) {
@@ -288,7 +322,7 @@ export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, 
       moving.get(t.sid)?.waited();
       await inflight.get(t.sid).catch(() => {});
     }
-    const deleting = t.method === "DELETE" && t.rest === "" && !t.experimental;
+    const deleting = isDelete(t);
     if (!ids.has(t.sid) && !(deleting && parents.has(t.sid))) return forward(url, init);
     if (deleting) return erase(t, url, init, forward);
     const state = await read("archiveState", { id: t.sid });
@@ -348,7 +382,7 @@ export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, 
       if (!t || t.kind !== "session" || t.method === "GET") return send();
       // counted from the start, so the mover can't claim the conversation under a change on its way
       writing.set(t.sid, (writing.get(t.sid) ?? 0) + 1);
-      return Promise.resolve(send()).finally(() => {
+      return Promise.resolve(isDelete(t) ? countDelete(t.sid, send) : send()).finally(() => {
         const left = writing.get(t.sid) - 1;
         if (left) writing.set(t.sid, left);
         else writing.delete(t.sid);
@@ -357,12 +391,12 @@ export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, 
 
     /**
      * Where OpenCode's events enter: true for one no observer and no client may see — a "deleted" for a conversation the archive
-     * holds (the mover's delete), and the "created" of one being brought back.
+     * holds (the mover's delete; not one the user is deleting), and the "created" of one being brought back.
      */
     swallows(event) {
       const sid = event?.data?.sessionID;
       if (typeof sid !== "string") return false;
-      if (event.type === "session.deleted") return ids.has(sid);
+      if (event.type === "session.deleted") return ids.has(sid) && !userDeleting(sid);
       if (event.type !== "session.created") return false;
       const until = returning.get(sid);
       returning.delete(sid);

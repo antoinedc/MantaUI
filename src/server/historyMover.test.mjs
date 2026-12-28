@@ -586,3 +586,108 @@ test("a copy that reads back differently from what was written is dropped, and n
     assert.deepEqual(archivedIds(fx), []);
     assert.match(lines.join("\n"), /couldn't move ses_old .*archived copy differs/);
   }));
+
+// #907 criteria 7-9: "holds more" is order and time too, for a tree old enough to move and for one that is not
+const DIFFERENCES = {
+  "in content": "UPDATE session_message SET data = '{\"text\":\"mangled\"}' WHERE id = 'msg_2'",
+  "in order only": "UPDATE session_message SET seq = 99 WHERE id = 'msg_1'",
+  "in the time of a message only": "UPDATE session_message SET time_created = time_created + 1 WHERE id = 'msg_2'",
+  "by a message the live one lacks": "DELETE FROM session_message WHERE id = 'msg_2'",
+};
+const twoMessages = (days) => ({ sessions: [conv("ses_old", days)], messages: [said("msg_1", "ses_old", days), said("msg_2", "ses_old", days), said("msg_3", "ses_old", days)] });
+const copyOld = (fx) => runArchiveWrite("copy", { livePath: fx.dbPath, sessions: [{ id: "ses_old", info: { id: "ses_old" } }] });
+const copied = (fx) => sql(archivePath(fx.dbPath), (db) => db.prepare("SELECT * FROM session_message ORDER BY seq").all());
+
+for (const days of [30, 3]) {
+  for (const [name, change] of Object.entries(DIFFERENCES)) {
+    test(`a copy that differs ${name} is left as it is, idle ${days} days`, () =>
+      world(
+        async ({ fx, mover, removed, lines }) => {
+          await copyOld(fx);
+          const before = copied(fx);
+          sql(fx.dbPath, (db) => db.exec(change));
+          await mover.runNow();
+          await mover.runNow();
+          assert.deepEqual(removed, []);
+          assert.deepEqual(copied(fx), before);
+          assert.equal(lines.filter((l) => /1 whose archived copy differs/.test(l)).length, 1);
+        },
+        { data: twoMessages(days) },
+      ));
+  }
+}
+
+test("a copy of a conversation that only gained newer messages is dropped", () =>
+  world(
+    async ({ fx, mover, lines }) => {
+      await copyOld(fx);
+      sql(fx.dbPath, (db) => db.prepare("INSERT INTO session_message VALUES ('msg_4', 'ses_old', 'user', 9, ?, ?, '{}')").run(ago(3), ago(3)));
+      await mover.runNow();
+      assert.deepEqual(archivedIds(fx), []);
+      assert.doesNotMatch(lines.join("\n"), /copy differs/);
+    },
+    { data: twoMessages(3) },
+  ));
+
+test("the whole read of what may move gets longer than a short read, the re-check under the hold does not", () => {
+  const limits = [];
+  const read = (task, args, opts) => {
+    if (task === "moverCandidates") limits.push([Boolean(args.ids), opts?.timeoutMs]);
+    return runDbTask(task, args, opts);
+  };
+  return world(
+    async ({ mover }) => {
+      await mover.runNow();
+      assert.deepEqual(limits, [
+        [false, 120_000],
+        [true, undefined],
+      ]);
+    },
+    { moverDeps: { read } },
+  );
+});
+
+test("a user's delete already on its way when the copy lands is not taken for the mover's own, subagents included", () => {
+  let history;
+  let answer;
+  let sent;
+  return world(
+    async (w) => {
+      history = w.history;
+      const announced = [];
+      const hold = history.hold;
+      // OpenCode's "deleted" arrives here: the archive already lists the copy, which is not dropped yet
+      history.hold = (ids) => {
+        for (const id of ids) announced.push([id, history.swallows({ type: "session.deleted", data: { sessionID: id } })]);
+        return hold(ids);
+      };
+      await w.mover.runNow();
+      assert.deepEqual(announced.sort(), [
+        ["ses_old", false],
+        ["ses_sub", false],
+        ["ses_subsub", false],
+      ]);
+      assert.deepEqual(w.removed, []);
+      assert.deepEqual(archivedIds(w.fx), []);
+      answer(new Response(null, { status: 204 }));
+      await sent;
+    },
+    {
+      // sent before the archive knows the conversation, still unanswered when the copy is in it
+      info: (id) => {
+        if (id === "ses_old") sent = history.request("http://oc/api/session/ses_old", { method: "DELETE" }, () => new Promise((resolve) => (answer = resolve)));
+      },
+    },
+  );
+});
+
+test("a user's delete that failed leaves the mover's own delete unannounced", () =>
+  world(async ({ mover, history, removed }) => {
+    await history.request("http://oc/api/session/ses_old", { method: "DELETE" }, async () => new Response("{}", { status: 500 }));
+    await history.request("http://oc/api/session/ses_old", { method: "DELETE" }, async () => {
+      throw new Error("socket hang up");
+    }).catch(() => {});
+    await mover.runNow();
+    assert.equal(removed.length, 3);
+    for (const id of removed) assert.equal(history.swallows({ type: "session.deleted", data: { sessionID: id } }), true);
+  }));

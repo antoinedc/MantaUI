@@ -129,15 +129,19 @@ function archiveImportBody(db, { id }) {
   return JSON.stringify({ info, messages, location: info.location });
 }
 
+/** One conversation's messages in order, of the history file and of the archive. */
+const liveRows = (db) => db.prepare("SELECT id, type, time_created, data FROM main.session_message WHERE session_id = ? ORDER BY seq");
+const keptRows = (db) => db.prepare("SELECT id, type, time_created, CAST(history_unz(data) AS TEXT) AS data FROM arch.session_message WHERE session_id = ? ORDER BY seq");
+const sameMessage = (a, b) => a.id === b.id && a.type === b.type && a.time_created === b.time_created && sameJson(a.data, b.data);
+
 /** Which of `ids` the history file holds with exactly the archived messages: same ids in the same order, same type, time and content. */
 function archiveCompare(db, { ids }) {
   const equal = [];
   for (const id of ids) {
     if (!inLive(db, id)) continue;
-    const live = db.prepare("SELECT id, type, time_created, data FROM main.session_message WHERE session_id = ? ORDER BY seq").all(id);
-    const kept = db.prepare("SELECT id, type, time_created, CAST(history_unz(data) AS TEXT) AS data FROM arch.session_message WHERE session_id = ? ORDER BY seq").all(id);
-    const same = (a, b) => a.id === b.id && a.type === b.type && a.time_created === b.time_created && sameJson(a.data, b.data);
-    if (live.length === kept.length && live.every((row, i) => same(row, kept[i]))) equal.push(id);
+    const live = liveRows(db).all(id);
+    const kept = keptRows(db).all(id);
+    if (live.length === kept.length && live.every((row, i) => sameMessage(row, kept[i]))) equal.push(id);
   }
   return equal;
 }
@@ -158,16 +162,21 @@ function withDescendants(db, ids) {
 }
 
 /**
- * Does the archived copy of this conversation hold a message the history file lacks, or holds differently? Then it may be the only
- * faithful one (a return that came back different): it is neither dropped nor written over.
+ * Does the archived copy of this conversation hold something the history file doesn't: anything but the live conversation beginning with
+ * exactly the archived messages, in the same order, with the same type, time and content (newer ones may follow)? Then it may be the only
+ * faithful one (a return that came back different): it is neither dropped nor written over (#907, criteria 7-9).
  */
 function copyHoldsMore(db, id) {
-  const live = db.prepare("SELECT type, data FROM main.session_message WHERE id = ? AND session_id = ?");
-  for (const kept of db.prepare("SELECT id, type, CAST(history_unz(data) AS TEXT) AS data FROM arch.session_message WHERE session_id = ?").iterate(id)) {
-    const now = live.get(kept.id, id);
-    if (!now || now.type !== kept.type || !sameJson(now.data, kept.data)) return true;
+  const live = liveRows(db).iterate(id);
+  try {
+    for (const kept of keptRows(db).iterate(id)) {
+      const now = live.next();
+      if (now.done || !sameMessage(now.value, kept)) return true;
+    }
+    return false;
+  } finally {
+    live.return?.(); // an unfinished read would hold its snapshot of the history file
   }
-  return false;
 }
 
 /**

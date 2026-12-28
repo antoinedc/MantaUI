@@ -7170,7 +7170,7 @@ const historyProtection = protectionSources({
 });
 const historyMover = createHistoryMover({
   dbPath: resolveDbPath,
-  read: (task, args) => knowledgeRunDbTask(task, args),
+  read: knowledgeRunDbTask,
   write: runArchiveWrite,
   archive: historyArchive,
   readProtected: () => readProtected(historyProtection),

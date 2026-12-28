@@ -24,6 +24,8 @@ export const LARGE_PER_NIGHT = 5;
 export const WINDOW_START_HOUR = 2; // box local time, [2, 5)
 export const WINDOW_END_HOUR = 5;
 export const MIN_FREE_BYTES = 2_000_000_000;
+/** The read of the whole history file for what may move: 26 s when nothing of it is cached, past a short read's limit. */
+export const CANDIDATES_TIMEOUT_MS = 120_000;
 
 /**
  * Which trees may move. `conversations`: `moverCandidates` (dbTasks) rows; `chainOf`: a conversation's handoff chain; `protectedIds`: ids
@@ -54,12 +56,16 @@ export function selectMovable({ conversations, chainOf = (id) => [id], protected
     for (const id of tree) for (const other of linked.get(id)) tree.add(other);
     for (const id of tree) done.add(id);
     const members = [...tree].map((id) => byId.get(id));
+    // counted whatever its age: a differing copy is left alone and the daily line says so
+    if (members.some((c) => c.differs)) {
+      kept.differs++;
+      continue;
+    }
     const lastAt = Math.max(...members.map((c) => c.lastAt));
     if (now - lastAt <= idleMs) continue;
     if (members.some((c) => protectedIds.has(c.id) || outside.get(c.id).some((id) => protectedIds.has(id)))) continue;
     if (members.some((c) => c.undo)) kept.undo++;
     else if (members.some((c) => c.otherData)) kept.otherData++;
-    else if (members.some((c) => c.differs)) kept.differs++;
     else units.push({ ids: members.sort((a, b) => depth(a) - depth(b)).map((c) => c.id), lastAt, large: members.some((c) => c.messages > LARGE_MESSAGES) });
   }
   return { units: units.sort((a, b) => a.lastAt - b.lastAt), kept };
@@ -68,7 +74,7 @@ export function selectMovable({ conversations, chainOf = (id) => [id], protected
 /**
  * @param {object} deps
  * @param {() => string|null} deps.dbPath
- * @param {(task: string, args: object) => Promise<any>} deps.read     a dbTask
+ * @param {(task: string, args: object, opts?: { timeoutMs: number }) => Promise<any>} deps.read     a dbTask
  * @param {(op: string, args: object) => Promise<any>} deps.write      historyArchiveWorker.runArchiveWrite
  * @param {{ refresh: () => Promise<void>, hold: (ids: string[]) => null | { release: () => void, waited: () => boolean }, busy: (id: string) => boolean }} deps.archive
  * @param {() => Promise<Set<string>>} deps.readProtected              throws when a fact can't be read
@@ -97,7 +103,9 @@ export function createHistoryMover({ dbPath, read, write, archive, readProtected
   const skipped = (why) => sayDaily(`pass skipped: ${why}`);
 
   async function decide(ids) {
-    const [found, protectedIds] = await Promise.all([read("moverCandidates", ids ? { ids } : {}), readProtected()]);
+    // the re-check of one tree keeps the short limit: requests are held while it runs
+    const candidates = ids ? read("moverCandidates", { ids }) : read("moverCandidates", {}, { timeoutMs: CANDIDATES_TIMEOUT_MS });
+    const [found, protectedIds] = await Promise.all([candidates, readProtected()]);
     const differs = found.conversations.filter((c) => c.differs).map((c) => c.id);
     return { ...selectMovable({ conversations: found.conversations, chainOf, protectedIds, now: now() }), both: found.both, differs };
   }
