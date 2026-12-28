@@ -516,6 +516,18 @@ test("a long answer keeps what is still open within 400 spoken characters, and i
   assert.doesNotMatch(out.say, /confirmed/);
 });
 
+test("a long list of what was done is shortened at a comma, not left out", async () => {
+  const happened = `Here is what I have. Live: ${Array.from({ length: 30 }, (_, i) => `the ${"abcdefghijklmnopqrstuvwxyzabcd"[i]} page of the shop`).join(", ")}.`;
+  const r = rig({ records: [record("m1", at(12, 8), happened)], reply: (s) => ({ found: true, happened, open: "", sources: [s[0].id] }) });
+  const { say } = await r.ask("What was done?", "done");
+  assert.match(say, /^Here is what I have\. Live: the a page of the shop, .* page of the shop\.$/);
+  assert.ok(say.length > 300 && say.length <= 400, say);
+  // no list: a condition cut off at its comma would say something else
+  const but = `Paid. The transfers were sent${" to the owner".repeat(20)}, but ${"not the last one ".repeat(12)}.`;
+  const other = rig({ records: [record("m1", at(12, 8), but)], reply: (s) => ({ found: true, happened: but, open: "", sources: [s[0].id] }) });
+  assert.equal((await other.ask("What was paid?", "paid")).say, "Paid.");
+});
+
 test("the time from which the sources are whole can be said in the answer; another invented time is still refused", async () => {
   const records = [record("m1", at(12, 8, 16), "The speed fix is live.")];
   const asked = (language, happened) =>

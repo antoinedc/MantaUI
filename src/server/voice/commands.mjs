@@ -47,6 +47,7 @@ export function projectOf(ctx, name) {
 /** Looks up `asked` for at most `LOOKUP_MS`. A newer question or the end of the call stops it: then nothing is said. */
 async function lookUp(ctx, asked) {
   const { talk, clock } = ctx;
+  const stats = {}; // filled as the lookup goes, so one that is cut off says how far it got
   talk.lookup?.abort();
   const controller = (talk.lookup = new AbortController());
   let slow = false;
@@ -57,8 +58,8 @@ async function lookUp(ctx, asked) {
   // raced, so a reader or a writer that doesn't stop can't be heard after the cut-off
   const stopped = new Promise((resolve) => controller.signal.addEventListener("abort", () => resolve({ aborted: true }), { once: true }));
   try {
-    const result = await Promise.race([ctx.lookup({ ...asked, language: ctx.language, signal: controller.signal }), stopped]);
-    return controller.signal.aborted ? { aborted: true, slow, stats: result.stats } : result;
+    const result = await Promise.race([ctx.lookup({ ...asked, stats, language: ctx.language, signal: controller.signal }), stopped]);
+    return controller.signal.aborted ? { aborted: true, slow, stats } : result;
   } finally {
     clock.clearTimeout(timer);
     if (talk.lookup === controller) talk.lookup = null;
@@ -142,7 +143,7 @@ export const COMMANDS = [
   },
   {
     name: "whats_new",
-    description: "Say what is new and what waits for the user, across all projects.",
+    description: "Say whether anything new waits for the user, across all projects (\"what's new?\", \"is anything waiting for me?\"). Not what was done, merged or put live: that is ask_project.",
     input: object(),
     runs: "box",
     sends: false,
@@ -156,7 +157,7 @@ export const COMMANDS = [
   },
   {
     name: "ask_project",
-    description: "Answer a question about a project (what happened, where something stands, whether someone replied, what was decided), looked up in its conversations, tasks, open questions and tracker. Never to tell or ask the project's chat something.",
+    description: "Answer a question about a project (what happened, what was done or went live, where something stands, whether someone replied, what was decided), looked up in its conversations, tasks, open questions and tracker. Never to tell or ask the project's chat something.",
     input: object({
       question: { type: "string", description: "The question, complete, in his words" },
       look_for: { type: "string", description: "3 to 8 search words: names as heard, plus nouns in English and in his language" },

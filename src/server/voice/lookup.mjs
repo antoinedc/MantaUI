@@ -17,7 +17,7 @@ const SOURCE_MAX_CHARS = 1500;
 const PARAGRAPH_MAX_CHARS = 700;
 const SAME_SOURCE_CHARS = 400;
 const RESULT_MAX = 300;
-const SAY_MAX = 400;
+export const SAY_MAX = 400;
 const OPEN_MAX = 160; // of SAY_MAX, kept for what is still awaited
 // a sentence ends at its mark, but not at the dot of a shortened month ("déc. 3")
 const SENTENCE_END = /(?<=[.!?…])(?<!\b(?:janv|févr|avr|juil|sept|oct|nov|déc|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\.)\s+/;
@@ -424,13 +424,20 @@ function instruction({ name, question, words, previous, again, language, sources
 /** `text` in at most `max` characters, cut between words: half a number would fail the facts check. */
 const atWords = (text, max) => (text.length <= max ? text : text.slice(0, max + 1).replace(/\s+\S*$/, "").slice(0, max));
 
-/** `text` in at most `max` characters, whole sentences; a first sentence that alone is longer is cut between words. */
+/**
+ * `text` in at most `max` characters, whole sentences. When they fill less than half of it, a next one that is a list goes along
+ * up to a comma: what was done is then shortened, not left out. A first sentence that alone is longer is cut between words.
+ */
 function bySentences(text, max) {
   if (text.length <= max) return text;
   let out = "";
   for (const sentence of text.split(SENTENCE_END)) {
     const next = out ? `${out} ${sentence}` : sentence;
-    if (next.length > max) break;
+    if (next.length > max) {
+      const list = out.length < max / 2 ? next.slice(0, max).replace(/[,;](?!\d)[^,;]*$/, "") : "";
+      if (list.length < max && (list.slice(out.length).match(/,/g) ?? []).length >= 2) out = `${list}.`;
+      break;
+    }
     out = next;
   }
   return out || atWords(text, max);
@@ -525,10 +532,10 @@ function forSpeech({ say, detail }) {
  * @returns {(a: object) => Promise<{ say?: string, detail?: string, found?: boolean, aborted?: boolean, stats: object }>}
  */
 export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS, warn = console.warn } = {}) {
-  return async function lookup({ slug, name, names: ownNames = [name], question, words, lookFor, previous = null, again = false, language = "en", signal }) {
+  return async function lookup({ slug, name, names: ownNames = [name], question, words, lookFor, previous = null, again = false, language = "en", signal, stats = {} }) {
     const t = textsFor(language);
     const startedAt = clock.now();
-    const stats = { gatherMs: 0, writeMs: 0, readerMs: {}, sources: {}, unread: [], failed: null, model: null, effort: null, promptChars: 0, replyChars: 0 };
+    Object.assign(stats, { gatherMs: 0, writeMs: 0, readerMs: {}, sources: {}, unread: [], failed: null, model: null, effort: null, promptChars: 0, replyChars: 0 });
     const cant = (why) => {
       stats.failed = why;
       return { say: t.lookupFailed, detail: "", found: false, stats };
