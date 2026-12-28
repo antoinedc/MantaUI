@@ -4,12 +4,11 @@
 // chose BEFORE anything is sent (opencode never enqueues one message id twice), and the answer of the send once it has one: two sends at the same time
 // share one, and a repeat after a restart gets the first answer back.
 //
-// THE MODEL IS TOLD it was spoken, and when, by a synthetic note admitted just before the message (`steer`, `resume: false`: no model call of its own, and
-// it draws nowhere in the transcript).
+// THE MODEL IS TOLD it was spoken, and when, by a note that is a file OF the message (`sendPrompt`, spokenNoteFile): it waits, moves and is removed with
+// the message, and no screen shows it.
 //
 // Kept 30 days in `spoken-notes.json`.
 
-import { randomUUID } from "node:crypto";
 import { statePath } from "../shared/paths.mjs";
 import { mintPromptId } from "./commandOrigins.mjs";
 import { createMutex, readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
@@ -63,11 +62,11 @@ export function createSpokenNotes({ path = statePath("spoken-notes.json"), now =
     throw e;
   }
 
-  async function run({ noteId, recordedAt }, input, { postNote, postPrompt }) {
+  async function run({ noteId }, input, { postPrompt }) {
     let entry = read().find((e) => e.noteId === noteId);
     if (entry?.sent) return entry.result;
     if (!entry) {
-      entry = { noteId, at: now(), sessionId: input.sessionId, messageID: input.messageID || mintPromptId(), noteMessageID: `msg_${randomUUID().replaceAll("-", "")}`, noted: false };
+      entry = { noteId, at: now(), sessionId: input.sessionId, messageID: input.messageID || mintPromptId() };
       await change(noteId, entry); // before anything is sent: a restart from here on sends the same message again, never a second one
     } else if (readMessage && (await readMessage(entry.sessionId, entry.messageID))?.state === "found") {
       // it went out, and the box stopped before it could say so
@@ -75,11 +74,6 @@ export function createSpokenNotes({ path = statePath("spoken-notes.json"), now =
       return { deliveredTo: entry.sessionId };
     }
     const to = { ...input, sessionId: entry.sessionId, messageID: entry.messageID };
-    if (!entry.noted) {
-      await postNote(to.sessionId, { id: entry.noteMessageID, text: spokenNoteText({ text: input.text, recordedAt }), description: "Spoken message", metadata: { source: "spoken", noteId }, delivery: "steer", resume: false }).catch((e) => forgetIfRefused(noteId, e));
-      entry = { ...entry, noted: true };
-      await change(noteId, entry);
-    }
     const result = await postPrompt(to).catch((e) => forgetIfRefused(noteId, e));
     await change(noteId, { ...entry, sent: true, result });
     return result;
@@ -87,7 +81,7 @@ export function createSpokenNotes({ path = statePath("spoken-notes.json"), now =
 
   return {
     /**
-     * Send `input` once for its `spoken.noteId`. `postNote(sessionId, synthetic)` admits the model's note; `postPrompt(input)` sends the message.
+     * Send `input` once for its `spoken.noteId`. `postPrompt(input)` sends the message.
      * @returns the first send's answer, for every repeat of the noteId
      */
     send(input, io) {

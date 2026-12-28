@@ -1,4 +1,6 @@
 import { handoffMessageRule } from "./handoff/thread.mjs";
+import { mapTimeline } from "../shared/opencodeV2.mjs";
+import { inboxItemFromV2 } from "./streamInterp.mjs";
 import { createServer } from "node:http";
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
@@ -758,6 +760,25 @@ test("sendPrompt: a retry after a connection reset that DID reach opencode re-po
   );
   assert.equal(posts, 2);
   assert.deepEqual([...stored], [["msg_client", "hello"]]);
+});
+
+test("sendPrompt: what the model is told about a spoken message travels inside the message, and no screen shows it", async () => {
+  const calls = await withV2(
+    { "GET /api/session/ses_a": { data: SESSION() }, "POST /api/session/ses_a/prompt": { data: {} } },
+    async () => {
+      await sendPrompt({ sessionId: "ses_a", text: "yes, ship it", delivery: "queue", spoken: { noteId: "n1", recordedAt: Date.UTC(2026, 11, 23, 9, 30) } });
+    },
+  );
+  const { files } = calls.find((c) => c.path.endsWith("/prompt")).body;
+  assert.equal(files.length, 1);
+  const data = files[0].uri.replace("data:text/plain;base64,", "");
+  assert.match(Buffer.from(data, "base64").toString(), /yes, ship it.*spoken.*2026-12-23T09:30:00\.000Z/s);
+
+  // as opencode stores it (measured on 2.6.7): the words are all a screen gets
+  const stored = [{ name: files[0].name, mime: "text/plain", data, source: { type: "inline" } }];
+  const [drawn] = mapTimeline([{ type: "user", id: "msg_1", text: "yes, ship it", files: stored, time: { created: 1 } }], { sessionID: "ses_a" });
+  assert.deepEqual(drawn.parts.map((p) => [p.type, p.text]), [["text", "yes, ship it"]]);
+  assert.equal(inboxItemFromV2({ type: "user", id: "msg_1", payload: { text: "yes, ship it", files: stored } }).attachmentCount, 0);
 });
 
 test("sendPrompt passes a message's metadata on, beside a spoken note's", async () => {

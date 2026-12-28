@@ -34,8 +34,9 @@ import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { assistantCompletion, classifyModelErrorCode } from "./runOutcome.mjs";
 import { endpointKey } from "../shared/endpointKey.mjs";
 import { splitPromptAttachments } from "./promptAttachments.mjs";
-import { attachedFilesNoteFile, neutraliseNoteMarker, withAttachedFiles } from "../shared/attachedFiles.mjs";
+import { attachedFilesNoteFile, neutraliseNoteMarker, spokenNoteFile, withAttachedFiles } from "../shared/attachedFiles.mjs";
 import { createCommandCorrelator, createOriginStore, mintPromptId, stampCommandOrigins } from "./commandOrigins.mjs";
+import { spokenNoteText } from "./spokenNotes.mjs";
 import { CARD_DISMISSED_REF, USER_COMMAND_REF } from "./chatCommandRules.mjs";
 import { stampPromptOrigins } from "./promptOriginWire.mjs";
 import { endpointAttempts, newAttemptId, quotaFieldFromError } from "./endpointAttempts.mjs";
@@ -1204,7 +1205,9 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
   if (!delivery) await syncSessionControls(sessionId, { model, agent, signal });
   const sent = await fileInputs(sessionId, attachments, { model: delivery ? undefined : model, signal });
   const body = { text: withAttachedFiles(text, sent.saved) };
-  if (sent.files.length) body.files = sent.files;
+  // the model is told a message was spoken inside the message itself: one removed while it waits takes that with it
+  const files = spoken ? [...sent.files, spokenNoteFile(spokenNoteText({ text, recordedAt: spoken.recordedAt }))] : sent.files;
+  if (files.length) body.files = files;
   if (mentions?.length) {
     body.agents = mentions.map((m) => ({
       name: m.name,
