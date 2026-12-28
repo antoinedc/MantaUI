@@ -58,6 +58,8 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   Besides the operations above it has `{op:"wait", ask, what, until?}` (what the line waits for; `until` a date or date and time at least an
   hour ahead) and `{op:"needs", ask, what}` (the one action only the user can take). Same callers as `now`. Each replaces the other, and
   both are cleared when the line ends or reopens, gets a sub-line, or the user writes about it (added or written inside).
+- Only the line a subject belongs to answers it: a working conversation passes the rest on and says just where it went (`ASK_WORK_RULES`,
+  `../agents.mjs`). The box does not enforce this. `scripts/asks-side-chat-replay.mjs` replays it against a real model.
 - `work.mjs`: the working conversations. One has no window: where no workspace holds its folder, its launches use the main conversation's. It works in the main conversation's folder; where that
   conversation isn't in the ask's project (Manta's own chat), in the project's registered folder, and with none it is refused.
 - Picking up a line that stands still (`work.mjs`). `pickUp([{line, reason}])` asks each line's conversation to get it moving: its own, or
