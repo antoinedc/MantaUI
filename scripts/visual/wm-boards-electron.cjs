@@ -97,6 +97,16 @@ app.whenReady().then(async () => {
   for (const [i, [css, before, after]] of Object.values(centring).entries()) {
     await store.write(CENTRED(i), pageHtml(4).replace("</style>", `${css}</style>`).replace("<div data-manta-canvas>", `${before}<div data-manta-canvas>`).replace('<p id="after">', `${after}<p id="after">`));
   }
+  // layouts where more than the canvas is sized by the row: a wrapper, or the grid's column
+  const flexBody = "body{display:flex;flex-direction:column;align-items:center}";
+  const canvasPage = (css, fn) => fn(pageHtml(4).replace("</style>", `${css}</style>`).replace('<div class="tail"></div>', ""));
+  const shrunk = {
+    "a main that holds only the canvas, in a centred flex body": canvasPage(flexBody, (h) => h.replace('<h1 id="head">Which layout for the invoices screen?</h1>', '<header><h1 id="head">Which layout for the invoices screen?</h1></header>').replace("<div data-manta-canvas>", "<main><div data-manta-canvas>").replace('<p id="after">', '</main><p id="after">')),
+    "a main with the heading and the canvas, in a centred flex body": canvasPage(flexBody, (h) => h.replace('<h1 id="head">', '<main><h1 id="head">').replace('<p id="after">', '</main><p id="after">')),
+    "the canvas in a body grid with place-content: center": canvasPage("body{display:grid;place-content:center;min-height:100vh;box-sizing:border-box}", (h) => h.replace('<h1 id="head">Which layout for the invoices screen?</h1>', "").replace('<p id="after">Notes below the boards.</p>', "")),
+  };
+  const SHRUNK = (i) => ID(40 + i);
+  for (const [i, html] of Object.values(shrunk).entries()) await store.write(SHRUNK(i), html);
   // a focusable button and list outside the boards
   await store.write(ID(30), pageHtml(4).replace('<p id="after">', '<button id="out" onclick="window.__clicks.out=(window.__clicks.out||0)+1">Outside</button> <ul id="list" role="listbox" tabindex="0"><li role="option">one</li><li role="option">two</li></ul><p id="after">'));
   // nothing long under the boards: the page's scrollbar comes and goes with the canvas's height
@@ -389,6 +399,36 @@ app.whenReady().then(async () => {
     check(`${label}: the canvas keeps the available width`, Math.abs(got.w - got.avail) < 1, JSON.stringify(got));
     if (Math.abs(got.w - got.avail) < 1) await fitted(4);
     await shot(`centred-${i}`);
+  }
+
+  // the same when a wrapper or the grid's column has shrunk with the canvas, also after the window is resized
+  for (const [i, label] of Object.keys(shrunk).entries()) {
+    const fresh = async () => { await resize(1440, 900); await js(`open_(${JSON.stringify(SHRUNK(i))})`); await sleep(400); await tools(); await sleep(400); };
+    const widths = () => inF(`(() => { const d = document.documentElement; return { w: document.querySelector("[data-manta-canvas]").getBoundingClientRect().width, avail: document.body.getBoundingClientRect().width - 48, side: d.scrollWidth - d.clientWidth }; })()`);
+    const wide = async (when) => {
+      const got = await widths();
+      const ok = Math.abs(got.w - got.avail) < 1 && got.side <= 0;
+      check(`${label}, ${when}: the canvas has the available width and nothing scrolls sideways`, ok, JSON.stringify(got));
+      if (ok) await fitted(4);
+    };
+    await fresh();
+    await wide("at load");
+    await shot(`shrunk-${i}`);
+    const markup = await inF("document.body.outerHTML");
+    await tools({ do: { seq: 1, kind: "full" } });
+    await sleep(400);
+    await tools({ do: { seq: 2, kind: "unfull" } });
+    await sleep(400);
+    check(`${label}: full size and back leaves the markup as it was`, (await inF("document.body.outerHTML")) === markup);
+    for (const [w, h] of [[900, 800], [1440, 900]]) { await resize(w, h); await sleep(400); await wide(`resized to ${w}`); }
+    await fresh(); // (unread since the script wrote, so that an empty style attribute left behind shows)
+    await resize(390, 844);
+    await sleep(500);
+    const phone = await inF(`(() => { const d = document.documentElement; return { tops: [...document.querySelectorAll(".board")].map((b) => b.getBoundingClientRect().top), widths: [...document.querySelectorAll(".board")].map((b) => b.getBoundingClientRect().width), side: d.scrollWidth - d.clientWidth, styled: [d, ...d.querySelectorAll("[style]:not([data-manta-canvas-ui]):not([data-manta-board])")].filter((e) => e.getAttribute("style") !== null).map((e) => e.localName + " " + e.getAttribute("style")) }; })()`);
+    check(`${label}, 390 px: the boards stack, no sideways scroll, no style attribute left`, phone.tops.every((v, k) => !k || v > phone.tops[k - 1] + 400) && phone.widths.every((v) => v > 300) && phone.side <= 0 && !phone.styled.length, JSON.stringify(phone));
+    await resize(1440, 900);
+    await sleep(500);
+    await wide("back from 390");
   }
 
   // ---- full size with the foot covered: a board's name keeps the board above it ----

@@ -257,7 +257,8 @@ export function canvasFrame(window, document, parent) {
     if (next === "narrow") return;
     // the page's scrollbar keeps its room: otherwise a height that brings it narrows the boards, which takes it away again, without end
     base.style(document.documentElement, "scrollbar-gutter", "stable");
-    var wide = cv.getBoundingClientRect().width;
+    var sized = []; // the canvas and everything around it, outermost first, as wide as the page has them
+    for (var n = cv; n && n !== document.documentElement; n = n.parentElement) sized.unshift([n, n.getBoundingClientRect().width]);
     if (window.getComputedStyle(cv).position === "static") base.style(cv, "position", "relative");
     base.style(cv, "overflow", "clip");
     base.style(cv, "touch-action", "pan-y");
@@ -267,8 +268,13 @@ export function canvasFrame(window, document, parent) {
     base.style(plane, "margin", "0px");
     base.style(plane, "box-sizing", "border-box");
     base.style(plane, "transform-origin", "0 0");
-    // a parent that centres its content sizes the canvas by the row, which no longer counts: give it the room there is instead
-    if (cv.getBoundingClientRect().width < wide - 1) base.style(cv, "width", "-webkit-fill-available");
+    // what was sized by the row, which no longer counts, takes the room there is instead: the canvas, a wrapper, or else the grid column around it
+    sized.forEach(function (it) {
+      var el = it[0];
+      function shrunk() { return el.getBoundingClientRect().width < it[1] - 1; }
+      if (shrunk()) base.style(el, "width", "-webkit-fill-available");
+      if (shrunk()) base.style(el.parentElement, "justify-content", "stretch");
+    });
   }
   function layout() {
     if (!cv) return;
