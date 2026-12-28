@@ -98,16 +98,16 @@ try {
     return false;
   };
   const files = "find /run/manta-secrets-manta-worker -type f | wc -l";
-  /** Manta's own pause (the product's `rest`), then what `wake` ends with. */
+  /** Manta's own pause (the product's `rest`), then the machine started again. What starts the worker is the next wake. */
   const pause = async (n) => {
     say(`files before pause ${n}:`, await run(files));
     await provider.rest(vm.id, { forMs: 3600_000, ageMs: Date.now() - t0, expiring: () => {}, unsure: (e) => say("unsure:", e.message) });
     say("machine:", (await client.getVm(vm.id))?.state);
     await sleep(20_000);
     await client.startVm(vm.id);
-    await run("systemctl start manta-worker");
-    const after = await run(`sleep 3; echo active=$(systemctl is-active manta-worker); echo files=$(${files})`);
-    check(`f: after Manta's pause ${n} no secret file is on the machine`, /files=0\b/.test(after), after.replace(/\n/g, " "));
+    // (what the running engine sees of the folder while the worker is stopped: `held`)
+    const after = await run(`sleep 3; echo active=$(systemctl is-active manta-worker); echo files=$(${files}); echo held=$(for p in $(pgrep -u manta-worker); do nsenter -t $p -m find /home/manta-worker/.manta-secrets -type f 2>/dev/null; done | sort -u | wc -l)`);
+    check(`f: after Manta's pause ${n} no secret file is on the machine`, /files=0\b/.test(after) && /held=0\b/.test(after), after.replace(/\n/g, " "));
     await run(`touch /root/resumed-${n}`);
   };
   for (const n of [1, 2]) {
