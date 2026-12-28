@@ -101,8 +101,8 @@ and worktree all belong to it.
   `task` children, as window-less `origin:"subagent"` records. API-driven
   sessions are rows derived by `sessionStatus`, not new observed records.
   Existing observed records still settle (including lost runs and inherited
-  worktrees); `completionOwner:"opencode"` means no Manta result, cap, timeout
-  or Pause. Adoption reuses an existing stamped window but never creates one
+  worktrees); `completionOwner:"opencode"` means no Manta result (except the
+  notice for a chat's helper cut off by a restart), cap, timeout or Pause. Adoption reuses an existing stamped window but never creates one
   or changes its owner. Opening a virtual row materialises a `user` holder;
   automatic cleanup closes only `job` holders and re-bases retained user
   holders after worktree removal. Explicit job deletion keeps its semantics.

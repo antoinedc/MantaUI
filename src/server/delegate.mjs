@@ -1333,7 +1333,7 @@ export function newestRecordFor(jobs, childSessionID) {
  * newest terminal record, which this helper finds ITSELF (`continues` / `supersededBy`, the
  * worktree transferred when it still exists on disk) — and a window stamped with the
  * session is reused if present, never created. opencode (or a script) owns the run and reports its own
- * result: `completionOwner:"opencode"`, so Manta never posts one.
+ * result: `completionOwner:"opencode"`, so Manta posts none, except for a chat's helper cut off by a restart.
  *
  * @param {{ childSessionID:string, owner:{tmuxSession:string}, parentSessionID?:string|null, sessionParentID?:string|null,
  *           cwd?:string, parentDirectory?:string, name:string, prompt?:string, model?:string|null, origin:string, runStartedAt?:number }} input
@@ -4181,7 +4181,8 @@ export function createApprovalState({ now = () => Date.now() } = {}) {
 //     startCommandJob) and posts the ONE result to the parent (N7).
 //   • completionOwner "opencode" — opencode started the child (a background
 //     `task` subagent, a V2-native background command) and reports its result
-//     itself; Manta only tracks the row and NEVER posts a result for it.
+//     itself; Manta only tracks the row and posts no result for it, except when a
+//     restart cut off a chat's helper.
 // Completion comes from the child's RAW execution outcome, never from the
 // lifecycle adapter (which reads an interrupt as success). Every unfinished job
 // is also re-checked from authoritative reads on each sweep (settleV2Job), which
