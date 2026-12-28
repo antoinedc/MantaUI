@@ -359,7 +359,7 @@ test("the box's own sweep picks up a line nobody explained, in the conversation 
   const w = box(t);
   w.says("Sell gift cards");
   await w.side.reader.settled(["msg_user1"], 1000);
-  ahead = 20 * 60_000;
+  ahead = 121 * 60_000;
   // as index.mjs starts it (the test above pins that line)
   const poller = startPoller(() => w.side.work.sweep(), { intervalMs: 60_000, label: "asks-sweep-test" });
   t.after(() => poller.stop());

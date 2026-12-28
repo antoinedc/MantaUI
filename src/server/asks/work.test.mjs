@@ -358,7 +358,7 @@ test("work that starts in a finished line's conversation reopens it", async (t) 
 // ---- picking up lines that stand still without saying why ----
 
 const MIN = 60 * 1000;
-const prompts = (w, sid) => w.texts(sid).filter((x) => /^From Manta\. (This line is|These lines)/.test(x));
+const prompts = (w, sid) => w.texts(sid).filter((x) => x.startsWith("From Manta. These lines"));
 /** A line the main conversation handles itself. */
 const led = (w, title, extra = {}) => w.open(title, [w.says(title)], extra);
 const say = async (w, op, args, sid = "ses_main") => {
@@ -366,17 +366,18 @@ const say = async (w, op, args, sid = "ses_main") => {
   w.asks.tx(p.commit);
 };
 
-test("a line with its own conversation is asked again with no message from the user: after 15 minutes, 2 hours later, then never", async (t) => {
+test("a line with its own conversation is asked again with no message from the user: after 2 hours without movement, 2 hours later, then never", async (t) => {
   const w = box(t);
   const { ask, sid } = await started(w);
-  await w.later(14 * MIN);
+  await w.later(119 * MIN);
   assert.equal(prompts(w, sid).length, 0);
   await w.later(2 * MIN);
   assert.equal(prompts(w, sid).length, 1);
   const first = w.got(sid).at(-1);
   assert.deepEqual([first.metadata, first.byUser], [{ askManta: { ask } }, undefined]);
   assert.match(first.text, new RegExp(`${ask}: Slow calendar`));
-  for (const part of [/delivered or live/, /`wait`/, /`needs`/, /`drop`/]) assert.match(first.text, part);
+  assert.match(first.text, /nothing has moved for two hours/);
+  for (const part of [/the way its project delivers/, /`wait`/, /`needs`/, /`drop`/]) assert.match(first.text, part);
   // a bare sub-line is no progress: the second try comes on time and there is no third
   await say(w, "now", { ask, now: "Still looking" }, sid);
   await w.later(119 * MIN);
@@ -400,10 +401,10 @@ test("all the lines a main conversation leads go in one message, whatever their 
   const w = box(t);
   const titles = Array.from({ length: 12 }, (_, i) => `Thing number ${String.fromCharCode(65 + i)}`);
   const ids = titles.map((title) => led(w, title, { nowText: `Standing at ${title.at(-1)}` }));
-  await w.later(20 * MIN);
+  await w.later(121 * MIN);
   assert.equal(prompts(w, "ses_main").length, 1);
   const [text] = prompts(w, "ses_main");
-  for (const [i, title] of titles.entries()) assert.ok(text.includes(`- ${ids[i]}: ${title} | now: Standing at ${title.at(-1)}`), title);
+  for (const [i, title] of titles.entries()) assert.ok(text.includes(`- ${ids[i]}: ${title} (nothing has moved for two hours) | now: Standing at ${title.at(-1)}`), title);
   assert.equal(w.got("ses_main").at(-1).metadata.askManta.ask.startsWith("ask_"), true);
   await w.later(MIN);
   assert.equal(prompts(w, "ses_main").length, 1);
@@ -412,13 +413,14 @@ test("all the lines a main conversation leads go in one message, whatever their 
 test("a main conversation gets at most one pick-up message in 2 hours: what falls due meanwhile goes together in the next", async (t) => {
   const w = box(t);
   const first = led(w, "Gift cards");
-  await w.later(20 * MIN);
+  await w.later(121 * MIN);
   const second = led(w, "Price list");
   const third = led(w, "Home page");
-  await w.later(30 * MIN);
-  await w.later(30 * MIN);
+  // they fall due at 2 hours, and the first line's second try too: nothing goes before 2 hours since the last message
+  await w.later(60 * MIN);
+  await w.later(59 * MIN);
   assert.equal(prompts(w, "ses_main").length, 1);
-  await w.later(61 * MIN);
+  await w.later(2 * MIN);
   const [, next] = prompts(w, "ses_main");
   for (const id of [first, second, third]) assert.ok(next.includes(id));
 });
@@ -427,7 +429,7 @@ test("a main conversation is asked only while it is idle and nothing of the proj
   const w = box(t);
   led(w, "Gift cards");
   w.running.add("ses_main");
-  await w.later(HOUR);
+  await w.later(3 * HOUR);
   assert.equal(prompts(w, "ses_main").length, 0);
   w.running.clear();
   const message = w.says("and another thing");
@@ -460,8 +462,24 @@ test("a line whose last run failed still gets its tries", async (t) => {
   const ask = led(w, "Import of bookings");
   w.asks.putLink({ kind: "run", ref: "job_1", askId: ask, fromSession: "ses_main", how: "named", at: w.clock });
   w.jobs.push({ id: "job_1", status: "failed", createdAt: w.clock, finishedAt: w.clock });
-  await w.later(20 * MIN);
+  await w.later(121 * MIN);
   assert.equal(prompts(w, "ses_main").length, 1);
+});
+
+test("given lines and their reasons are asked about in one go, with the same grouping, idle check and tries", async (t) => {
+  const w = box(t);
+  const ids = [led(w, "Gift cards"), led(w, "Price list")];
+  const own = await started(w);
+  const given = () => [...ids, own.ask].map((id) => ({ line: w.row(id), reason: "a result came back and nobody picked it up" }));
+  w.running.add("ses_main");
+  w.running.add(own.sid);
+  await w.work.pickUp(given());
+  assert.deepEqual([prompts(w, "ses_main").length, prompts(w, own.sid).length, w.row(ids[0]).picks], [0, 0, null]);
+  w.running.clear();
+  await w.work.pickUp(given());
+  assert.deepEqual([prompts(w, "ses_main").length, prompts(w, own.sid).length], [1, 1]);
+  for (const id of ids) assert.ok(prompts(w, "ses_main")[0].includes(`- ${id}: ${w.row(id).title} (a result came back and nobody picked it up)`));
+  assert.deepEqual([...ids, own.ask].map((id) => w.row(id).picks), [1, 1, 1]);
 });
 
 test("a date that passes picks the line up at the next sweep, saying what it waited for; without a date after 7 days", async (t) => {
@@ -537,7 +555,7 @@ test("a line whose conversation is gone is handed to the user, not left as being
   const w = box(t);
   const { ask, sid } = await started(w);
   delete w.sessions[sid];
-  await w.later(HOUR);
+  await w.later(3 * HOUR);
   assert.ok(w.row(ask).gave_up);
 });
 
