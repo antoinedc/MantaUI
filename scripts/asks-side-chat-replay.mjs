@@ -2,9 +2,9 @@
 // Replays a side chat (an ask's working conversation) against a real model: does it answer only what is its own line's? The shipped lead
 // brief with ASK_WORK_RULES and the shipped `ask_line` description, through the box's own one-shot on a hidden, tool-less session
 // (as scripts/asks-replay.mjs does). The tools are stand-ins the script runs itself, the model writes its calls as JSON, and the cases are
-// invented: nothing reaches a conversation, a list or a repository.
+// invented: nothing reaches a conversation, a list or a repository. Run it on a box: it notes its hidden sessions as internal there.
 //
-//   MANTA_STATE_HOME=<empty folder> node scripts/asks-side-chat-replay.mjs --model anthropic/claude-opus-5-6 --out <new .json>
+//   node scripts/asks-side-chat-replay.mjs --model anthropic/claude-opus-5-6 --out <new .json>
 //     [--runs 3] [--cases a,b] [--rules <file>]     --rules: this text in place of ASK_WORK_RULES (the rules as they were)
 //
 // The marks are a first pass from the calls and words: read the replies in --out.
@@ -18,8 +18,8 @@ import { tools as askTools } from "../docs/opencode-plugins-v2/manta/tools/ask-l
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const { values } = parseArgs({ options: { model: { type: "string" }, out: { type: "string" }, runs: { type: "string", default: "3" }, rules: { type: "string" }, cases: { type: "string" }, parallel: { type: "string", default: "4" } } });
-if (!values.model?.includes("/") || !values.out || !process.env.MANTA_STATE_HOME) {
-  console.error("usage: MANTA_STATE_HOME=<empty folder> node scripts/asks-side-chat-replay.mjs --model <provider/model> --out <new .json> [--runs 3] [--cases a,b] [--rules <file>]");
+if (!values.model?.includes("/") || !values.out) {
+  console.error("usage: node scripts/asks-side-chat-replay.mjs --model <provider/model> --out <new .json> [--runs 3] [--cases a,b] [--rules <file>]");
   process.exit(2);
 }
 const [providerID, id] = values.model.split("/");
