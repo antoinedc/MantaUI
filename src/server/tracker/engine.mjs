@@ -921,6 +921,17 @@ export function createTrackerEngine({
     }
   }
 
+  /** What happened to a project's items between two times, each event's own data whole (a question asked by voice, voice/lookup.mjs). */
+  function eventsBetween(caller, { project, from, to }) {
+    need(caller, "read");
+    return all(
+      `SELECT e.seq, e.kind, e.at, e.data, i.id AS itemId, i.number, i.title FROM item_event e JOIN item i ON i.id=e.item_id
+       WHERE e.kind IN ('created','state-set','shipped','handler-report','commented','suggested','label-removed','answered','held') AND e.at BETWEEN ? AND ?
+         AND i.project_slug=? AND json_extract(e.data,'$.gathered') IS NULL AND json_extract(e.data,'$.kept') IS NULL ORDER BY e.at, e.seq`,
+      from, to, project,
+    ).map((r) => ({ ...r, data: parse(r.data) }));
+  }
+
   async function read(caller, input = {}) {
     need(caller, "read");
     const states = Array.isArray(input.state) && input.state.length ? input.state.filter((s) => ["open", "active", "done", "dropped"].includes(s)) : ["open", "active"];
@@ -3303,7 +3314,7 @@ export function createTrackerEngine({
   }
 
   return {
-    file, read, suggest, comment, label, set, duty, rerun, workSeam, projectOfTrackerSession, itemFacts,
+    file, read, eventsBetween, suggest, comment, label, set, duty, rerun, workSeam, projectOfTrackerSession, itemFacts,
     tools: { file, read, suggest, comment, label, set, duty },
     /** Needs you's inline answer and dismiss, and the View item read (the callers are the user's own `agents:*` calls, not tools). */
     answerWait: (input) => settleWait(input), dismissWait: (input) => settleWait(input, { dismiss: true }), itemDetail,
