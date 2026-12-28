@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { curatorRig } from "./curatorRig.mjs";
 import { PREFERENCES_PATH } from "./globalBlock.mjs";
 import { createOffBox } from "./offBox.mjs";
+import { createRulesStore } from "./rules.mjs";
 import { effectiveFor } from "./settings.mjs";
-import { tmpDir } from "./testHelpers.mjs";
+import { memState, tmpDir } from "./testHelpers.mjs";
 
 const changesOf = async (engine) => (await engine.changes({ limit: 200 })).items;
 const pageWith = (title, refs) => `---\ntitle: ${title}\nsources:\n${refs.map((x) => `  - ${x}`).join("\n")}\n---\nGeneric advice about ${title}.\n`;
@@ -308,4 +309,59 @@ test("off the box a page with a contributor that no longer shares is refused", a
   assert.equal(await check("read-only"), false);
   assert.equal(await check("private"), false);
   await r.engine.stop();
+});
+
+// The released version dropped a stopped project's rows and its `sources` refs BEFORE the rewrite: the text is still on the
+// page and no row says whose it is. A start after the update has to put that back (rules.mjs, curator-rules-3).
+test("a page the released version left pending or given up stays off sandbox machines after the update", async () => {
+  for (const [before, after] of [["pending", "rewritten"], ["pending", "given up"], ["given up", null]]) {
+    const why = `${before} before the update${after ? `, then ${after}` : ""}`;
+    const { h, r, w } = await mixedRig();
+    const g = await r.slugOf("ses_g");
+    const { state, store, registry, layer } = r.engine;
+    const page = "commons/howto/two.md";
+    const offBox = createOffBox({ rules: layer.rules, registry, isSandboxProject: () => true });
+    const mayLeave = async () => (await offBox.pageCheck({ callerSlug: g, callerMode: "share-and-read", modeOf: (slug) => (slug === w ? "private" : "share-and-read") }))(page);
+    const giveUp = async () => {
+      for (let i = 0; i < 10; i++) {
+        r.clock.t += 25 * 3600_000;
+        await layer.downgrade.retryPending();
+      }
+      assert.ok((await changesOf(r.engine)).some((c) => c.summary === `Gave up rewriting ${page}`), why);
+    };
+    h.mode = "down";
+    await r.engine.settingsSet({ projects: { [w]: { sharing: "private" } } });
+    if (before === "given up") await giveUp();
+    // the old state
+    layer.rules.dropContribs(page, [w]);
+    state.db.prepare("DELETE FROM schema_migrations WHERE id = 'curator-rules-3'").run();
+    assert.equal(await mayLeave(), true, `${why}: the hole`);
+
+    createRulesStore({ store, state }); // what a start runs
+    assert.equal(await mayLeave(), false, why);
+    const rows = layer.rules.contribs(page);
+    createRulesStore({ store, state });
+    assert.deepEqual(layer.rules.contribs(page), rows, `${why}: a second start`);
+
+    if (after === "given up") {
+      await giveUp();
+      assert.equal(await mayLeave(), false, why);
+    } else if (after === "rewritten") {
+      h.mode = "rewrite";
+      r.clock.t += 16 * 60_000;
+      assert.equal(await layer.downgrade.retryPending(), 1, why);
+      assert.equal(await mayLeave(), true, why);
+    }
+    await r.engine.stop();
+  }
+});
+
+test("the repair never stops a start: no pending list, or one that isn't valid JSON", async () => {
+  for (const stored of [null, "{not json", "", "[]"]) {
+    const state = await memState();
+    if (stored !== null) state.kvSet("downgrade.pendingRewrites", stored);
+    createRulesStore({ store: {}, state });
+    assert.deepEqual(state.db.prepare("SELECT * FROM curator_contrib").all(), [], String(stored));
+    state.close();
+  }
 });
