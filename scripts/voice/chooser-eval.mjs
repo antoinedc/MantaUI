@@ -26,6 +26,7 @@ const latencies = [];
 
 const lower = (s) => String(s).toLowerCase();
 function matches(got, want) {
+  if (want.not) return !(got.kind === "command" && got.name === want.not); // anything but that command
   if (got.kind === "command") {
     if (want.command !== got.name) return false;
     return Object.entries(want.args ?? {}).every(([k, v]) => {

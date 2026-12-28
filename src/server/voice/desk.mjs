@@ -4,7 +4,7 @@
 // A request is `open` (words are still coming) → `choosing` → done. Speech before the choice is used drops the choice and chooses the words
 // again together; speech that added no words keeps it. A command runs once, with an id made of the call and the request.
 import { DID_MS, FRAME_BYTES, FRAME_MS, HELLO_MS, PENDING_MS, SEND_NOTES_DID_MS, parseToBox } from "../../shared/voiceWire.mjs";
-import { checkChoice, stopsHold } from "./chooser.mjs";
+import { checkChoice, isClearYes, stopsHold } from "./chooser.mjs";
 import { SAY_MAX } from "./lookup.mjs";
 import { labelOf, projectIn } from "./names.mjs";
 import { followOpenNote, leftNoteOf, screenForChooser } from "./commands.mjs";
@@ -27,6 +27,9 @@ export const realClock = {
   setInterval: (fn, ms) => setInterval(fn, ms),
   clearInterval: (t) => clearInterval(t),
 };
+
+// Where he is, for the question shown: opening a note is not a move.
+const placeOf = (screen) => JSON.stringify([screen.view, screen.project, screen.page?.id ?? null]);
 
 // Only an error written for a person goes on the bar; anything else is logged by its code and the bar says no more than "That didn't work.".
 const reasonOf = (e) => (e && (e.name === "AgentError" || e.name === "ArtifactError") && typeof e.message === "string" ? e.message : undefined);
@@ -240,22 +243,40 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     updateState();
   }
 
-  /** Sends the held answer once its 4 s are over and everything he said has been understood. */
+  /**
+   * Sends the held answer once its 4 s are over and everything he said has been understood. The send reads the question first, and the
+   * answer stays held, and so stoppable, until `commit` says the engine may be called.
+   */
   function sendHeld() {
-    if (!held?.due || wordsPending()) return;
     const item = held;
-    held = null;
+    if (ended || ending || !item?.due || item.reading || wordsPending()) return;
+    item.reading = true;
     running++;
     updateState();
     (async () => {
       let result;
+      let committed = false;
+      const commit = () => {
+        if (ended || ending || held !== item || !item.due || wordsPending()) return false;
+        held = null;
+        return (committed = true);
+      };
       try {
-        result = await item.send(() => !ended && !ending);
+        result = await item.send(commit);
       } catch (e) {
         log({ event: "command_failed", command: "answer_question", error: String(e?.code ?? e?.name ?? "error") });
         result = { outcome: "failed", say: t.didntWork, detail: await reasonInLanguage(reasonOf(e)) };
       }
       running--;
+      item.reading = false;
+      if (!committed) {
+        if (held !== item) return updateState(); // taken back or replaced during the read: its card says so already
+        if (result.outcome === "waiting") {
+          updateState();
+          return sendHeld(); // he is speaking, or another answer is being looked at
+        }
+        held = null; // settled by the read alone: the engine isn't asked
+      }
       log({ event: "answer", outcome: result.outcome });
       if (ended) return;
       send({ t: "pending_done", id: item.id, outcome: result.outcome, ...(result.say ? { message: result.say } : {}) });
@@ -394,15 +415,28 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     if (choice.kind !== chosen.kind) entry.checkFailed = chosen.name;
     if (choice.why) entry.why = choice.why;
 
+    // Words said while an answer is held let it go only when they are a clear yes or ask for something else. Decided here, when they are
+    // used, so that an answer put on hold while they were being chosen is covered too.
+    if (held) {
+      const asksElse = choice.kind === "command" && choice.name !== "go_back" && choice.name !== "stop_talking";
+      const yes = isClearYes(words, language);
+      if (choice.name === "end_call" || (!asksElse && !yes)) dropHeld(choice.name ?? choice.kind);
+      else if (!asksElse && !asked) {
+        // the yes was for the card: whatever the model made of it isn't run or said
+        lastAddressed = at;
+        log({ ...entry, billedSeconds: service.seconds() });
+        sendHeld();
+        return updateState();
+      }
+    }
+
     if (choice.kind === "not_for_manta") {
       if (choice.declined) carry = null;
       log({ ...entry, billedSeconds: service.seconds() });
-      sendHeld(); // talk with someone else stops nothing
+      sendHeld();
       return updateState();
     }
     lastAddressed = at;
-    // what wasn't understood, a no and a goodbye stop a held answer
-    if (choice.kind === "unclear" || choice.kind === "declined" || choice.name === "end_call") dropHeld(choice.name ?? choice.kind);
     if (choice.kind === "unclear") {
       carry = { words: choice.drop ? "" : [carry?.words, words].filter(Boolean).join(" "), question: choice.question };
       return finish(choice.question);
@@ -639,6 +673,8 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       switch (msg.t) {
         case "screen":
           if (msg.screen.project && msg.screen.project !== screen.project) talk.project = msg.screen.project;
+          // the question shown was on the screen he has left: the next answer shows one again (a held answer is not affected)
+          if (placeOf(msg.screen) !== placeOf(screen)) talk.shown = null;
           screen = msg.screen;
           followOpenNote(talk, screen);
           return;

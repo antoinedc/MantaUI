@@ -160,7 +160,7 @@ function openQuestions(needs) {
   const questions = (needs.questions ?? []).filter((q) => q.state === "open").map((q) => {
     const one = q.questions[0];
     const options = (one?.options ?? []).map((o) => option(o.label.replace(RECOMMENDED, ""), o.label, RECOMMENDED.test(o.label)));
-    return { key: `question:${q.id}`, kind: "question", id: q.id, project: q.project, at: q.askedAt, text: one?.question, options, tap: q.questions.length !== 1 || one.multiple === true || !options.length };
+    return { key: `question:${q.id}`, kind: "question", id: q.id, project: q.project, at: q.askedAt, text: one?.question, options, recorded: !!q.act?.kind, tap: q.questions.length !== 1 || one.multiple === true || !options.length };
   });
   const waits = (needs.itemWaits ?? []).map((w) => {
     const options = (w.options ?? []).map((label, i) => option(label, w.optionValues?.[i] ?? label, label === w.recommended));
@@ -192,14 +192,14 @@ async function showQuestion(ctx, name) {
     ...found,
     name: nameOf(ctx, found.project),
     view: { tap: found.tap, text: texts?.[0] ?? "", options: found.options.map((o, i) => ({ label: texts?.[i + 1] ?? "", recommended: o.recommended })) },
-    classified: found.kind !== "question",
+    classified: found.kind !== "question" || found.recorded,
   };
   const answer = await showInWindow(ctx, shown);
   if (answer.timedOut) return { say: ctx.t.couldntOpen, plain: true };
   if (!answer.ok) return { say: ctx.t.didntWork, detail: answer.message, plain: true };
   ctx.talk.shown = shown;
   if (found.project) ctx.talk.project = found.project;
-  if (found.kind === "question") {
+  if (!shown.classified) {
     // in the background; until it has finished, an answer needs a tap
     Promise.resolve()
       .then(() => ctx.classify(found.id))
@@ -222,8 +222,11 @@ async function stateOf(ctx, shown) {
   return openQuestions(await ctx.rpc("agents:needs-you")).some((q) => q.key === shown.key) ? "open" : "answered";
 }
 
-/** The answer's 4 s are over: the engine's own call, with the box's own word for it. Returns how the card ends and what is said. */
-async function sendAnswer(ctx, shown, option, alive) {
+/**
+ * The answer's 4 s are over: the engine's own call, with the box's own word for it. Returns how the card ends and what is said. `commit`:
+ * asked once the question has been read; false while the answer may not go (taken back, or he is speaking).
+ */
+async function sendAnswer(ctx, shown, option, commit) {
   const { t } = ctx;
   const closed = (state) => ({ outcome: "failed", say: state === "answered" ? t.alreadyAnswered : t.noLongerOpen });
   const tap = async () => {
@@ -232,7 +235,7 @@ async function sendAnswer(ctx, shown, option, alive) {
   };
   const state = await stateOf(ctx, shown);
   if (state !== "open") return closed(state);
-  if (!alive()) return { outcome: "not_sent" };
+  if (!commit()) return { outcome: "waiting" };
   if (!shown.classified) return tap();
   const result = shown.kind === "question"
     ? await ctx.answers.question({ id: shown.id, answers: [[option.value]], via: VOICE_CALL })
@@ -497,7 +500,7 @@ export const COMMANDS = [
       const wanted = String(args.option).trim().toLowerCase();
       const option = wanted === "recommended" ? shown.options.find((o) => o.recommended) : shown.options[Number(wanted) - 1];
       if (!option) return { say: ctx.t.whichOne, plain: true, ask: true };
-      ctx.hold({ title: shown.name ?? "", text: option.label, send: (alive) => sendAnswer(ctx, shown, option, alive) });
+      ctx.hold({ title: shown.name ?? "", text: option.label, send: (commit) => sendAnswer(ctx, shown, option, commit) });
       return {};
     },
   },

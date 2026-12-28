@@ -404,9 +404,34 @@ export function stopsHold(text) {
   return words.every((w) => DECLINE_ONLY.has(w) || STOPPERS.has(w) || w === "hold" || w === "on") ? "only" : "some";
 }
 
+// The words that only choose an option, besides its number. Any other word may be a question, a remark or a "wait", and then nothing is sent.
+const PLAIN_CHOICE = new Set([
+  ..."the option choice answer number take pick choose select go with for i i'll i'd let's prefer want would like please then so um uh well alright ok okay yes yeah yep sure that this".split(" "),
+  ..."le la l' les celle ce cette option reponse choix numero je j' prends prend prenons prenez choisis choisir prefere veux voudrais on part partons sur vais va vas y avec pour a oui ouais d' accord plutot alors donc bon ben euh s' il te merci reponds repondre".split(" "),
+  ..."thankyou cest silteplait svp stp answerthequestion".split(" "), // phrases read as one word (`asChoice`)
+]);
+// these say "the recommended one": plain only when that is the option
+const PLAIN_RECOMMENDED = new Set("you your que tu ta ton votre vous".split(" "));
+// "one second" holds a number and means "wait"
+const A_MOMENT = /\b(?:one|a|une) (?:sec|second|seconde)\b/;
+const asChoice = (words) => words.join(" ")
+  .replace(/\b(?:thank you|c' est|s' il (?:te|vous) plait|answer the question)\b/g, (phrase) => (phrase.startsWith("s'") ? "silteplait" : phrase.replace(/[ ']/g, "")));
+
+function isPlainChoice(latest, recommended) {
+  const phrased = asChoice(normalized(latest));
+  if (/[?？]/.test(latest) || A_MOMENT.test(phrased)) return false;
+  return phrased.split(" ").every((w) => PLAIN_CHOICE.has(w)
+    || PLAIN_NUMBER.has(w) || DIGITS.test(w)
+    || (recommended && (PLAIN_RECOMMENDED.has(w) || RECOMMEND.test(w))));
+}
+
+/** "Yes", "vas-y", "c'est bon": words that only agree. A question isn't one. */
+export const isClearYes = (text, language) => !/[?？]/.test(text) && clearYes(normalized(text), language);
+
 /**
- * `answer_question`: the option goes only when his newest words name it (its number or place, or "recommended"). Anything else, a
- * description of an option included, is asked back. With nothing shown, or a question that needs a tap, the command says so itself.
+ * `answer_question`: the option goes only when his newest words name it (its number or place, or "recommended") and hold nothing but plain
+ * choosing words. Anything else, a question or a description of an option included, is asked back. With nothing shown, or a question that
+ * needs a tap, the command says so itself.
  */
 function checkAnswer(choice, { latest, shown, t }) {
   const newest = normalized(latest);
@@ -415,6 +440,7 @@ function checkAnswer(choice, { latest, shown, t }) {
   if (!shown || shown.tap) return choice;
   const said = readNumbers(latest, true);
   const option = String(choice.args.option).trim().toLowerCase();
+  if (!isPlainChoice(latest, option === "recommended")) return ask(t.whichOne);
   if (option === "recommended") {
     const found = shown.options.some((o) => o.recommended || /\(recommended\)/i.test(o.label));
     if (!found) return ask(t.noRecommended(shown.options.map((o) => o.label)));

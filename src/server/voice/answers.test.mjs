@@ -31,12 +31,15 @@ const lookupWith = (scrub) => Object.assign(async () => ({}), { scrub, ahead() {
 
 /** A call where Harbor's question has just been shown. `world` is what the box holds; `sent` the answers that reached an engine. */
 async function call({ questions = [question()], needs = {}, show = true, result, classify, choices = {}, ...over } = {}) {
-  const world = { questions, needs, sent: [] };
+  const world = { questions, needs, sent: [], read: null };
   const c = fakeCall({
     choices: { ...CHOICES, ...choices },
     rpcs: {
       "agents:needs-you": () => ({ questions: world.questions.filter((q) => q.state === "open"), ...world.needs }),
-      "agents:question-get": ({ id }) => ({ question: world.questions.find((q) => q.id === id), closed: null }),
+      "agents:question-get": async ({ id }) => {
+        await world.read?.();
+        return { question: world.questions.find((q) => q.id === id), closed: null };
+      },
       "artifacts:ready": { counts: { byProject: {}, total: 0 } },
     },
     answers: {
@@ -177,7 +180,7 @@ test("an answer that is asked back stops the held one", async () => {
   assert.equal(c.done().at(-1).outcome, "not_sent");
 });
 
-test("he starts speaking at 3.9 s: nothing goes until his words are understood", async () => {
+test("he starts speaking at 3.9 s: nothing goes until his words are understood, and talk with someone else drops the answer", async () => {
   let understood;
   const c = await call({ choices: { "Pizza tonight.": () => new Promise((r) => (understood = r)) } });
   await c.say("The second one.");
@@ -190,8 +193,9 @@ test("he starts speaking at 3.9 s: nothing goes until his words are understood",
   await c.clock.advance(2000);
   assert.deepEqual(c.world.sent, []);
   understood({ kind: "not_for_manta" });
-  await c.clock.advance(1);
-  assert.deepEqual(answersOf(c), ["Left aligned"]);
+  await c.clock.advance(10_000);
+  assert.deepEqual(c.world.sent, []);
+  assert.deepEqual(c.done(), [{ t: "pending_done", id: "p1", outcome: "not_sent" }]);
 });
 
 test("noise at 3.9 s delays the send only until it ends; words not understood stop it", async () => {
@@ -342,4 +346,239 @@ test("a window that doesn't show the card: nothing is kept to answer", async () 
   const c = await call({ autoDid: false });
   await c.clock.advance(5000);
   assert.equal(c.spoken().at(-1), "I couldn't open it.");
+});
+
+// ---------- a question or a remark about an option is not choosing it ----------
+
+const ABOUT_AN_OPTION = [
+  ["What do you recommend?", "recommended"],
+  ["Tu recommandes laquelle ?", "recommended"],
+  ["Qu'est-ce que tu me conseilles ?", "recommended"],
+  ["Qu'est-ce que tu me conseilles", "recommended"],
+  ["Pourquoi tu recommandes celle-là ?", "recommended"],
+  ["The first one is wrong", "1"],
+  ["La première est nulle", "1"],
+  ["C'est quoi la deuxième ?", "2"],
+  ["Explique-moi la deuxième option", "2"],
+  ["La deuxième question", "2"],
+  ["Celle avec deux colonnes", "2"],
+  ["Dans deux semaines", "2"],
+  ["La deuxième, attends", "2"],
+  ["The second one, wait", "2"],
+  ["The second one?", "2"],
+  ["Une seconde", "2"],
+  ["One second.", "2"],
+];
+const CHOOSING = [
+  ["La deuxième", "2", "Left aligned"],
+  ["La seconde", "2", "Left aligned"],
+  ["La première option", "1", "Centered (Recommended)"],
+  ["Je prends la deuxième", "2", "Left aligned"],
+  ["Option deux", "2", "Left aligned"],
+  ["On part sur la troisième", "3", "Split"],
+  ["C'est la dernière", "3", "Split"],
+  ["Go with your recommendation", "recommended", "Centered (Recommended)"],
+  ["Go with your recommended option.", "recommended", "Centered (Recommended)"],
+  ["Prends celle que tu recommandes", "recommended", "Centered (Recommended)"],
+  ["Prends ta recommandation.", "recommended", "Centered (Recommended)"],
+  ["Vas-y avec ta recommandation", "recommended", "Centered (Recommended)"],
+  ["Answer the question with the second option.", "2", "Left aligned"],
+  ["Réponds avec la deuxième option.", "2", "Left aligned"],
+  ["Oui, la deuxième s'il te plaît", "2", "Left aligned"],
+];
+
+test("a question or a remark about an option sends nothing and asks which one, whatever the model chose", async () => {
+  for (const [words, option] of ABOUT_AN_OPTION) {
+    const c = await call({ choices: { [words]: choose(option) } });
+    await c.say(words);
+    await c.clock.advance(10_000);
+    assert.deepEqual(c.world.sent, [], words);
+    assert.equal(c.pending().length, 0, words);
+  }
+});
+
+test("plain choosing words still send the option they name", async () => {
+  for (const [words, option, sent] of CHOOSING) {
+    const c = await call({ choices: { [words]: choose(option) } });
+    await c.say(words);
+    await c.clock.advance(4000);
+    assert.deepEqual(answersOf(c), [sent], words);
+  }
+});
+
+// ---------- taking it back during the 4 s ----------
+
+const TAKEN_BACK = [
+  ["Hold on", { kind: "not_for_manta" }],
+  ["Attend", { kind: "not_for_manta" }],
+  ["Une seconde", { kind: "not_for_manta" }],
+  ["Oups", { kind: "not_for_manta" }],
+  ["Je me suis trompé", { kind: "not_for_manta" }],
+  ["Wrong one", { kind: "not_for_manta" }],
+  ["Je veux changer ma réponse", { kind: "no_such_command", wanted: "changer ta réponse" }],
+  ["Reviens en arrière", command("go_back")],
+  ["Tais-toi", command("stop_talking")],
+  ["C'est bon ?", { kind: "not_for_manta" }],
+  ["C'est bon, merci", { kind: "not_for_manta" }],
+];
+
+test("words that are neither a clear yes nor another command drop the held answer, and the card says so", async () => {
+  for (const [words, choice] of TAKEN_BACK) {
+    const c = await call({ choices: { [words]: choice } });
+    await c.say("The second one.");
+    await c.say(words);
+    await c.clock.advance(10_000);
+    assert.deepEqual(c.world.sent, [], words);
+    assert.deepEqual(c.done(), [{ t: "pending_done", id: "p1", outcome: "not_sent" }], words);
+  }
+});
+
+test("a clear yes or another command lets the held answer go, once", async () => {
+  for (const [words, choice, language] of [
+    ["Oui", { kind: "not_for_manta" }, "fr"],
+    ["Oui", choose("2"), "fr"],
+    ["Vas-y", { kind: "unclear", question: "Quoi ?" }, "fr"],
+    ["C'est bon", { kind: "not_for_manta" }, "fr"],
+    ["What's new?", command("whats_new"), "en"],
+  ]) {
+    const c = await call({ choices: { [words]: choice }, language });
+    await c.say("The second one.");
+    await c.say(words);
+    await c.clock.advance(20_000);
+    assert.deepEqual(answersOf(c), ["Left aligned"], `${words} ${choice.name ?? choice.kind}`);
+    assert.equal(c.done().at(-1).outcome, "sent", words);
+    assert.equal(c.spoken().includes("Which one?") || c.spoken().includes("Quoi ?"), false, words);
+  }
+});
+
+test("an answer put on hold while his words were being chosen is dropped by them too", async () => {
+  let understood;
+  let read;
+  const c = await call({ choices: { "Oups": () => new Promise((r) => (understood = r)) } });
+  c.world.read = () => new Promise((r) => (read = r));
+  await c.say("The second one."); // its command is still reading the question
+  await c.say("Oups");
+  c.world.read = null;
+  read();
+  await c.clock.flush();
+  assert.equal(c.pending().length, 1);
+  understood({ kind: "not_for_manta" });
+  await c.clock.advance(10_000);
+  assert.deepEqual(c.world.sent, []);
+  assert.equal(c.done().at(-1).outcome, "not_sent");
+});
+
+// ---------- the question shown, and moving elsewhere ----------
+
+const NOTES = [1, 2, 3].map((n) => ({ n, text: `Note ${n}`, sent: false }));
+const pageOf = (project, id, current = null) => ({ view: "page", project, page: { id, title: "Login", current, notes: NOTES } });
+
+test("a move to another view, project or page forgets the question shown: it is shown again and asked about", async () => {
+  for (const [from, to] of [
+    [{ view: "home", project: null, page: null }, pageOf("lantern", "a2")],
+    [{ view: "home", project: null, page: null }, { view: "conversation", project: "harbor", page: null }],
+    [{ view: "project", project: "harbor", page: null }, { view: "project", project: "lantern", page: null }],
+    [pageOf("harbor", "a1"), pageOf("harbor", "a2")],
+  ]) {
+    const c = await call({ show: false });
+    c.window({ t: "screen", screen: from });
+    await c.say(SHOW);
+    c.window({ t: "screen", screen: to });
+    await c.say("La deuxième.");
+    await c.clock.advance(10_000);
+    const where = JSON.stringify([from, to]);
+    assert.deepEqual(c.world.sent, [], where);
+    assert.equal(c.calls.choose.at(-1).shown, null, where);
+    assert.equal(c.spoken().at(-1), `${Q.text} Which one?`, where);
+  }
+});
+
+test("opening a note is not a move, and an answer already on hold is not affected by one", async () => {
+  const c = await call({ show: false });
+  c.window({ t: "screen", screen: pageOf("harbor", "a1") });
+  await c.say(SHOW);
+  c.window({ t: "screen", screen: pageOf("harbor", "a1", 2) });
+  await c.say("La deuxième.");
+  assert.equal(c.pending().length, 1);
+  c.window({ t: "screen", screen: pageOf("lantern", "a9") });
+  await c.clock.advance(4000);
+  assert.deepEqual(answersOf(c), ["Left aligned"]);
+});
+
+// ---------- the answer stays stoppable while the box reads whether the question is open ----------
+
+/** A call whose answer's 4 s are over and whose read of the question hasn't come back. */
+async function reading(over) {
+  const c = await call(over);
+  await c.say("The second one.");
+  let release;
+  c.world.read = () => new Promise((r) => (release = r));
+  await c.clock.advance(4100);
+  assert.deepEqual(c.world.sent, []);
+  return {
+    ...c,
+    async answered() {
+      c.world.read = null;
+      release();
+      await c.clock.advance(1);
+    },
+  };
+}
+
+test("Don't send or \"non\" during a slow read sends nothing, and the card says Not sent", async () => {
+  for (const stop of [(c) => c.window({ t: "dont_send", id: "p1" }), (c) => c.say("Non.")]) {
+    const c = await reading();
+    await stop(c);
+    await c.answered();
+    await c.clock.advance(10_000);
+    assert.deepEqual(c.world.sent, []);
+    assert.deepEqual(c.done(), [{ t: "pending_done", id: "p1", outcome: "not_sent" }]);
+    assert.equal(c.spoken().includes("Answered."), false);
+  }
+});
+
+test("speech that starts during the read is understood first: words drop the answer, noise only delays it", async () => {
+  const c = await reading({ choices: { "Oups": { kind: "not_for_manta" } } });
+  c.on().speechStart();
+  await c.answered();
+  assert.deepEqual(c.world.sent, []);
+  c.on().words({ turn: 70, text: "Oups" });
+  c.on().turnEnd({ turn: 70 });
+  await c.clock.advance(10_000);
+  assert.deepEqual(c.world.sent, []);
+  assert.equal(c.done().at(-1).outcome, "not_sent");
+
+  const noise = await reading();
+  noise.on().speechStart();
+  await noise.answered();
+  assert.deepEqual(noise.world.sent, []);
+  noise.on().turnEnd({ turn: 71 });
+  await noise.clock.advance(1);
+  assert.deepEqual(answersOf(noise), ["Left aligned"]);
+  assert.deepEqual(noise.done(), [{ t: "pending_done", id: "p1", outcome: "sent", message: "Answered." }]);
+});
+
+test("the call ending during the read sends nothing", async () => {
+  const c = await reading();
+  c.window({ t: "end" });
+  await c.answered();
+  await c.clock.advance(10_000);
+  assert.deepEqual(c.world.sent, []);
+});
+
+// ---------- a recorded action needs no second classification ----------
+
+test("a question whose action is already recorded answers without waiting for the classification; with none it needs a tap", async () => {
+  const asked = [];
+  const never = (id) => (asked.push(id), new Promise(() => {}));
+  const c = await call({ classify: never, questions: [{ ...question(), act: { kind: "product", confirm: false } }] });
+  await c.say("The second one.");
+  await c.clock.advance(4000);
+  assert.deepEqual(answersOf(c), ["Left aligned"]);
+  assert.deepEqual(asked, []);
+  const none = await call({ classify: never, questions: [{ ...question(), act: { kind: null, confirm: true } }] });
+  await none.say("The second one.");
+  await none.clock.advance(4000);
+  assert.deepEqual(none.world.sent, []);
+  assert.equal(none.done().at(-1).outcome, "needs_tap");
 });
