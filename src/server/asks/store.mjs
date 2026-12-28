@@ -28,6 +28,7 @@ export const ASK_SQL = Object.freeze({
   picked: "UPDATE ask SET picks=COALESCE(picks,0)+1,picked_at=? WHERE id=?",
   gaveUp: "UPDATE ask SET gave_up=? WHERE id=?",
   event: "INSERT INTO ask_event(ask_id,kind,data,at) VALUES (?,?,?,?)",
+  reopened: "SELECT MAX(at) AS at FROM ask_event WHERE ask_id=? AND kind='state' AND json_extract(data,'$.to')='open'",
   decided: "SELECT how FROM ask_message WHERE message_id=?",
   decide: "INSERT OR IGNORE INTO ask_message(message_id,ask_id,session_id,how,at) VALUES (?,?,?,?,?)",
   undoNone: "DELETE FROM ask_message WHERE message_id=? AND ask_id='' AND how='none'",
@@ -146,6 +147,8 @@ export function createAskStore({ handle, now = Date.now }) {
       if (said) event(id, "now", { to: next.now_text ?? "", ...(run_ ? { run: run_ } : {}) });
       return ask(id);
     },
+    /** When the ask was last opened or opened again. */
+    openedAt: (id) => get(ASK_SQL.reopened, id)?.at ?? 0,
     decisions: (messageId) => all(ASK_SQL.decided, messageId).map((r) => r.how),
     decide(messageId, askId, session, how) {
       if (askId) run(ASK_SQL.undoNone, messageId);

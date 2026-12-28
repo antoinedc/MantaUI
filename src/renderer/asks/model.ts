@@ -23,9 +23,15 @@ const GROUPS: Array<{ state: AskState; heading: string; count: string; folded?: 
   { state: "done", heading: "Done since you last looked", count: "done" },
 ];
 
-/** A line shown as done during this visit stays where it was, although the box now says it has been seen. */
+/**
+ * The box's lines as this app can show them. A state it doesn't know (an older box's) is an open one, listed under Waiting so that no line
+ * vanishes. A line shown as done during this visit stays where it was, although the box now says it has been seen.
+ */
 export const holdDone = (asks: AskLine[], shownDone: ReadonlySet<string>): AskLine[] =>
-  asks.map((a) => (a.state === "earlier" && shownDone.has(a.id) ? { ...a, state: "done" as const } : a));
+  asks.map((a) => {
+    if (!Object.hasOwn(STATE_WORDS, a.state)) return { ...a, state: "waiting" as const };
+    return a.state === "earlier" && shownDone.has(a.id) ? { ...a, state: "done" as const } : a;
+  });
 
 export function groupAsks(asks: AskLine[]) {
   return {

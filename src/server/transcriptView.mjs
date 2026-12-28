@@ -24,7 +24,8 @@ export function isBackgroundResultMessage(message) {
 }
 
 /**
- * Turn footers, keyed by the turn's LAST assistant message id. A user message or a background result starts a turn;
+ * Turn footers, keyed by the turn's LAST assistant message id. A user message or a background result starts a turn, as
+ * does a reply to a message that isn't drawn (`info.turnStart`);
  * `tokens` = Σ output + reasoning over the turn's assistant steps; `verbSeedId` = the turn's FIRST assistant message.
  * A turn gets no entry when its last assistant message has no `time.completed`, or — while `running` — when that
  * message is the window's last (the in-flight turn).
@@ -37,17 +38,18 @@ export function computeTurns(messages, { running = false } = {}) {
   let i = 0;
   while (i < messages.length) {
     const head = messages[i];
-    if (head?.info?.role !== "user" && !isBackgroundResultMessage(head)) {
+    const own = head?.info?.turnStart === true; // the head is the turn's first reply itself
+    if (head?.info?.role !== "user" && !own && !isBackgroundResultMessage(head)) {
       i++;
       continue;
     }
-    let j = i + 1;
+    let j = own ? i : i + 1;
     let firstStart = null;
     let lastEnd = null;
     let tokens = 0;
     let last = null;
     let seed = null;
-    while (j < messages.length && messages[j]?.info?.role === "assistant" && !isBackgroundResultMessage(messages[j])) {
+    while (j < messages.length && messages[j]?.info?.role === "assistant" && !isBackgroundResultMessage(messages[j]) && (j === i || !messages[j].info.turnStart)) {
       const m = messages[j];
       const t = m.info.time;
       if (firstStart == null && t?.created != null) firstStart = t.created;

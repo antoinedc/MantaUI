@@ -166,6 +166,19 @@ describe("useAsks", () => {
   });
 
   // criterion 16
+  it("lists a line in a state it doesn't know (an older box's) under Waiting, with Waiting's words and mark", async () => {
+    list = { ...EXAMPLE_ASKS_LIST, asks: [{ ...line(CALENDAR), state: "notmoving" as never, line: "Nothing has moved" }] };
+    const { result } = hook();
+    await waitFor(() => expect(result.current.asks).toHaveLength(1));
+    expect(result.current.asks[0].state).toBe("waiting");
+    render(<AskList asks={result.current.asks} openId={null} onOpen={() => {}} onSeen={() => {}} />);
+    expect([...document.querySelectorAll(".asks-fold")].map((e) => e.textContent)).toEqual(["Waiting · 1"]);
+    fireEvent.click(document.querySelector(".asks-fold")!);
+    const mark = document.querySelector('[data-state="waiting"] .wm-logo')!;
+    expect([mark.getAttribute("data-state"), mark.getAttribute("aria-label")]).toEqual(["idle", "Waiting"]);
+    expect(screen.getByText("Nothing has moved")).toBeTruthy();
+  });
+
   it("keeps a line shown as done in place until the next visit, then moves it", async () => {
     const h = hook();
     await waitFor(() => expect(h.result.current.on).toBe(true));

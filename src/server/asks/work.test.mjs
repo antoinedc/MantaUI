@@ -59,7 +59,10 @@ function box(t, { lines = [PROJECT] } = {}) {
     }),
     postSynthetic: async (sid, body) => lose("post", () => {
       const s = session(sid);
-      if (!s.inbox.some((i) => i.id === body.id)) s.inbox.push({ type: "synthetic", ...body });
+      if ([...s.inbox, ...s.records].some((i) => i.id === body.id)) return;
+      if (!body.resume) return void s.inbox.push({ type: "synthetic", ...body });
+      // posted to an idle conversation with `resume`, it is promoted at once and starts a reply
+      s.records.push({ ...body, type: "synthetic", time: { created: ++w.clock } });
     }),
     isRunning: async (sid) => w.running.has(sid),
     runs: async () => w.jobs,
@@ -358,7 +361,8 @@ test("work that starts in a finished line's conversation reopens it", async (t) 
 // ---- picking up lines that stand still without saying why ----
 
 const MIN = 60 * 1000;
-const prompts = (w, sid) => w.texts(sid).filter((x) => x.startsWith("From Manta. These lines"));
+// a line's own conversation gets a prompt, a main conversation a synthetic
+const prompts = (w, sid) => w.sessions[sid].records.map((r) => r.text).filter((x) => x.startsWith("From Manta. These lines"));
 /** A line the main conversation handles itself. */
 const led = (w, title, extra = {}) => w.open(title, [w.says(title)], extra);
 const say = async (w, op, args, sid = "ses_main") => {
@@ -394,7 +398,7 @@ test("a line with its own conversation is asked again with no message from the u
   assert.ok(w.row(ask).gave_up);
   await w.later(24 * HOUR);
   assert.equal(prompts(w, sid).length, 2);
-  assert.equal(w.got("ses_main").filter((r) => !r.byUser).length, 0);
+  assert.equal(prompts(w, "ses_main").length, 0);
 });
 
 test("all the lines a main conversation leads go in one message, whatever their number, each with its sub-line", async (t) => {
@@ -405,9 +409,43 @@ test("all the lines a main conversation leads go in one message, whatever their 
   assert.equal(prompts(w, "ses_main").length, 1);
   const [text] = prompts(w, "ses_main");
   for (const [i, title] of titles.entries()) assert.ok(text.includes(`- ${ids[i]}: ${title} (nothing has moved for two hours) | now: Standing at ${title.at(-1)}`), title);
-  assert.equal(w.got("ses_main").at(-1).metadata.askManta.ask.startsWith("ask_"), true);
   await w.later(MIN);
   assert.equal(prompts(w, "ses_main").length, 1);
+});
+
+test("the pick-up in a main conversation is never the user's words: no screen shows it, the model gets all of it, it starts one reply", async (t) => {
+  const w = box(t);
+  const ask = led(w, "Gift cards");
+  w.down.add("post"); // the first try arrives, its answer is lost
+  await w.later(121 * MIN);
+  await w.later(30 * MIN);
+  const { records, inbox } = w.sessions.ses_main;
+  const shown = mapTimeline(records, { sessionID: "ses_main" });
+  assert.deepEqual(shown.map((m) => [m.info.role, m.parts.map((p) => p.text)]), [["user", ["Gift cards"]]]);
+  const sent = records.filter((r) => !r.byUser);
+  assert.deepEqual(sent.map((r) => [r.type, r.delivery, r.resume]), [["synthetic", "queue", true]]);
+  assert.equal(inbox.length, 0);
+  assert.ok(sent[0].text.includes(`- ${ask}: Gift cards (nothing has moved for two hours)`));
+  assert.match(sent[0].text, /For each one, do one of these now:/);
+  assert.equal(w.row(ask).picks, 1);
+});
+
+test("before the first try, a fresh sub-line or a reopening is movement: the two hours count from it", async (t) => {
+  for (const [why, move] of [
+    ["sub-line", (w, ask) => say(w, "now", { ask, now: "Drafting it" })],
+    ["reopened", (w, ask) => (w.asks.update(ask, { state: "done" }), w.asks.update(ask, { state: "open" }))],
+  ]) {
+    const w = box(t);
+    const ask = led(w, "Gift cards");
+    w.clock += 119 * MIN;
+    await move(w, ask);
+    await w.later(2 * MIN);
+    assert.equal(prompts(w, "ses_main").length, 0, why);
+    await w.later(116 * MIN);
+    assert.equal(prompts(w, "ses_main").length, 0, why);
+    await w.later(3 * MIN);
+    assert.equal(prompts(w, "ses_main").length, 1, why);
+  }
 });
 
 test("a main conversation gets at most one pick-up message in 2 hours: what falls due meanwhile goes together in the next", async (t) => {

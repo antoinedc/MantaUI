@@ -18,6 +18,8 @@ const PICKS_MAX = 2;
 const LEAD_APART_MS = 2 * 60 * 60 * 1000; // between two pick-up messages to one main conversation: a long one is costly to wake
 const READING_MS = 2 * 60 * 60 * 1000; // as in lineTool.mjs: a reading pending for longer is stuck
 const PICK_DO = "continue it; `finish` it if it is done the way its project delivers, as the project's own instructions say (merged, where merging is the delivery; live, where it must be live), even if the user may still want to try it; say what it waits for with ask_line `wait`; say the one thing only the user can do with `needs`; or `drop` it if it was cancelled.";
+// The synthetic that carries a pick-up into a main conversation: no transcript mapper draws it (opencodeV2.mjs).
+const PICK_UP = { source: "manta", manta: { kind: "pick-up" } };
 const UNTIL = /^(\d{4}-\d{2}-\d{2})(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/;
 const FINISHES_SHOWN_MS = 7 * 24 * 60 * 60 * 1000;
 const BACKOFF_MS = 30_000;
@@ -176,6 +178,8 @@ export function createAskWork({
       if (e.kind === "lead" && (await isRunning(target))) return "wait";
       if (e.tried && (await arrived(target, e.id))) return;
       patch(e.id, { tried: true });
+      // A main conversation gets it as it gets a task's result: it starts a reply, and no app shows it as the user's words.
+      if (e.kind === "lead") return void (await postSynthetic(target, { id: e.id, text: e.text, description: "Open lines", metadata: e.metadata, delivery: "queue", resume: true }));
       await send({ sessionId: target, messageID: e.id, ...(await sendable(e)), delivery: "steer", ...(e.metadata ? { metadata: e.metadata } : {}) });
       return;
     }
@@ -567,7 +571,7 @@ export function createAskWork({
       for (const { line } of due) store.picked(line.id);
       keep(leadPicked(session), now());
       const ids = due.map(({ line }) => line.id);
-      enqueue([prompt(ids[0], pickText(due.map((d) => asked(d.line, d.reason))), { kind: "lead", session, lines: ids })]);
+      enqueue([prompt(ids[0], pickText(due.map((d) => asked(d.line, d.reason))), { kind: "lead", session, lines: ids, metadata: PICK_UP })]);
     });
   }
 
@@ -636,7 +640,8 @@ export function createAskWork({
           const wrote = family(a.id).flatMap((x) => store.messagesOf(x)).map((m) => m.at);
           const done = linksOf(a.id).map((l) => (l.kind === "run" ? jobs.get(l.ref)?.finishedAt ?? 0 : 0));
           const talked = a.work_session ? (await readSession(live(a.work_session))).session?.time?.updated ?? 0 : 0;
-          moved = Math.max(a.created_at, talked, ...wrote, ...done);
+          // Until it was tried, a fresh sub-line or a reopening is movement too.
+          moved = Math.max(a.created_at, a.now_at ?? 0, store.openedAt(a.id), talked, ...wrote, ...done);
         }
         // A wait that has run out is looked at on the next sweep.
         const overdue = !picks && !!a.wait_text;
