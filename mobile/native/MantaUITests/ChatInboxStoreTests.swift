@@ -337,6 +337,12 @@ final class ChatInboxStoreTests: XCTestCase {
         h.stream.inject(inboxFrame(1, items: [("held", "steer")]))
         await waitUntil { h.store.inboxItems.count == 1 }
 
+        // From here on the box answers for the new session.
+        InboxRPCStub.handler = { channel, _ in
+            channel == "thread:get"
+                ? .result(#"{"threadId":"t","liveSessionId":"ses_new","parts":[{"sessionId":"ses"},{"sessionId":"ses_new"}]}"#)
+                : .result("null")
+        }
         h.store.move(to: "ses_new", from: "ses")
         h.stream.inject(inboxFrame(2, sessionId: "ses_new", items: [("held", "steer")]))
 
