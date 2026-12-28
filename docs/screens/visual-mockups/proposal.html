@@ -52,7 +52,7 @@ h2 { font-size: 18px; font-weight: 600; line-height: 1.3; }
 /* ---- the example: a stand-in for the page viewer */
 .sim { margin-top: 14px; font-size: 13px; color: var(--tx2); max-width: 90ch; }
 .sim b { color: var(--tx1); }
-.viewer { margin-top: 10px; background: var(--card); border: 1px solid var(--border); border-radius: var(--r-lg); }
+.viewer { margin-top: 10px; background: var(--card); border: 1px solid var(--border); border-radius: var(--r-lg); display: flex; flex-direction: column; }
 .vhead { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 46px; padding: 6px 10px 6px 14px; border-bottom: 1px solid var(--border-subtle); }
 .vhead .t { font-weight: 600; font-size: 14px; }
 .ver { font: 12px var(--mono); color: var(--tx2); padding: 3px 6px; border: 1px solid var(--border-subtle); border-radius: 4px; }
@@ -77,7 +77,7 @@ h2 { font-size: 18px; font-weight: 600; line-height: 1.3; }
 .ov > * { pointer-events: auto; }
 .adding .plane, .adding .plane * { cursor: crosshair; }
 .hint { padding: 6px 14px; font-size: 12px; color: var(--tx3); border-top: 1px solid var(--border-subtle); }
-.status { padding: 8px 14px; font-size: 13px; border-top: 1px solid var(--border-subtle); min-height: 37px; }
+.status { padding: 8px 14px; font-size: 13px; background: var(--card); border-bottom: 1px solid var(--border-subtle); min-height: 37px; }
 .status b { font-weight: 600; }
 .k-done b { color: var(--ok); } .k-failed b { color: var(--danger); } .k-changed b, .k-unclear b { color: var(--warn); }
 
@@ -127,6 +127,7 @@ h2 { font-size: 18px; font-weight: 600; line-height: 1.3; }
 @media (pointer: coarse) { .handle { width: 44px; height: 44px; margin: -22px 0 0 -22px; } .handle::after { inset: 14px; } }
 
 .composer { position: sticky; bottom: 8px; z-index: 5; margin: 8px 10px; padding: 10px 12px; background: var(--card); border: 1px solid var(--accent); border-radius: var(--r-lg); box-shadow: 0 6px 24px rgba(0, 0, 0, .18); }
+@media (min-width: 760px) { .composer { width: 560px; max-width: calc(100% - 20px); margin-left: auto; } }
 .c-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
 .composer textarea { display: block; width: 100%; margin-top: 6px; min-height: 52px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--canvas); font-size: 14px; resize: vertical; }
 .c-size { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin-top: 8px; font-size: 13px; color: var(--tx2); }
@@ -136,10 +137,9 @@ h2 { font-size: 18px; font-weight: 600; line-height: 1.3; }
 .c-msg { margin-top: 6px; font-size: 13px; color: var(--tx2); min-height: 20px; }
 .c-msg.warn { color: var(--warn); }
 .c-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-.under { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 0; border-top: 1px solid var(--border-subtle); }
-.under > div { padding: 12px 14px 14px; min-width: 0; }
-.under > div + div { border-left: 1px solid var(--border-subtle); }
-.under h3 { font-size: 14px; font-weight: 600; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.notes { padding: 12px 14px 14px; border-top: 1px solid var(--border-subtle); }
+.notes h3 { font-size: 14px; font-weight: 600; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.notes .nlist, .notes .nempty, .notes .sentline { max-width: 760px; }
 .nsec { margin-top: 10px; font-size: 12px; font-weight: 600; color: var(--tx3); text-transform: uppercase; letter-spacing: .04em; }
 .nlist li { margin-top: 6px; }
 .ni { display: flex; gap: 8px; width: 100%; text-align: left; padding: 7px 9px; border: 1px solid var(--border-subtle); border-radius: var(--r-sm); background: var(--card); cursor: pointer; font-size: 13px; }
@@ -153,12 +153,14 @@ h2 { font-size: 18px; font-weight: 600; line-height: 1.3; }
 .nempty { margin-top: 8px; font-size: 13px; color: var(--tx2); }
 .nacts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
 .sentline { margin-top: 10px; font-size: 13px; padding: 7px 9px; border-radius: var(--r-sm); background: var(--ok-bg); }
-.say li { margin-top: 6px; }
-.say button { width: 100%; text-align: left; min-height: 34px; padding: 6px 10px; border: 1px solid var(--border-subtle); border-radius: var(--r-sm); background: var(--card); cursor: pointer; font-size: 13px; }
-.say button:hover { border-color: var(--border-strong); }
+.saybar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 8px 14px; border-bottom: 1px solid var(--border-subtle); font-size: 13px; color: var(--tx2); }
+.saybar .sl { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
+.saybar .why { flex-basis: 100%; }
+.say { display: flex; flex-wrap: wrap; gap: 6px; }
+.say button { min-height: 30px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 15px; background: var(--card); cursor: pointer; font-size: 13px; text-align: left; }
+.say button:hover { background: var(--raised); }
 .say button:disabled { opacity: .55; cursor: not-allowed; }
-.say small { display: block; color: var(--tx3); font-size: 11px; }
-.heard { margin-top: 10px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--fill); font-size: 13px; min-height: 38px; }
+.say small { color: var(--tx3); font-size: 11px; margin-left: 6px; }
 
 /* ---- diagram (drawn with the official tool when this page was written; two drawings, wide and phone) */
 .diagram { margin-top: 14px; padding: 16px; background: var(--card); border: 1px solid var(--border-subtle); border-radius: var(--r-lg);
@@ -210,8 +212,10 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
   .plane { position: static; transform: none !important; flex-direction: column; align-items: center; width: auto; gap: 18px; padding: 14px 12px 18px; }
   .board { width: min(var(--w), 100%); }
   .bname { cursor: default; }
-  .under { grid-template-columns: 1fr; }
-  .under > div + div { border-left: 0; border-top: 1px solid var(--border-subtle); }
+  /* the boards come before the lines to say; the answer line stays in view */
+  .saybar { order: 1; border-bottom: 0; border-top: 1px solid var(--border-subtle); } .composer { order: 1; } .notes { order: 2; }
+  .status { position: sticky; top: 0; z-index: 4; }
+  .handle { width: 44px; height: 44px; margin: -22px 0 0 -22px; } .handle::after { inset: 14px; }
   .d-wide { display: none; } .d-phone { display: block; }
   .cards, .decide { grid-template-columns: 1fr; }
 }
@@ -256,6 +260,13 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
       <p class="xs why" id="mwhy">These are the mockup’s own controls. “Paused” is wired to nothing on purpose, to show an honest failure.</p>
     </div>
 
+    <div class="saybar" id="voice">
+      <span class="sl">Say it <span class="tag">Simulated voice</span></span>
+      <ul class="say" id="say"></ul>
+      <p class="xs why" id="v-why"></p>
+    </div>
+    <p class="status" id="status" role="status">Click a control, say a line, or use a board: “Start a sandbox” works.</p>
+
     <div class="surface" id="surface" tabindex="0" role="group" aria-label="Boards. Arrow keys move the view, plus and minus zoom, zero fits.">
       <div class="plane" id="plane"></div>
       <div class="ov" id="ov">
@@ -267,8 +278,6 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
       </div>
     </div>
     <p class="hint" id="hint"></p>
-    <p class="status" id="status" role="status">Click a control above, or use a board: “Start a sandbox” works.</p>
-
     <div class="composer" id="composer" hidden role="group" aria-labelledby="c-title">
       <div class="c-head"><b id="c-title">Note</b><span class="xs" id="c-where"></span></div>
       <label class="vh" for="c-text">Your note</label>
@@ -286,8 +295,7 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
       </div>
     </div>
 
-    <div class="under">
-      <div id="notes">
+    <div class="notes" id="notes">
         <h3>Notes <span class="xs" id="n-sub"></span></h3>
         <div id="n-body"></div>
         <div class="nacts">
@@ -296,13 +304,6 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
           <button type="button" class="btn quiet" id="n-reset" hidden>Start over at v3</button>
         </div>
         <p class="sentline" id="n-sent" hidden></p>
-      </div>
-      <div id="voice">
-        <h3>Say it <span class="tag">Simulated voice</span></h3>
-        <p class="xs" id="v-why">Pressing a line stands in for saying it. Each one presses the same control you can click above.</p>
-        <ul class="say" id="say"></ul>
-        <p class="heard" id="heard" role="status">Manta’s spoken answer appears here.</p>
-      </div>
     </div>
   </div>
 </section>
@@ -357,7 +358,8 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
   <p class="sub">Two models wrote a proposal each without seeing the other’s, then criticised both.</p>
   <div class="tblwrap" tabindex="0" role="region" aria-labelledby="ds-h">
   <table>
-    <thead><tr><th>Point</th><th>Astra 6.3</th><th>Fable 5.2</th><th>Chosen</th><th>Why</th></tr></thead>
+    <caption class="vh">Where the two proposals differed, what was chosen and why</caption>
+    <thead><tr><th scope="col">Point</th><th scope="col">Astra 6.3</th><th scope="col">Fable 5.2</th><th scope="col">Chosen</th><th scope="col">Why</th></tr></thead>
     <tbody>
       <tr><td>How a mockup says what it can do</td><td>A separate written list of screens and moves, with every control tied to it</td><td>Mark the page’s ordinary controls, nothing more</td><td class="pick">Mark the controls and name what each must show; a short list only for what a control can’t say</td><td>Least work for whoever writes the mockup, and “done” is checked against what is visible</td></tr>
       <tr><td>A canvas</td><td>Keep one: boards on a surface</td><td>Drop it; notes on the page are enough</td><td class="pick">Boards on a surface that moves and zooms</td><td>It is what you asked for: several designs laid out</td></tr>
@@ -415,7 +417,7 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
 (() => {
 'use strict';
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
-const viewer = $('#viewer'), surface = $('#surface'), plane = $('#plane'), status = $('#status'), heard = $('#heard');
+const viewer = $('#viewer'), surface = $('#surface'), plane = $('#plane'), status = $('#status');
 const S = { state: 'ready', running: 8, rows: 'comfortable', version: 3, built: {}, adding: false, edit: null, notes: [], nextN: 1, z: { x: 0, y: 0, s: 1 }, canvas: true, pressing: false, swallow: false, sending: false, lift: 0 };
 const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const shown = el => !!el && el.getClientRects().length > 0;
@@ -504,7 +506,7 @@ const SENTENCE = {
   changed: l => ['k-changed', 'Changed, not confirmed', `“${l}” was pressed and the page changed. This mockup does not name what should appear, so no screen is confirmed.`],
   nothing: l => ['k-failed', 'Not done', `“${l}” was pressed and nothing changed.`],
 };
-function say(kind, by, text, lead) { status.className = 'status ' + kind; status.innerHTML = `${esc(by)} · ${lead ? `<b>${esc(lead)}.</b> ` : ''}${esc(text)}`; }
+function say(kind, by, text, lead) { status.className = 'status ' + kind; status.innerHTML = `${esc(by)}${by.endsWith('Manta') ? ':' : ' ·'} ${lead ? `<b>${esc(lead)}.</b> ` : ''}${esc(text)}`; }
 /* a click by hand goes through the same check */
 document.addEventListener('click', e => {
   if (S.pressing || S.adding) return;
@@ -631,7 +633,8 @@ function select(el) {
 /** The composer floats over the foot of the page: keep the selected element clear of it. */
 function keepClear() {
   const el = S.edit && elOf(S.edit.key); if (!shown(el)) return;
-  const over = el.getBoundingClientRect().bottom + 30 - $('#composer').getBoundingClientRect().top;
+  const r = el.getBoundingClientRect(), c = $('#composer').getBoundingClientRect();
+  const over = r.right > c.left && r.left < c.right ? r.bottom + 30 - c.top : 0;
   if (over > 0 && S.canvas) { S.z.y -= over; S.lift += over; applyView(); } else if (over > 0) { scrollBy(0, over); placeOverlay(); }
 }
 /** When the composer closes, the boards go back to where they were. */
@@ -689,7 +692,7 @@ function setAdding(on) {
   S.adding = on; viewer.classList.toggle('adding', on);
   for (const b of $$('#mbar button, #say button')) b.disabled = on;
   $('#mwhy').textContent = on ? 'Adding a note: click any element in a board. Press Done to switch screens again.' : 'These are the mockup’s own controls. “Paused” is wired to nothing on purpose, to show an honest failure.';
-  $('#v-why').textContent = on ? 'Voice waits while a note is being added: a request is tied to the screen it was made on.' : 'Pressing a line stands in for saying it. Each one presses the same control you can click above.';
+  $('#v-why').textContent = on ? 'Voice waits while a note is being added: a request is tied to the screen it was made on.' : WHY_V;
   drawNotes();
 }
 document.addEventListener('keydown', e => { if (e.key !== 'Escape' || !S.adding) return; if (S.edit) keepEdit(); else setAdding(false); });
@@ -762,6 +765,7 @@ function nextVersion() {
 $('#n-reset').onclick = () => { Object.assign(S, { state: 'ready', running: 8, rows: 'comfortable', version: 3, built: {}, edit: null, notes: [], nextN: 1 }); $('#ver').textContent = 'v3'; $('#n-sent').hidden = true; setAdding(false); buildBoards(); fit(); drawComposer(); say('', 'Start over', 'Back on v3, with no notes.'); };
 
 /* ================= 6. SIMULATED VOICE: which option a sentence means is fixed here; in the product a small, separate choice picks it from the stored list ================= */
+const WHY_V = 'Pressing a line stands in for saying it; it presses the same control you can click. In the product you would just talk.';
 const SAY = [
   { t: 'Show me what happens at the limit', pick: ['state', 'full'] },
   { t: 'Back to the usual case', pick: ['state', 'ready'] },
@@ -771,10 +775,10 @@ const SAY = [
   { t: 'Don’t show the error', unclear: true, hint: 'unclear on purpose' },
   { t: 'Show it paused', pick: ['state', 'paused'], hint: 'fails honestly' },
 ];
-$('#say').innerHTML = SAY.map((l, i) => `<li><button type="button" data-say="${i}">“${esc(l.t)}”${l.hint ? `<small>${esc(l.hint)}</small>` : ''}</button></li>`).join('');
+$('#say').innerHTML = SAY.map((l, i) => `<li><button type="button" data-say="${i}">“${esc(l.t)}”${l.hint ? `<small>${esc(l.hint)}</small>` : ''}</button></li>`).join(''); $('#v-why').textContent = WHY_V;
 $('#say').addEventListener('click', e => {
   const b = e.target.closest('[data-say]'); if (!b) return; const l = SAY[+b.dataset.say];
-  const answer = (kind, lead, text) => { heard.className = 'heard ' + kind; heard.innerHTML = `You: “${esc(l.t)}”<br>Manta: <b>${esc(lead)}.</b> ${esc(text)}`; say(kind, 'Simulated voice', text, lead); };
+  const answer = (kind, lead, text) => say(kind, `You: “${l.t}” · Manta`, text, lead);
   if (l.unclear) return answer('k-unclear', 'Nothing pressed', 'Which screen do you want instead: Usual case, Sandbox limit reached or Couldn’t load?');
   const [control, value] = l.pick, opt = optionOf(control, value);
   if (!opt) {                                                // the move exists in the stored list, but its screen is not showing
