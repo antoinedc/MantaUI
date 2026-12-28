@@ -3,8 +3,8 @@
 //
 // A request is `open` (words are still coming) → `choosing` → done. Speech before the choice is used drops the choice and chooses the words
 // again together; speech that added no words keeps it. A command runs once, with an id made of the call and the request.
-import { DID_MS, FRAME_BYTES, FRAME_MS, HELLO_MS, SEND_NOTES_DID_MS, parseToBox } from "../../shared/voiceWire.mjs";
-import { checkChoice } from "./chooser.mjs";
+import { DID_MS, FRAME_BYTES, FRAME_MS, HELLO_MS, PENDING_MS, SEND_NOTES_DID_MS, parseToBox } from "../../shared/voiceWire.mjs";
+import { checkChoice, stopsHold } from "./chooser.mjs";
 import { SAY_MAX } from "./lookup.mjs";
 import { labelOf, projectIn } from "./names.mjs";
 import { followOpenNote, leftNoteOf, screenForChooser } from "./commands.mjs";
@@ -56,8 +56,10 @@ const clip = (text, max = SAY_MAX) => {
  * @param {object} [deps.clock]
  * @param {() => Promise<object>} [deps.redactor]  checks news for secrets; without it no news is said
  * @param {() => void} [deps.onEnd]
+ * @param {{ question(input: object): Promise<object>, itemWait(input: object): Promise<object> }} [deps.answers]  the engines' answer calls
+ * @param {(questionId: string) => Promise<void>} [deps.classify]  the settle check's classification of a stored question
  */
-export function createCall({ callId, socket, openService, choose, commands, rpc, summaryOf, lookup, projects, log, clock = realClock, onEnd = () => {}, language = "en", translate = null, redactor = null }) {
+export function createCall({ callId, socket, openService, choose, commands, rpc, summaryOf, lookup, projects, log, clock = realClock, onEnd = () => {}, language = "en", translate = null, redactor = null, answers = null, classify = async () => {} }) {
   const t = textsFor(language);
   const endMessage = (code) => (code === "service_refused" || code === "service_lost" ? t.serviceStopped : t.ends[code] ?? t.ends.user);
   let screen = { view: "other", project: null, page: null };
@@ -100,6 +102,10 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
   const talk = { project: null, last: null, lookup: null };
   let carry = null; // { words, question } after an `unclear`
 
+  // the answer shown for 4 s: { id, send, timer, due }
+  let held = null;
+  let holdNo = 0;
+
   // window commands
   const pending = new Map(); // id → resolve
   let doNo = 0;
@@ -117,7 +123,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
 
   // ---------- news (news.mjs) ----------
 
-  const quiet = () => started && !ended && !ending && !userSpeaking && !speaking && !queue.length && !playing && !reading && !carry && running === 0 && request?.state !== "choosing";
+  const quiet = () => started && !ended && !ending && !userSpeaking && !speaking && !queue.length && !playing && !reading && !held && !carry && running === 0 && request?.state !== "choosing";
 
   const leaveTimeToReact = () => {
     lastAddressed = Math.max(lastAddressed, clock.now() - (SILENCE_MS - NEWS_REACT_MS));
@@ -208,6 +214,56 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     ending = { code, timer: clock.setTimeout(() => end(code), BYE_PLAYED_MS) };
   }
 
+  // ---------- the held answer (spec §6): timed here, so that nothing but this box decides that it goes ----------
+
+  const wordsPending = () => userSpeaking || (!!request && request.state !== "done" && !!wordsOf(request));
+
+  function hold({ title, text, send: go }) {
+    if (ended || ending) return;
+    if (held) clock.clearTimeout(held.timer);
+    const item = (held = { id: `p${++holdNo}`, send: go, due: false, timer: null });
+    item.timer = clock.setTimeout(() => {
+      item.due = true;
+      sendHeld();
+    }, PENDING_MS);
+    send({ t: "pending", id: item.id, title, text, ms: PENDING_MS });
+  }
+
+  /** The held answer doesn't go: the question stays open. */
+  function dropHeld(why) {
+    if (!held) return;
+    const { id, timer } = held;
+    clock.clearTimeout(timer);
+    held = null;
+    send({ t: "pending_done", id, outcome: "not_sent" });
+    log({ event: "answer", outcome: "not_sent", why });
+    updateState();
+  }
+
+  /** Sends the held answer once its 4 s are over and everything he said has been understood. */
+  function sendHeld() {
+    if (!held?.due || wordsPending()) return;
+    const item = held;
+    held = null;
+    running++;
+    updateState();
+    (async () => {
+      let result;
+      try {
+        result = await item.send(() => !ended && !ending);
+      } catch (e) {
+        log({ event: "command_failed", command: "answer_question", error: String(e?.code ?? e?.name ?? "error") });
+        result = { outcome: "failed", say: t.didntWork, detail: await reasonInLanguage(reasonOf(e)) };
+      }
+      running--;
+      log({ event: "answer", outcome: result.outcome });
+      if (ended) return;
+      send({ t: "pending_done", id: item.id, outcome: result.outcome, ...(result.say ? { message: result.say } : {}) });
+      if (result.say) speak(result.say, { detail: result.detail });
+      else updateState();
+    })().catch(failed);
+  }
+
   // ---------- the window's commands ----------
 
   function inWindow(name, args) {
@@ -258,6 +314,18 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
 
   async function chooseFor(r) {
     const words = wordsOf(r);
+    const stop = held ? stopsHold(words) : null;
+    if (stop) dropHeld("said");
+    if (stop === "only") {
+      r.state = "done";
+      lastAddressed = clock.now();
+      carry = null;
+      heard(r, true);
+      history.push({ words, said: t.notSentAnswer });
+      while (history.length > 3) history.shift();
+      log({ event: "turn", turn: r.id, words, result: "not_sent", said: t.notSentAnswer });
+      return speak(t.notSentAnswer);
+    }
     const seq = ++r.seq;
     r.state = "choosing";
     r.stash = null;
@@ -272,7 +340,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       const about = projectIn(list.projects, words)?.slug ?? talk.project ?? screen.project;
       if (about) lookup?.ahead?.(about);
       const choice = await choose({
-        words, screen: await screenForChooser(screen, lookup), projects: list.projects, history: [...history], question: carry?.question ?? null, behind: carry?.words || null, lastProject: talk.project,
+        words, screen: await screenForChooser(screen, lookup), projects: list.projects, history: [...history], shown: talk.shown?.view ?? null, question: carry?.question ?? null, behind: carry?.words || null, lastProject: talk.project,
       });
       result = { choice };
     } catch (e) {
@@ -312,6 +380,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     };
 
     if (result.failed) {
+      dropHeld("not_understood");
       lastAddressed = at;
       entry.result = "failed";
       return finish(t.didntGoThrough);
@@ -319,7 +388,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     const prior = asked?.words ?? "";
     const chosen = result.choice;
     const choice = checkChoice(chosen, {
-      words: prior ? `${prior} ${words}` : words, latest: words, question: asked?.question ?? null, projects: list, commands, screen, leftNote: leftNoteOf(talk, screen), language,
+      words: prior ? `${prior} ${words}` : words, latest: words, question: asked?.question ?? null, projects: list, commands, screen, shown: talk.shown?.view ?? null, leftNote: leftNoteOf(talk, screen), language,
     });
     entry.result = choice.kind === "command" ? choice.name : choice.kind;
     if (choice.kind !== chosen.kind) entry.checkFailed = chosen.name;
@@ -328,16 +397,22 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     if (choice.kind === "not_for_manta") {
       if (choice.declined) carry = null;
       log({ ...entry, billedSeconds: service.seconds() });
+      sendHeld(); // talk with someone else stops nothing
       return updateState();
     }
     lastAddressed = at;
+    // what wasn't understood, a no and a goodbye stop a held answer
+    if (choice.kind === "unclear" || choice.kind === "declined" || choice.name === "end_call") dropHeld(choice.name ?? choice.kind);
     if (choice.kind === "unclear") {
       carry = { words: choice.drop ? "" : [carry?.words, words].filter(Boolean).join(" "), question: choice.question };
       return finish(choice.question);
     }
     carry = null;
     if (choice.kind === "declined") return finish(t.leftIt);
-    if (choice.kind === "no_such_command") return finish(choice.wanted ? t.cant(choice.wanted) : t.cantThat);
+    if (choice.kind === "no_such_command") {
+      finish(choice.wanted ? t.cant(choice.wanted) : t.cantThat);
+      return sendHeld();
+    }
 
     const command = commands.find((c) => c.name === choice.name);
     const ack = command.ack === "check" ? t.letMeCheck : command.ack === "doing" ? t.acks[ackNo++ % t.acks.length] : null;
@@ -345,15 +420,22 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       screen, projects: list, callId, turn: r.id, at: r.endAt, t, log, language, talk, clock,
       words: prior ? `${prior} ${words}` : words,
       translate: translate ? (text) => translate(text, list.map((p) => p.name)) : null,
-      rpc, summaryOf, lookup, window: inWindow,
+      rpc, summaryOf, lookup, window: inWindow, answers, classify, hold,
       hush: () => {
         stops++;
         news?.giveUp();
         hush();
       },
     };
+    // another answer replaces the held one, which doesn't go while this one is looked at
+    const replaced = command.name === "answer_question" ? held : null;
+    if (replaced) {
+      clock.clearTimeout(replaced.timer);
+      replaced.due = false;
+    }
     running++;
     updateState();
+    if (!replaced) sendHeld();
     let outcome = null;
     const run = (async () => {
       try {
@@ -374,6 +456,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     }
     await run;
     running--;
+    if (replaced && held === replaced) dropHeld("replaced");
     if (ended) {
       log({ ...entry, said: "", ended: true });
       return;
@@ -418,6 +501,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
         r.stash = null;
         use().catch(failed);
       }
+      sendHeld(); // speech that added no words
       pump();
     },
     audio(pcm) {
@@ -497,13 +581,20 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     }
     if (!started) return;
     if (now - startedAt >= LIMIT_MS) return end("limit");
-    const busy = userSpeaking || speaking || queue.length || reading || running > 0 || request?.state === "choosing";
+    const busy = userSpeaking || speaking || queue.length || reading || held || running > 0 || request?.state === "choosing";
     if (!busy && now - lastAddressed >= SILENCE_MS) end("silence");
   }
 
   /** Ends the call. `silent`: the window is already gone. */
   function end(code, { silent = false } = {}) {
     if (ended) return Promise.resolve();
+    if (held) {
+      // whatever ends the call, a held answer doesn't go
+      clock.clearTimeout(held.timer);
+      if (!silent) send({ t: "pending_done", id: held.id, outcome: "not_sent" });
+      log({ event: "answer", outcome: "not_sent", why: code });
+      held = null;
+    }
     if (!silent) send({ t: "ended", code, message: endMessage(code) });
     ended = true;
     news?.giveUp();
@@ -568,6 +659,9 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
           if (resolve) resolve(msg.ok ? { ok: true, data: msg.data } : { ok: false, code: msg.code, message: msg.message });
           return;
         }
+        case "dont_send":
+          if (held?.id === msg.id) dropHeld("dont_send"); // a press after it went changes nothing: the card then says it went
+          return;
         case "end":
           return end("user");
         default:

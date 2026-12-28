@@ -249,7 +249,7 @@ const NOT_PLAIN = new Set(["except", "but", "without", "sauf", "sans", "hormis",
 const RANGE = new Set(["to", "through", "thru", "until", "a", "jusqu'a", "jusqu'au"]);
 const AND = new Set(["and", "et"]);
 // after these, "one" is a number; after these, it is a pronoun
-const ONE_IS_A_NUMBER_AFTER = new Set(["note", "notes", "number", "numero", "n", "la"]);
+const ONE_IS_A_NUMBER_AFTER = new Set(["note", "notes", "number", "numero", "n", "la", "option", "choix", "choice", "answer", "reponse"]);
 const ONE_IS_A_PRONOUN_AFTER = new Set(["this", "that", "the"]);
 const COUNT_AFTER = new Set(["all", "the", "les", "tous", "toutes"]);
 const AROUND_A_BARE_ONE = new Set(["please", "number", "numero", "note", "yes", "yeah", "oui", "ok", "okay", "just", "juste", "la", "le", "s'", "il", "te", "plait"]);
@@ -390,6 +390,43 @@ function sendsWhatHeSaid(which, { latest, words, screen, leftNote, saidAll, plai
   return same([...new Set(meant)]);
 }
 
+// ---- an answer to the question shown, and what stops one that is about to go --------------------------------------------------------------
+
+const RECOMMEND = /^(?:recommend|recommand|suggest|sugger|conseil|preconis)/;
+const STOPPERS = new Set(["stop", "wait", "attends", "attendez"]);
+
+/**
+ * Do these words stop an answer held for 4 s? "only": they ask for nothing else; "some": they stop it and ask for more; null: they don't.
+ */
+export function stopsHold(text) {
+  const words = normalized(text);
+  if (!refusals(words) && !words.some((w) => STOPPERS.has(w))) return null;
+  return words.every((w) => DECLINE_ONLY.has(w) || STOPPERS.has(w) || w === "hold" || w === "on") ? "only" : "some";
+}
+
+/**
+ * `answer_question`: the option goes only when his newest words name it (its number or place, or "recommended"). Anything else, a
+ * description of an option included, is asked back. With nothing shown, or a question that needs a tap, the command says so itself.
+ */
+function checkAnswer(choice, { latest, shown, t }) {
+  const newest = normalized(latest);
+  const ask = (question) => ({ kind: "unclear", question });
+  if (refusals(newest) > 0) return ask(t.whichOne);
+  if (!shown || shown.tap) return choice;
+  const said = readNumbers(latest, true);
+  const option = String(choice.args.option).trim().toLowerCase();
+  if (option === "recommended") {
+    const found = shown.options.some((o) => o.recommended || /\(recommended\)/i.test(o.label));
+    if (!found) return ask(t.noRecommended(shown.options.map((o) => o.label)));
+    return newest.some((w) => RECOMMEND.test(w)) && !said.named.length && !said.counts.length ? choice : ask(t.whichOne);
+  }
+  const count = shown.options.length;
+  const meant = [...new Set(said.named.map((x) => x.number ?? (x.place > 0 ? x.place : count)))];
+  const n = Number(option);
+  const matches = said.plain && !said.counts.length && meant.length === 1 && meant[0] === n && n >= 1 && n <= count;
+  return matches ? choice : ask(t.whichOne);
+}
+
 /**
  * The checks of section 4, on what the model chose. A failed one becomes `unclear`, and nothing runs.
  * `language`: the call's (chooses the sentences asked back). `words`: all the user's words of this request (with those of the question it answers); `latest`: the newest ones; `question`: the one
@@ -416,6 +453,7 @@ export function checkChoice(choice, { words, latest = words, question = null, pr
   const command = commands.find((c) => c.name === choice.name);
   const { args } = choice;
   const unclear = (question) => ({ kind: "unclear", question });
+  if (choice.name === "answer_question") return checkAnswer(choice, { latest, shown, t });
   // "Send it or not?" is answered once: unless his next words are a clear yes, they are judged on their own.
   const alone = answering && !clearYes(newest, language);
   const said = alone ? newest : normalized(words);
@@ -452,11 +490,5 @@ export function checkChoice(choice, { words, latest = words, question = null, pr
     }
   }
 
-  if (choice.name === "answer_question" && args.option === "recommended" && shown) {
-    const labels = shown.options.map((o) => o.label);
-    if (!labels.some((l) => /\(recommended\)/i.test(l))) {
-      return unclear(t.noRecommended(labels));
-    }
-  }
   return project ? { ...choice, args: { ...args, project } } : choice;
 }

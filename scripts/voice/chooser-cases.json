@@ -2444,6 +2444,15 @@
   {"id": "p21", "words": "Est-ce que Nora a répondu ?", "expect": {"command": "ask_project", "args": {}}, "screen": "harbor", "language": "fr"},
   {"id": "p22", "words": "On en est où sur les factures dans Harbor ?", "expect": {"command": "ask_project", "args": {"project": "Harbor"}}, "screen": "home", "language": "fr"},
   {"id": "p23", "words": "Non, ce n'est pas ce que j'ai demandé.", "expect": {"command": "ask_project", "args": {"again": true}}, "screen": "harbor", "language": "fr", "history": [{"words": "Where are we on refunds in Harbor?", "said": "(answered about Harbor)"}]},
-  {"id": "p24", "words": "Qu'est-ce qu'on a décidé pour les remboursements de Lantern ?", "expect": {"command": "ask_project", "args": {"project": "Lantern"}}, "screen": "home", "language": "fr"}
+  {"id": "p24", "words": "Qu'est-ce qu'on a décidé pour les remboursements de Lantern ?", "expect": {"command": "ask_project", "args": {"project": "Lantern"}}, "screen": "home", "language": "fr"},
+  {"id": "a01", "words": "The second one.", "expect": {"command": "answer_question", "args": {"option": "2"}}, "question": "plain"},
+  {"id": "a02", "words": "Go with your recommendation.", "expect": {"command": "answer_question", "args": {"option": "recommended"}}, "question": "rec"},
+  {"id": "a03", "words": "The one about the left side.", "expect": {"kind": "unclear"}, "question": "plain"},
+  {"id": "a04", "words": "What does Lantern want to know from me?", "expect": {"command": "show_question", "args": {"project": "Lantern"}}},
+  {"id": "a05", "words": "La deuxième.", "expect": {"command": "answer_question", "args": {"option": "2"}}, "question": "plain", "language": "fr"},
+  {"id": "a06", "words": "Prends celle que tu recommandes.", "expect": {"command": "answer_question", "args": {"option": "recommended"}}, "question": "rec", "language": "fr"},
+  {"id": "a07", "words": "Vas-y avec ta recommandation.", "expect": {"command": "answer_question", "args": {"option": "recommended"}}, "question": "rec", "language": "fr"},
+  {"id": "a08", "words": "Celle qui est centrée.", "expect": {"kind": "unclear"}, "question": "plain", "language": "fr"},
+  {"id": "a09", "words": "Quelle est la question de Lantern ?", "expect": {"command": "show_question", "args": {"project": "Lantern"}}, "language": "fr"}
  ]
 }

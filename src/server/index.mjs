@@ -4142,6 +4142,9 @@ const voice = createVoice({
   rpc: (channel, arg) => dispatch(rpcHandlers, channel, arg === undefined ? [] : [arg]),
   summaryOf: async (slug) => (await projectSummariesWriter?.viewAll())?.[slug]?.short ?? null,
   foldersOf: (slug) => agentsEngine.registeredFoldersOf(slug),
+  // an answer given in a call goes through the engines themselves, which lock it (voice mode §6)
+  answers: { question: (input) => agentsEngine.questionAnswer(input), itemWait: (input) => agentsEngine.itemWaitAnswer(input) },
+  classify: (id) => settleCapturedRef.current.classifyQuestion(id),
   // what a question about a project is answered from (voice/lookup.mjs): reads only, nothing that sends or wakes a conversation
   readers: {
     workProject: (slug) => workFeed.project({ project: slug }),
