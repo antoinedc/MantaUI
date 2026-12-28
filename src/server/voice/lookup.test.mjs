@@ -38,7 +38,7 @@ function rig(over = {}, reply = (s) => ({ found: true, happened: "Nora replied."
   };
   const lookup = createLookup(readers, { clock, warn: (w) => seen.warnings.push(w), ...options });
   const ask = (more = {}) => lookup({ slug: "harbor", name: "Harbor", question: "Has Nora replied?", words: "has Nora replied", lookFor: "Nora replied invoices", ...more });
-  return { clock, seen, ask, readers };
+  return { clock, seen, ask, readers, lookup };
 }
 
 test("a reply one minute old that no index has yet is read from the newest conversation and answered", async () => {
@@ -261,4 +261,57 @@ test('French "compte" as the verb keeps the number; the account still loses it',
     ["The account 1234 users share", "The account … users share"],
   ];
   for (const [text, out] of removed) assert.equal(withoutNumbers(text), out, text);
+});
+
+test("a window read ahead serves the next question of that project once, while it is fresh; a failed one is read again", async () => {
+  const reads = [];
+  let fail = false;
+  const projectWindow = async (slug) => {
+    reads.push(slug);
+    if (fail) { fail = false; throw new Error("busy"); }
+    return { newest: "ses_a", complete: true, records: [record("m1", "Nora replied about the invoices.", 900_000)] };
+  };
+  const r = rig({ projectWindow });
+  r.lookup.ahead("harbor");
+  r.lookup.ahead("harbor");
+  assert.equal((await r.ask()).say, "Nora replied.");
+  assert.deepEqual(reads, ["harbor"]);
+  await r.ask();
+  assert.equal(reads.length, 2, "the next question reads what was said since");
+  r.lookup.ahead("lantern");
+  await r.ask();
+  assert.deepEqual(reads.slice(2), ["lantern", "harbor"]);
+  r.lookup.ahead("harbor");
+  await r.clock.advance(15_000);
+  await r.ask();
+  assert.deepEqual(reads.slice(4), ["harbor", "harbor"]);
+  fail = true;
+  r.lookup.ahead("harbor");
+  const out = await r.ask();
+  assert.equal(out.say, "Nora replied.");
+  assert.deepEqual(out.stats.unread, []);
+});
+
+test("a slow search of older conversations is waited for 3.5 s once all else is read; a slow window longer", async () => {
+  const never = () => new Promise(() => {});
+  const search = rig({ searchConversations: never });
+  const one = search.ask();
+  await search.clock.advance(3400);
+  assert.equal(search.seen.prompts.length, 0);
+  await search.clock.advance(200);
+  assert.deepEqual((await one).stats.unread, ["conversations"]);
+  const both = rig({ searchConversations: never, projectWindow: never, summary: async () => ({ short: "Nora replied.", writtenAt: 1 }) });
+  const two = both.ask();
+  await both.clock.advance(6900);
+  assert.equal(both.seen.prompts.length, 0);
+  await both.clock.advance(200);
+  assert.deepEqual((await two).stats.unread.sort(), ["conversations", "window"]);
+});
+
+test("the writer is told his other projects, whose news is not this one's", async () => {
+  const r = rig();
+  await r.ask({ others: ["Lantern", "Bluebird"] });
+  assert.match(r.seen.prompts[0], /His other projects are Lantern, Bluebird\..* is not about Harbor/);
+  await r.ask();
+  assert.doesNotMatch(r.seen.prompts[1], /other projects/);
 });

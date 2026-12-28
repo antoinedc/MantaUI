@@ -6,7 +6,7 @@
 import { DID_MS, FRAME_BYTES, FRAME_MS, HELLO_MS, SEND_NOTES_DID_MS, parseToBox } from "../../shared/voiceWire.mjs";
 import { checkChoice } from "./chooser.mjs";
 import { SAY_MAX } from "./lookup.mjs";
-import { labelOf } from "./names.mjs";
+import { labelOf, projectIn } from "./names.mjs";
 import { textsFor } from "./text.mjs";
 
 export const SILENCE_MS = 60_000;
@@ -213,6 +213,9 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     const list = { projects: [] };
     try {
       list.projects = await projects();
+      // the slowest read of an answer starts while the command is being chosen
+      const about = projectIn(list.projects, words)?.slug ?? talk.project ?? screen.project;
+      if (about) lookup?.ahead?.(about);
       const choice = await choose({
         words, screen, projects: list.projects, history: [...history], question: carry?.question ?? null, behind: carry?.words || null, lastProject: talk.project,
       });

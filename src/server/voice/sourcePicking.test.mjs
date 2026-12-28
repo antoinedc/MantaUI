@@ -176,7 +176,7 @@ test("the writer is told the order, what nothing new means, to state no count, a
   assert.match(r.prompts[0], /where things stand/i);
   assert.match(r.prompts[0], /nothing new.*does not undo/i);
   assert.match(r.prompts[0], /no count of your own/i);
-  assert.match(r.prompts[0], /at most 200 characters.*only what the two others leave out/i);
+  assert.match(r.prompts[0], /at most 200 characters.*only when a list he asked for did not fit/i);
 });
 
 test("the detail shown is at most 200 characters, cut between words; the lengths of prompt and reply are counted", async () => {

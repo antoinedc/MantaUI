@@ -8,6 +8,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createKnowledgeEngine } from "./knowledge/engine.mjs";
 import { execGitRunner, fakeBackgroundBudget, makeRepo, tmpDir } from "./knowledge/testHelpers.mjs";
+import { createSessionPlacer } from "./work/wiring.mjs";
 import { createWorkFeed } from "./work/feed.mjs";
 import { createStatusBlock } from "./work/feedWiring.mjs";
 import { buildFeedHandlers } from "./work/feedRpc.mjs";
@@ -110,4 +111,29 @@ test("when the registry can't open, the reads answer with no projects and don't 
 
 test("index.mjs waits for the whole warm-up nowhere it only reads the registry", () => {
   assert.equal(/await knowledgeEngine\.ready/.test(index), false); // (a boolean: a failed match would print the whole file)
+});
+
+test("a chat is placed in its project (deliver, send_file, serve_page) while the knowledge warm-up is still running", async (t) => {
+  const dir = await tmpDir("deliver-warmup-");
+  const repo = await makeRepo({ remote: "https://github.com/acme/widget.git" });
+  const deps = depsIn(dir);
+  const earlier = createKnowledgeEngine(deps);
+  await earlier.ready();
+  const { slug } = await earlier.registry.identify(repo);
+  await earlier.stop();
+
+  let finishRefresh;
+  const refreshing = new Promise((resolve) => { finishRefresh = resolve; });
+  const engine = createKnowledgeEngine({ ...deps, projectRules: () => refreshing.then(() => []) });
+  let isReady = false;
+  const ready = engine.ready().then(() => { isReady = true; });
+  t.after(async () => { finishRefresh(); await ready; await engine.stop(); });
+
+  const { ready: placerReady, identify } = new Function("knowledgeEngine", `
+    ${sourceOf(/\n(const openedRegistry = .*)\n/)}
+    return { ${sourceOf(/createArtifactWork\(\{\n(?:  .*\n)*?(  ready: .*\n  identify: async \(directory\) => \{\n(?:    .*\n)+  \},)\n/)} };
+  `)(engine);
+  const place = createSessionPlacer({ readSession: async () => ({ state: "found", session: { directory: repo } }), ready: placerReady, identify });
+  assert.equal(await answered(place("ses_chat")), slug);
+  assert.equal(isReady, false, "the warm-up is still running");
 });

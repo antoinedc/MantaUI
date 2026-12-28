@@ -12,7 +12,7 @@ import { askOfSession } from "./work.mjs";
 
 const NOTE_ASKS = 20;
 const LIST_MAX = 100;
-const ENDED_SHOWN_MS = 7 * 24 * 60 * 60 * 1000;
+export const ENDED_SHOWN_MS = 7 * 24 * 60 * 60 * 1000;
 const TIMELINE_PAGES = 5;
 const NEWEST_RECORDS = 20; // enough to see where the last reply is
 const ASK_ID = /^ask_[0-9a-f]{12}$/;
@@ -72,7 +72,7 @@ function messagesOf(o, waiting, answered) {
 }
 
 /** The assistant messages of the reply being made (oldest-first records): back to the last finished reply, as `replyInputs` reads them. */
-function replyMessages(records) {
+export function replyMessages(records) {
   const ids = [];
   for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i];

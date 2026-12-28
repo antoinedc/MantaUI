@@ -235,3 +235,13 @@ test("an unclear turn is logged with why, and no other turn", async () => {
   const turns = c.calls.log.filter((e) => e.event === "turn");
   assert.deepEqual(turns.map((e) => e.why), [undefined, "no_call"]);
 });
+
+test("the window is read ahead while the command is chosen: of the project named, else the last talked about, else the one on screen", async () => {
+  const ahead = [];
+  const lookup = Object.assign(async () => ({ say: "Yes.", detail: "", found: true, stats: {} }), { ahead: (slug) => ahead.push(slug) });
+  const c = fakeCall({ choices: { q: question, "has Nora replied in lantern": question }, lookup, projects: PROJECTS });
+  await start(c, screenOf(null));
+  await say(c, "has Nora replied in lantern");
+  await say(c, "q");
+  assert.deepEqual(ahead, ["lantern", "harbor"]);
+});
