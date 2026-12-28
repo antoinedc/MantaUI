@@ -73,7 +73,7 @@ test("a turn completed since a moment: read once, and again after the conversati
   assert.equal(await w.work.completedSince("ses_work", 200), false);
   assert.equal(w.turnReads, 1);
   w.succeededAt = 300;
-  w.work.observe({ kind: "stream", sub: "turnComplete", sessionId: "ses_work" });
+  w.work.observe({ kind: "opencode", payload: { type: "session.execution.succeeded", data: { sessionID: "ses_work" } } });
   assert.equal(await w.work.completedSince("ses_work", 200), true);
   assert.equal(await w.work.completedSince("ses_work", 200), true);
   assert.equal(w.turnReads, 2);

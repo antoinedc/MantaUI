@@ -1795,11 +1795,22 @@ export async function listRawTimeline(sessionId, { type, signal, maxPages = TIME
 export async function readLastTurnEnd(sessionId, { signal } = {}) {
   // (the API's `type` filter has no "idle": the newest page is read and the idle records picked out of it)
   const idle = await listRawTimeline(sessionId, { maxPages: 1, limit: 20, signal });
-  const ends = idle.filter((r) => r?.type === "idle" && Number.isFinite(r.time?.created) && typeof r.outcome === "string");
+  return lastTurnEndOf(idle);
+}
+
+/** `readLastTurnEnd` over a session's newest records, oldest first. Pure. */
+export function lastTurnEndOf(records) {
+  const ends = records.filter((r) => r?.type === "idle" && Number.isFinite(r.time?.created) && typeof r.outcome === "string");
+  const ok = [...ends].reverse().find((r) => r.outcome === "succeeded");
+  const succeededAt = ok ? ok.time.created : null;
+  // A turn cut by a restart of OpenCode leaves no idle record: only its reply, ended as aborted, with nothing after it.
+  const tail = records.at(-1);
+  if (tail?.type === "assistant" && tail.error?.type === "aborted" && Number.isFinite(tail.time?.created)) {
+    return { outcome: "interrupted", at: tail.time.completed ?? tail.time.created, succeededAt };
+  }
   const last = ends[ends.length - 1];
   if (!last) return null;
-  const ok = [...ends].reverse().find((r) => r.outcome === "succeeded");
-  return { outcome: last.outcome, ...(last.error ? { error: errorFromV2(last.error) } : {}), at: last.time.created, succeededAt: ok ? ok.time.created : null };
+  return { outcome: last.outcome, ...(last.error ? { error: errorFromV2(last.error) } : {}), at: last.time.created, succeededAt };
 }
 
 /**

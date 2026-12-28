@@ -77,9 +77,10 @@ export function createConversationWork({ listRunningShells, readSession, readLas
 
     /** Reads the box's bus. Answers the conversation whose command just started or ended, else null. */
     observe(evt) {
-      if (evt?.kind === "stream" && (evt.sub === "running" || evt.sub === "turnComplete")) turns.delete(evt.sessionId);
-      if (evt?.kind !== "opencode" || !String(evt.payload?.type).startsWith("shell.")) return null;
-      const { type, data, location } = evt.payload;
+      if (evt?.kind !== "opencode") return null;
+      const { type, data, location } = evt.payload ?? {};
+      if (String(type).startsWith("session.execution.")) turns.delete(data?.sessionID);
+      if (!String(type).startsWith("shell.")) return null;
       if (location?.directory) shells.delete(location.directory);
       else shells.clear();
       if (type === "shell.created") {

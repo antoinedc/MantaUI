@@ -4870,6 +4870,8 @@ const stopOpencodePump = oc.subscribeEvents((onOpencodeEvent = (raw) => runAsOcS
     void pendingAsks.reconcile(); // never rejects
     foreignResume.onConnect();
     conversationWork.reset();
+    // a turn OpenCode cut while it restarted says no idle: what waits behind it (a wake included) is released now, not in ten minutes
+    if (reconnect) void promptDelivery.sweepStale({ all: true });
     void killedCommandNotices?.check(); // a reconnect may be a new OpenCode process: what it killed is told (never rejects)
     // Shell results posted while nothing was listening, to a chat since handed off, have no other way to the chat that continues it.
     handoffEngine.relayMissedShellResults().catch((e) => console.warn("[handoff] missed shell results failed:", e?.message ?? e));
