@@ -6,6 +6,7 @@ export const languageOf = (value) => (value === "fr" ? "fr" : "en");
 
 const EN_COUNTS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
 const FR_COUNTS = ["zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix", "onze", "douze"];
+const capital = (word) => word.charAt(0).toUpperCase() + word.slice(1);
 const listed = (labels, or) => (labels.length < 2 ? labels.join("") : `${labels.slice(0, -1).join(", ")} ${or} ${labels.at(-1)}`);
 const title = (t) => String(t ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
 
@@ -66,6 +67,18 @@ const en = {
   aboutProject: (name, say) => `${name}: ${say}`,
   asOf: (date) => `As of ${date.toLocaleDateString("en-GB", { day: "numeric", month: "long" })}:`,
   sentTo: (name) => `Sent to ${name}.`,
+  noPageOpen: "There's no page open.",
+  noNotes: "There are no notes on this page.",
+  noNote: (which) => (which === "next" || which === "previous" ? `There's no ${which} note.` : `There's no note ${which}.`),
+  noteHasNoWords: (n) => `Note ${n} has no words.`,
+  cantReadNote: "I can't read that note out. It's on screen.",
+  noteAdded: "Note added.",
+  noteUnknown: "I don't know if the note was added. Check the page.",
+  noteUnsaved: "The note you're writing isn't added yet.",
+  noDraft: "There's no note to send.",
+  notesSent: (n) => (n === 1 ? "Note sent." : `${capital(EN_COUNTS[n] ?? String(n))} notes sent.`),
+  notSent: "It didn't go. Nothing was marked as sent.",
+  sendUnknown: "I don't know if it went. Check the page.",
   bye: "Bye.",
 };
 
@@ -125,6 +138,18 @@ const fr = {
   whatToLookUp: "Qu'est-ce que je dois chercher ?",
   aboutProject: (name, say) => `${name} : ${say}`,
   asOf: (date) => `Au ${date.toLocaleDateString("fr-FR", { day: "numeric", month: "long" })} :`,
+  noPageOpen: "Aucune page n'est ouverte.",
+  noNotes: "Il n'y a pas de note sur cette page.",
+  noNote: (which) => (which === "next" ? "Il n'y a pas de note suivante." : which === "previous" ? "Il n'y a pas de note précédente." : `Il n'y a pas de note ${which}.`),
+  noteHasNoWords: (n) => `La note ${n} n'a pas de texte.`,
+  cantReadNote: "Je ne peux pas lire cette note à voix haute. Elle est à l'écran.",
+  noteAdded: "Note ajoutée.",
+  noteUnknown: "Je ne sais pas si la note a été ajoutée. Regarde la page.",
+  noteUnsaved: "La note que tu écris n'est pas encore ajoutée.",
+  noDraft: "Il n'y a aucune note à envoyer.",
+  notesSent: (n) => (n === 1 ? "Note envoyée." : `${capital(FR_COUNTS[n] ?? String(n))} notes envoyées.`),
+  notSent: "Ce n'est pas parti. Rien n'est marqué comme envoyé.",
+  sendUnknown: "Je ne sais pas si c'est parti. Regarde la page.",
   bye: "Salut.",
 };
 

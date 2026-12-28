@@ -705,6 +705,17 @@
    "screen": "note2"
   },
   {
+   "id": "p17",
+   "screen": "note1",
+   "words": "Send the note.",
+   "expect": {
+    "command": "send_notes",
+    "args": {
+     "which": "this"
+    }
+   }
+  },
+  {
    "id": "p16",
    "words": "Send notes one and three.",
    "expect": {

@@ -6,6 +6,9 @@
 // → "Let me check.", "doing" → "On it." and the like, null → nothing) and `run(ctx, args)`, which resolves to
 // `{ say?, detail?, end? }`: the sentence, what the bar also shows, or the call's end code. A thrown error is "That didn't work.".
 //
+// The desk also asks here for the note last left on the page on screen (`leftNoteOf`) and for the screen as the chooser may see it
+// (`screenForChooser`).
+//
 // `ctx` (built by the desk): `t` (the sentences, text.mjs), `translate(text)` (only in a French call), `log(entry)`, `screen`, `projects` [{slug,name,aka?}], `callId`, `turn`, `at`, `rpc(channel, arg)`, `window(name, args)` →
 // `{ ok: true, data } | { ok: false, code, message } | { timedOut: true }`, `summaryOf(slug)`, `lookup(question)` (lookup.mjs), `words`
 // (his, with those behind the question they answer), `language`, `clock`, and `talk`: what the call remembers ({ project, last, lookup }).
@@ -91,6 +94,42 @@ export function whatsNewSentence(ctx, needs, ready) {
   const source = needs.total > 0 ? needs : ready;
   const slug = Object.keys(source.byProject).find((s) => source.byProject[s] > 0 && nameOf(ctx, s));
   return ctx.t.whatsNew({ name: slug ? nameOf(ctx, slug) : null, answer: needs.total > 0, more: total - 1 });
+}
+
+/** A page's note texts as they may leave the box. Null when they can't be checked: then they don't leave it. */
+async function cleared(lookup, texts) {
+  try {
+    return (await lookup?.scrub?.(texts)) ?? null;
+  } catch (e) {
+    console.warn("[voice] couldn't check a page's notes for secrets:", e?.name ?? "error");
+    return null;
+  }
+}
+
+/** The screen the chooser is told of: the notes of the open page without e-mail addresses, numbers or secrets. */
+export async function screenForChooser(screen, lookup) {
+  const notes = screen.page?.notes;
+  if (!notes?.length) return screen;
+  const texts = await cleared(lookup, notes.map((n) => n.text));
+  return { ...screen, page: { ...screen.page, notes: notes.map((n, i) => ({ ...n, text: texts?.[i] ?? "" })) } };
+}
+
+/** The number of the note left last in this call, if it was left on the page on screen. */
+export const leftNoteOf = (talk, screen) => (talk.left && talk.left.page === screen.page?.id ? talk.left.n : null);
+
+/** Which notes `send_notes` names: "all", their numbers, or `{ ask }` when the words don't single them out. */
+function notesToSend(ctx, which) {
+  const drafts = ctx.screen.page.notes.filter((n) => !n.sent);
+  const said = which.trim().toLowerCase();
+  if (said === "all") return { which: "all" };
+  if (said === "this") {
+    const n = ctx.screen.page.current ?? leftNoteOf(ctx.talk, ctx.screen) ?? (drafts.length === 1 ? drafts[0].n : null);
+    if (n != null) return { which: [n] };
+  } else {
+    const numbers = said.match(/\d+/g);
+    if (numbers) return { which: [...new Set(numbers.map(Number))] };
+  }
+  return drafts.length ? { ask: ctx.t.whichNote(drafts.length) } : { none: true };
 }
 
 export const COMMANDS = [
@@ -243,6 +282,71 @@ export const COMMANDS = [
         spoken: { noteId: `voice-${ctx.callId}-${ctx.turn}`, recordedAt: ctx.at },
       });
       return { say: ctx.t.sentTo(p.name) };
+    },
+  },
+  {
+    name: "show_note",
+    description: "Open and read out one note pinned on the page on screen (\"show me the first note\", \"next note\", \"what's the last one?\").",
+    input: object({ which: { type: "string", description: "\"first\", \"next\", \"previous\", \"last\", or the note's number in digits" } }),
+    runs: "window",
+    sends: false,
+    ack: "doing",
+    async run(ctx, args) {
+      if (!ctx.screen.page) return { say: ctx.t.noPageOpen, plain: true };
+      const which = args.which.trim().toLowerCase();
+      const answer = await ctx.window("show_note", { which });
+      if (answer.timedOut) return { say: ctx.t.couldntOpen, plain: true };
+      if (!answer.ok) {
+        if (answer.code === "nothing_there") return { say: ctx.t.noNotes, plain: true };
+        if (answer.code === "not_found") return { say: ctx.t.noNote(which), plain: true };
+        if (answer.code === "ambiguous") return { say: ctx.t.noteUnsaved, plain: true };
+        return { say: ctx.t.didntWork, detail: answer.message, plain: true };
+      }
+      const { n, text } = answer.data ?? {};
+      if (!String(text ?? "").trim()) return { say: ctx.t.noteHasNoWords(n), plain: true };
+      const texts = await cleared(ctx.lookup, [String(text)]);
+      return { say: texts ? texts[0] : ctx.t.cantReadNote, plain: true };
+    },
+  },
+  {
+    name: "leave_note",
+    description: "Write a new note on the page on screen: only when he says to leave, add or write a note. `text` is the note, in his own words.",
+    input: object({ text: { type: "string", description: "The note, in the user's own words" } }),
+    runs: "window",
+    sends: false,
+    ack: "doing",
+    async run(ctx, args) {
+      const { page } = ctx.screen;
+      if (!page) return { say: ctx.t.noPageOpen, plain: true };
+      const answer = await ctx.window("leave_note", { text: args.text });
+      if (answer.timedOut) return { say: ctx.t.noteUnknown, plain: true };
+      if (!answer.ok) return { say: ctx.t.didntWork, detail: answer.message, plain: true };
+      if (Number.isInteger(answer.data?.n)) ctx.talk.left = { page: page.id, n: answer.data.n };
+      return { say: ctx.t.noteAdded };
+    },
+  },
+  {
+    name: "send_notes",
+    description: "Send notes of the page on screen to whoever made it (\"send the note\", \"send them all\", \"send notes one and three\").",
+    input: object({ which: { type: "string", description: "\"this\" for one note he doesn't number (\"send it\", \"send the note\"), \"all\" for every note, or the numbers in digits such as \"2\" or \"1, 3\"" } }),
+    runs: "window",
+    sends: true,
+    ack: "doing",
+    async run(ctx, args) {
+      if (!ctx.screen.page) return { say: ctx.t.noPageOpen, plain: true };
+      const picked = notesToSend(ctx, args.which);
+      if (picked.ask) return { say: picked.ask, plain: true, ask: true };
+      if (picked.none) return { say: ctx.t.noDraft, plain: true };
+      const left = leftNoteOf(ctx.talk, ctx.screen);
+      const answer = await ctx.window("send_notes", { which: picked.which });
+      if (answer.timedOut) return { say: ctx.t.sendUnknown, plain: true };
+      if (!answer.ok) {
+        if (answer.code === "nothing_there") return { say: ctx.t.noDraft, detail: answer.message, plain: true };
+        if (answer.code === "ambiguous") return { say: ctx.t.noteUnsaved, plain: true };
+        return { say: ctx.t.notSent, detail: answer.message, plain: true };
+      }
+      if (left !== null && (picked.which === "all" || picked.which.includes(left))) ctx.talk.left = null;
+      return { say: ctx.t.notesSent(answer.data?.count) };
     },
   },
   {
