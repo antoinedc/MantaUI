@@ -6,14 +6,16 @@
 import { ArtifactError } from "./artifactBook.mjs";
 
 const UNAVAILABLE = "Couldn't load artifacts. Try again";
+const CHANGES_UNAVAILABLE = "Couldn’t save your changes. Trying again.";
 
 /**
  * @param {ReturnType<import('./artifactBook.mjs').createArtifactBook> | null} book  null when not wired (tests): the channels then answer 503.
- * @param {{ warn?: Function, pages?: { share: Function, feedbackTarget: Function, sendFeedback: Function } | null, routineNames?: ((ids: string[]) => Promise<Record<string, string>>) | null, projectNames?: ((slugs: string[]) => Promise<Record<string, string>>) | null }} [o]
+ * @param {{ warn?: Function, pages?: { share: Function, feedbackTarget: Function, sendFeedback: Function } | null, changes?: ReturnType<import('./pageChanges.mjs').createPageChanges> | null, routineNames?: ((ids: string[]) => Promise<Record<string, string>>) | null, projectNames?: ((slugs: string[]) => Promise<Record<string, string>>) | null }} [o]
+ *   `changes` (the person's notes and changes on a page, pageChanges.mjs): without it its channels answer 503.
  *   `pages` (the page tools of the box): without it its channels answer 503. `routineNames` (the routines engine's) says each routine's name NOW, so a routine's report row leads with it (and a rename shows).
  *   `projectNames`: each project's name NOW, as the sidebar shows it, for the rows and for every project the counts name.
  */
-export function buildArtifactHandlers(book, { warn = console.warn, pages = null, routineNames = null, projectNames = null } = {}) {
+export function buildArtifactHandlers(book, { warn = console.warn, pages = null, changes = null, routineNames = null, projectNames = null } = {}) {
   // A routine's report row names its routine (`routineName`), read at the time of the list so a rename shows and an older row gets one. A routine the box no longer has, or a failed read
   // (logged), leaves the row as it was: it then leads with the report's own title.
   const named = async (rows) => {
@@ -49,7 +51,22 @@ export function buildArtifactHandlers(book, { warn = console.warn, pages = null,
     }
   };
   const page = (name, fn, unavailable) => channel(name, (_b, i) => { if (!pages) throw new ArtifactError("unavailable", unavailable, 503); return fn(pages, i); }, unavailable);
+  // A person's changes: the cause of a failure goes to the log without their words (a parse error quotes what it was reading).
+  const change = (name, method) => async (input) => {
+    try {
+      if (!changes) throw new ArtifactError("unavailable", CHANGES_UNAVAILABLE, 503);
+      return changes[method](input && typeof input === "object" ? input : {});
+    } catch (e) {
+      if (e instanceof ArtifactError) throw e;
+      warn(`[artifacts] ${name} failed:`, e instanceof SyntaxError ? "a stored change is not readable" : e?.message ?? e?.code);
+      throw new ArtifactError("unavailable", CHANGES_UNAVAILABLE, 503);
+    }
+  };
   return {
+    "artifacts:page-changes": change("artifacts:page-changes", "read"),
+    "artifacts:page-changes-write": change("artifacts:page-changes-write", "write"),
+    "artifacts:page-changes-sent": change("artifacts:page-changes-sent", "sent"),
+    "artifacts:page-changes-checked": change("artifacts:page-changes-checked", "checked"),
     "artifacts:ready": channel("artifacts:ready", (b, i) => withNames(b.ready({ project: i.project }))),
     "artifacts:all": channel("artifacts:all", (b, i) => withNames(b.all(i))),
     "artifacts:get": channel("artifacts:get", async (b, i) => withName(await b.get({ id: i.id, markSeen: i.markSeen }))),

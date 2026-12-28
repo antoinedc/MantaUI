@@ -3,6 +3,7 @@ import type {
   WorkCounts, WorkHome, WorkProject, WorkActivity, WorkActivityInput, WorkItem, NeedsContext, ArtifactsReady, ArtifactsAll, ArtifactsAllInput, ArtifactGet, ArtifactWrite, ArtifactPageShare, ArtifactFeedbackTarget, ArtifactFeedbackSent,
   WorkChangedHint, ArtifactsChangedHint, NeedsContextHint,
 } from "./workTypes.js";
+import type { Found, PageChange, PageChangesDoc, PageChangesHint, PageChangesWritten } from "./pageChanges.mjs";
 import type { RequestCapabilities, RequestFailure, RequestRead, RequestDetailRead, RequestRef, RequestPage, RequestAnswer, RequestEvidenceItem, RequestListInput, RequestConversationInput, RequestPageInput } from "./requests.js";
 import type {
   FollowupRow,
@@ -1692,6 +1693,16 @@ export interface Api {
   artifactsFeedbackTarget(input: { id: string }): Promise<ArtifactFeedbackTarget>;
   /** Write: the note, to the task that made the page (steered while it runs, a new round once it has finished). `messageId` keeps a retry from making a second message. */
   artifactsSendFeedback(input: { id: string; text: string; messageId?: string }): Promise<ArtifactFeedbackSent>;
+  /** The notes and changes the box keeps on a page, across its versions (capability `page-changes-1`). `id` is any version of the page. */
+  artifactsPageChanges(input: { id: string }): Promise<PageChangesDoc>;
+  /** Write: only the changes touched. A sent change is not altered and a page keeps at most 100 unsent ones: both come back in `refused`. The box gives the numbers. */
+  artifactsPageChangesWrite(input: { id: string; set: PageChange[]; remove: string[] }): Promise<PageChangesWritten>;
+  /** Write: the message with these changes went out. One edited since (another `rev`) stays a draft. */
+  artifactsPageChangesSent(input: { id: string; sent: { id: string; rev: number }[]; line: string }): Promise<PageChangesDoc>;
+  /** Write: what was measured on version `id`. The box decides each outcome. */
+  artifactsPageChangesChecked(input: { id: string; results: Found[] }): Promise<PageChangesDoc>;
+  /** Bus kind `page.changes`: a page's kept changes moved. A hint: refetch when `rev` is higher. */
+  onPageChanges(cb: (p: PageChangesHint) => void): () => void;
   /** Bus kind `work.changed`: an item, run, mark or status of these projects (none = all) changed. A hint: refetch. */
   onWorkChanged(cb: (p: WorkChangedHint) => void): () => void;
   /** Bus kind `artifacts.changed`: an artifact of this project arrived, was seen or dismissed. A hint: refetch. */

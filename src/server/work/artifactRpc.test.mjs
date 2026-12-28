@@ -12,7 +12,7 @@ test("the channels read and write the book; each answers what the spec names", a
   const fx = openFixture();
   try {
     const h = buildArtifactHandlers(fx.book);
-    assert.deepEqual(Object.keys(h).sort(), ["artifacts:all", "artifacts:dismiss", "artifacts:feedback-target", "artifacts:get", "artifacts:ready", "artifacts:seen", "artifacts:send-feedback", "artifacts:share-page"]);
+    assert.deepEqual(Object.keys(h).sort(), ["artifacts:all", "artifacts:dismiss", "artifacts:feedback-target", "artifacts:get", "artifacts:page-changes", "artifacts:page-changes-checked", "artifacts:page-changes-sent", "artifacts:page-changes-write", "artifacts:ready", "artifacts:seen", "artifacts:send-feedback", "artifacts:share-page"]);
     // a file that is there: markSeen marks only what was found (a missing one stays Ready: artifactBook.test.mjs)
     const path = join(fx.dir, "f.txt");
     writeFileSync(path, "x");
