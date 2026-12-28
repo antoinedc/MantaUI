@@ -42,6 +42,8 @@ function decode(cursor) {
   }
 }
 
+const isDelete = (t) => t.method === "DELETE" && t.rest === "" && !t.experimental;
+
 /** What a request is about, or null when it is none of the archive's business. */
 function parse(url, init) {
   const { pathname, searchParams } = new URL(url);
@@ -70,21 +72,29 @@ function parse(url, init) {
 export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, write = runArchiveWrite, chainOf = (id) => [id], onDeleted = () => {}, now = Date.now, log = console } = {}) {
   const ids = new Set();
   let parents = new Set(); // parents of archived conversations
+  let parentOf = new Map(); // archived id → its parent
+  const userDeletes = new Map(); // id → deletes of it, sent to OpenCode, that have not failed
   let loading = null;
   let loaded = false;
   const returning = new Map(); // id → until when its import's `session.created` is swallowed
-  const inflight = new Map(); // id → the return that is bringing it back, or the delete that is removing it
-  const deletes = new WeakSet(); // which of those are deletes; they never reject
-  let released = 0; // returns and deletes finished so far: a tree read across one of them is out of date
+  const inflight = new Map(); // id → what holds it: the return bringing it back, the delete removing it, or the mover taking it out
+  const notReturns = new WeakSet(); // which of those are deletes and moves: they bring nothing back, and never reject
+  let released = 0; // returns, deletes and moves finished so far: a tree read across one of them is out of date
+  const moving = new Map(); // id → the mover's hold on it (told when a request waits for it)
+  const writing = new Map(); // id → changing requests on their way to OpenCode
 
   const read = (task, args) => run(task, args, { lane: "user" });
 
+  let asked = 0; // only the newest read's answer is kept: an older one finishing last must not undo it
   function load() {
     loading ??= (async () => {
+      const mine = ++asked;
       const path = dbPath();
       const rows = path && archiveStamp(path) !== null ? await read("archiveIndex", {}) : [];
+      if (mine !== asked) return loading;
       ids.clear();
       for (const r of rows) ids.add(r.id);
+      parentOf = new Map(rows.map((r) => [r.id, r.parentID]));
       parents = new Set(rows.map((r) => r.parentID).filter(Boolean));
       loaded = true;
     })().catch((e) => {
@@ -203,6 +213,7 @@ export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, 
   }
 
   async function bringBack(members, url, forward) {
+    const startedAt = now();
     const made = [];
     for (const m of members.filter((x) => !x.live)) {
       returning.set(m.id, now() + RETURNING_TTL_MS);
@@ -222,13 +233,14 @@ export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, 
     if (wrong.length) throw new Error(`what came back differs from the archived copy: ${wrong.join(", ")}`);
     // one that was already live and has moved on since keeps its copy: the live one is read, the mover settles it
     if (equal.size) await remove([...equal]);
+    if (made.length) log.log?.(`[history-archive] returned ${made.join(", ")}: ${made.length} conversation(s), ${now() - startedAt} ms`);
   }
 
   /** One return per tree at a time: a second request for the same tree waits for the first. */
   async function bringTreeBack(sid, url, forward) {
     for (;;) {
       const running = inflight.get(sid);
-      if (running && !deletes.has(running)) return running;
+      if (running && !notReturns.has(running)) return running;
       if (running) {
         await running;
         if (!ids.has(sid)) return;
@@ -267,7 +279,7 @@ export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, 
   async function erase(t, url, init, forward) {
     let finish;
     const work = new Promise((resolve) => (finish = resolve));
-    deletes.add(work);
+    notReturns.add(work);
     inflight.set(t.sid, work);
     try {
       return await eraseClaimed(t, url, init, forward, work);
@@ -310,6 +322,35 @@ export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, 
     return live ? forward(url, init) : new Response(null, { status: 204 });
   }
 
+  // ---- a user's delete under way ----
+
+  /** Is the user deleting this conversation, or one above it (OpenCode deletes and announces the subagents too)? */
+  function userDeleting(id) {
+    const seen = new Set();
+    for (let at = id; at && !seen.has(at); at = parentOf.get(at)) {
+      if (userDeletes.has(at)) return true;
+      seen.add(at);
+    }
+    return false;
+  }
+
+  /** Counts `send`, a delete of `sid`, from the start; one that failed announces nothing and stops counting. */
+  async function countDelete(sid, send) {
+    userDeletes.set(sid, (userDeletes.get(sid) ?? 0) + 1);
+    let ok = false;
+    try {
+      const res = await send();
+      ok = res.ok;
+      return res;
+    } finally {
+      if (!ok) {
+        const left = userDeletes.get(sid) - 1;
+        if (left) userDeletes.set(sid, left);
+        else userDeletes.delete(sid);
+      }
+    }
+  }
+
   // ---- the seam ----
 
   async function handle(t, url, init, forward) {
@@ -326,9 +367,13 @@ export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, 
     if (ids.size === 0 && !inflight.has(t.sid)) return forward(url, init);
     if (t.kind === "list") return list(t, url, init, forward);
     const change = t.method !== "GET";
-    // checked again after each wait: what waited first may have started something else
-    while (change && inflight.has(t.sid)) await inflight.get(t.sid).catch(() => {});
-    const deleting = t.method === "DELETE" && t.rest === "" && !t.experimental;
+    // a change waits for what holds the conversation; during a move a read waits too, or OpenCode could answer "no such conversation".
+    // Checked again after each wait: what waited first may have started something else
+    while ((change || moving.has(t.sid)) && inflight.has(t.sid)) {
+      moving.get(t.sid)?.waited();
+      await inflight.get(t.sid).catch(() => {});
+    }
+    const deleting = isDelete(t);
     if (!ids.has(t.sid) && !(deleting && parents.has(t.sid))) return forward(url, init);
     if (deleting) return erase(t, url, init, forward);
     const state = await read("archiveState", { id: t.sid });
@@ -350,23 +395,63 @@ export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, 
     load,
     refresh,
 
+    /** A return or a move of this conversation is in progress. */
+    busy: (id) => inflight.has(id),
+
+    /**
+     * The mover's claim on these conversations: until `release`, every request about one of them waits. Null when one of them is being
+     * returned or a changing request for it is on its way. `waited()`: something is waiting.
+     */
+    hold(list) {
+      if (list.some((id) => inflight.has(id) || writing.has(id))) return null;
+      let finish;
+      const work = new Promise((resolve) => (finish = resolve));
+      notReturns.add(work);
+      let waiting = false;
+      const claim = { waited: () => (waiting = true) };
+      for (const id of list) {
+        inflight.set(id, work);
+        moving.set(id, claim);
+      }
+      return {
+        waited: () => waiting,
+        release() {
+          for (const id of list) {
+            inflight.delete(id);
+            moving.delete(id);
+          }
+          released++;
+          finish();
+        },
+      };
+    },
+
     /** The request `url` + `init` on its way to OpenCode; `forward` sends it there. */
     request(url, init, forward) {
       const t = parse(url, init);
       // nothing of the archive's: no await, no read
-      const none = () => (t.kind === "list" ? ids.size === 0 : !ids.has(t.sid) && !parents.has(t.sid) && !inflight.has(t.sid));
-      if (!t || (loaded && none())) return forward(url, init);
-      return handle(t, url, init, forward);
+      const none = () => !t || (loaded && (t.kind === "list" ? ids.size === 0 : !ids.has(t.sid) && !parents.has(t.sid) && !inflight.has(t.sid)));
+      const send = (to) => (none() ? to(url, init) : handle(t, url, init, to));
+      if (!t || t.kind !== "session" || t.method === "GET") return send(forward);
+      // counted from the start, so the mover can't claim the conversation under a change on its way
+      writing.set(t.sid, (writing.get(t.sid) ?? 0) + 1);
+      // a user's delete counts from when it is SENT: while it waits for the mover, an announced "deleted" is the mover's own
+      const to = isDelete(t) ? (u, i) => countDelete(t.sid, () => forward(u, i)) : forward;
+      return Promise.resolve(send(to)).finally(() => {
+        const left = writing.get(t.sid) - 1;
+        if (left) writing.set(t.sid, left);
+        else writing.delete(t.sid);
+      });
     },
 
     /**
      * Where OpenCode's events enter: true for one no observer and no client may see — a "deleted" for a conversation the archive
-     * holds (the mover's delete), and the "created" of one being brought back.
+     * holds (the mover's delete; not one the user is deleting), and the "created" of one being brought back.
      */
     swallows(event) {
       const sid = event?.data?.sessionID;
       if (typeof sid !== "string") return false;
-      if (event.type === "session.deleted") return ids.has(sid);
+      if (event.type === "session.deleted") return ids.has(sid) && !userDeleting(sid);
       if (event.type !== "session.created") return false;
       const until = returning.get(sid);
       returning.delete(sid);

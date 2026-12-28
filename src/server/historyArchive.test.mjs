@@ -394,6 +394,34 @@ test("an archive that can't be read: 'not found' is not believed, and no shorter
   }
 });
 
+test("an older read of the archived ids that finishes last does not undo a newer one", async () => {
+  const gates = [];
+  await world(
+    async ({ fx, history }) => {
+      const first = history.load();
+      await new Promise((r) => setTimeout(r, 20));
+      await archiveFixtureSessions(fx.dbPath, ["ses_live"]);
+      const second = history.refresh();
+      await new Promise((r) => setTimeout(r, 20));
+      gates[1]();
+      await new Promise((r) => setTimeout(r, 20));
+      gates[0]();
+      await Promise.all([first, second]);
+      // the mover's delete of ses_live must not look like a deletion
+      assert.equal(history.swallows({ type: "session.deleted", data: { sessionID: "ses_live" } }), true);
+    },
+    {
+      deps: {
+        run: async (task, args, opts) => {
+          const rows = await runDbTask(task, args, opts);
+          if (task === "archiveIndex") await new Promise((resolve) => gates.push(resolve));
+          return rows;
+        },
+      },
+    },
+  );
+});
+
 // ---- a delete counts as under way (#907) ----
 
 /** The stand-in engine as OpenCode treats a conversation it doesn't have: 404; and a DELETE removes the live one, subagents included. */
@@ -707,5 +735,47 @@ test("two deletes waiting for a return that fails run the clean-up once", { time
       assert.deepEqual(deleted, ["ses_other"]);
     },
     { engineOptions: { importStatus: 500 }, deps: { run: imported.run } },
+  );
+});
+
+// ---- a delete or a return next to the mover's hold ----
+
+test("a tree read across a move is read again: what the mover took out meanwhile comes back too", { timeout: 30_000 }, () => {
+  const held = treeAnswer();
+  return world(
+    async ({ fx, oc, history }) => {
+      await history.load();
+      // a move cut off after the subagent: its parent is still live
+      const message = history.request(`${BASE}/api/session/ses_sub/context`, {}, strictly(fx, oc));
+      await held.asked;
+      // as the next pass does it: the copy, then the hold, then the delete
+      await archiveFixtureSessions(fx.dbPath, ["ses_root"]);
+      await history.refresh();
+      history.hold(["ses_root"]).release();
+      held.open();
+      assert.equal((await message).status, 200);
+      assert.ok(oc.live("ses_root") && oc.live("ses_sub"));
+    },
+    { archived: ["ses_sub"], deps: { run: held.run } },
+  );
+});
+
+test("a return that finds the mover holding the conversation waits, then brings it back", { timeout: 30_000 }, () => {
+  const held = holdFirst((task) => task === "archiveState", runDbTask);
+  return world(
+    async ({ fx, oc, history }) => {
+      await history.load();
+      let answered = false;
+      const read = history.request(`${BASE}/api/session/ses_other/context`, {}, strictly(fx, oc)).finally(() => (answered = true));
+      await held.asked;
+      const hold = history.hold(["ses_other"]);
+      held.open();
+      await answeredOrWaiting(read);
+      assert.equal(answered, false);
+      hold.release();
+      assert.equal((await read).status, 200);
+      assert.ok(oc.live("ses_other"));
+    },
+    { deps: { run: held.run } },
   );
 });
