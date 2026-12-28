@@ -1,9 +1,10 @@
-// Settings → Servers, the Sandboxes section: one always-open panel per provider, with nothing to press. Every name, limit and price
-// comes from the box's entry. Design: docs/screens/servers/freestyle-mockup.html; spec
+// Settings → Servers, the Sandboxes section: one always-open panel per provider, with its two limits to set and nothing to press.
+// Every name, limit and price comes from the box's entry. Design: docs/screens/servers/freestyle-mockup.html; spec
 // docs/superpowers/specs/2026-12-26-freestyle-on-servers-page.md. CSS: `.wm-sandbox*` in settingsWm.css.
 
 import type { Sandbox, ServersList } from "../../shared/servers";
 import { UpdateBoxNote } from "../components/UpdateBoxNote";
+import { LimitField } from "./LimitField";
 import { RowText } from "./ServersParts";
 import { describeSandbox, sandboxView, type SandboxView } from "./serversView";
 
@@ -97,7 +98,20 @@ function Unsaved({ name, unsaved }: { name: string; unsaved: NonNullable<Sandbox
   );
 }
 
-function SandboxPanel({ sandbox, now }: { sandbox: Sandbox; now: number }) {
+function Limits({ sandbox, onSaved }: { sandbox: Sandbox; onSaved: () => Promise<void> }) {
+  if (!sandbox.limits) return null;
+  if (sandbox.limits === "unreadable") {
+    return <p className="wm-sandbox-unreadable mt-2 text-meta text-warn">The limits can’t be changed here: your box’s {sandbox.name} settings file can’t be read. Ask Manta to fix it.</p>;
+  }
+  return (
+    <div className="wm-limits">
+      <LimitField id={`limit-${sandbox.id}-usd`} name="dailyUsd" label="Dollars a day" value={sandbox.dailyUsd} onSaved={onSaved} />
+      <LimitField id={`limit-${sandbox.id}-machines`} name="maxMachines" label="Machines at once" value={sandbox.maxRunning} onSaved={onSaved} />
+    </div>
+  );
+}
+
+function SandboxPanel({ sandbox, now, onSaved }: { sandbox: Sandbox; now: number; onSaved: () => Promise<void> }) {
   const { tone, word, why } = describeSandbox(sandbox, now);
   const view = sandboxView(sandbox, now);
   return (
@@ -108,6 +122,7 @@ function SandboxPanel({ sandbox, now }: { sandbox: Sandbox; now: number }) {
           <Figures figures={view.figures} />
         </div>
         {why && <Line text={why} secret={sandbox.secret} />}
+        <Limits sandbox={sandbox} onSaved={onSaved} />
         {(view.days.length > 0 || view.unsaved) && (
           <div className="wm-sandbox-body" data-two={view.days.length > 0 && view.unsaved ? true : undefined}>
             {view.days.length > 0 && <Days name={sandbox.name} days={view.days} />}
@@ -121,7 +136,7 @@ function SandboxPanel({ sandbox, now }: { sandbox: Sandbox; now: number }) {
 }
 
 /** `list`: null while it loads. */
-export function SandboxSection({ list }: { list: ServersList | null }) {
+export function SandboxSection({ list, onSaved }: { list: ServersList | null; onSaved: () => Promise<void> }) {
   const now = Date.now();
   return (
     <section aria-labelledby="sandboxes-h" className="pt-3">
@@ -142,7 +157,7 @@ export function SandboxSection({ list }: { list: ServersList | null }) {
           {[...list.sandboxes]
             .sort((a, b) => a.name.localeCompare(b.name))
             .map((s) => (
-              <SandboxPanel key={s.id} sandbox={s} now={now} />
+              <SandboxPanel key={s.id} sandbox={s} now={now} onSaved={onSaved} />
             ))}
         </ul>
       )}

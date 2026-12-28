@@ -52,7 +52,7 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
 
 - `reader/` reads each message of the main conversation and opens or joins lines. A slash command is read as typed. A message written inside
   a line is not read: it is recorded as `inside` for that line.
-- `lineTool.mjs`: the `ask_line` tool (`POST /api/asks/line`), the per-reply note (the main conversation only: unfiled messages and lines
+- `lineTool.mjs`: the `ask_line` tool (`POST /api/asks/line`), the per-reply note (the main conversation only: its own unfiled messages and lines
   nothing started on; served with today's note by `GET /api/asks/note`), and the launch rule: a handoff, delegate or further round from the
   main conversation that names an ask is refused (use `ask_line` `start`). A launch from a line's conversation is tied to that line.
   Besides the operations above it has `{op:"wait", ask, what, until?}` (what the line waits for; `until` a date or date and time at least an
@@ -84,7 +84,7 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   (`<repo>#<number>@<sha>`). When the box knows a task for that commit (`commit`), else for its branch (`branch`), the merge is tied
   through such a task or not at all; only with no known task is it tied as above. With its project unknown it isn't tied. A failure
   is logged and never affects the merge. A merge made elsewhere while Manta isn't waiting on it is not recorded.
-- `questions.mjs`: an ask's question is one stored card, listed in its main conversation too. `ask_line` `answer` settles it with the
+- `questions.mjs`: an ask's question is one stored card, listed in its working and its main conversation, whichever conversation or task asked it. `ask_line` `answer` settles it with the
   recommended option (only alone in its call; never a card the box put up).
 - `changes.mjs`: a turn of a working conversation, a task's new status or a card of a line publishes `asks.changed`; it watches the bus. The
   app also reads the list again after a reconnect. It also asks `ties.mjs` to tie.

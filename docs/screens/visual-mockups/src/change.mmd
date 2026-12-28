@@ -1,0 +1,5 @@
+graph TD
+  note([You add a note or edit]) --> agent[Agent builds the next version]
+  agent --> meas[Checked: as asked?]
+  meas -->|yes| closed([Note closed])
+  meas -->|no| open([Note stays open, with why])

@@ -69,7 +69,7 @@ test("a restart during the writing gives the held results back to the conversati
   await w.engine.admitSynthetic("ses_p", result("msg_a"));
   w.engine = w.build();
   await w.engine.recover();
-  assert.equal(records(w)[0].state, "failed");
+  assert.deepEqual(records(w), [], "an automatic attempt cut by a restart leaves no card");
   assert.deepEqual(w.acceptedIds("ses_p"), ["msg_a"]);
 });
 

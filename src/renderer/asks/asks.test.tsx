@@ -101,25 +101,25 @@ describe("the list", () => {
   const list = (asks = EXAMPLE_ASKS_LIST.asks) => render(<AskList asks={asks} openId={null} onOpen={() => {}} onSeen={() => {}} />);
   const texts = (selector: string) => [...document.querySelectorAll(selector)].map((e) => e.textContent);
 
-  it("lists each state under its heading, with Waiting folded between Running and the done ones", () => {
+  it("lists each state under its heading, the newly done ones first and Waiting folded after Running", () => {
     list();
-    expect(texts(".asks-scroll h4, .asks-fold")).toEqual(["Needs you", "Didn’t finish", "Running", "Waiting · 1", "Done since you last looked", "Done earlier · 1"]);
+    expect(texts(".asks-scroll h4")).toEqual(["Done since you last looked", "Needs you", "Didn’t finish", "Running", "Waiting · 1", "Done earlier · 1"]);
     expect(screen.queryByText("Reviews from past guests")).toBeNull();
     expect(screen.queryByText("Shorter sign-up")).toBeNull();
-    const fold = screen.getByText("Waiting · 1");
+    const [fold, earlier] = document.querySelectorAll(".asks-fold");
     fireEvent.click(fold);
     expect(fold.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("Reviews from past guests")).toBeTruthy();
     // calm, not the warning colour
     expect(document.querySelector('[data-state="waiting"] .wm-logo')!.getAttribute("data-state")).toBe("idle");
     expect(screen.queryByText("Shorter sign-up")).toBeNull();
-    fireEvent.click(screen.getByText("Done earlier · 1"));
+    fireEvent.click(earlier);
     expect(screen.getByText("Shorter sign-up")).toBeTruthy();
   });
 
   it("leaves Waiting out of the narrow bar's counts", () => {
     list();
-    expect(texts(".asks-bar-btn span")).toEqual(["1 needs you", "1 didn’t finish", "1 running", "1 done"]);
+    expect(texts(".asks-bar-btn span")).toEqual(["1 done", "1 needs you", "1 didn’t finish", "1 running"]);
   });
 
   it("lists a line that needs an action but has no question card under Needs you, with the action", () => {

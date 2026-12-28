@@ -151,7 +151,7 @@ and worktree all belong to it.
   model) and can be resumed on the V2 path; finished ones are inert history.
 - **A box-wide limit of concurrent `running` jobs.** Each box sets its own: `maxRunningJobs` in `~/.manta/config.json` (a whole number of at
   least 3; unset or invalid = 10, an invalid one logs one line). `maxRunningJobs()` (`src/server/jobLimit.mjs`) is the ONE reader, asked at
-  every check, so an edit applies without a restart and jobs already over a lowered limit finish. No screen sets it. The tracker's share is
+  every check, so an edit applies without a restart and jobs already over a lowered limit finish. Settings → Servers sets it (3 to 100; `setTaskLimit`, `local.mjs`). The tracker's share is
   the limit minus 2. Name no number in text a model or a person reads. One job more from the tracker, the inbox or the forge is refused with a clear error. **A launch a chat asks for
   (`agent_handoff`, `agent_start_task`, `delegate`: `queueIfFull`) is QUEUED instead of refused — see "The queue" below.** There is no fixed 30-minute
   timeout any more (spec `docs/superpowers/specs/2026-11-14-background-job-liveness-and-progress.md`):

@@ -120,12 +120,16 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
     }
   }
 
-  /** What is left of the recent readings of these projects: failed ones nobody filed, and parts the reader left unfiled. */
-  function leftUnfiled(projects) {
+  /**
+   * What is left of the recent readings of this conversation's own messages: failed ones nobody filed, and parts the reader left unfiled.
+   * Another conversation's can't be filed from here: Manta's own chat sees every project, and each project's names its own.
+   */
+  function leftUnfiled({ sessionID, projects }) {
+    const mine = parts(sessionID);
     const out = [];
     for (const row of store.leftReadings(now() - NOTE_SINCE_MS)) {
       if (out.length >= NOTE_MAX) break;
-      if (!projects.includes(row.project_slug)) continue;
+      if (!projects.includes(row.project_slug) || !mine.includes(row.session_id)) continue;
       const at = { sessionId: row.session_id, id: row.message_id };
       const tied = store.tiedTo(row.message_id);
       if (row.state === "failed") {
@@ -145,7 +149,7 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
   async function noteFor(sessionID) {
     const caller = await callerOf(sessionID);
     if (caller?.role !== "main") return "";
-    const unfiled = await Promise.all(leftUnfiled(caller.projects).map(async (m) => (m.part ? m : { ...m, text: await wordsOf(m.sessionId, m.id) })));
+    const unfiled = await Promise.all(leftUnfiled(caller).map(async (m) => (m.part ? m : { ...m, text: await wordsOf(m.sessionId, m.id) })));
     const idle = caller.projects
       .flatMap((p) => store.openAsks(p, -1))
       .filter((a) => !a.work_session && !a.now_text && !isExplained(a, now()) && !store.linksOfAsk(a.id).some((l) => l.kind === "run"))
@@ -222,6 +226,8 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
     // What is written inside a line isn't read, so there is nothing to wait for there.
     const readings = reader && ids.length && caller.role === "main" ? await reader.settled(ids, READ_WAIT_MS) : ids.map((id) => readingOf(store, id));
     const line = (x) => ({ ...view(x.ask), sentences: x.sentences });
+    // The user sees these cards here, whoever asked: a task the tracker started isn't in this conversation's own list of tasks.
+    const open = caller.mine ? (await questions.openCards(caller.mine)).map((q) => ({ id: q.id, question: q.questions[0]?.question ?? "" })) : [];
     const commit = () => ({
       op: "lines",
       messages: readings.map(({ messageId, state, decided }) => {
@@ -248,7 +254,7 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
         ...(a.wait_text ? { waiting: a.wait_text, ...(a.wait_until ? { until: new Date(a.wait_until).toISOString() } : {}) } : {}),
         ...(a.needs_text ? { needs: a.needs_text } : {}),
         ...(a.state !== "open" || a.work_session || store.linksOfAsk(a.id).some((l) => l.kind === "run") ? {} : { nothingStarted: true }),
-        ...(a.id === caller.mine ? { thisOne: true } : {}),
+        ...(a.id === caller.mine ? { thisOne: true, ...(open.length ? { openQuestions: open } : {}) } : {}),
       })),
     });
     return { commit };

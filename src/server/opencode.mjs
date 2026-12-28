@@ -1814,6 +1814,20 @@ export function lastTurnEndOf(records) {
 }
 
 /**
+ * How the first turn that ended at or after `since` ended: `{ outcome }`, `outcome: null` when none has. null when it can't
+ * be told because the newest page doesn't reach back past `since`.
+ * @param {string} sessionId
+ * @param {number} since
+ * @param {{ signal?: AbortSignal }} [opts]
+ */
+export async function readFirstTurnEndSince(sessionId, since, { signal } = {}) {
+  const rows = await listRawTimeline(sessionId, { maxPages: 1, signal });
+  if (!rows.some((r) => r?.time?.created < since)) return null;
+  const end = rows.find((r) => r?.type === "idle" && r.time?.created >= since && typeof r.outcome === "string");
+  return { outcome: end?.outcome ?? null };
+}
+
+/**
  * `POST /api/session/{id}/synthetic` — durable synthetic input (N7: a finished
  * job's result, posted to its parent). The explicit `id` makes a retry after an
  * uncertain response admit once. `err.status` carries a refusal (404 = the

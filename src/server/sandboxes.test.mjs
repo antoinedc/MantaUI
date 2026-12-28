@@ -106,3 +106,9 @@ test("a usage ledger without its start date is usage that can't be read; the res
   const entry = await read({ data: { machines: {}, builds: {}, usage: { freestyle: { days: {} } } } });
   assert.deepEqual([entry.state, entry.usage], ["ready", null]);
 });
+
+test("whether the two limits can be set on the page travels with the entry; with nothing to set, no word of it", async () => {
+  assert.equal((await read({ limits: () => "editable" })).limits, "editable");
+  assert.equal((await read({ limits: () => "unreadable", settings: null })).limits, "unreadable");
+  assert.ok(!("limits" in (await read({ limits: () => undefined }))));
+});

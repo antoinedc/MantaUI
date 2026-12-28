@@ -13,7 +13,7 @@ const PROJECT = "harbor";
 /** A box with the real request store; the conversations, runs and the reader are made up. */
 function box(t, { lines = [PROJECT], reader = true } = {}) {
   const { store } = askStores(t, "asks-line-");
-  const w = { lines, clock: 1_000_000, sessions: {}, links: {}, jobs: [], events: [], warnings: [], running: new Set(), sends: [], loseAnswer: false, facts: {}, readings: {}, waits: [], cards: {} };
+  const w = { lines, clock: 1_000_000, sessions: {}, links: {}, jobs: [], events: [], warnings: [], running: new Set(), sends: [], loseAnswer: false, facts: {}, readings: {}, waits: [], cards: {}, questions: {} };
   const asks = createAskStore({ handle: store.trackerHandle(), now: () => ++w.clock });
   const session = (id) => (w.sessions[id] ??= { id, records: [], inbox: [], directory: "/home/sam/harbor", time: { updated: w.clock } });
   const thread = (sid) => createThreadResolver({ records: {}, links: w.links })(sid);
@@ -61,6 +61,7 @@ function box(t, { lines = [PROJECT], reader = true } = {}) {
       parts: [{ type: "tool", tool: "ask_line", callID: r.callID, state: { status: r.status, input: { ops: r.ops } } }],
     })),
     timeline: async (sid) => session(sid).records,
+    questions: { openCards: async (id) => w.questions[id] ?? [] },
     userStarted, thread, publish, now: () => ++w.clock,
   });
   w.tool = make();
@@ -283,6 +284,15 @@ test("criterion 3: the user can still write in a finished line after 8 days, and
   const out = await w.one({ op: "lines" }, a.sid);
   assert.equal(out.messages[0].id, message);
   assert.equal((await w.one({ op: "now", ask: a.ask, now: "Looking again" }, a.sid)).state, "open");
+});
+
+test("a working conversation is told which questions of its line wait for the user", async (t) => {
+  const w = box(t);
+  const a = await w.started("Slow calendar");
+  const own = async () => (await w.one({ op: "lines" }, a.sid)).asks.find((x) => x.thisOne);
+  assert.equal("openQuestions" in (await own()), false);
+  w.questions[a.ask] = [{ id: "sq_1", questions: [{ question: "Cache it for a day?" }] }];
+  assert.deepEqual((await own()).openQuestions, [{ id: "sq_1", question: "Cache it for a day?" }]);
 });
 
 test("a clearly separate wish in a working conversation becomes a sibling line it starts", async (t) => {
@@ -593,4 +603,18 @@ test("Manta's own chat sees, is told of and updates the lines of the projects wi
   assert.match(await w.tool.noteFor("ses_own"), new RegExp(`${id}: Home page \\(${PROJECT}\\)`));
   assert.deepEqual((await w.one({ op: "lines" }, "ses_own")).asks.map((a) => a.ask), [id]);
   assert.equal((await w.one({ op: "finish", ask: id, result: "The home page is live." }, "ses_own")).state, "done");
+});
+
+test("the note names only messages its own conversation can file, those from before a handoff included", async (t) => {
+  const w = box(t);
+  w.facts.ses_own = { led: true, project: null, own: true };
+  w.reads(w.says("Maybe receipts too."), { unfiled: [{ sentences: ["Maybe receipts too."] }] });
+  const failed = w.says("Add refunds");
+  w.reads(failed, { state: "failed" });
+  assert.equal(await w.tool.noteFor("ses_own"), "");
+  w.links.ses_main = { replacedBy: "ses_main2" };
+  w.links.ses_main2 = { replaces: "ses_main" };
+  const note = await w.tool.noteFor("ses_main2");
+  assert.match(note, /Maybe receipts too/);
+  assert.ok(note.includes(failed));
 });

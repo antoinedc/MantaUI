@@ -74,7 +74,7 @@ async function box(t, { lines = [PROJECT] } = {}) {
       liveEnd: async (sid) => thread(sid).liveSessionId,
     },
     linkAsk: (input) => w.engine.link(input),
-    askQuestions: { shownIn: (sid) => w.side.questions.shownIn(sid), mainFor: (id) => w.side.questions.mainFor(id) },
+    askQuestions: { shownIn: (sid) => w.side.questions.shownIn(sid), shownBy: (id) => w.side.questions.shownBy(id) },
     log: { info() {}, warn() {} },
   });
   w.side = createSideChats({
@@ -162,6 +162,27 @@ test("a question of a task the working conversation started is the ask's questio
   await answered(w, w.questions.answer(id, [["Sell them in the shop"]]));
   assert.deepEqual(w.sent.map((s) => s.task), ["job1"]);
   assert.deepEqual(await places(w, work), [[], [], []]);
+});
+
+test("a question of a task the tracker started for an item filed in the working conversation shows there too, and its lead is told", async (t) => {
+  const w = await box(t);
+  const { ask, work } = await w.line();
+  await w.engine.link({ kind: "item", ref: "itm_1", fromSession: work });
+  const job = { id: "job1", name: "shop", agentName: "dev", status: "running", parentSessionID: "ses_tracker", childSessionID: "ses_child", parentDirectory: "/repo" };
+  w.jobs = [job];
+  await w.engine.link({ kind: "run", ref: job.id, fromSession: "ses_tracker", item: "itm_1" });
+  const { id } = await w.questions.capture(FORM("ses_child"), job);
+  assert.deepEqual(await places(w, work), [[id], [id], [id]]);
+  assert.equal((await w.questions.listOpen({ sessionID: work }))[0].agentName, "dev");
+  assert.ok(w.hints.some((h) => h.id === id && h.parentSessionID === work));
+  const mine = async () => (await w.call(work, [{ op: "lines" }])).results[0].asks.find((a) => a.ask === ask);
+  assert.deepEqual((await mine()).openQuestions, [{ id, question: "Where should they be sold? (frm_1)" }]);
+  w.hints.length = 0;
+  await answered(w, w.questions.answer(id, [["Sell them in the shop"]]));
+  assert.deepEqual(w.sent.map((s) => s.task), ["job1"]);
+  assert.deepEqual(await places(w, work), [[], [], []]);
+  assert.ok(w.hints.some((h) => h.parentSessionID === work && h.state === "answered"));
+  assert.equal((await mine()).openQuestions, undefined);
 });
 
 test("after either conversation is handed off the question shows in the live one", async (t) => {

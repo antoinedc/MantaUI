@@ -127,7 +127,11 @@ for (const [name, { setup, act }] of Object.entries(scenarios)) {
         await restart(w);
         const after = load(w);
         for (const [sid, link] of Object.entries(saved.links)) assert.deepEqual(after.links[sid], link, `k=${k}: link of ${sid}`);
-        if (name !== "a prune") for (const id of Object.keys(saved.records)) assert.ok(after.records[id], `k=${k}: record ${id}`);
+        // an automatic attempt still being written leaves no record at all after a restart
+        const dropped = (r) => r.trigger === "auto" && ["requested", "generating"].includes(r.state);
+        if (name !== "a prune") {
+          for (const [id, r] of Object.entries(saved.records)) assert.equal(Boolean(after.records[id]), !dropped(r), `k=${k}: record ${id}`);
+        }
         const sent = [...w.sessions.keys()].flatMap((sid) => w.accepted(sid));
         assert.ok(sent.length <= 1, `k=${k}: one handoff message at most, got ${sent.length}`);
         for (const r of recordsOf(w)) assert.notEqual(r.state, "starting", `k=${k}: no start is left half done`);
