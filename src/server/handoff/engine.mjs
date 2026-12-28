@@ -87,7 +87,10 @@ export function applyPreamble(kind, args, preamble) {
   const prefix = `${preamble}${PREAMBLE_SEP}`;
   const text = typeof args.text === "string" ? args.text : "";
   if (kind === "synthetic") return { ...args, text: `${prefix}${text}` };
-  return { ...shiftOffsets(args, prefix.length), text: `${prefix}${text}` };
+  const out = { ...shiftOffsets(args, prefix.length), text: `${prefix}${text}` };
+  // a spoken message's note quotes the words said, not the handoff text put before them
+  if (args.spoken) out.spoken = { ...args.spoken, said: text };
+  return out;
 }
 
 /** The handoff texts delivered around a conversation, from the stored records. PURE. */
@@ -758,10 +761,6 @@ export function createHandoffEngine(deps = {}) {
     const found = findWaiting(id);
     if (!found || posting(found)) return null;
     const row = heldItems(found.target).find((i) => i.id === id);
-    // a spoken message's waiting note quotes it: it goes too
-    const noteId = found.item.args?.spoken?.noteId;
-    const note = noteId ? found.list.find((i) => i.kind === "synthetic" && i.args?.metadata?.noteId === noteId) : null;
-    if (note && !posting({ ...found, item: note })) found.list.splice(found.list.indexOf(note), 1);
     removeWaiting(found);
     const w = waiters.get(id);
     if (w) {

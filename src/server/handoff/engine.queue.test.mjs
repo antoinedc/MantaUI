@@ -276,15 +276,6 @@ test("held results are not listed", async () => {
   await finish();
 });
 
-test("a spoken note and its message wait together, note first", async () => {
-  const { w, finish } = await writingWorld();
-  await w.engine.admitOwnedSynthetic("ses_p", { id: "msg_note", text: "spoken", resume: false });
-  await send(w, "msg_a");
-  await finish();
-  const [rec] = records(w);
-  assert.deepEqual(w.acceptedIds(rec.successorId), [rec.messageId, "msg_note", "msg_a"]);
-});
-
 test("a slash command is refused while a handoff is under way; a background run is not until the switch", async () => {
   const { w, finish } = await writingWorld();
   assert.throws(() => w.engine.guardCommand("ses_p"), { message: "A handoff is starting — try again in a moment." });

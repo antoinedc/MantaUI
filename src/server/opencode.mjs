@@ -34,8 +34,9 @@ import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { assistantCompletion, classifyModelErrorCode } from "./runOutcome.mjs";
 import { endpointKey } from "../shared/endpointKey.mjs";
 import { splitPromptAttachments } from "./promptAttachments.mjs";
-import { attachedFilesNoteFile, neutraliseNoteMarker, withAttachedFiles } from "../shared/attachedFiles.mjs";
+import { attachedFilesNoteFile, neutraliseNoteMarker, spokenNoteFile, withAttachedFiles } from "../shared/attachedFiles.mjs";
 import { createCommandCorrelator, createOriginStore, mintPromptId, stampCommandOrigins } from "./commandOrigins.mjs";
+import { spokenNoteText } from "./spokenNotes.mjs";
 import { CARD_DISMISSED_REF, USER_COMMAND_REF } from "./chatCommandRules.mjs";
 import { stampPromptOrigins } from "./promptOriginWire.mjs";
 import { endpointAttempts, newAttemptId, quotaFieldFromError } from "./endpointAttempts.mjs";
@@ -1216,7 +1217,7 @@ async function fileInputs(sessionId, attachments, { model, signal } = {}) {
  *
  * `topicId` (a person's send into one of a project chat's topics) is recorded by the topic hook BEFORE the post (setTopicSendHook).
  *
- * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, sourceRef?: string, topicId?: string, spoken?: { noteId: string, recordedAt: number }, cardAnswer?: boolean, metadata?: object, signal?: AbortSignal }} opts
+ * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, sourceRef?: string, topicId?: string, spoken?: { noteId: string, recordedAt: number, said?: string }, cardAnswer?: boolean, metadata?: object, signal?: AbortSignal }} opts
  */
 export async function sendPrompt({ sessionId, text, model, agent, attachments, mentions, skills, messageID, delivery, origin, sourceRef, topicId, spoken, cardAnswer, metadata, signal }) {
   // The user-origin id check (see postPrompt) runs alongside the session-controls sync, not after it.
@@ -1224,7 +1225,9 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
   if (!delivery) await syncSessionControls(sessionId, { model, agent, signal });
   const sent = await fileInputs(sessionId, attachments, { model: delivery ? undefined : model, signal });
   const body = { text: withAttachedFiles(text, sent.saved) };
-  if (sent.files.length) body.files = sent.files;
+  // the model is told a message was spoken inside the message itself: one removed while it waits takes that with it
+  const files = spoken ? [...sent.files, spokenNoteFile(spokenNoteText({ text: spoken.said ?? text, recordedAt: spoken.recordedAt }))] : sent.files;
+  if (files.length) body.files = files;
   if (mentions?.length) {
     body.agents = mentions.map((m) => ({
       name: m.name,

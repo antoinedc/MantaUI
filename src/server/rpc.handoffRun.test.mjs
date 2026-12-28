@@ -231,15 +231,17 @@ test("opencode:prompt during a handoff answers held; × and Send now act on the 
   assert.deepEqual(inbox, [["cancel", succ], ["set", succ]]);
 });
 
-test("a spoken message during a handoff queues the note, then the message", async (t) => {
+const SPOKEN = { noteId: "note-1", recordedAt: 1_700_000_000_000 };
+
+/** What the new chat got after the handoff message: each message's words, and what says it was spoken. */
+const afterHandoff = (w) => w.accepted(record(w).successorId).slice(1).map((m) => [m.id, m.text, m.args.spoken]);
+
+test("a spoken message during a handoff waits as one message that still says it was spoken", async (t) => {
   const { w, finish, handlers } = await queueRig(t);
-  const out = await prompt(handlers, { spoken: { noteId: "note-1", recordedAt: 1_700_000_000_000 } });
+  const out = await prompt(handlers, { spoken: SPOKEN });
   assert.equal(out.held, true);
   await finish();
-  const sent = w.accepted(record(w).successorId);
-  assert.equal(sent.length, 3);
-  assert.match(sent[1].text, /was spoken, not typed/);
-  assert.equal(sent[2].id, "msg_u");
+  assert.deepEqual(afterHandoff(w), [["msg_u", "hello", SPOKEN]]);
 });
 
 /** A handoff parked in the switch: the successor exists and its first message is being posted. */
@@ -253,14 +255,12 @@ async function switching() {
   return { w, finish: async () => (land(), await settle(40)) };
 }
 
-test("a spoken message during the switch is not refused: note and message wait", async (t) => {
+test("a spoken message during the switch is not refused: it waits", async (t) => {
   const { w, finish, handlers } = await queueRig(t, switching);
-  const out = await prompt(handlers, { spoken: { noteId: "note-2", recordedAt: 1_700_000_000_000 } });
+  const out = await prompt(handlers, { spoken: SPOKEN });
   assert.equal(out.held, true);
   await finish();
-  const sent = w.accepted(record(w).successorId);
-  assert.match(sent[1].text, /was spoken, not typed/);
-  assert.equal(sent[2].id, "msg_u");
+  assert.deepEqual(afterHandoff(w), [["msg_u", "hello", SPOKEN]]);
 });
 
 test("a slash command during a handoff is refused with the existing message; a background run is not", async (t) => {
@@ -294,19 +294,15 @@ test("over HTTP a slash command refused during a handoff tells the user why", as
   await finish();
 });
 
-test("a removed spoken message takes its note with it; the other waiting notes still reach the agent", async (t) => {
+test("removed spoken words are never posted; the other waiting messages still reach the agent", async (t) => {
   const { w, finish, handlers } = await queueRig(t);
-  const speak = (n, text) => prompt(handlers, { messageID: `msg_${n}`, text, spoken: { noteId: `note-${n}`, recordedAt: 1_700_000_000_000 } });
+  const speak = (n, text) => prompt(handlers, { messageID: `msg_${n}`, text, spoken: { ...SPOKEN, noteId: `note-${n}` } });
   await speak("x", "removed with the cross");
   await speak("kept", "keep this one");
   await speak("e", "taken back to edit");
   await handlers["opencode:inbox-cancel"]({ sessionId: "ses_p", id: "msg_x" });
   await handlers["opencode:inbox-cancel"]({ sessionId: "ses_p", id: "msg_e", restore: true });
   await finish();
-  const sent = w.accepted(record(w).successorId).slice(1); // after the handoff message
-  assert.equal(sent.length, 2);
-  assert.match(sent[0].text, /keep this one/);
-  assert.match(sent[0].text, /was spoken, not typed/);
-  assert.equal(sent[1].id, "msg_kept");
+  assert.deepEqual(afterHandoff(w), [["msg_kept", "keep this one", { ...SPOKEN, noteId: "note-kept" }]]);
   assert.doesNotMatch(JSON.stringify(w.posts), /removed with the cross|taken back to edit/);
 });
