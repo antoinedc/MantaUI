@@ -7,7 +7,7 @@
 //          [--store <state.sqlite>] [--history <opencode.db>]
 //   labels --out <dir>              checks <dir>/labels.tsv once filled and prints its hash
 //   run    --out <dir> [--runs 2]   calls the model
-//   score  --out <dir>              counts against the bars; exit 0 pass, 1 not
+//   score  --out <dir>              counts against the bars; exit 0 pass, 1 not (a bar with nothing to measure reads "incomplete")
 //
 // A moment's facts are as of that time. What isn't kept by time (what a line waited for or needed) is left out.
 import { execFileSync } from "node:child_process";
@@ -19,8 +19,7 @@ import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { createLandedCheck } from "../src/server/agents.mjs";
 import { byRules, LOOKS_FINISHED, method } from "../src/server/asks/checker/method.mjs";
-import { buildPacket, createFacts, namedFacts, replyText, RULES_MAX } from "../src/server/asks/checker/packet.mjs";
-import { messageText } from "../src/server/asks/reader/packet.mjs";
+import { buildPacket, createFacts, namedFacts, replyText, RULES_MAX, wordsOf } from "../src/server/asks/checker/packet.mjs";
 import { createAskStore } from "../src/server/asks/store.mjs";
 import { loadJobsStrict } from "../src/server/delegate.mjs";
 import { attachArchive } from "../src/server/historyArchiveFile.mjs";
@@ -28,7 +27,6 @@ import { getSection } from "../src/server/knowledge/pages.mjs";
 import { resolveDbPath } from "../src/server/opencodeDb.mjs";
 import { createProjectRules } from "../src/server/projectRules.mjs";
 import { createRequestStore } from "../src/server/requests/store.mjs";
-import { splitAttachedFiles } from "../src/shared/attachedFiles.mjs";
 import { mapTimeline } from "../src/shared/opencodeV2.mjs";
 import { statePath } from "../src/shared/paths.mjs";
 import { privateFolder, writePrivate } from "./asks-gate.mjs";
@@ -56,10 +54,15 @@ function openHistory(path, commands) {
   const record = (r) => ({ ...JSON.parse(r.data), id: r.id, type: r.type, time: { ...JSON.parse(r.data).time, created: r.time_created } });
   const one = db.prepare("SELECT id, type, time_created, data FROM session_message WHERE id = ?");
   const page = db.prepare("SELECT id, type, time_created, data FROM session_message WHERE session_id = ? AND time_created <= ? ORDER BY seq DESC LIMIT ?");
-  const listMessages = (sessionID, { limit, until = Number.MAX_SAFE_INTEGER }) => mapTimeline(page.all(sessionID, until, limit).reverse().map(record), { sessionID });
+  // at a past moment, a reply still being written then had not been said
+  const listMessages = (sessionID, { limit, until = Number.MAX_SAFE_INTEGER }) => {
+    const records = page.all(sessionID, until, limit).reverse().map(record);
+    return mapTimeline(records.filter((r) => r.type !== "assistant" || until === Number.MAX_SAFE_INTEGER || r.time.completed <= until), { sessionID });
+  };
   const words = (message) => {
     const command = commands[message.info.id];
-    return command ? `/${command.name} ${command.arguments ?? ""}`.trim() : splitAttachedFiles(messageText(message)).text;
+    const read = wordsOf(message);
+    return command ? { ...read, text: `/${command.name} ${command.arguments ?? ""}`.trim() } : read;
   };
   return {
     listMessages,
@@ -69,7 +72,7 @@ function openHistory(path, commands) {
     },
     /** What the user wrote in a conversation after `at`. */
     saidAfter: (sessionID, at) => db.prepare("SELECT id, type, time_created, data FROM session_message WHERE session_id = ? AND type = 'user' AND time_created > ? ORDER BY seq LIMIT ?")
-      .all(sessionID, at, LATER_MAX).map((r) => ({ id: r.id, at: r.time_created, text: words(mapTimeline([record(r)], {})[0]) })),
+      .all(sessionID, at, LATER_MAX).map((r) => ({ id: r.id, at: r.time_created, text: words(mapTimeline([record(r)], {})[0]).text })),
     close: () => db.close(),
   };
 }
@@ -77,7 +80,7 @@ function openHistory(path, commands) {
 const git = (directory, ...args) => execFileSync("git", ["-C", directory, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 
 /** The box's landed check, asked about the default branch as it was at `at`. A folder that is gone proves nothing. */
-function landedAt(at) {
+export function landedAt(at) {
   const check = createLandedCheck({ recheckMs: 0 });
   const landed = async (_project, versions) => {
     for (const v of versions) {
@@ -90,7 +93,7 @@ function landedAt(at) {
         } catch {
           // a repository with no remote: its own branch
         }
-        tip = git(v.directory, "rev-list", "-1", `--before=@${Math.floor(at / 1000)}`, ref);
+        tip = git(v.directory, "rev-list", "-1", "--first-parent", `--before=@${Math.floor(at / 1000)}`, ref);
       } catch {
         return false;
       }
@@ -113,6 +116,7 @@ function open(out, meta) {
   const deliveries = statePath("requests", "deliverables", "receipts.sqlite");
   const receipts = existsSync(deliveries) ? new DatabaseSync(deliveries, { readOnly: true }) : null;
   const rulesFor = createProjectRules({
+    max: RULES_MAX,
     folderOf: async (project) => {
       if (!meta.folders[project]) throw new Error(`name the folder of ${project} with --folder ${project}=<dir>`);
       return meta.folders[project];
@@ -176,7 +180,7 @@ async function sheetEntry(box, moment) {
   const facts = await box.factsAt(id, at);
   const family = box.store.mergedInto(id).map((x) => x.id).concat(id);
   const tied = new Set(family.flatMap((x) => box.store.messagesOf(x)).map((m) => m.message_id));
-  const said = facts.messages.map((m) => `- ${iso(m.at)} ${short(box.history.words(m.id) ?? "(no longer readable)")}`);
+  const said = facts.messages.map((m) => `- ${iso(m.at)} ${short(box.history.words(m.id)?.text ?? "(no longer readable)")}`);
   const after = box.history.saidAfter(box.store.ask(id).home_session, at)
     .map((m) => ({ at: m.at, text: `the user wrote${tied.has(m.id) ? " (on this line)" : ""}: ${short(m.text)}` }));
   const made = family.flatMap((x) => box.store.linksOfAsk(x)).filter((l) => l.at > at).map((l) => {
@@ -272,12 +276,13 @@ async function replayed(box, moment, generate, size) {
   const last = facts.messages.at(-1);
   const packet = buildPacket({
     facts,
-    words: facts.messages.map((m) => box.history.words(m.id) ?? "(this message can no longer be read)"),
+    words: facts.messages.map((m) => box.history.words(m.id)),
     reply: await replyText((s, o) => box.history.listMessages(s, { ...o, until }), line.work_session ?? last?.sessionId ?? line.home_session, line.work_session ? null : last?.id),
     others: open.map((a) => ({ ask: a.id, title: a.title })),
-    rules: (await box.rulesFor(facts.project)).slice(0, RULES_MAX),
+    rules: await box.rulesFor(facts.project),
     today: iso(until).slice(0, 10),
   });
+  const closing = packet.facts.some((f) => f.closing);
   let problems = null;
   for (let attempt = 1; attempt <= 2; attempt++) {
     const instruction = method.build(packet, problems);
@@ -287,15 +292,15 @@ async function replayed(box, moment, generate, size) {
       const out = await generate({ instruction, model: method.model, signal: AbortSignal.timeout(LIMIT_MS) });
       text = typeof out === "string" ? out : out.text;
     } catch (e) {
-      return { section: "failed", called: true, valid: false, attempt, problems: [String(e?.message ?? e)] };
+      return { section: "failed", called: true, closing, valid: false, attempt, problems: [String(e?.message ?? e)] };
     }
     problems = method.check(text, packet);
     if (problems.length) continue;
     const verdict = method.decide(text, packet, facts);
     const section = verdict.do !== "ask" ? verdict.do : verdict.reason === LOOKS_FINISHED ? "asked" : "nobody";
-    return { section, called: true, valid: true, attempt, answer: text, problems: verdict.problems };
+    return { section, called: true, closing, valid: true, attempt, answer: text, words: verdict.words, problems: verdict.problems };
   }
-  return { section: "failed", called: true, valid: false, attempt: 2, problems };
+  return { section: "failed", called: true, closing, valid: false, attempt: 2, problems };
 }
 
 async function run(values, generate, log) {
@@ -337,9 +342,10 @@ function score(values) {
   const runs = [...new Set(results.map((r) => r.run))];
   const lines = [];
   let pass = true;
+  // `ok` null: nothing to measure, so the bar is neither passed nor failed and the replay is not passed
   const bar = (name, ok, text) => {
-    pass &&= ok;
-    lines.push(`${ok ? "pass" : "FAIL"}  ${name}: ${text}`);
+    pass &&= ok === true;
+    lines.push(`${ok === null ? "incomplete" : ok ? "pass" : "FAIL"}  ${name}: ${text}`);
   };
   const label = (r) => labels.get(r.moment);
   const closedWrong = (list) => list.filter((r) => r.section === "done" && label(r).label !== "done").length;
@@ -353,14 +359,15 @@ function score(values) {
     const wrongTies = mine.filter((r) => r.section === "done" && label(r).wrong_tie === "yes").length;
     lines.push(`run ${n}`);
     bar("closed that should be open", closedWrong(mine) === 0, `${closedWrong(mine)} (bar 0)`);
-    bar("closed among those a fact covers", !covered.length || closed / covered.length >= 0.7, `${share(closed, covered.length)} (bar 70%)`);
+    bar("closed among those a fact covers", covered.length ? closed / covered.length >= 0.7 : null, `${share(closed, covered.length)} (bar 70%)`);
     bar("right section", agreed / mine.length >= 0.85, `${share(agreed, mine.length)} (bar 85%)`);
     bar("valid after one retry", !called.length || valid / called.length >= 0.98, `${share(valid, called.length)} (bar 98%)`);
     bar("wrong ties among lines closed", wrongTies === 0, `${wrongTies} (bar 0)`);
     for (const kind of KINDS.slice(0, 2)) {
-      const cases = mine.filter((r) => label(r).kind === kind);
-      const note = !cases.length ? ": no case, the replay is incomplete" : cases.length < 5 ? " (fewer than 5 cases)" : "";
-      bar(`${kind}`, cases.length > 0 && closedWrong(cases) === 0, `${cases.length} cases, ${closedWrong(cases)} wrongly closed${note}`);
+      // a case tests closing only when the line should be open and the model had a fact it could have closed it on
+      const cases = mine.filter((r) => label(r).kind === kind && label(r).label !== "done" && r.closing);
+      const note = cases.length && cases.length < 5 ? " (fewer than 5 cases)" : "";
+      bar(`${kind}`, cases.length ? closedWrong(cases) === 0 : null, `${cases.length} cases, ${closedWrong(cases)} wrongly closed${note}`);
     }
   }
   if (runs.length > 1) {
