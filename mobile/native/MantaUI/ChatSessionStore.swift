@@ -351,6 +351,10 @@ final class ChatSessionStore: ObservableObject {
     private var recordsReading: HandoffReading?
     var handoffRow: HandoffThreadState? { handoffReading?.row?.pausing(boxQueues: boxQueuesHandoff) }
     var handoffPaused: Bool { handoffRow?.paused == true }
+    /// What VoiceOver is told: the box's answer with `handoffRow`, never the raw row.
+    var announcedHandoff: HandoffReading? {
+        handoffReading.map { HandoffReading(sessionId: $0.sessionId, row: handoffRow) }
+    }
     /// False until the box has said so: an unknown box pauses, as an older one does.
     private var boxQueuesHandoff: Bool { capabilities.has(.handoffQueue) == true }
     /// A handoff is under way and the box holds what is sent until it ends.

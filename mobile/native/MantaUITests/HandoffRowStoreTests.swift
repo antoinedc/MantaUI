@@ -126,6 +126,28 @@ final class HandoffRowStoreTests: XCTestCase {
         XCTAssertTrue(store.refusedWhilePaused())
     }
 
+    /// What VoiceOver says of the reading the store hands it, once the box has answered with a running handoff.
+    private func startWords(_ capabilities: Set<String>) async -> String? {
+        ThreadRowStub.row = row("running", paused: true)
+        let store = makeStore(capabilities)
+        store.refreshThread()
+        let read = await eventually { store.announcedHandoff?.row?.state == .running }
+        XCTAssertTrue(read)
+        guard let reading = store.announcedHandoff else { return nil }
+        var voice = HandoffAnnouncer()
+        return voice.announce(reading.row, sessionId: reading.sessionId, draft: "")
+    }
+
+    func testVoiceOverIsNotToldOfAPauseOnABoxThatQueues() async {
+        let words = await startWords(["handoff-thread-1", "handoff-run-1", "handoff-queue-1"])
+        XCTAssertEqual(words, "Handing off.")
+    }
+
+    func testVoiceOverIsToldOfThePauseOnAnOlderBox() async {
+        let words = await startWords(["handoff-thread-1", "handoff-run-1"])
+        XCTAssertEqual(words, "Handing off. You can write again in a moment.")
+    }
+
     func testAHandoffEventReadsTheRowAgain() async {
         let store = makeStore(["handoff-thread-1", "handoff-run-1"])
         let first = await eventually { ThreadRowStub.reads >= 1 }

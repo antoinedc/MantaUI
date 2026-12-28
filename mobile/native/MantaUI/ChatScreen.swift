@@ -2503,7 +2503,7 @@ private struct HandoffFollowing: ViewModifier {
             .onChange(of: records, initial: true) { _, reading in
                 if let reading { store.setRecordsHandoff(reading.row, sessionId: reading.sessionId) }
             }
-            .onChange(of: store.handoffReading, initial: true) { _, reading in
+            .onChange(of: store.announcedHandoff, initial: true) { _, reading in
                 guard let reading,
                       let words = voice.announce(reading.row, sessionId: reading.sessionId, draft: composer.text) else { return }
                 UIAccessibility.post(notification: .announcement, argument: words)
