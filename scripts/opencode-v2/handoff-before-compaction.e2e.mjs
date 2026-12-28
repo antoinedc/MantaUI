@@ -33,6 +33,8 @@ const { TEMPLATE_HEADINGS } = await from("src/server/handoff/text.mjs");
 const HANDOFF_BODY = TEMPLATE_HEADINGS.map((h) => `## ${h}\nwork in progress`).join("\n\n");
 /** Set by each scenario: how full every turn request says it is, given how many tool results the current turn holds. */
 let script = { tokens: () => SMALL, tool: () => null };
+/** What a NEW session does on the handoff text; null: a small, short turn. */
+let openingScript = null;
 const textOf = (m) => (typeof m?.content === "string" ? m.content : (m?.content ?? []).map((c) => c.text ?? "").join("\n"));
 /** The tool results since the last message a person (or Manta) wrote. */
 function resultsSoFar(body) {
@@ -54,9 +56,10 @@ const decideFn = (body) => {
     return { kind: "text", text: headings.map((h) => `${h}\n- (none)`).join("\n\n") };
   }
   if (!(body.tools ?? []).length) return { kind: "text", text: "Summary of the work so far." };
-  // a new session's first turn (on the handoff text) is small and short, whatever the scenario does to the chat it came from
+  // a new session's first turn (on the handoff text) is small and short, whatever the scenario does to the chat it came from,
+  // unless the scenario scripts it
   const opening = (body.messages ?? []).map(textOf).findLast((t) => /^step \d+$/m.test(t.trim()) || t.includes("## Current state"));
-  if (opening?.includes("## Current state")) return { kind: "text", text: "Carrying on.", inputTokens: SMALL };
+  if (opening?.includes("## Current state")) return openingScript?.(body, all) ?? { kind: "text", text: "Carrying on.", inputTokens: SMALL };
   const n = resultsSoFar(body);
   const tool = script.tool(n, all, body);
   return { ...(tool ?? { kind: "text", text: `done ${n}` }), inputTokens: script.tokens(n, all) };
@@ -233,15 +236,14 @@ const scenarios = {
     const sid = await chat();
     await turn(sid);
     const before = mock.requests.length;
+    // one long turn, seconds long: past the budget (120k) and on towards the compaction point (about 170k)
     script = {
-      tokens: () => OVER,
+      tokens: (n) => [125_000, 145_000, 155_000, 160_000][Math.min(n, 3)],
       tool: (n, all, body) => {
+        if (JSON.stringify(body.messages).includes("Handoff queued")) return null;
         const name = (body.tools ?? []).map((t) => t.name).find((x) => /^(manta_)?handoff$/.test(x));
-        const sofar = JSON.stringify(body.messages);
-        if (sofar.includes("Handoff queued")) return null;
         if (all.includes(FIRM)) return { kind: "tool", name, input: { action: "handoff", body: HANDOFF_BODY } };
-        // one long turn; the plugin's policy is up to a minute old, so the first step outlasts that
-        return n === 0 ? shell(body, "sleep 65") : n < 5 ? shell(body, "sleep 2") : null;
+        return n < 5 ? shell(body, "sleep 2") : null;
       },
     };
     await send(sid);
@@ -252,6 +254,30 @@ const scenarios = {
     check("d. the handoff call was accepted", answers.some((c) => JSON.stringify(c.state).includes("Handoff queued")), JSON.stringify(answers.map((c) => c.state)).slice(0, 700));
     const rec = await expectHandoff("d. one long turn", sid);
     if (rec) check("d. it was the agent's handoff", rec.trigger === "agent", rec.trigger);
+  },
+  async g() {
+    const sid = await chat();
+    await turn(sid);
+    // every new session opens over budget and does whatever a note tells it to: it must not hand off again and again
+    openingScript = (body, all) => {
+      const sofar = JSON.stringify(body.messages);
+      const name = (body.tools ?? []).map((t) => t.name).find((x) => /^(manta_)?handoff$/.test(x));
+      const told = all.includes("call `handoff`") && !sofar.includes("Handoff queued") && name;
+      const steps = (body.messages ?? []).flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((c) => c.type === "tool_result").length;
+      const tool = told ? { kind: "tool", name, input: { action: "handoff", body: HANDOFF_BODY } } : steps < 4 && body.tools?.length ? shell(body, "sleep 2") : { kind: "text", text: "Carrying on." };
+      return { ...tool, inputTokens: OVER };
+    };
+    try {
+      await turn(sid, OVER);
+      const rec = await handedOff(sid);
+      if (!rec) return check("g. handed off once", false, await describeState(sid));
+      await sleep(5000);
+      await until("the new session's turn ends", () => idle(rec.successorId), 90_000);
+      const again = await handedOff(rec.successorId, 20_000);
+      check("g. a new session that opens over budget and obeys every note is not handed off again", !again, again ? `by ${again.trigger}` : "");
+    } finally {
+      openingScript = null;
+    }
   },
   async e() {
     const sid = await chat();

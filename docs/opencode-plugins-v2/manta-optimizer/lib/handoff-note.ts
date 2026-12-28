@@ -7,10 +7,13 @@
 // mode ≠ off and measuredAt < 10 min old, the request is not a server `generate`
 // call, and usage crossed 70% (once) or 90% (once) of the budget since it last
 // sat below 50%. In `auto` mode, from 100% the note is firm and is said again at
-// every further 10% (110, 120, …), unless the session can't hand off. Threshold state lives in plugin memory per (sessionID, budget);
+// every further 10% (110, 120, …). The size is that of the latest finished step; the budget and mode are the cached
+// policy's. The firm note needs the server's say-so (`canHandoff`, computed only over budget): until that has arrived
+// nothing is said, and it is asked for again. Threshold state lives in plugin memory per (sessionID, budget);
 // an opencode restart forgets it (at most one repeat). Fail open: any throw → no note.
 
 import type { Policy } from "./mask.ts";
+import type { StepReading } from "./step-context.ts";
 
 export const HANDOFF_GENERATE_MARKER = "<!-- manta-handoff-generate -->";
 export const HANDOFF_MAX_AGE_MS = 10 * 60_000;
@@ -24,15 +27,22 @@ export interface HandoffPolicy {
   budget: number;
   measuredAt: number;
   mode: "auto" | "suggest" | "off";
-  /** false: over budget, and a subagent or routine run — it is never told to insist. */
+  /** Present once over budget. false: a subagent or routine run, never told to insist. */
   canHandoff?: boolean;
+  /** A new session still in its cooldown: told nothing, or obeying would loop. */
+  hold?: boolean;
 }
 
 /** `over`: the highest tenth of the budget (10 = 100%) the firm note was said at. */
 type Said = { t70: boolean; t90: boolean; over?: number };
 
 export interface HandoffNoteDeps {
-  policies: { resolvePolicy(sessionID: string): { policy: Policy; authoritative: boolean } };
+  policies: {
+    resolvePolicy(sessionID: string): { policy: Policy; authoritative: boolean };
+    refreshIfAskedBefore?(sessionID: string, time: number): void;
+  };
+  /** The context size at the session's latest finished step, when the plugin has seen one. */
+  latestStep?: (sessionID: string) => StepReading | null;
   now?: () => number;
   /** Which thresholds were already said (the real plugin keeps ONE for the opencode process). */
   state?: Map<string, Said>;
@@ -85,9 +95,16 @@ export function createHandoffNote(deps: HandoffNoteDeps) {
       const { policy, authoritative } = deps.policies.resolvePolicy(sessionID);
       if (!authoritative) return false;
       const h = (policy as Policy & { handoff?: HandoffPolicy | null }).handoff;
-      if (!h || typeof h !== "object") return false;
+      const step = deps.latestStep?.(sessionID) ?? null;
+      if (!h || typeof h !== "object") {
+        // no budget yet (the server had measured nothing when asked): ask again after each step
+        if (step) deps.policies.refreshIfAskedBefore?.(sessionID, step.at);
+        return false;
+      }
       if (h.mode !== "auto" && h.mode !== "suggest") return false;
-      const { contextTokens: used, budget, measuredAt } = h;
+      const { budget } = h;
+      const used = step?.tokens ?? h.contextTokens;
+      const measuredAt = step?.at ?? h.measuredAt;
       if (![used, budget, measuredAt].every((n) => typeof n === "number" && Number.isFinite(n))) return false;
       if (budget <= 0 || used < 0) return false;
       if (now() - measuredAt >= HANDOFF_MAX_AGE_MS) return false;
@@ -99,9 +116,14 @@ export function createHandoffNote(deps: HandoffNoteDeps) {
         state.delete(key);
         return false;
       }
+      if (h.mode === "auto" && used >= budget && h.canHandoff !== false ? h.canHandoff !== true : h.hold === true) {
+        // the policy predates the budget being crossed, or holds a new session back: ask again after each step
+        if (step) deps.policies.refreshIfAskedBefore?.(sessionID, step.at);
+        return false;
+      }
       const next: Said = { ...prev };
       const tenth = Math.floor((used * 10) / budget);
-      const firm = h.mode === "auto" && h.canHandoff !== false && tenth >= 10;
+      const firm = h.mode === "auto" && h.canHandoff === true && tenth >= 10;
       if (firm) {
         if (tenth <= (prev.over ?? 0)) return false;
         next.over = tenth;

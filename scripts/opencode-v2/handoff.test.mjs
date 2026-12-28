@@ -32,6 +32,7 @@ const imp = (tree, rel) => import(pathToFileURL(join(tree.dir, rel)).href);
 const { allTools } = await imp(mantaTree, "tools/index.mjs");
 const handoffTool = allTools.find((t) => t.name === "handoff");
 const note = await imp(optTree, "lib/handoff-note.mjs");
+const steps = await imp(optTree, "lib/step-context.mjs");
 const optimizerDef = (await imp(optTree, "index.mjs")).default;
 
 const realFetch = globalThis.fetch;
@@ -355,18 +356,18 @@ describe("handoff budget note — the working budget is used up", () => {
   test("auto: firm from 100%, again at every further 10%, once each", () => {
     const h = harness({ handoff: hp(180_000) });
     assert.doesNotMatch(said(h), /used up/);
-    h.state.handoff = hp(200_000);
+    h.state.handoff = hp(200_000, { canHandoff: true });
     assert.equal(said(h), `Context: 200k of a 200k working budget. ${FIRM}`);
-    h.state.handoff = hp(219_999);
+    h.state.handoff = hp(219_999, { canHandoff: true });
     assert.equal(said(h), null);
     for (const used of [220_000, 240_000, 270_000]) {
-      h.state.handoff = hp(used);
+      h.state.handoff = hp(used, { canHandoff: true });
       assert.match(said(h), /used up/, String(used));
       assert.equal(said(h), null, String(used));
     }
     h.state.handoff = hp(90_000); // compacted
     said(h);
-    h.state.handoff = hp(210_000);
+    h.state.handoff = hp(210_000, { canHandoff: true });
     assert.match(said(h), /used up/);
   });
 
@@ -377,6 +378,79 @@ describe("handoff budget note — the working budget is used up", () => {
       h.state.handoff = hp(260_000, extra);
       assert.equal(said(h), null);
     }
+  });
+});
+
+describe("handoff budget note — the size is the latest step's", () => {
+  /** A note whose cached policy was computed at `cached` tokens, with the plugin's own readings beside it. */
+  function fresh(cached) {
+    const state = { handoff: hp(cached), step: null, asked: [] };
+    const fn = note.createHandoffNote({
+      policies: { resolvePolicy: () => ({ authoritative: true, policy: { handoff: state.handoff } }), refreshIfAskedBefore: (sid, at) => state.asked.push(at) },
+      latestStep: () => state.step,
+      now: () => T0,
+    });
+    const say = (tokens) => {
+      if (tokens !== undefined) state.step = { tokens, at: T0 - 10 };
+      const ev = { sessionID: "ses_s", messages: [{ role: "user", content: [{ type: "text", text: "go" }] }] };
+      return fn(ev) ? ev.messages.at(-1).content[0].text : null;
+    };
+    return { state, say };
+  }
+
+  test("a reading cached from below the budget: nothing until the server says this session may hand off, then firm", () => {
+    const n = fresh(80_000);
+    assert.equal(n.say(210_000), null);
+    assert.deepEqual(n.state.asked, [T0 - 10], "asked again, without waiting for it");
+    n.state.handoff = hp(210_000, { canHandoff: true });
+    assert.match(n.say(), /used up/);
+  });
+
+  test("a subagent is never told to insist on a stale reading", () => {
+    const n = fresh(80_000);
+    assert.equal(n.say(210_000), null);
+    n.state.handoff = hp(210_000, { canHandoff: false });
+    assert.match(n.say(), /natural stopping point/);
+  });
+
+  test("a held new session is told nothing that would have it hand off, until it has grown", () => {
+    const n = fresh(80_000);
+    n.state.handoff = hp(210_000, { canHandoff: false, hold: true });
+    for (const used of [190_000, 210_000, 240_000]) assert.equal(n.say(used), null, String(used));
+    assert.equal(n.state.asked.length, 3);
+    n.state.handoff = hp(330_000, { canHandoff: true });
+    assert.match(n.say(330_000), /used up/);
+  });
+
+  test("a first policy with no budget yet is asked for again after a step", () => {
+    const n = fresh(0);
+    n.state.handoff = null;
+    assert.equal(n.say(210_000), null);
+    assert.equal(n.state.asked.length, 1);
+  });
+});
+
+describe("handoff: the plugin's own step readings", () => {
+  test("keeps the latest step's size per session and forgets it on compaction", async () => {
+    const events = [];
+    let wake;
+    const stream = (async function* () {
+      for (;;) {
+        while (events.length) yield events.shift();
+        await new Promise((r) => (wake = r));
+      }
+    })();
+    const latest = steps.watchSteps({ location: { directory: "/steps-test" }, event: { subscribe: () => stream } }, () => 7);
+    const emit = async (type, data) => {
+      events.push({ type, data });
+      wake?.();
+      await new Promise((r) => setTimeout(r, 5));
+    };
+    await new Promise((r) => setTimeout(r, 5));
+    await emit("session.step.ended", { sessionID: "ses_r", tokens: { input: 1000, cache: { read: 200, write: 30 } } });
+    assert.deepEqual(latest("ses_r"), { tokens: 1230, at: 7 });
+    await emit("session.compaction.ended", { sessionID: "ses_r" });
+    assert.equal(latest("ses_r"), null);
   });
 });
 
