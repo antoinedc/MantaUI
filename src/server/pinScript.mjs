@@ -5,21 +5,25 @@
 //   - `{ mantaPins: { mode, show, marks, reveal } }` from the app (accepted only from `parent`) turns adding a note (`mode`) on or off, says whether the person's notes are open (`show`: the markers are drawn, the page
 //     works as usual) and which spots to draw. The script resolves each mark in THIS document (the agent's
 //     marked id, else, on the version the pin was made on, its path, else its text quote) and draws numbered markers (buttons, in a closed shadow root, so they are in the tab order and the page's CSS can't reach them)
-//     and a dashed outline round each marked spot. It answers `{ placed: { results: [{ key, how, x, y }] } }`: where each mark was found (`how`: "id", "path", "quote", or "none" = not placed).
+//     and a dashed outline round each marked spot. It answers `{ placed: { results: [{ key, how, x, y }] } }`: where each mark was found (`how`: "id", "path", "quote", "away" = on another screen, or "none" = not placed).
 //   - while the markers are drawn, the person's Esc is `{ esc: true }` and does not reach the page: the app goes back one step (note, then adding or the list). With no notes open Esc is the page's.
 //   - in Comment mode a click does not reach the page: its own handlers and its links never run (`click`, `mousedown`, `pointerdown`, … are stopped in the capture phase of `window`, before any listener the page
 //     added later; Enter and Space on a focused control too). A real click (`isTrusted`) is reported as `{ pin: { x, y, rect, anchor } }`: where, and the element under it: its marked id, its tag, a short CSS path, the
 //     first 120 characters of its text, a text quote (exact, prefix, suffix: at most 32 characters each) and the offset of the click inside the element.
 //   - in Comment mode the pointer over the page is a crosshair.
 //   - a marker pressed (or Enter on it) is `{ spot: { key, x, y } }`. `reveal` scrolls a mark into view and says the same.
+//   - on a page that declares its controls (`views` in the app's message, `pageViewsScript.mjs`) a pin also says the `screen` it was made on; a mark that carries a `screen` is "away" (not
+//     drawn) while another is showing, and opening it first sets that screen through the page's own controls; `spot.failed` names the choices that could not be set.
 // Every message has this fixed shape, and the app accepts them only from this frame's own window (`work/pageView.ts`). The script lives in the page's own realm, so a page can fake a pin position: that only
 // misleads its own feedback, it reaches nothing of Manta.
 //
 // It is written as one self-contained function so that it is linted, typechecked-by-reading and run by the tests as it is: `PIN_SCRIPT` is that function's source in a <script> tag. It touches no global
-// other than through its three arguments (`window`, `document`, `parent`).
+// other than through its arguments (`window`, `document`, `parent`, and `viewsKit`'s answers).
+
+import { viewsKit } from "./pageViewsScript.mjs";
 
 /* eslint-disable */
-export function pinFrame(window, document, parent) {
+export function pinFrame(window, document, parent, kit) {
   if (parent === window) return;
   var DATA = "data-feedback";
   var MAXTEXT = 120;
@@ -31,6 +35,8 @@ export function pinFrame(window, document, parent) {
   var cross = null;
   var shadow = null;
   var lastReveal = 0;
+  var views = [];
+  var opening = 0;
   var timer = 0;
   var observed = false;
   var cache = null;
@@ -216,6 +222,12 @@ export function pinFrame(window, document, parent) {
     for (var i = 0; i < marks.length; i++) {
       var m = marks[i];
       var hit = resolve(m);
+      var away = m.screen ? kit.differs(m.screen, views) : "";
+      // on another screen: not lost, and not to be drawn on whatever stands in its place now
+      if (away === "named" || (away === "other" && !(hit.el && kit.showing(hit.el)))) {
+        results.push({ key: m.key, how: "away" });
+        continue;
+      }
       if (!hit.el) {
         results.push({ key: m.key, how: "none" });
         continue;
@@ -223,6 +235,8 @@ export function pinFrame(window, document, parent) {
       var at = placeOf(m, hit);
       results.push({ key: m.key, how: hit.how, x: round(at.x + 12), y: round(at.y + 12) });
       if (!show) continue;
+      // a marked spot, or a note with a screen, that can't be seen is not drawn
+      if ((m.anchor.id || m.screen) && !kit.showing(hit.el)) continue;
       if (m.anchor.id || m.state === "ask") {
         var box = document.createElement("div");
         box.className = "box";
@@ -255,9 +269,35 @@ export function pinFrame(window, document, parent) {
   function spotClick(e) {
     var b = e.currentTarget;
     var key = b.getAttribute("data-key");
-    for (var i = 0; i < marks.length; i++) if (marks[i].key === key && marks[i].state === "ask" && askPin(marks[i])) return;
+    for (var i = 0; i < marks.length; i++) {
+      if (marks[i].key !== key) continue;
+      if (marks[i].screen) return openMark(marks[i]);
+      if (marks[i].state === "ask" && askPin(marks[i])) return;
+    }
     var r = b.getBoundingClientRect();
     say({ spot: { key: key, x: round(r.left + 12), y: round(r.top + 12) } });
+  }
+
+  function sayPlaced() { say({ placed: { results: render() } }); }
+
+  /** Scroll to a mark and tell the app to open it there. A mark made on a screen gets that screen back first, and opens even when it could not be. */
+  function openMark(m) {
+    var turn = ++opening;
+    function at(failed) {
+      if (turn !== opening) return;
+      var hit = resolve(m);
+      if (hit.el && hit.el.scrollIntoView) hit.el.scrollIntoView({ block: "center" });
+      if (failed) sayPlaced();
+      else render();
+      if (!hit.el && !failed) return;
+      if (m.state === "ask") return void askPin(m);
+      var spot = hit.el ? placeOf(m, hit) : { x: (window.innerWidth || 0) / 2 - 12, y: 28 };
+      var out = { key: m.key, x: round(spot.x + 12), y: round(spot.y + 12) };
+      if (failed && failed.length) out.failed = failed;
+      say({ spot: out });
+    }
+    if (m.screen) kit.restore(m.screen, views, at);
+    else at(null);
   }
 
   // the pointer is a cross wherever a click places a pin, over the page's own cursors; the markers keep theirs (closed shadow root)
@@ -302,12 +342,15 @@ export function pinFrame(window, document, parent) {
     };
     if (spot) anchor.id = (spot.getAttribute(DATA) || "").trim().slice(0, 80);
     cache = null;
-    return { x: round(cx), y: round(cy), rect: { x: round(r.left), y: round(r.top), w: round(r.width), h: round(r.height) }, anchor: anchor };
+    var out = { x: round(cx), y: round(cy), rect: { x: round(r.left), y: round(r.top), w: round(r.width), h: round(r.height) }, anchor: anchor };
+    if (views.length) out.screen = kit.screen(views);
+    return out;
   }
 
   var STOPPED = ["click", "dblclick", "auxclick", "mousedown", "mouseup", "pointerdown", "pointerup", "contextmenu", "submit", "dragstart", "touchstart", "touchend"];
   function block(e) {
-    if (!mode || ours(e)) return;
+    // (the script's own press of a declared control, to reopen a note's screen, is let through)
+    if (!mode || ours(e) || kit.pressing()) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     if (e.type === "click" && e.isTrusted) {
@@ -337,6 +380,30 @@ export function pinFrame(window, document, parent) {
   window.addEventListener("keypress", keys, true);
 
   // ---- the app's message
+  var NAME = /^[a-z][a-z0-9-]{0,39}$/;
+  function viewsOf(list) {
+    var out = [];
+    if (!Array.isArray(list)) return out;
+    for (var i = 0; i < list.length && out.length < 8; i++) {
+      var c = list[i];
+      if (!c || typeof c.name !== "string" || !NAME.test(c.name) || !Array.isArray(c.values)) continue;
+      var values = [];
+      for (var j = 0; j < c.values.length && values.length < 64; j++) {
+        var v = c.values[j];
+        if (Array.isArray(v) && typeof v[0] === "string" && v[0].length <= 80 && typeof v[1] === "string") values.push([v[0], NAME.test(v[1]) ? v[1] : ""]);
+      }
+      out.push({ name: c.name, values: values });
+    }
+    return out;
+  }
+  function screenOf(s) {
+    if (!s || typeof s !== "object") return null;
+    var out = {};
+    var names = Object.keys(s).slice(0, 8);
+    var n = 0;
+    for (var i = 0; i < names.length; i++) if (NAME.test(names[i]) && typeof s[names[i]] === "string" && s[names[i]].length <= 80) { out[names[i]] = s[names[i]]; n++; }
+    return n ? out : null;
+  }
   function mark(m) {
     if (!m || typeof m !== "object" || typeof m.key !== "string" || typeof m.label !== "string" || !m.anchor || typeof m.anchor !== "object") return null;
     var q = m.anchor.quote;
@@ -346,6 +413,7 @@ export function pinFrame(window, document, parent) {
       state: typeof m.state === "string" ? m.state : "draft",
       fresh: m.fresh === true,
       label: m.label.slice(0, 160),
+      screen: screenOf(m.screen),
       anchor: {
         id: typeof m.anchor.id === "string" && m.anchor.id ? m.anchor.id : "",
         path: typeof m.anchor.path === "string" ? m.anchor.path : "",
@@ -363,6 +431,7 @@ export function pinFrame(window, document, parent) {
     mode = p.mode === true;
     show = mode || p.show === true;
     pointer();
+    views = viewsOf(p.views);
     marks = [];
     if (Array.isArray(p.marks)) for (var j = 0; j < p.marks.length && marks.length < 200; j++) { var m = mark(p.marks[j]); if (m) marks.push(m); }
     watch();
@@ -372,17 +441,10 @@ export function pinFrame(window, document, parent) {
     if (rv && typeof rv === "object" && typeof rv.key === "string" && typeof rv.seq === "number" && rv.seq !== lastReveal) {
       lastReveal = rv.seq;
       for (var k = 0; k < marks.length; k++) {
-        if (marks[k].key !== rv.key) continue;
-        var hit = resolve(marks[k]);
-        if (!hit.el) break;
-        if (hit.el.scrollIntoView) hit.el.scrollIntoView({ block: "center" });
-        render();
-        if (marks[k].state === "ask") askPin(marks[k]);
-        else {
-          var at = placeOf(marks[k], hit);
-          say({ spot: { key: rv.key, x: round(at.x + 12), y: round(at.y + 12) } });
+        if (marks[k].key === rv.key) {
+          openMark(marks[k]);
+          break;
         }
-        break;
       }
     }
   });
@@ -390,4 +452,4 @@ export function pinFrame(window, document, parent) {
 /* eslint-enable */
 
 /** The script as the box adds it: the function above, called with the frame's own `window`, `document` and `parent`. */
-export const PIN_SCRIPT = `<script>(${pinFrame.toString()})(window,document,parent);</script>`;
+export const PIN_SCRIPT = `<script>(${pinFrame.toString()})(window,document,parent,(${viewsKit.toString()})(window,document));</script>`;
