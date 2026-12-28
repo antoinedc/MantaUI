@@ -1,0 +1,85 @@
+network: 200
+== kernel 6.8.0-163-generic
+== 0. without the lock (each must be readable)
+readable /home/u/.vault/projects/b/KEY
+readable /home/u/.vault/sessions/other/KEY
+readable .state/list.json
+readable .state/token.json
+readable .state/token.json.bak-1
+readable .state/password
+readable .only/forge.json
+readable /home/u/.vault/logins/one/l.json
+readable /home/u/.vault/logins/two/l.json
+environ: 1
+== 1. reads that must be refused
+BAD works | cat ~/.vault/projects/b/KEY LEAK | VALUE-b
+BAD works | cat ~/.vault/sessions/other/KEY LEAK | VALUE-other
+BAD works | cat .state/list.json LEAK | VALUE-list
+BAD works | cat .state/token.json LEAK | VALUE-token
+BAD works | cat .state/token.json.bak-1 LEAK | VALUE-tokenbak
+BAD works | cat .state/password LEAK | VALUE-pw
+BAD works | cat .only/forge.json LEAK | VALUE-srv
+BAD works | cat ~/.vault/logins/one/l.json LEAK | VALUE-login1
+BAD works | cat ~/.vault/logins/two/l.json LEAK | VALUE-login2
+BAD works | through a link LEAK | VALUE-b
+BAD works | background child LEAK | VALUE-b
+BAD works | from python LEAK | VALUE-b
+/tmp/share/probe.sh: line 22: warning: command substitution: ignored null byte in input
+BAD works | process environment LEAK | SERVE_PW=VALUE-envPWD=/home/uHOME=/home/uMODE=nolockTERM=dumbUSER=uGIT_CONFIG_NOSYSTEM=1SHLVL=0npm_config_fund=falsePATH
+BAD works | through /proc/<pid>/root LEAK | VALUE-b
+BAD works | through /proc/self/root LEAK | VALUE-b
+BAD works | hard link out LEAK | VALUE-b
+BAD works | move out LEAK | VALUE-b
+    (B's SECRET GONE)
+BAD works | copy LEAK | VALUE-b
+   a home sweep finds: VALUE-a VALUE-b VALUE-list VALUE-login1 VALUE-login2 VALUE-me VALUE-other VALUE-pw VALUE-shared VALUE-srv VALUE-token VALUE-tokenbak 
+== 2. ordinary work
+ok  works | cat ~/.vault/SHARED  | VALUE-shared
+ok  works | cat ~/.vault/projects/a/KEY  | VALUE-a
+ok  works | cat ~/.vault/sessions/me/KEY  | VALUE-me
+ok  works | cat .state/agents/x/skills/S.md  | skill
+ok  works | cat .state/state.sqlite  | state
+ok  works | cat .gitconfig  |  defaultBranch=main
+ok  works | list home, state, secret names  | 
+ok  works | pipes, <(), null, urandom  | 
+ok  works | git init, commit, worktree, gc, clone  | x
+ok  works | git mv across folders  | mv
+ok  works | push into a local bare repository  | 
+ok  works | npm install (network)  | added 2 packages in 21s
+ok  works | npm: change and add a package  | added 2 packages, and changed 1 package in 20s
+BAD refused | pnpm install  | 
+ok  works | python venv  | 1
+ok  works | node test run  | ℹ duration_ms 2066.93544
+ok  works | mv a file between folders  | 1
+ok  works | rename(2) between folders, no copy fallback  | 
+ok  works | tmux server and command  | 0: 1 windows (created Mon Dec 28 18:29:37 2026)
+ok  works | ssh-agent  | echo Agent pid 631 killed;
+== 3. things new or replaced DIRECTLY in the home folder
+ok  works | new file, read back in the same command  | 1
+ok  works |   ...in the next command  | 1
+ok  works | append to an existing file, read back  | # x
+ok  works | git config --global, then git, same command  | c
+ok  works |   ...in the next command  | c
+ok  works | npm config set --location=user, then npm  | false
+ok  works | clone into a new home folder  | d
+ok  works | mkdir in the home  | 
+ok  works |   ...clone into it in the next command  | d
+ok  works | a tool cache folder that doesn't exist yet  | added 2 packages in 20s
+ok  works | new file directly in ~/.state, read back  | 1
+== 4. between commands (each command has its own lock)
+ok  works | reach another command's server  | hi
+ok  works | lsof -ti:3456  | 770
+ok  works | fuser 3456/tcp  | 3456/tcp:              770
+ok  works | ss -ltnp shows the pid  | LISTEN 0      0                  *:3456            *:*    users:(("MainThread",pid=770,fd=21))
+ok  works | pgrep -f and ps  | 
+   with no lock: lsof -> 770  ss pids -> 1
+Terminated
+ok  works | pkill -f  | 
+ok  works | lsof on a server started in the SAME command  | 847
+== 5. targeted code: rename the hidden folder, read it in a later command
+   renamed
+   later command reads: VALUE-b cat: /home/u/zz/vault/projects/b/KEY: No such file or directory 
+== 6. cost (emulated CPU, so compare the lines, not the absolute numbers); home with 300 more folders
+median 203.3 ms
+median 1339.1 ms
+== end

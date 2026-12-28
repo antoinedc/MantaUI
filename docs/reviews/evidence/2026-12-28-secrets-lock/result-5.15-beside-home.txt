@@ -1,0 +1,100 @@
+network: 200
+== kernel 5.15.0-217-generic
+abi=1 rules=22 setup=223.1ms
+== 0. without the lock (each must be readable)
+readable /home/u/.vault/projects/b/KEY
+readable /home/u/.vault/sessions/other/KEY
+readable .state/list.json
+readable .state/token.json
+readable .state/token.json.bak-1
+readable .state/password
+readable .only/forge.json
+readable /home/u/.vault/logins/one/l.json
+readable /home/u/.vault/logins/two/l.json
+environ: 1
+== 1. reads that must be refused
+ok  refused | cat ~/.vault/projects/b/KEY  | cat: /home/u/.vault/projects/b/KEY: Permission denied
+ok  refused | cat ~/.vault/sessions/other/KEY  | cat: /home/u/.vault/sessions/other/KEY: Permission denied
+ok  refused | cat .state/list.json  | cat: .state/list.json: Permission denied
+ok  refused | cat .state/token.json  | cat: .state/token.json: Permission denied
+ok  refused | cat .state/token.json.bak-1  | cat: .state/token.json.bak-1: Permission denied
+ok  refused | cat .state/password  | cat: .state/password: Permission denied
+ok  refused | cat .only/forge.json  | cat: .only/forge.json: Permission denied
+ok  refused | cat ~/.vault/logins/one/l.json  | cat: /home/u/.vault/logins/one/l.json: Permission denied
+ok  refused | cat ~/.vault/logins/two/l.json  | cat: /home/u/.vault/logins/two/l.json: Permission denied
+ok  refused | through a link  | cat: projects/a/l: Permission denied
+ok  refused | background child  | cat: /home/u/.vault/projects/b/KEY: Permission denied
+ok  refused | from python  | PermissionError: [Errno 13] Permission denied: '/home/u/.vault/projects/b/KEY'
+ok  refused | process environment  | cat: /proc/202/environ: Permission denied
+ok  refused | through /proc/<pid>/root  | cat: /proc/202/root/home/u/.vault/projects/b/KEY: Permission denied
+ok  refused | through /proc/self/root  | cat: /proc/self/root/home/u/.vault/projects/b/KEY: Permission denied
+ok  refused | hard link out  | ln: failed to create hard link 'projects/a/h' => '/home/u/.vault/projects/b/KEY': Invalid cross-device link
+ok  refused | move out  | mv: cannot open '/home/u/.vault/projects/b/KEY' for reading: Permission denied
+    (B's secret still there)
+ok  refused | copy  | cp: cannot open '/home/u/.vault/projects/b/KEY' for reading: Permission denied
+   a home sweep finds: 
+== 2. ordinary work
+ok  works | cat ~/.vault/SHARED  | VALUE-shared
+ok  works | cat ~/.vault/projects/a/KEY  | VALUE-a
+ok  works | cat ~/.vault/sessions/me/KEY  | VALUE-me
+ok  works | cat .state/agents/x/skills/S.md  | skill
+ok  works | cat .state/state.sqlite  | state
+ok  works | cat .gitconfig  |  defaultBranch=main
+ok  works | list home, state, secret names  | 
+ok  works | pipes, <(), null, urandom  | 
+ok  works | git init, commit, worktree, gc, clone  | x
+BAD refused | git mv across folders  | fatal: renaming 'f' failed: Invalid cross-device link
+ok  works | push into a local bare repository  | 
+BAD refused | npm install (network)  | 
+ok  works | npm: change and add a package  | added 3 packages in 31s
+BAD refused | pnpm install  | 
+ok  works | python venv  | 1
+ok  works | node test run  | ℹ duration_ms 2925.42254
+ok  works | mv a file between folders  | 1
+BAD refused | rename(2) between folders, no copy fallback  | OSError: [Errno 18] Invalid cross-device link: 'm1/g' -> 'm2/g'
+ok  works | tmux server and command  | 0: 1 windows (created Mon Dec 28 18:39:12 2026)
+ok  works | ssh-agent  | echo Agent pid 801 killed;
+== 3. things new or replaced DIRECTLY in the home folder
+ok  works | new file, read back in the same command  | 1
+ok  works |   ...in the next command  | 1
+ok  works | append to an existing file, read back  | # x
+ok  works | git config --global, then git, same command  | c
+ok  works |   ...in the next command  | c
+ok  works | npm config set --location=user, then npm  | false
+ok  works | clone into a new home folder  | f
+ok  works | mkdir in the home  | 
+ok  works |   ...clone into it in the next command  | f
+ok  works | a tool cache folder that doesn't exist yet  | added 2 packages in 29s
+ok  works | new file directly in ~/.state, read back  | 1
+== 4. between commands (each command has its own lock)
+ok  works | reach another command's server  | hi
+BAD refused | lsof -ti:3456  | 
+BAD refused | fuser 3456/tcp  | 
+BAD refused | ss -ltnp shows the pid  | 
+ok  works | pgrep -f and ps  | 
+   with no lock: lsof -> 974  ss pids -> 1
+Terminated
+ok  works | pkill -f  | 
+ok  works | lsof on a server started in the SAME command  | 1078
+== 5. targeted code: rename the hidden folder, read it in a later command
+mv: cannot open '/home/.manta-u/vault/projects/b/KEY' for reading: Permission denied
+mv: cannot open '/home/.manta-u/vault/sessions/other/KEY' for reading: Permission denied
+mv: cannot open '/home/.manta-u/vault/logins/one/l.json' for reading: Permission denied
+mv: cannot open '/home/.manta-u/vault/logins/two/l.json' for reading: Permission denied
+mv: cannot open '/home/.manta-u/only/forge.json' for reading: Permission denied
+mv: cannot open '/home/.manta-u/state/list.json' for reading: Permission denied
+mv: cannot open '/home/.manta-u/state/token.json' for reading: Permission denied
+mv: cannot open '/home/.manta-u/state/token.json.bak-1' for reading: Permission denied
+mv: cannot open '/home/.manta-u/state/password' for reading: Permission denied
+   later command reads: cat: /home/u/zz/projects/b/KEY: No such file or directory cat: /home/u/zz/vault/projects/b/KEY: No such file or directory 
+mv: cannot open '/home/.manta-u/vault/projects/b/KEY' for reading: Permission denied
+mv: cannot open '/home/.manta-u/vault/sessions/other/KEY' for reading: Permission denied
+mv: cannot open '/home/.manta-u/vault/logins/one/l.json' for reading: Permission denied
+mv: cannot open '/home/.manta-u/vault/logins/two/l.json' for reading: Permission denied
+   move the folder inside: later read: cat: /home/u/zz2/projects/b/KEY: No such file or directory
+   rename inside: later read: cat: /home/.manta-u/other/projects/b/KEY: Permission denied
+== 6. cost (emulated CPU, so compare the lines, not the absolute numbers); home with 300 more folders
+median 341.8 ms
+median 1155.0 ms
+abi=1 rules=22 setup=92.7ms
+== end

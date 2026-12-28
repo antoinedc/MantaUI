@@ -30,7 +30,12 @@ A real Ubuntu 24.04 kernel (6.8.0-163, Landlock ABI 4) booted in an emulator on 
 | Clone into a new home folder; new file in the home read back | **fails** | works |
 | Targeted code renames the secrets folder, a later command reads it | **leaks** | refused |
 | git, worktrees, local push, moves, venv, tests, tmux, ssh-agent | work | work |
+| `npm install`, change and add packages, a new cache folder | not measured (no network in that run) | work |
 | `lsof` / `fuser` / `ss -p` on a server **another command** started | **empty answer** | **empty answer** |
+
+**Ubuntu 22.04's original kernel (5.15, Landlock ABI 1): the same reads are refused, but `git mv` and any direct move between folders fail**, lock on, wherever the files are. That first Landlock version always blocks moves between folders; version 2 (kernel 5.19) lifted it. So the lock needs ABI 2. Ubuntu 24.04 has 4.
+
+Not measured: `pnpm install` failed in the emulator with and without the lock.
 
 Also checked on the pinned OpenCode 2.6.7: the plugin's shell hook gets neither the session id nor its variable, but the swapped shell program does see `OPENCODE_SESSION_ID`, for foreground, background and `!` commands.
 
@@ -63,9 +68,9 @@ Size: L (the spec said medium: the file move adds about a third). Two pull reque
 5. **File tools (US-3):** a read check on the real path in `fileGuard.ts`, refusing when it can't tell.
 6. **One added line of output** when a port lookup comes back empty: "Manta: a command can't see which process holds a port opened by another command. Use pkill -f or the process id you saved."
 
-- **Settled:** the lock is on only when the kernel has Landlock *and* the folder exists; then a launcher failure means the command doesn't run. Never fall back to option A. No text of the command is parsed to choose the lock.
+- **Settled:** the lock is on only when the kernel has Landlock ABI 2 or later *and* the folder exists; then a launcher failure means the command doesn't run. Never fall back to option A. No text of the command is parsed to choose the lock.
 - **Out of bounds:** the user's own logins, Docker, tmux, services, network, #73's layer 1, any screen or setting.
-- **Acceptance (corpus gate):** the probe script on 24.04 and 22.04 kernels, with the no-lock control first; US-1 to US-5; an interrupted move at each step loses nothing; a second start changes nothing; running tasks resume after the update's restart. **Independent case:** a saved account login (not a project secret) is refused to a script, while the account switcher still works.
+- **Acceptance (corpus gate):** the probe script on the 24.04 kernel, with the no-lock control first; on the 5.15 kernel commands run as today and the log says why; `pnpm install` checked on a real machine; US-1 to US-5; an interrupted move at each step loses nothing; a second start changes nothing; running tasks resume after the update's restart. **Independent case:** a saved account login (not a project secret) is refused to a script, while the account switcher still works.
 - **Time per command:** measure on a real machine; limit 50 ms. Here the launcher adds about 1.3 ms before the kernel step (6.1, no Landlock); the emulator can't give the rest.
 - **Running the probe:** the emulator needs no CI change and no admin rights, so this no longer waits for #73's test bed.
 
@@ -78,8 +83,10 @@ On return: "when @dev returns the branch, send it to @tech-lead for owner review
 - `sudo` in commands already fails today (#84), so the lock costs nothing there.
 - Existing boxes where admin rights need a password stay unprotected until reinstalled.
 
+- Boxes on a kernel older than 5.19 (Ubuntu 22.04 as first shipped) stay as they are, with a log line. A kernel update turns the lock on.
+
 ## Decisions for the user
-None blocks the build. To tell the user at release: the update makes one folder beside the home, using admin rights the box already gives without a password; boxes that ask for one stay as they are.
+None blocks the build. To tell the user at release: the update makes one folder beside the home, using admin rights the box already gives without a password; boxes that ask for one, or run a kernel older than 5.19, stay as they are.
 
 ## Unverified
 - How often commands look up ports or call Manta by hand on the box (`count.mjs`).
