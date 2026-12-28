@@ -8,14 +8,14 @@ import { statePath } from "../../shared/paths.mjs";
 import { TOOL_SCOPE, withAsksScope } from "../toolScopes.mjs";
 import { createListChanges } from "./changes.mjs";
 import { CHECKER_ON } from "./checker/index.mjs";
-import { createFacts } from "./checker/packet.mjs";
+import { createFacts, replyText } from "./checker/packet.mjs";
 import { createChecker } from "./checker/queue.mjs";
 import { createSessionFacts } from "./engine.mjs";
 import { createLineRoute, createLineTool } from "./lineTool.mjs";
 import { createAskQuestions } from "./questions.mjs";
 import { createAskNotes } from "./notes.mjs";
 import { createAsksRead } from "./read.mjs";
-import { assistantEvents, isUserMessage, messageText } from "./reader/packet.mjs";
+import { messageText } from "./reader/packet.mjs";
 import { createModelFor, createReader } from "./reader/queue.mjs";
 import { createAskStore } from "./store.mjs";
 import { createTies } from "./ties.mjs";
@@ -29,17 +29,6 @@ function deliveredName(id) {
   } finally {
     db.close();
   }
-}
-
-/** What was answered about a line: the reply to its newest message, or the conversation's newest reply. */
-async function replyText(listMessages, sessionID, messageID) {
-  const all = await listMessages(sessionID, { limit: 80 });
-  const from = messageID ? all.findIndex((m) => m.info.id === messageID) : -1;
-  if (messageID && from < 0) return "";
-  const rest = all.slice(from + 1);
-  const end = messageID ? rest.findIndex(isUserMessage) : -1;
-  const events = (end < 0 ? rest : rest.slice(0, end)).filter((m) => m.info.role === "assistant").flatMap(assistantEvents);
-  return events.map((e) => (e.kind === "reply" ? e.text : `(${e.kind}: ${e.text})`)).join("\n");
 }
 
 /**

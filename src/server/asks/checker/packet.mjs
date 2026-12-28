@@ -2,6 +2,7 @@
 // packet the model reads. `factsOf` calls no model and writes nothing.
 import { createHash } from "node:crypto";
 import { canonical } from "../../requests/delivery.mjs";
+import { assistantEvents, isUserMessage } from "../reader/packet.mjs";
 import { isWaiting } from "../text.mjs";
 
 const MESSAGES_MAX = 3000;
@@ -68,7 +69,7 @@ export function createFacts({ handle, store, runs, card, landed, folderOf, deliv
       tasks.push({
         ref: l.ref,
         title: row?.title ?? job?.name ?? "Task",
-        status: at ? (over ? row.status : "running") : (job?.status ?? row?.status ?? "unknown"),
+        status: at ? (over ? (row?.status ?? job?.status ?? "unknown") : "running") : (job?.status ?? row?.status ?? "unknown"),
         result: over ? (row?.result_text ?? null) : null,
         commit: over ? (row?.code_version ?? null) : null,
         directory: row?.directory ?? null,
@@ -141,6 +142,17 @@ export function namedFacts(facts) {
     ...facts.cards.map((c) => ({ kind: "card", at: c.at, text: `question to the user "${c.question}": ${c.state}` })),
   ];
   return all.sort((x, y) => x.at - y.at).slice(-FACTS_MAX).map((f, i) => ({ id: `f${i + 1}`, ...f }));
+}
+
+/** What was answered about a line: the reply to its newest message, or the conversation's newest reply. */
+export async function replyText(listMessages, sessionID, messageID) {
+  const all = await listMessages(sessionID, { limit: 80 });
+  const from = messageID ? all.findIndex((m) => m.info.id === messageID) : -1;
+  if (messageID && from < 0) return "";
+  const rest = all.slice(from + 1);
+  const end = messageID ? rest.findIndex(isUserMessage) : -1;
+  const events = (end < 0 ? rest : rest.slice(0, end)).filter((m) => m.info.role === "assistant").flatMap(assistantEvents);
+  return events.map((e) => (e.kind === "reply" ? e.text : `(${e.kind}: ${e.text})`)).join("\n");
 }
 
 /** The newest texts that fit, oldest first. */
