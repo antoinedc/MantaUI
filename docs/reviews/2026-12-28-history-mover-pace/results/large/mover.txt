@@ -1,0 +1,25 @@
+08:00:58 [history-archive] moved ses_095beeb4c3afPOtRQ0tikCtmA8 (+35): 36 conversation(s), 2154 messages, 24.6 MB → 13.4 MB, 77924 ms (slowest delete 563 ms)
+08:01:21 [history-archive] moved ses_057bf564c232FMcCmf2AZDzOZT (+5): 6 conversation(s), 4637 messages, 54.7 MB → 29.9 MB, 21607 ms (slowest delete 2609 ms)
+08:01:21 [history-archive] pass ended: a delete took 2609 ms
+08:06:42 [history-archive] moved ses_10b0d21ac6dcoIF0bURoDADFo4 (+114): 115 conversation(s), 7393 messages, 93.8 MB → 51.3 MB, 305391 ms (slowest delete 6660 ms)
+08:06:42 [history-archive] pass ended: a delete took 6660 ms
+08:09:43 [history-archive] moved ses_16f69934c378DAv4DblflFuTQE (+77): 78 conversation(s), 5679 messages, 58.2 MB → 31.9 MB, 171852 ms (slowest delete 696 ms)
+08:09:48 [history-archive] moved ses_1ca78bb8ca30ykQyiCss1vDvgb: 1 conversation(s), 1014 messages, 9.8 MB → 5.4 MB, 3070 ms (slowest delete 687 ms)
+08:10:02 [history-archive] moved ses_1f32e2e2c55b7pse0FecivJHxL: 1 conversation(s), 3011 messages, 41.0 MB → 22.4 MB, 12086 ms (slowest delete 3272 ms)
+08:10:02 [history-archive] pass ended: a delete took 3272 ms
+08:10:32 [history-archive] couldn't move ses_18eb1b16c5db01tDjfNuTfq6Iq (+167): db task moverSize exceeded 25000 ms
+08:10:56 [history-archive] couldn't move ses_2127bca8cefeNVmzE9Eg1w1d3R (+13): db task moverSize exceeded 25000 ms
+08:11:31 [history-archive] couldn't move ses_18eb1b16c5db01tDjfNuTfq6Iq (+167): db task moverSize exceeded 25000 ms
+08:12:49 [history-archive] moved ses_2127bca8cefeNVmzE9Eg1w1d3R (+13): 14 conversation(s), 9059 messages, 92.0 MB → 50.4 MB, 77230 ms (slowest delete 3188 ms)
+08:12:49 [history-archive] pass ended: a delete took 3188 ms
+08:20:06 [history-archive] moved ses_18eb1b16c5db01tDjfNuTfq6Iq (+167): 168 conversation(s), 60029 messages, 704.7 MB → 385.3 MB, 426480 ms (slowest delete 14851 ms)
+08:20:06 [history-archive] pass ended: a delete took 14851 ms
+08:22:56 [history-archive] moved ses_17a25fd0c44diRMlD5Dm0o8fWP (+40): 41 conversation(s), 10624 messages, 136.3 MB → 74.5 MB, 132641 ms (slowest delete 2397 ms)
+08:22:56 [history-archive] pass ended: a delete took 2397 ms
+08:24:39 [history-archive] moved ses_117ccfc8c736mZzdoStA3V0bsp (+3): 4 conversation(s), 1216 messages, 15.4 MB → 8.4 MB, 28772 ms (slowest delete 1084 ms)
+08:24:39 [history-archive] pass ended: a delete took 1084 ms
+08:25:23 [history-archive] moved ses_1222944ecc1faaKgYbomrsiLKc (+3): 4 conversation(s), 1732 messages, 22.1 MB → 12.1 MB, 37137 ms (slowest delete 651 ms)
+08:26:02 [history-archive] moved ses_1d4663c8ca9dxvBkfvdx0TrMQK (+4): 5 conversation(s), 2172 messages, 19.2 MB → 10.5 MB, 36990 ms (slowest delete 832 ms)
+08:26:42 [history-archive] moved ses_1d62e2b4cadb92GcUbBxbTGKlJ (+6): 7 conversation(s), 2119 messages, 23.4 MB → 12.8 MB, 38327 ms (slowest delete 343 ms)
+08:27:32 [history-archive] moved ses_1ef3e2f4cd31FBqEMfqEquOp8P (+8): 9 conversation(s), 2417 messages, 27.4 MB → 15.0 MB, 47289 ms (slowest delete 1822 ms)
+08:27:32 [history-archive] pass ended: a delete took 1822 ms

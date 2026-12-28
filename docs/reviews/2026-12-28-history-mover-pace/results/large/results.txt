@@ -1,0 +1,57 @@
+07:55:44 mode {"MODE":"large","RIOPS":"1000","SMALL":0,"MINUTES":0,"opencode":"opencode v2.6.7","node":"v26.15.1"}
+07:55:52 id shape {"opencode":["ses_d445a0be0f","msg_2bba5f7f30"],"ours":["ses_2bba610cc8","msg_2bba610cc8"]}
+07:58:25 history {"conversations":26642,"messages":1161694,"gb":15.07,"buildSec":153}
+07:58:35 disk 4k random read ms p50 0.12 p90 0.19 p99 0.51
+07:58:44 memory Mem:              15           6           9           0           0           9
+07:58:44 may move {"trees":14159,"conversations":19159,"messages":776464,"textGB":9.2,"treesWithALargeOne":34}
+07:58:44 corrected on the VM the project chats are read from topicsEngine.live.live
+07:58:44 disk cap {"name":"ocpace","max":"254:0 rbps=max wbps=max riops=1000 wiops=max"}
+07:58:46 OpenCode's start, ms 2663
+07:58:47 changed for this run {"PASS_INTERVAL_MS":15000}
+07:58:47 disk cap {"name":"mspace","max":"254:0 rbps=max wbps=max riops=1000 wiops=max"}
+07:58:51 server up {"boxHour":14,"TZ":"Etc/GMT-7"}
+08:00:47 so far {"conversations":0,"deletes":31,"slowestMs":89.2,"archiveMB":16,"historyWalMB":4,"freeGB":38.6}
+08:01:21 mover [history-archive] pass ended: a delete took 2609 ms
+08:02:47 so far {"conversations":42,"deletes":60,"slowestMs":2608.1,"archiveMB":114,"historyWalMB":25,"freeGB":38.1}
+08:04:47 so far {"conversations":42,"deletes":113,"slowestMs":6658.5,"archiveMB":114,"historyWalMB":25,"freeGB":37.9}
+08:06:42 mover [history-archive] pass ended: a delete took 6660 ms
+08:06:47 so far {"conversations":157,"deletes":157,"slowestMs":6658.5,"archiveMB":114,"historyWalMB":25,"freeGB":37.7}
+08:08:47 so far {"conversations":157,"deletes":207,"slowestMs":6658.5,"archiveMB":153,"historyWalMB":25,"freeGB":37.4}
+08:10:02 mover [history-archive] pass ended: a delete took 3272 ms
+08:10:32 mover [history-archive] couldn't move ses_18eb1b16c5db01tDjfNuTfq6Iq (+167): db task moverSize exceeded 25000 ms
+08:10:47 so far {"conversations":237,"deletes":237,"slowestMs":6658.5,"archiveMB":186,"historyWalMB":25,"freeGB":37.4}
+08:10:56 mover [history-archive] couldn't move ses_2127bca8cefeNVmzE9Eg1w1d3R (+13): db task moverSize exceeded 25000 ms
+08:11:31 mover [history-archive] couldn't move ses_18eb1b16c5db01tDjfNuTfq6Iq (+167): db task moverSize exceeded 25000 ms
+08:12:47 so far {"conversations":237,"deletes":250,"slowestMs":6658.5,"archiveMB":247,"historyWalMB":57,"freeGB":37.3}
+08:12:49 mover [history-archive] pass ended: a delete took 3188 ms
+08:14:47 so far {"conversations":251,"deletes":281,"slowestMs":6658.5,"archiveMB":710,"historyWalMB":57,"freeGB":36.5}
+08:16:47 so far {"conversations":251,"deletes":331,"slowestMs":6658.5,"archiveMB":710,"historyWalMB":59,"freeGB":36.5}
+08:18:47 so far {"conversations":251,"deletes":384,"slowestMs":14849.8,"archiveMB":710,"historyWalMB":180,"freeGB":36.3}
+08:20:06 large, nothing running [{"largest":1014,"conversations":1,"messages":1014,"moved":true,"largestDeleteMs":[686],"slowestDeleteMs":685.7},{"largest":1508,"conversations":36,"messages":2154,"moved":true,"largestDeleteMs":[562],"slowestDeleteMs":561.7},{"largest":3011,"conversations":1,"messages":3011,"moved":true,"largestDeleteMs":[3270],"slowestDeleteMs":3269.8},{"largest":4588,"conversations":6,"messages":4637,"moved":true,"largestDeleteMs":[2608],"slowestDeleteMs":2608.1},{"largest":5441,"conversations":14,"messages":9059,"moved":true,"largestDeleteMs":[3187],"slowestDeleteMs":3186.6},{"largest":1085,"conversations":78,"messages":5679,"moved":true,"largestDeleteMs":[695],"slowestDeleteMs":694.9},{"largest":2022,"conversations":115,"messages":7393,"moved":true,"largestDeleteMs":[6075],"slowestDeleteMs":6658.5},{"largest":22908,"conversations":168,"messages":60029,"moved":true,"largestDeleteMs":[14850],"slowestDeleteMs":14849.8}]
+08:20:06 mover [history-archive] pass ended: a delete took 14851 ms
+08:20:06 waits: large, nothing running {"min":21.3,"opencode":{"count":42963,"p50":1.3,"p95":2.1,"p99":7.6,"max":14837,"over250ms":58,"over1s":26,"over250msDuringADelete":38},"manta":{"count":45979,"p50":1.2,"p95":1.9,"p99":4.4,"max":2716.8},"chatStep":{"count":0,"p50":0,"p95":0,"p99":0,"max":0}}
+08:20:06   longest waits outside a delete [["08:01:46",1677],["08:04:07",1481],["08:05:40",1357],["08:01:57",1336],["08:10:06",1310]]
+08:20:47 so far {"conversations":419,"deletes":419,"slowestMs":14849.8,"archiveMB":710,"historyWalMB":180,"freeGB":36.3}
+08:21:31 work starts now, the tree is under way {"deletedSoFar":3,"of":41}
+08:22:47 so far {"conversations":419,"deletes":456,"slowestMs":14849.8,"archiveMB":799,"historyWalMB":180,"freeGB":36.2}
+08:22:56 mover [history-archive] pass ended: a delete took 2397 ms
+08:22:56 work started while the tree moved [{"largest":1594,"conversations":41,"messages":10624,"moved":true,"largestDeleteMs":[1117],"slowestDeleteMs":2395.7}]
+08:22:56 waits: work started while a large tree moved {"min":1.4,"opencode":{"count":2826,"p50":1.3,"p95":9.2,"p99":57.5,"max":2417.4,"over250ms":6,"over1s":2,"over250msDuringADelete":6},"manta":{"count":3239,"p50":1.1,"p95":1.7,"p99":2.7,"max":12.6},"chatStep":{"count":104,"p50":118,"p95":1109,"p99":1210,"max":1277}}
+08:22:57 disk cap {"name":"mspace","max":"254:0 rbps=max wbps=max riops=1000 wiops=max"}
+08:23:00 server up {"boxHour":2,"TZ":"Etc/GMT+6"}
+08:24:39 mover [history-archive] pass ended: a delete took 1084 ms
+08:24:47 so far {"conversations":464,"deletes":464,"slowestMs":14849.8,"archiveMB":799,"historyWalMB":180,"freeGB":36.2}
+08:26:47 so far {"conversations":480,"deletes":480,"slowestMs":14849.8,"archiveMB":836,"historyWalMB":180,"freeGB":36.2}
+08:27:32 mover [history-archive] pass ended: a delete took 1822 ms
+08:28:47 so far {"conversations":489,"deletes":489,"slowestMs":14849.8,"archiveMB":852,"historyWalMB":180,"freeGB":36.2}
+08:29:02 night, 8 chats [{"largest":1189,"conversations":4,"messages":1216,"moved":true,"largestDeleteMs":[1083],"slowestDeleteMs":1082.7},{"largest":1293,"conversations":7,"messages":2119,"moved":true,"largestDeleteMs":[186],"slowestDeleteMs":341.9},{"largest":1669,"conversations":5,"messages":2172,"moved":true,"largestDeleteMs":[830],"slowestDeleteMs":830.3},{"largest":2318,"conversations":8,"messages":7665,"moved":false,"largestDeleteMs":[],"slowestDeleteMs":0},{"largest":2695,"conversations":1,"messages":2695,"moved":false,"largestDeleteMs":[],"slowestDeleteMs":0},{"largest":1853,"conversations":9,"messages":2417,"moved":true,"largestDeleteMs":[1821],"slowestDeleteMs":1820.6},{"largest":1027,"conversations":4,"messages":1732,"moved":true,"largestDeleteMs":[650],"slowestDeleteMs":649.8}]
+08:29:02 waits: night, 8 chats, large trees {"min":6,"opencode":{"count":12966,"p50":1.1,"p95":9.3,"p99":26.4,"max":1811.1,"over250ms":8,"over1s":2,"over250msDuringADelete":7},"manta":{"count":13699,"p50":0.9,"p95":1.5,"p99":4.9,"max":323},"chatStep":{"count":568,"p50":69,"p95":169,"p99":1547,"max":1923}}
+08:29:02   longest waits outside a delete [["08:25:56",486]]
+08:29:04 disk cap {"name":"mspace","max":"254:0 rbps=max wbps=max riops=1000 wiops=max"}
+08:29:07 server up {"boxHour":14,"TZ":"Etc/GMT-6"}
+08:30:47 so far {"conversations":489,"deletes":489,"slowestMs":14849.8,"archiveMB":852,"historyWalMB":180,"freeGB":36.2}
+08:31:07 day, 8 chats: large deletes in 2 minutes 0
+08:31:07 deletes: large trees {"all":{"count":489,"p50":11.1,"p95":837.1,"p99":3371.6,"max":14849.8},"over1s":21,"over2s":11,"notOk":0,"byMessages":{"0 to 99":{"count":388,"p50":9.5,"p95":49.3,"p99":2207.2,"max":6658.5},"100 to 499":{"count":66,"p50":33.6,"p95":424.1,"p99":718.5,"max":718.5},"500 to 1000":{"count":12,"p50":313.1,"p95":918.1,"p99":918.1,"max":918.1},"over 1000":{"count":23,"p50":1399,"p95":6432.4,"p99":14849.8,"max":14849.8}},"slowest":[[22908,14849.8],[74,6658.5],[11670,6432.4],[2022,6075.4],[58,3371.6],[3011,3269.8],[5441,3186.6],[4588,2608.1]]}
+08:31:07 passes {"endedEarly":8,"skipped":0,"failed":3,"changedWhileMoving":0,"startDeletesSeconds":[["07:59:45",42,96],["08:02:09",115,273],["08:07:04",80,178],["08:11:51",4,11],["08:12:29",10,20],["08:13:45",168,381],["08:21:26",41,89],["08:24:31",4,7],["08:25:16",4,7],["08:25:52",5,9],["08:26:29",7,13],["08:27:12",9,19]]}
+08:31:07 disk: large {"conversations":489,"movedTextGB":1.323,"packedTextGB":0.723,"archiveFileGB":0.852,"historyFileGB":[15.069,15.069],"peakHistoryWalGB":0.18,"peakArchiveWalGB":0.467,"freeUsedAtEndGB":1.523,"freeUsedAtPeakGB":1.523}
+08:31:07 done ok
