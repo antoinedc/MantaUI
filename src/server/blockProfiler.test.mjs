@@ -11,21 +11,61 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const MODULE = pathToFileURL(new URL("./blockProfiler.mjs", import.meta.url).pathname).href;
+const WORKER = new URL("./blockWatchdog.worker.mjs", import.meta.url).href;
 const BASE = { thresholdMs: 500, startAfterMs: 200, heartbeatMs: 50, pollMs: 50, maxWindowMs: 5000, samplingIntervalUs: 1000, limits: { minFreeBytes: 0 } };
 
-/** Run a child that starts the profiler and then freezes its own main thread for each of `spins` ms (a function called busySpinForTest). */
-async function run({ spins, options = {}, env = {} }) {
-  const dir = join(await mkdtemp(join(tmpdir(), "blockprofiler-")), "profiles"); // does not exist yet: the profiler creates it
+/**
+ * The real watchdog worker, which also leaves a mark once the profiler it started is running: the only thing a frozen thread can look for.
+ * How long that start takes depends on the machine (over 1 s on a loaded one), so no fixed freeze length is sure to be sampled.
+ */
+async function markingWorker(tmp, mark) {
+  const file = join(tmp, "marking.worker.mjs");
+  await writeFile(file, `
+    import { Session } from "node:inspector";
+    import { writeFileSync } from "node:fs";
+    const post = Session.prototype.post;
+    Session.prototype.post = function (method, params, done) {
+      return post.call(this, method, params, (...answer) => {
+        if (method === "Profiler.start") writeFileSync(${JSON.stringify(mark)}, "");
+        done(...answer);
+      });
+    };
+    await import(${JSON.stringify(WORKER)});
+  `);
+  return pathToFileURL(file).href;
+}
+
+/**
+ * Run a child that starts the profiler and then freezes its own main thread for each of `spins` ms (a function called busySpinForTest).
+ * `untilSampled`: each freeze also lasts until the profiler has been sampling it for a while, and the next one waits for its log line.
+ */
+async function run({ spins, options = {}, env = {}, untilSampled = false }) {
+  const tmp = await mkdtemp(join(tmpdir(), "blockprofiler-"));
+  const dir = join(tmp, "profiles"); // does not exist yet: the profiler creates it
+  const mark = join(tmp, "sampling");
+  const workerUrl = untilSampled ? await markingWorker(tmp, mark) : undefined;
   const code = `
+    import { existsSync, rmSync } from "node:fs";
     import { startBlockProfiler } from ${JSON.stringify(MODULE)};
-    const out = (l) => console.log(l);
+    let logged = 0;
+    const out = (l) => { if (l.startsWith("[cpu-profile] main thread")) logged++; console.log(l); };
     const cfg = JSON.parse(process.env.CFG);
-    const stop = startBlockProfiler({ ...cfg, log: out, warn: out });
+    const stop = startBlockProfiler({ ...cfg, log: out, warn: out, ...(cfg.workerUrl ? { workerUrl: new URL(cfg.workerUrl) } : {}) });
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const rows = { rows: Array.from({ length: 1500 }, (_, i) => ({ id: i, name: "row" + i, tags: ["a", "b"] })) };
-    function busySpinForTest(ms) { const t = Date.now(); let n = 0; while (Date.now() - t < ms) n += JSON.parse(JSON.stringify(rows)).rows.length; return n; }
+    function busySpinForTest(ms) {
+      const t = Date.now(); let n = 0, sampledAt = 0;
+      const sampled = () => { if (!sampledAt && existsSync(cfg.mark)) sampledAt = Date.now(); return sampledAt && Date.now() - sampledAt >= 600; };
+      while (Date.now() - t < ms || (cfg.mark && !sampled() && Date.now() - t < 20000)) n += JSON.parse(JSON.stringify(rows)).rows.length;
+      return n;
+    }
     await sleep(400);
-    for (const ms of cfg.spins) { busySpinForTest(ms); await sleep(700); }
+    for (const [i, ms] of cfg.spins.entries()) {
+      if (cfg.mark) rmSync(cfg.mark, { force: true });
+      busySpinForTest(ms);
+      await sleep(700);
+      for (const t = Date.now(); cfg.mark && logged <= i && Date.now() - t < 10000; ) await sleep(50);
+    }
     await sleep(600);
     stop();
     console.log("child-done");
@@ -34,7 +74,7 @@ async function run({ spins, options = {}, env = {} }) {
   const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], {
     encoding: "utf8",
     timeout: 60_000,
-    env: { ...process.env, ...env, CFG: JSON.stringify({ ...BASE, ...options, dir, spins }) },
+    env: { ...process.env, ...env, CFG: JSON.stringify({ ...BASE, ...options, dir, spins, workerUrl, mark: untilSampled ? mark : null }) },
   });
   assert.equal(r.status, 0, `child failed: ${r.stderr}\n${r.stdout}`);
   assert.match(r.stdout, /child-done/);
@@ -65,8 +105,8 @@ test("a freeze under the threshold leaves no file and no line, and a healthy pro
 });
 
 test("no budget: two freezes 1 s apart are both profiled, two files and two lines, none saying cap or cooldown", async () => {
-  const { files, lines } = await run({ spins: [1200, 1200] });
-  assert.equal(files.length, 2, `files: ${files}`);
+  const { files, lines } = await run({ spins: [1200, 1200], untilSampled: true });
+  assert.equal(files.length, 2, `files: ${files}\n${lines.join("\n")}`);
   assert.equal(lines.length, 2, lines.join("\n"));
   for (const l of lines) assert.match(l, /^\[cpu-profile\] main thread frozen \d+\.\ds.*top self time: .*file=.*\.cpuprofile/);
   assert.equal(lines.some((l) => /cap|cooldown|not profiled/.test(l)), false);
