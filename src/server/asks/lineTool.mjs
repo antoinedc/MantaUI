@@ -17,7 +17,8 @@ const LIST_MAX = 100;
 const TIMELINE_PAGES = 5;
 const TEXT_SHOWN = 200;
 const NOTE_MAX = 5; // messages and lines nothing started on that the per-reply note names, newest first
-const STALE_MAX = 8; // lines it names as finished or out of date, longest idle first
+const STALE_MAX = 8; // lines it names as finished or out of date, least recently named first
+const READING_MS = 2 * 60 * 60 * 1000; // a reading pending for longer is stuck: it holds no line back
 const NOTE_SINCE_MS = 24 * 60 * 60 * 1000; // older unfiled messages are not brought up again
 const NOTE_READ_MS = 700; // for the words of the messages: the whole note has 1.5 s
 export const LAUNCH_IN_LINE =
@@ -165,7 +166,10 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
       .filter((a) => !a.work_session && !a.now_text && !store.linksOfAsk(a.id).some((l) => l.kind === "run"))
       .sort((a, b) => b.updated_at - a.updated_at)
       .slice(0, NOTE_MAX);
-    const stale = await work.stale(open.filter((a) => !a.work_session && !idle.includes(a)), STALE_MAX);
+    // The note is built before the reader has said which line a new message is about (it takes seconds, the note 1.5 s at most), so
+    // while one is being read no line of its project is called finished: it may be the one the user is writing about.
+    const unread = new Set(store.pendingReadings(now() - READING_MS).map((r) => r.project_slug));
+    const stale = await work.stale(open.filter((a) => !a.work_session && !idle.includes(a) && !unread.has(a.project_slug)), STALE_MAX);
     return lineNoteText({ unfiled, idle, stale, withProject: caller.own });
   }
 
