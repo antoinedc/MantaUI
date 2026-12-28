@@ -28,7 +28,9 @@ P
 if [ "$KIND" = server ]; then
   mkdir -p /root/img && printf 'FROM ubuntu:24.04\nRUN apt-get update -qq && apt-get install -y -qq systemd systemd-sysv sudo git tar xz-utils util-linux procps curl ca-certificates libatomic1\nSTOPSIGNAL SIGRTMIN+3\nCMD ["/sbin/init"]\n' > /root/img/Dockerfile
   docker build -q -t srv /root/img > /root/build.log 2>&1 || { tail -5 /root/build.log; exit 1; }
-  docker run -d --name srv --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp:exec --add-host api.anthropic.com:127.0.0.1 --add-host gateway.mantaui.com:127.0.0.1 srv >/dev/null && sleep 6
+  # an address in a tailnet's range, as a real server of the user's reaches the box: secrets are only sent over such a link
+  docker network create --subnet 100.100.0.0/24 tailnet >/dev/null
+  docker run -d --name srv --network tailnet --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp:exec --add-host api.anthropic.com:127.0.0.1 --add-host gateway.mantaui.com:127.0.0.1 srv >/dev/null && sleep 6
 fi
 echo "kernel $(uname -r), $(free -m | awk '/Mem/{print $2}') MiB, $(nproc) CPU"
 timeout 2700 node whole.mjs
