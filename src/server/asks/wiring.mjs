@@ -11,6 +11,7 @@ import { createAskNotes } from "./notes.mjs";
 import { createAsksRead } from "./read.mjs";
 import { createModelFor, createReader } from "./reader/queue.mjs";
 import { createAskStore } from "./store.mjs";
+import { createTies } from "./ties.mjs";
 import { createAskWork } from "./work.mjs";
 
 /**
@@ -52,7 +53,7 @@ export function createSideChats({
   });
 
   const notes = createAskNotes({
-    store: createAskStore({ handle }), work, thread, lineProjects, lineEnabled, publish, listInbox: (sid) => oc.listInbox(sid),
+    store: createAskStore({ handle }), work, thread, lineProjects, lineEnabled, listInbox: (sid) => oc.listInbox(sid),
     readMessageStrict: (sid, id) => oc.readMessageStrict(sid, id), cancelInbox: (sid, id) => oc.cancelInboxItem(sid, id), warn,
   });
 
@@ -83,10 +84,12 @@ export function createSideChats({
   const asksRead = createAsksRead({
     store: createAskStore({ handle }), lineEnabled, publish, runs, card,
     liveSession: (sid) => handoff.resolveAdmissionTarget(sid).target, readSession: (sid) => oc.readSession(sid),
-    runningSessions, finishes: (project) => work.finishes(project), notes: (project) => notes.list(project),
+    runningSessions, finishes: (project) => work.finishes(project),
   });
 
-  const listChanged = createListChanges({ store: createAskStore({ handle }), askOfSession: work.askOfSession, lineProjects, lineEnabled, publish });
+  const ties = createTies({ store: createAskStore({ handle }), lineProjects, timeline: (sid, o) => oc.listRawTimeline(sid, o), publish });
+  const tieLoose = (sid) => ties.tieLoose(sid).catch((e) => warn(`[asks] couldn't tie what ${sid} made to a line:`, e?.message ?? e));
+  const listChanged = createListChanges({ store: createAskStore({ handle }), askOfSession: work.askOfSession, lineProjects, lineEnabled, publish, tieLoose });
   subscribe((evt) => void listChanged(evt).catch((e) => warn("[asks] couldn't tell whether the list changed:", e?.message ?? e)));
 
   return {
@@ -95,6 +98,8 @@ export function createSideChats({
     lineTool,
     questions,
     asksRead,
+    /** A pull request merged (agentMerge.mjs). */
+    onMerged: ties.onMerged,
     lineRoute: createLineRoute({ tool: lineTool, readJsonBody, respondJson, warn }),
     /** The correlator tied a message to its slash command: only now is it known to be one, so it is read now. */
     noteCommand({ sessionId, messageID, name, arguments: args }) {

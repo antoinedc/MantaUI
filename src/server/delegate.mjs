@@ -701,6 +701,7 @@ export function buildCompletionText(job) {
   lines.push("");
   if (status === "failed" || status === "stopped") {
     lines.push(`Error: ${job?.error ?? ""}`);
+    if (job?.helperCut) lines.push("This helper is not restarted by itself. Start it again if you still need it.");
   } else {
     lines.push(String(job?.result ?? ""));
   }
@@ -1332,7 +1333,7 @@ export function newestRecordFor(jobs, childSessionID) {
  * newest terminal record, which this helper finds ITSELF (`continues` / `supersededBy`, the
  * worktree transferred when it still exists on disk) — and a window stamped with the
  * session is reused if present, never created. opencode (or a script) owns the run and reports its own
- * result: `completionOwner:"opencode"`, so Manta never posts one.
+ * result: `completionOwner:"opencode"`, so Manta posts none, except for a chat's helper cut off by a restart.
  *
  * @param {{ childSessionID:string, owner:{tmuxSession:string}, parentSessionID?:string|null, sessionParentID?:string|null,
  *           cwd?:string, parentDirectory?:string, name:string, prompt?:string, model?:string|null, origin:string, runStartedAt?:number }} input
@@ -4180,7 +4181,8 @@ export function createApprovalState({ now = () => Date.now() } = {}) {
 //     startCommandJob) and posts the ONE result to the parent (N7).
 //   • completionOwner "opencode" — opencode started the child (a background
 //     `task` subagent, a V2-native background command) and reports its result
-//     itself; Manta only tracks the row and NEVER posts a result for it.
+//     itself; Manta only tracks the row and posts no result for it, except when a
+//     restart cut off a chat's helper.
 // Completion comes from the child's RAW execution outcome, never from the
 // lifecycle adapter (which reads an interrupt as success). Every unfinished job
 // is also re-checked from authoritative reads on each sweep (settleV2Job), which
@@ -5224,6 +5226,11 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
     });
     // Cut off because opencode stopped: the box resumes it once itself, so its result waits for that (`settleCutRound`)
     const resume = lostRun && outcome.status === "failed" && !resourcesHeld && typeof deps.autoResume === "function" && resumesItself(live);
+    // A chat's background helper (opencode's own) that opencode's stop cut off: nobody else tells the chat. A task's (or another helper's)
+    // own helpers are its own business: the post would wake it. (Its row may hang under a chat further up, so the launching session is asked too.)
+    const helperCut =
+      lostRun && outcome.status === "failed" && live.origin === "subagent" && !manta && !!live.parentSessionID &&
+      !jobs.some((j) => j.origin !== "observed" && (j.childSessionID === live.parentSessionID || j.childSessionID === live.sessionParentID));
     const next = {
       ...live,
       ...fold,
@@ -5248,14 +5255,15 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       endReason: outcome.status === "failed" ? endReason : null,
       failure: outcome.status === "failed" ? failure : undefined,
       ...(actions ? { toldActions: actions.toldActions, blockedActions: actions.blockedActions, exceededActions: actions.exceededActions, selfReport: actions.selfReport } : {}),
-      completionMessageId: manta ? (live.completionMessageId ?? mintMessageId()) : (live.completionMessageId ?? null),
+      ...(helperCut ? { helperCut } : {}),
+      completionMessageId: manta || helperCut ? (live.completionMessageId ?? mintMessageId()) : (live.completionMessageId ?? null),
       // `deferred`: a finished round that an answer to the task's question will CONTINUE — its result is not posted (the continuation's is the one the
       // chat gets), and neither is `pending` (so the continuation isn't refused). Only a round that finished well and whose lock this caller
       // doesn't hold can be deferred (the continuation takes the session's lock itself).
       completionDelivery:
         resume || (manta && outcome.status === "done" && !resourcesHeld && live.deliverResult !== false && live.continueAfter === true)
           ? "deferred"
-          : resultDeliveryFor(live, manta),
+          : resultDeliveryFor(live, manta || helperCut),
       ...(outcome.status === "done" && waiting.length > 0 ? { waiting } : {}),
     };
     jobs[idx] = next;

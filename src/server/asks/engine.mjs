@@ -72,7 +72,7 @@ function messagesOf(o, waiting, answered) {
 }
 
 /** The assistant messages of the reply being made (oldest-first records): back to the last finished reply, as `replyInputs` reads them. */
-function replyMessages(records) {
+export function replyMessages(records) {
   const ids = [];
   for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i];

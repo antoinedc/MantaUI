@@ -6,7 +6,7 @@ import "./asks.css";
 
 export function LineLink({ line, prefix, onOpen }: { line: AskLine; prefix?: "Following" | "Added to"; onOpen: (line: AskLine) => void }) {
   return (
-    <button type="button" className="asks-ref" onClick={() => onOpen(line)}>
+    <button type="button" className="asks-ref wm-tone-chip" onClick={() => onOpen(line)}>
       <StatusLogo state={STATE_MARK[line.state]} label={stateWords(line)} />
       <span>
         {prefix && <i>{prefix} </i>}

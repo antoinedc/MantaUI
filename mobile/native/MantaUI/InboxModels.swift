@@ -390,8 +390,9 @@ enum PendingCardLogic {
     /// messages remain — they will not start by themselves.
     static let stoppedFooter = "Agent stopped — these are waiting. Send now, or ×."
 
-    static func showsStoppedFooter(items: [InboxItem], running: Bool) -> Bool {
-        !running && items.contains { $0.delivery == .queue }
+    /// During a handoff they do start by themselves, so nothing has stopped.
+    static func showsStoppedFooter(items: [InboxItem], running: Bool, handingOff: Bool = false) -> Bool {
+        !running && !handingOff && items.contains { $0.delivery == .queue }
     }
 
     static func singleLine(_ text: String) -> String {

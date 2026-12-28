@@ -8,6 +8,9 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import { createOwnServers, serverAddressOk } from "./ownServers.mjs";
 
+// Called last: a failed hook skips the ones after it, and a server left open keeps the run from ending. The box may still be saving here.
+const removeDir = (dir) => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+
 test("a server reaches the box over https, or over http only inside a tailnet", () => {
   for (const ok of ["https://box.example", "http://100.64.0.1:8787", "http://box.tail1.ts.net:8787"]) assert.equal(serverAddressOk(ok), true, ok);
   for (const bad of ["http://box.example", "http://192.168.1.2", "http://100.128.0.1", "ftp://box", "https://u:p@box", "https://box/x'y", "https://b'x"]) assert.equal(serverAddressOk(bad), false, bad);
@@ -15,12 +18,11 @@ test("a server reaches the box over https, or over http only inside a tailnet", 
 
 test("join once, take a command, answer it, be removed", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "manta-own-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "servers.json");
   const box = createOwnServers({ releaseRoot: dir, boxId: () => "box-1", file, cacheDir: join(dir, "cache"), release: async () => "r1", pack: async (_root, out) => writeFileSync(out, "tar"), nodeSum: async () => "sum", holdMs: 50, log: () => {} });
   const http = createServer((req, res) => box.handle(req, res, req.url));
   await new Promise((r) => http.listen(0, "127.0.0.1", r));
-  t.after(() => (http.closeAllConnections(), http.close()));
+  t.after(() => (http.closeAllConnections(), http.close(), removeDir(dir)));
   const post = async (name, body, credential) => {
     const res = await fetch(`http://127.0.0.1:${http.address().port}/worker/v1/server/${name}`, { method: "POST", headers: credential ? { authorization: `Server ${credential}` } : {}, body: JSON.stringify(body) });
     return [res.status, await res.json()];
@@ -92,13 +94,12 @@ function clock() {
 
 async function boxWith(t, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-own-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "servers.json");
   const create = () => createOwnServers({ releaseRoot: dir, boxId: () => "box-1", file, cacheDir: join(dir, "cache"), release: async () => "r1", pack: async (_root, out) => writeFileSync(out, "tar"), nodeSum: async () => "sum", holdMs: 50, log: () => {}, ...options });
   let box = create();
   const http = createServer((req, res) => box.handle(req, res, req.url));
   await new Promise((r) => http.listen(0, "127.0.0.1", r));
-  t.after(() => (box.wakeAll(), http.closeAllConnections(), http.close()));
+  t.after(() => (box.wakeAll(), http.closeAllConnections(), http.close(), removeDir(dir)));
   const url = `http://127.0.0.1:${http.address().port}/worker/v1/server/`;
   const post = async (name, body, credential) => {
     const res = await fetch(url + name, { method: "POST", headers: credential ? { authorization: `Server ${credential}` } : {}, body: JSON.stringify(body) });

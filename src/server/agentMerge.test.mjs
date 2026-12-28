@@ -1128,3 +1128,67 @@ test("A check that fails while Manta waits is in the result; asking again while 
   assert.deepEqual(asked.withdrawn, ["sq_1"]);
   assert.match(asked.cards[1].question, /1 optional check failed: electron\./);
 });
+
+// ---- the record of a merge (side chats) -----------------------------------------------------------------------------
+
+function recording(over) {
+  const w = world(over);
+  w.learned = [];
+  w.deps.onMerged = (m) => w.learned.push(m);
+  w.engine = createAgentMerger(w.deps);
+  w.pr.headRef = "add-a";
+  return w;
+}
+const settle = () => new Promise((r) => setImmediate(r));
+const record = { repo: "acme/widget", number: 7, sha: SHA, base: "main", branch: "add-a", sessionID: "ses_lead", project: "widget-1" };
+
+test("a merge made at the call is told once it merged, with who asked and when", async () => {
+  const w = recording();
+  await w.call();
+  await settle();
+  assert.deepEqual(w.learned, [{ ...record, at: 1_000_000 }]);
+});
+
+test("a merge after a wait keeps the time of the call, and one already merged is told too", async () => {
+  const w = recording();
+  w.required = [{ name: "ci", state: "pending" }];
+  await w.call({ whenChecksPass: true });
+  await settle();
+  assert.deepEqual(w.learned, []);
+  w.required = [{ name: "ci", state: "passed" }];
+  w.time += 60_000;
+  await w.tick();
+  await settle();
+  assert.deepEqual(w.learned, [{ ...record, at: 1_000_000 }]);
+
+  const merged = recording();
+  merged.pr.state = "merged";
+  await merged.call();
+  await settle();
+  assert.deepEqual(merged.learned, [{ ...record, at: 1_000_000 }]);
+});
+
+test("a waiting merge made elsewhere is told", async () => {
+  const w = recording();
+  w.required = [{ name: "ci", state: "pending" }];
+  await w.call({ whenChecksPass: true });
+  w.pr.state = "merged";
+  await w.tick();
+  await settle();
+  assert.equal(w.learned.length, 1);
+});
+
+test("a record that fails is logged and the merge is as before", async () => {
+  const w = world();
+  const warnings = [];
+  w.deps.log = { warn: (m) => warnings.push(m) };
+  w.deps.onMerged = () => {
+    throw new Error("disk full");
+  };
+  w.engine = createAgentMerger(w.deps);
+  const r = await w.call();
+  await settle();
+  assert.deepEqual([r.ok, r.status, w.merged.length], [true, "merged", 1]);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /couldn't record.*disk full/);
+});

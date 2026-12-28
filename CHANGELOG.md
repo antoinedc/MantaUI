@@ -8,6 +8,11 @@ User-facing changes per release. Each release names the components it ships:
 Desktop and Server share one version number (`package.json`); iOS has its own
 (`MARKETING_VERSION` in `mobile/native/project.yml`).
 
+## Unreleased
+
+### Server
+- Conversations idle for two weeks are now stored compressed. Nothing is deleted; they open as before, sometimes a few seconds later.
+
 ## 1.6.1 — Server — 2026-12-26
 
 Ships: `server-v1.6.1`, `web-v1.6.1`. Desktop, iOS and gateway unchanged.

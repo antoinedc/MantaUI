@@ -1601,7 +1601,8 @@ struct ComposerView: View {
                 case .compact:
                     guard mutationGateAllows() else { return }
                     store.compact()
-                    settleLocal(snapshot)
+                    // Refused during a handoff: the typed command stays.
+                    if !store.handingOff { settleLocal(snapshot) }
                 case .clear:
                     guard onSlashClear != nil else { await sendAsMessage(); return }
                     guard mutationGateAllows() else { return }

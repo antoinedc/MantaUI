@@ -15,7 +15,7 @@ import { listProfiles, resolveProfileDir } from "./cpuProfile.mjs";
 import { latency, startGaugeSampler, startLatencyReporter, trackHttpLatency } from "./latencyStats.mjs";
 import { handleHeapSnapshotsAtBoot } from "./heapSnapshots.mjs";
 import { isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions, migrateLegacyInternalSessions } from "./internalSessions.mjs";
-import { readFile, stat, mkdir, rm } from "node:fs/promises";
+import { readFile, stat, mkdir, rm, statfs } from "node:fs/promises";
 import { createWriteStream, readFileSync, existsSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, extname, normalize, basename } from "node:path";
@@ -38,6 +38,10 @@ import {
 import { createConstraintStore, createConstraintExtractor } from "./optimizer/constraints.mjs";
 import { startQuietChildren } from "./quietChildren.mjs";
 import { createHistoryArchive } from "./historyArchive.mjs";
+import { resolveDbPath } from "./opencodeDb.mjs";
+import { runArchiveWrite } from "./historyArchiveWorker.mjs";
+import { createHistoryMover } from "./historyMover.mjs";
+import { protectionSources, readProtected } from "./historyProtection.mjs";
 import { ensureHistoryCommand } from "./historyShim.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { parseTailnetHosts } from "./tailnet.mjs";
@@ -318,7 +322,9 @@ import { createRefusals } from "./work/recovery/refusals.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
 import { createNeedsCounts, needsCountsOf } from "./work/needsCounts.mjs";
 import { createSpokenNotes } from "./spokenNotes.mjs";
-import { createVoice, newestSessionsOf } from "./voice/wiring.mjs";
+import { runInteractive } from "./ocLane.mjs";
+import { answerWriter, createVoice, patientIds } from "./voice/wiring.mjs";
+import { projectWindowOf, senderRule } from "./voice/window.mjs";
 import { MAX_PAYLOAD_BYTES as VOICE_MAX_PAYLOAD } from "../shared/voiceWire.mjs";
 import { createReadMemos, inPeopleLane } from "./work/needsMemo.mjs";
 import { createProjectNames, createStatusReads } from "./work/statusReads.mjs";
@@ -500,6 +506,7 @@ const streamInterp = createStreamInterpreter({
   fetchShellOutput: (a) => oc.readShellOutput(a),
   // K3: the pending-user-message list is hydrated from V2's inbox.
   listInbox: (sid) => oc.listInbox(sid),
+  heldItems: (sid) => replacedChats.current?.heldItems(sid) ?? [], // (the handoff engine is built further down)
 });
 // Slash-command origin (spec 2026-10-23 §3): the durable messageID → command
 // record + the correlator that fills it. runCommand (opencode.mjs) opens a
@@ -783,6 +790,7 @@ const handoffEngine = createProductionHandoff({
   contextLimitFor: (providerID, modelID) => contextLimitFor(providerID, modelID) ?? catalogContextLimit(modelID, catalogMatchModel),
   onLinksChanged: () => sessionStatusRef.current?.linksChanged(),
   onReplaced: (sid) => streamInterp.retireAttention(sid),
+  onHeldChanged: (sid) => streamInterp.heldChanged(sid),
   inheritChatOrigin: (pred, succ, directory) => knowledgeEngine.inheritChatOrigin(pred, succ, directory), // a successor keeps its chat's project
   inheritSeat: (pred, succ) => seatAssigner.inherit(pred, succ), // …and its account organisation
   onConversationReplaced: async (pred, succ) => {
@@ -3746,6 +3754,7 @@ const agentMerger = createAgentMerger({
   policy: autonomyPolicy,
   forge: { gate: forgeMergeGate, merge: forgeMergeAt, reachable: forgeReachable, signedIn: forgeSignedIn },
   questions: { raise: (card) => taskQuestions.raise(card), withdraw: (id, why) => taskQuestions.withdraw(id, why) },
+  onMerged: (merge) => sideChats.onMerged(merge),
   resultOf: (project, sha) => runItemSink?.resultOf(project, sha) ?? null,
   post: async (sid, text, id) => {
     const posted = await handoffEngine.admitSynthetic(sid, { id, text, description: "Merge", metadata: { source: "merge" }, delivery: "queue", resume: true });
@@ -3836,7 +3845,7 @@ const artifactWork = createArtifactWork({
   listMessages: (sessionID, opts) => oc.listMessages(sessionID, opts),
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins),
   readSession: (sessionID, opts) => oc.readSession(sessionID, opts),
-  ready: () => knowledgeEngine.ready?.(),
+  ready: () => openedRegistry(),
   identify: async (directory) => {
     if (!knowledgeEngine.registry) throw new Error("the project registry isn't ready yet"); // not "no project": the backfill must ask again
     return knowledgeEngine.registry.identify(directory);
@@ -4101,6 +4110,15 @@ const projectStart = createProjectStart({
   chatWorkspace: (slug) => agentsEngine.projectChatWorkspace(slug),
   agentsSession: AGENTS_TMUX_SESSION,
 });
+// whose words a `user` row holds, for both reads of conversations a voice question makes
+const voiceHisWords = senderRule({
+  originRecords: (ids) => promptOrigins.getRecords(ids),
+  coverageStart: () => promptOrigins.userSessions().since,
+  commandOf: (id) => commandCorrelator.originOf(id),
+  deliveredPreamble: (sid) => handoffEngine.summariesFor(sid).asSuccessor,
+});
+const voiceOwnSessions = patientIds(() => internalSessionIds());
+const voiceWriter = answerWriter({ writer: (sid) => summaryModel.resolveCheapWriter(sid), listModels: () => oc.listModels({}, { strict: true }) });
 // Voice mode: a call runs the same handlers as the buttons, so it is given them late (they are built just below).
 const voice = createVoice({
   configGet: () => local.configGet(),
@@ -4110,24 +4128,26 @@ const voice = createVoice({
   // what a question about a project is answered from (voice/lookup.mjs): reads only, nothing that sends or wakes a conversation
   readers: {
     workProject: (slug) => workFeed.project({ project: slug }),
-    workActivity: (slug) => workFeed.activity({ project: slug, limit: 50 }),
     needsYou: () => needsYouMemo.get(),
     trackerItems: (slug, cursor) => trackerEngine.read({ kind: "you", id: "user", project: slug }, { project: slug, state: ["open", "active", "done", "dropped"], cursor }),
     readItem: (slug, id) => trackerEngine.read({ kind: "you", id: "user", project: slug }, { project: slug, item: id }),
     taskResult: (slug, id) => workFeed.taskResult({ project: slug, item: id }),
     summary: async (slug) => (await projectSummariesWriter?.viewAll())?.[slug] ?? null,
     searchConversations: (slug, query) => knowledgeTranscripts.searchTranscripts({ query, directories: knowledgeEngine.sessionMap.directoriesFor([slug]), anyTerms: true, limit: 50, withText: true }),
-    recentSessions: newestSessionsOf({
+    projectWindow: projectWindowOf({
       sessionsFor: (slug) => knowledgeEngine.sessionMap.sessionsFor(slug),
-      internalSessions: () => internalSessionIds(),
+      internalSessions: voiceOwnSessions,
       runDbTask: knowledgeRunDbTask,
+      hisWords: voiceHisWords,
     }),
+    hisWords: voiceHisWords,
+    trackerEvents: (slug, range) => trackerEngine.eventsBetween({ kind: "you", id: "user", project: slug }, { project: slug, ...range }),
     sessionProject: (sid) => knowledgeEngine.sessionMap.get(sid)?.slug ?? null,
-    internalSessions: () => internalSessionIds(),
-    messages: (sid) => oc.listMessages(sid, { limit: 20, slim: true }),
+    internalSessions: voiceOwnSessions,
     redactor: () => trialScanner.snapshot(),
-    writer: (sid) => summaryModel.resolveCheapWriter(sid),
-    generate: (a) => oc.generateTextStrict(a),
+    // he is waiting for the answer: these never queue behind the box's background requests to OpenCode
+    writer: (sid) => runInteractive(() => voiceWriter(sid)),
+    generate: (a) => runInteractive(() => oc.generateTextStrict(a)),
   },
 });
 voice.keepLog();
@@ -7156,6 +7176,32 @@ const handleRequest = async (req, res) => {
   res.end("not found");
 };
 
+// The conversation archive's mover (#93, src/server/historyMover.mjs): every few minutes, conversations idle for 14 days that nothing
+// protects move into the compressed archive. Nothing is deleted for age; no setting, no route. Paused with the other background work.
+const historyProtection = protectionSources({
+  windows: () => tmux.listChatSessionIds(),
+  runningSessions: () => oc.listActiveSessionIds({ strict: true }),
+  queuedSessions: async () => [...promptDelivery.queuedSessions(), ...handoffEngine.busySessions()],
+  waitingSessions: () => taskQuestions.owedSessions(),
+  jobs: () => loadDelegateJobsStrictShared(),
+  projectChats: async () => topicsEngine.live.live.threads().map((t) => t.liveSessionId),
+  internalSessions: () => internalSessionIds(),
+});
+const historyMover = createHistoryMover({
+  dbPath: resolveDbPath,
+  read: knowledgeRunDbTask,
+  write: runArchiveWrite,
+  archive: historyArchive,
+  readProtected: () => readProtected(historyProtection),
+  chainOf: (id) => handoffEngine.chainOf(id),
+  engine: oc.archiveEngine,
+  blocked: () => (upgradeV2.isUpgradeMode() ? "an upgrade is running" : null),
+  freeDiskBytes: async (dir) => {
+    const s = await statfs(dir);
+    return Number(s.bavail) * Number(s.bsize);
+  },
+});
+
 // ---------- OpenCode V1 → V2 upgrade (slice C3, K3) ----------
 // Durable, resumable state machine (src/server/upgradeV2.mjs). While it runs the box is in UPGRADE
 // MODE (see the gate right after the auth gate in handleRequest). Pausing background work = stopping
@@ -7169,8 +7215,10 @@ const backgroundWork = {
       try { upgradePausable[k]?.(); } catch { /* already stopped */ }
       upgradePausable[k] = null;
     }
+    await historyMover.pause(); // the move in progress finishes first: OpenCode may be about to stop
   },
   resumeBackground: async () => {
+    historyMover.resume();
     if (upgradePausable.schedule) return; // never ran a pause, or already resumed
     upgradePausable.schedule = startSchedulePoller(
       {
@@ -7223,6 +7271,7 @@ const historyShrink = createHistoryShrink({
     return null;
   },
 });
+historyMover.start();
 historyShrink
   .boot()
   .then(() => startPoller(() => historyShrink.check(), { intervalMs: 10 * 60_000, label: "history-shrink", immediate: false }))

@@ -298,6 +298,15 @@ test("a restart while it waits for a running turn: it still starts when that tur
   assert.equal(w.generateCalls.length, 1);
 });
 
+test("asked for in a turn that began before the box restarted: it starts when that turn ends", async () => {
+  const w = box();
+  w.turnStarts();
+  await restart(w);
+  await plan(w);
+  await w.turnEnds();
+  assertHandedOff(w, { text: /something about/ });
+});
+
 test("a restart after the turn it waited for ended unseen: withdrawn, nothing is written", async () => {
   const w = await overtaken();
   w.active.delete("ses_p");

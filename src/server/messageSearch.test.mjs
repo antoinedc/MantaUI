@@ -271,6 +271,8 @@ test("timeCreated is carried through (null-safe)", () => {
   assert.equal(hits.find((h) => h.messageId === "m2").timeCreated, null);
 });
 
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { searchMessages } from "./messageSearch.mjs";
 import { withAttachedFiles } from "../shared/attachedFiles.mjs";
 import { createFixtureDb, sqliteAvailable, withFixtureDb } from "./fixtures/opencodeV2DbFixture.mjs";
@@ -640,4 +642,23 @@ DB_TEST("searchMessages thread:true: an earlier part is searched and grouped und
     assert.deepEqual(without.hits.map((h) => h.sessionId), ["s1", "s2"]);
     assert.equal("openSessionId" in without.hits[0], false);
   });
+});
+
+test("searchMessages scope:all finds a chat opened in a temporary folder, whose project is never listed", async (t) => {
+  if (!(await sqliteAvailable())) return t.skip("node:sqlite unavailable on this runtime");
+  const directory = join(tmpdir(), "scratch-app");
+  const fixture = await createFixtureDb({
+    sessions: [{ id: "s1", directory, timeUpdated: 100 }],
+    messages: [{ id: "m1", sessionId: "s1", timeCreated: 50, data: { role: "user" } }],
+    parts: [{ id: "p1", messageId: "m1", sessionId: "s1", timeCreated: 50, data: { type: "text", text: "needle in a haystack" } }],
+  });
+  try {
+    await withFixtureDb(fixture, async () => {
+      const listProjects = async () => [{ tmuxSession: "scratch", startPath: directory, windows: [win("a chat", "s1", { paneCurrentPath: directory })] }];
+      const found = await searchMessages({ query: "needle", scope: "all" }, { listProjects });
+      assert.deepEqual(found.hits.map((h) => h.sessionId), ["s1"]);
+    });
+  } finally {
+    fixture.close();
+  }
 });
