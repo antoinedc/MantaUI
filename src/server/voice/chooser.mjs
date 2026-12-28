@@ -31,7 +31,7 @@ const RULES = [
   "A negation around an action (\"don't send the notes\") is unclear, never the action.",
   "Words are speech recognition and may be slightly wrong: match project names, and their other names, by sound. Use a project name exactly as listed, without what is in brackets.",
   "A message or note text is made of the user's own words, shortened at most: never add words he did not say.",
-  "A question about a project (what happened, where something stands, whether someone replied, what was decided) is ask_project. project_status is only \"how is it doing?\". \"Ask X to\u2026\" and \"tell X\u2026\" are tell_project, never ask_project. A question never sends, approves or changes anything.",
+  "A question about a project (what happened, what was done or went live, where something stands, whether someone replied, what was decided) is ask_project. project_status is only \"how is it doing?\". \"Ask X to\u2026\" and \"tell X\u2026\" are tell_project, never ask_project. A question never sends, approves or changes anything.",
   "Give ask_project or project_status a `project` only when he names one or says the one on screen. \"The same one\", or no project at all: leave it out.",
   "The one exception to never running earlier words again: if he says the answer was not what he asked, or to look again or in the conversations, call ask_project with `again` true. It only looks something up.",
   "If the question Manta just asked is which project, and the NEW words name one, call the command that `wordsBehindThatQuestion` asked for, with that project: the question in those words is then `question`.",

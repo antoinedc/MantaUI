@@ -72,6 +72,7 @@ const { createLifecycleAdapter } = await import("../../src/shared/opencodeV2.mjs
 const { createCommandCorrelator, createOriginStore } = await import("../../src/server/commandOrigins.mjs");
 oc._setApiBase(sb.url);
 const delegateMod = await import("../../src/server/delegate.mjs");
+const { maxRunningJobs } = await import("../../src/server/jobLimit.mjs");
 
 // ---- Stage B: the REAL delegate engine, driven with the real opencode client but a TEMP jobs
 // file and fake tmux (the smoke never touches the live store or the live tmux) ----
@@ -616,7 +617,7 @@ try {
   {
     const p = await newParent();
     const saved = await jobsNow();
-    const fiveRunning = Array.from({ length: B.MAX_RUNNING_JOBS }, (_, i) => ({ id: `cap0000${i}`, name: "x", parentSessionID: "ses_other", childSessionID: `ses_cap${i}`, status: "running", origin: "delegate" }));
+    const fiveRunning = Array.from({ length: maxRunningJobs() }, (_, i) => ({ id: `cap0000${i}`, name: "x", parentSessionID: "ses_other", childSessionID: `ses_cap${i}`, status: "running", origin: "delegate" }));
     await saveJobsB([...saved, ...fiveRunning]);
     const before = (await oc.listSessions(sb.dirs.repo)).length;
     const capRes = await engine.startCommandJob({ parentSessionID: p.id, command: "smokecmd", arguments: "cap" });

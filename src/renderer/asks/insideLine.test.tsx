@@ -78,10 +78,14 @@ describe("what Manta passed on", () => {
     expect(bubbles().join()).not.toContain(BRIEF);
   });
 
-  it("is drawn as before outside a line", () => {
-    show([info(user("u1", BRIEF), { askManta: { ask: LINE.id } })]);
-    expect(buttons("What Manta passed on")).toHaveLength(0);
+  it("is folded in the main conversation too, never a bubble of yours", () => {
+    show([info(user("u1", BRIEF), { askManta: { ask: LINE.id } }), user("u2", "yes, sell them")]);
+    expect(buttons("What Manta passed on")).toHaveLength(1);
+    expect(h!.container.textContent).not.toContain(BRIEF);
+    expect(bubbles()).toEqual(["yes, sell them"]);
+    press(buttons("What Manta passed on")[0]);
     expect(h!.container.textContent).toContain(BRIEF);
+    expect(bubbles().join()).not.toContain(BRIEF);
   });
 });
 
@@ -113,19 +117,25 @@ describe("the closing row", () => {
     expect(row()!.textContent).toBe(words);
   });
 
-  it("says what a line that isn't moving waits for, with its mark", () => {
-    at({ state: "still", line: "Nothing has happened since Tuesday" });
-    expect(row()!.textContent).toBe("Nothing has happened since Tuesday. Write below to get it going.");
-    expect(row()!.querySelector('[role="img"]')!.getAttribute("aria-label")).toBe("Not moving");
+  it("says what a waiting line waits for, with its mark", () => {
+    at({ state: "waiting", line: "Waiting for the first guest reviews" });
+    expect(row()!.textContent).toBe("Waiting for the first guest reviews");
+    expect(row()!.querySelector('[role="img"]')!.getAttribute("aria-label")).toBe("Waiting");
+  });
+
+  it("says the action of a line that needs the user and has no question card", () => {
+    at({ state: "needs", line: "Paste the text on your profile", question: undefined });
+    expect(row()!.textContent).toBe("Paste the text on your profile");
+    expect(row()!.querySelector('[role="img"]')!.getAttribute("aria-label")).toBe("Needs you");
   });
 
   it.each(["running", "needs", "stopped"] as const)("is not drawn for a %s line", (state) => {
-    at({ state });
+    at({ state, ...(state === "needs" ? { question: { id: "tq_1", text: "Which one?" } } : {}) });
     expect(row()).toBeNull();
   });
 
   it("waits while the conversation is working", () => {
-    at({ state: "still" }, true);
+    at({ state: "waiting" }, true);
     expect(row()).toBeNull();
   });
 });
@@ -146,7 +156,7 @@ describe("the status row of a running line", () => {
     expect(row()).toBeNull();
   });
 
-  it.each(["needs", "stopped", "still", "done", "earlier"] as const)("is not drawn for a %s line", (state) => {
+  it.each(["needs", "stopped", "waiting", "done", "earlier"] as const)("is not drawn for a %s line", (state) => {
     at({ state });
     expect(row()).toBeNull();
   });

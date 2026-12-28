@@ -12,7 +12,7 @@ import { askOfSession } from "./work.mjs";
 
 const NOTE_ASKS = 20;
 const LIST_MAX = 100;
-const ENDED_SHOWN_MS = 7 * 24 * 60 * 60 * 1000;
+export const ENDED_SHOWN_MS = 7 * 24 * 60 * 60 * 1000;
 const TIMELINE_PAGES = 5;
 const NEWEST_RECORDS = 20; // enough to see where the last reply is
 const ASK_ID = /^ask_[0-9a-f]{12}$/;
@@ -72,7 +72,7 @@ function messagesOf(o, waiting, answered) {
 }
 
 /** The assistant messages of the reply being made (oldest-first records): back to the last finished reply, as `replyInputs` reads them. */
-function replyMessages(records) {
+export function replyMessages(records) {
   const ids = [];
   for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i];
@@ -463,6 +463,7 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
       store.tx(() => {
         hit = hit.late?.() ?? hit; // the ask may have been saved while this was reading
         store.putLink({ kind, ref, askId: hit.askId, fromSession, how: hit.how, wanted: hit.askId ? null : (hit.wanted ?? null), nowText: said, at });
+        if (newRun && hit.askId) store.resetPicks(hit.askId);
         // A new run's sub-line replaces the last one. Without one, only a sub-line written in this reply describes it: older text goes.
         if (newRun && hit.askId && !(said === null && store.ask(hit.askId).now_at >= replyStart)) store.update(hit.askId, { now_text: said }, ref);
         // Work that starts in a finished line's own conversation reopens it.

@@ -39,6 +39,7 @@ Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia: () => 
 const SID = "ses_a";
 const NEW_BOX = ["chat-cards-1", "handoff-thread-1", "handoff-run-1"];
 const OLD_BOX = ["chat-cards-1", "handoff-thread-1"];
+const QUEUE_BOX = [...NEW_BOX, "handoff-queue-1"];
 const KEPT = "Your draft is kept. You can write again in a moment.";
 const EMPTY_WHY = "You can write again in a moment.";
 const props = (sessionId: string) => ({ sessionId, tmuxSession: "proj", windowIndex: 1, cwd: "/x", isActive: true, projectName: "proj", winName: "chat-1" });
@@ -501,6 +502,99 @@ describe("ChatPanel — handoff rows and the paused composer", () => {
       await handoffs.emit("failed");
       await settle();
       expect(stateRow()!.textContent).toBe("Couldn’t hand off: no answer. You can keep writing.");
+    });
+  });
+
+  describe("a box that keeps messages (handoff-queue-1) never pauses", () => {
+    const item = (id: string, delivery: "steer" | "queue" = "steer") => ({ id, text: "for later", delivery, createdAt: 1, attachmentCount: 0 });
+    const card = () => h!.container.querySelector('[data-testid="inbox-card"]');
+    const footer = () => h!.container.querySelector('[data-testid="inbox-footer"]');
+    let inbox: { epoch: string; rev: number; items: ReturnType<typeof item>[] };
+    let held: boolean;
+    const openQueue = async (overrides: Record<string, unknown> = {}) => {
+      inbox = { epoch: "e", rev: 1, items: [] };
+      held = true;
+      await open({
+        caps: QUEUE_BOX,
+        overrides: {
+          opencodeInbox: () => Promise.resolve(inbox),
+          opencodePrompt: (...args: unknown[]) => {
+            const { messageID } = args[6] as { messageID: string };
+            if (held) inbox = { epoch: "e", rev: inbox.rev + 1, items: [item(messageID)] };
+            return Promise.resolve(held ? { held: true, messageId: messageID, deliveredTo: SID } : {});
+          },
+          ...overrides,
+        },
+      });
+    };
+
+    it("the composer works while the text is written; a send waits in the pending card", async () => {
+      boxRow = running();
+      await openQueue();
+      expect(textarea().readOnly).toBe(false);
+      expect(why()).toBeNull();
+      await type("for later");
+      await enter();
+      expect(sent()).toHaveLength(1);
+      expect(sent()[0][6]).toMatchObject({ delivery: "steer" });
+      expect(textarea().value).toBe("");
+      expect(card()!.textContent).toContain("for later");
+      expect(card()!.textContent).toContain("runs next");
+      expect(h!.container.querySelectorAll(".manta-user-msg, [data-role='user']").length).toBeLessThanOrEqual(1);
+    });
+
+    it("a waiting row that reads After this turn is not called stopped during the handoff", async () => {
+      boxRow = running();
+      await openQueue();
+      inbox = { epoch: "e", rev: 2, items: [item("msg_q", "queue")] };
+      await act(async () => stream.emitStream({ sub: "inbox", sessionId: SID, payload: inbox }));
+      await settle();
+      expect(card()).not.toBeNull();
+      expect(footer()).toBeNull();
+      await boxSays(null);
+      expect(footer()).not.toBeNull();
+    });
+
+    it("the waiting row is still there when the chat moves to the new session", async () => {
+      boxRow = running();
+      await openQueue();
+      await type("for later");
+      await enter();
+      boxRow = null;
+      await act(async () => h!.rerender(<ChatPanel {...props("ses_b")} />));
+      await settle();
+      expect(api.calls.opencodeInbox!.at(-1)).toEqual(["ses_b"]);
+      expect(card()!.textContent).toContain("for later");
+      expect(textarea().readOnly).toBe(false);
+    });
+
+    it("an idle send answered held becomes a waiting row, not a turn", async () => {
+      await openQueue();
+      await type("for later");
+      await enter();
+      expect(sent()[0][6]).not.toHaveProperty("delivery");
+      expect(card()!.textContent).toContain("for later");
+      expect(h!.container.querySelector('[data-testid="inbox-row"]')).not.toBeNull();
+      expect([...h!.container.querySelectorAll("button")].some((b) => b.getAttribute("aria-label") === "Stop")).toBe(false);
+      expect(h!.text().split("for later").length - 1).toBe(1);
+    });
+
+    it("/compact is kept back with the reason, and the menu row is disabled", async () => {
+      boxRow = running();
+      await openQueue();
+      await type("/compact");
+      await enter();
+      expect(api.calls.opencodeCompactSession).toBeUndefined();
+      expect(textarea().value).toBe("/compact");
+      expect(h!.text()).toContain("A handoff is starting — try again in a moment.");
+    });
+
+    it("says nothing about writing again when the handoff is done", async () => {
+      await openQueue();
+      await boxSays(running());
+      expect(announced()).toBe("Handing off.");
+      await boxSays(null);
+      expect(announced()).toBe("Handoff done.");
     });
   });
 

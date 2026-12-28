@@ -20,7 +20,8 @@ import { backgroundCommandNames as defaultBackgroundCommandNames } from "./comma
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { gzipSync } from "node:zlib";
+import { gzip } from "node:zlib";
+import { promisify } from "node:util";
 import { homedir } from "node:os";
 import { existsSync } from "node:fs";
 import { performance } from "node:perf_hooks";
@@ -60,13 +61,10 @@ import { listPages as servePageListStore } from "./servePage.mjs";
 import { listOutbox } from "./outbox.mjs";import { publicBaseUrl } from "./gatewayRegister.mjs";
 import { createArtifactsService } from "./artifacts.mjs";
 import {
-  listSecrets as secretsListStore,
-  setSecret as secretsSetStore,
   updateSecret as secretsUpdateStore,
   sessionInfoFor as secretsSessionInfoStore,
   deleteSecret as secretsDeleteStore,
 } from "./secrets.mjs";
-import { resolveWorkspace } from "./peers.mjs";
 import * as providers from "./providers.mjs";
 import * as launchers from "./launchers.mjs";
 import * as subscriptionProviders from "./subscriptionProviders.mjs";
@@ -659,6 +657,8 @@ export function buildHandlers({
   pageShare = null,
   // The registry slug of the project a session belongs to (work/wiring.mjs `projectOfSession`), or null. Not wired (tests): `artifacts:list` then says nothing about it, as an older box does.
   projectOfSession = null,
+  // Which project's secrets a conversation gets (secretAccess.mjs): the secrets:list and secrets:set channels.
+  secretAccess = null,
   // The work-modes context text engine (src/server/work/contextText.mjs): `needs:context` reads what it wrote. Null when not wired (tests): the channel answers 503.
   contextText = null,
   failureContext = null,
@@ -962,19 +962,6 @@ export function buildHandlers({
       configGet: local.configGet,
       listProjects: tmux.listProjects,
     });
-  }
-
-  // Resolve a caller's manta project (tmux session) name from its opencode
-  // sessionID, for project-scoped secret resolution (mobile in-process path).
-  async function resolveProjectName(sessionID) {
-    if (!sessionID) return null;
-    try {
-      const projects = await tmux.listProjects();
-      const ws = resolveWorkspace(projects, sessionID, undefined);
-      return ws?.project?.tmuxSession ?? null;
-    } catch {
-      return null;
-    }
   }
 
   // BET-1333: the memoized `optimizer:summary` read model. BET-1343 hoisted the
@@ -1910,9 +1897,9 @@ export function buildHandlers({
         if (userInput?.topicId) topics?.live?.validateSend(userInput);
         if (userInput && requests) Object.assign(userInput, requests.reserveSend(userInput));
         // Auto-handoff §6.1: the admission resolver runs before anything else — a
-        // replaced conversation's message goes to its successor; during a switch it
-        // is refused so the sender keeps it. The result carries `deliveredTo`.
-        const result = handoff && userInput ? await handoff.admitPrompt(userInput) : await oc.sendPrompt(userInput);
+        // replaced conversation's message goes to its successor; during a handoff it
+        // waits on the box (`held`). The result carries `deliveredTo`.
+        const result = handoff && userInput ? await handoff.admitUserPrompt(userInput) : await oc.sendPrompt(userInput);
         // Shared knowledge §3.1: a session is pinned to its project at its first user prompt, from the directory it
         // has NOW (a background job was created under its parent and moved into its worktree), for the session the
         // message reached. Fire-and-forget: it can never delay or fail the send.
@@ -1920,12 +1907,9 @@ export function buildHandlers({
         return result;
       };
       if (userInput?.spoken === undefined) return send(userInput);
-      // A spoken message (iPhone app spec C3): one prompt per noteId, and the model is told when it was said.
+      // A spoken message (iPhone app spec C3): one prompt per noteId (sendPrompt tells the model when it was said).
       if (!spokenNotes) throw new Error("This box can't take spoken messages");
-      return spokenNotes.send(userInput, {
-        postNote: (sessionId, note) => (handoff ? handoff.admitSynthetic(sessionId, note) : oc.postSynthetic(sessionId, note)),
-        postPrompt: send,
-      });
+      return spokenNotes.send(userInput, { postPrompt: send });
     },
 
     // preload: ipcRenderer.invoke(IPC.opencodeAbort, sessionId)
@@ -1955,10 +1939,15 @@ export function buildHandlers({
       await delegateView?.assertWritable(sessionId);
       await requireInbox(sessionId);
       if (typeof id !== "string" || !id) throw new Error("id is required");
-      const r = await streamInterp.cancelInbox(sessionId, id, {
-        deleteItem: () => oc.cancelInboxItem(sessionId, id),
-        getMessage: () => oc.getMessage(sessionId, id),
-      });
+      // A message still waiting for a handoff is the box's own; past that, OpenCode answers, on the live session.
+      const waiting = await handoff?.cancelHeld?.(id);
+      const live = handoff?.resolveAdmissionTarget?.(sessionId).target ?? sessionId;
+      const r = waiting
+        ? { outcome: "cancelled", item: waiting }
+        : await streamInterp.cancelInbox(live, id, {
+            deleteItem: () => oc.cancelInboxItem(live, id),
+            getMessage: () => oc.getMessage(live, id),
+          });
       requests?.cancel({ sessionId, id, outcome: r.outcome });
       // WS02 (SF-5): the box writes the outcome sentence and decides what may be restored.
       return { ...r, ...describeInboxCancel(r, { restore: input?.restore === true }) };
@@ -1975,10 +1964,13 @@ export function buildHandlers({
       await requireInbox(sessionId);
       if (typeof id !== "string" || !id) throw new Error("id is required");
       if (delivery !== "steer" && delivery !== "queue") throw new Error('delivery must be "steer" or "queue"');
-      const r = await streamInterp.setInboxDelivery(sessionId, id, delivery, {
-        patchItem: () => oc.setInboxDelivery(sessionId, id, delivery),
-        getMessage: () => oc.getMessage(sessionId, id),
-      });
+      const live = handoff?.resolveAdmissionTarget?.(sessionId).target ?? sessionId;
+      const r =
+        (await handoff?.setHeldDelivery?.(id, delivery)) ??
+        (await streamInterp.setInboxDelivery(live, id, delivery, {
+          patchItem: () => oc.setInboxDelivery(live, id, delivery),
+          getMessage: () => oc.getMessage(live, id),
+        }));
       return { ...r, ...describeInboxSetDelivery(r) };
     },
 
@@ -2677,7 +2669,7 @@ export function buildHandlers({
       await keepViewWindowsOpen(input?.sessionId);
       // Auto-handoff §6.1: a command is never held — refused while a handoff owns
       // the session, otherwise sent to the live end of the replacement chain.
-      if (handoff && input) input = { ...input, sessionId: handoff.guardCommand(input.sessionId).target };
+      if (handoff && input) input = { ...input, sessionId: handoff.guardCommand(input.sessionId, { background: input.background === true }).target };
       // N2: resolves { jobId } (a Manta-wrapped run) or void (always-background).
       if (input?.background === true) return runBackgroundCommand(input);
       // What this handler runs, the user typed (Ask, chatCommandRules.mjs): set after the spread, so the client's own value never counts.
@@ -3049,6 +3041,7 @@ export function buildHandlers({
     "servers:list": () => (servers ? servers.list() : NO_SERVERS),
     "servers:addCommand": () => (servers ? servers.addCommand() : NO_SERVERS),
     "servers:remove": (input) => (servers ? servers.remove(input) : NO_SERVERS),
+    "servers:setLimit": (input) => (servers ? servers.setLimit(input) : NO_SERVERS),
     "research:sources-list": () => researchCall("list", (r) => r.list()),
     "research:sources-save": (input) => researchCall("save", (r) => r.save(input)),
     "research:sources-test": (input) => researchCall("test", (r) => r.test(input)),
@@ -3362,17 +3355,9 @@ export function buildHandlers({
     // a secret to an agent is the opencode-tool path (POST /api/secrets/provide),
     // never a UI action.
     // preload: ipcRenderer.invoke(IPC.secretsList, sessionId, all) → args = [sessionId?, all?]
-    "secrets:list": async (sessionId, all) => {
-      const project = all ? null : await resolveProjectName(sessionId);
-      return secretsListStore({ sessionID: sessionId || undefined, project, includeAll: !!all });
-    },
+    "secrets:list": (sessionId, all) => secretAccess.list({ sessionID: sessionId || undefined, all: !!all }),
     // preload: ipcRenderer.invoke(IPC.secretsSet, input) → args[0] = {key,value,scope,sessionID,project,hint}
-    "secrets:set": async (input) => {
-      const i = input ?? {};
-      let project = i.project || null;
-      if (i.scope === "project" && !project) project = await resolveProjectName(i.sessionID);
-      return secretsSetStore({ ...i, project }, { publish: (evt) => bus.publish(evt) });
-    },
+    "secrets:set": (input) => secretAccess.set(input),
     // preload: ipcRenderer.invoke(IPC.secretsUpdate, id, patch) → args = [id, {key?,value?,hint?}]
     "secrets:update": (id, patch) =>
       secretsUpdateStore(id, patch, { publish: (evt) => bus.publish(evt) }),
@@ -3587,15 +3572,18 @@ export function acceptsGzip(header) {
   return typeof header === "string" && /(^|[,\s])gzip\b/i.test(header);
 }
 
-export async function handleRpcRequest(handlers, channel, req, res) {
+// `compress` is a test seam.
+export async function handleRpcRequest(handlers, channel, req, res, { compress = gzip } = {}) {
   let body = "";
   let responded = false;
+  let recordLatency = () => {}; // set once the handler starts
 
   // A transcript is highly repetitive JSON and compresses ~8-10×. It was going
   // over the wire raw, which on a phone off Wi-Fi is most of the wait to open
   // a session. Only the /rpc path is compressed — never /events (SSE must not
   // be buffered) and never /pty.
-  function sendJson(status, payload) {
+  // Compression runs on zlib's own threads, at its fastest level: the main thread only serialises.
+  async function sendJson(status, payload) {
     if (responded) return;
     responded = true;
     const json = JSON.stringify(payload);
@@ -3607,11 +3595,14 @@ export async function handleRpcRequest(handlers, channel, req, res) {
     if (raw.length >= GZIP_MIN_BYTES && acceptsGzip(req.headers?.["accept-encoding"])) {
       let gz;
       try {
-        gz = gzipSync(raw);
-      } catch {
-        gz = null; // never fail a response over compression
+        gz = await promisify(compress)(raw, { level: 1 });
+      } catch (e) {
+        gz = null; // never fail a response over compression: it goes out plain
+        console.warn(`[rpc] ${channel}: couldn't compress the response: ${e?.message ?? e}`);
       }
+      if (res.destroyed) return; // the client left while it was being compressed
       if (gz) {
+        recordLatency();
         headers["content-encoding"] = "gzip";
         headers["vary"] = "accept-encoding";
         res.writeHead(status, headers);
@@ -3619,6 +3610,7 @@ export async function handleRpcRequest(handlers, channel, req, res) {
         return;
       }
     }
+    recordLatency();
     res.writeHead(status, headers);
     res.end(raw);
   }
@@ -3633,17 +3625,22 @@ export async function handleRpcRequest(handlers, channel, req, res) {
     // handler entry -> response, per channel (`[latency] rpc` line, latencyStats.mjs). Only a channel the server has a handler for is a name:
     // the rest is one "(unknown)" entry, so a client cannot mint names. Nothing of the body is recorded.
     const t0 = performance.now();
-    const recordLatency = () => latency.observe("rpc", Object.hasOwn(handlers, channel) ? channel : "(unknown)", performance.now() - t0);
+    let recorded = false;
+    recordLatency = () => {
+      if (recorded) return;
+      recorded = true;
+      latency.observe("rpc", Object.hasOwn(handlers, channel) ? channel : "(unknown)", performance.now() - t0);
+    };
     try {
       const { args = [] } = body ? JSON.parse(body) : {};
       const result = await dispatch(handlers, channel, args);
-      sendJson(200, { result: result ?? null });
+      await sendJson(200, { result: result ?? null });
     } catch (e) {
       if (channel.startsWith("requests:")) {
         if (e instanceof SyntaxError) {
-          sendJson(400, { v: 1, ok: false, code: "invalid_input", error: "Invalid request input", retryable: false });
+          await sendJson(400, { v: 1, ok: false, code: "invalid_input", error: "Invalid request input", retryable: false });
         } else if (e instanceof RequestError) {
-          sendJson(e.status, { v: 1, ok: false, code: e.code, error: e.message, retryable: e.status >= 500 });
+          await sendJson(e.status, { v: 1, ok: false, code: e.code, error: e.message, retryable: e.status >= 500 });
         } else {
           responded = true;
           respondSafe500(res, channel, "Couldn't load requests. Try again", e, { v: 1, ok: false, code: "tracking_unavailable", retryable: true });
@@ -3653,16 +3650,16 @@ export async function handleRpcRequest(handlers, channel, req, res) {
       // A handler may refuse with a specific HTTP status (WS02: read_only_job → 409).
       // The body's `error` is the human sentence, so an older client shows it as-is.
       if (typeof e?.rpcStatus === "number") {
-        sendJson(e.rpcStatus, { error: String(e.message), ...(e.code ? { code: e.code } : {}) });
+        await sendJson(e.rpcStatus, { error: String(e.message), ...(e.code ? { code: e.code } : {}) });
         return;
       }
       // Auto-handoff errors carry a stable code (§15: "the same {error, message} codes").
       const status = typeof e?.code === "string" ? HANDOFF_ERROR_STATUS[e.code] : undefined;
       if (e?.name === "HandoffError" && status) {
-        sendJson(status, { error: e.code, message: e.message, ...(e.handoff ? { handoff: e.handoff } : {}) });
+        await sendJson(status, { error: e.code, message: e.message, ...(e.handoff ? { handoff: e.handoff } : {}) });
         return;
       }
-      sendJson(500, { error: String(e?.message ?? e) });
+      await sendJson(500, { error: String(e?.message ?? e) });
     } finally {
       recordLatency();
     }

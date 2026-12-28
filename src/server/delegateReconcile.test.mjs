@@ -1,6 +1,7 @@
 // Background-job reconciliation: one run = one record (`delegate_send`, supersession, the per-session
 // resource lock), observed (track-only) records, adoption through windowless parents, run freshness,
 // and the active-session reconciler. Every opencode / tmux / git call is a fake over one in-memory world.
+import { DEFAULT_MAX_RUNNING_JOBS } from "../shared/jobLimit.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
@@ -24,7 +25,6 @@ import {
   startJob,
   observeEvent,
   mintMessageId,
-  MAX_RUNNING_JOBS,
   CAP_ERROR,
 } from "./delegate.mjs";
 import { gitRun } from "./gitExec.mjs";
@@ -582,12 +582,12 @@ test("send refusals: running / paused / result still being delivered / session b
   assert.equal((await send(finishedWorld({ childSessionID: null }))).error, "that job has no session to continue");
 
   const cap = finishedWorld();
-  for (let i = 0; i < MAX_RUNNING_JOBS; i++) cap.jobs.push({ id: `r${i}`.padEnd(8, "0"), status: "running", childSessionID: `ses_r${i}`, parentSessionID: "ses_o", origin: "delegate" });
+  for (let i = 0; i < DEFAULT_MAX_RUNNING_JOBS; i++) cap.jobs.push({ id: `r${i}`.padEnd(8, "0"), status: "running", childSessionID: `ses_r${i}`, parentSessionID: "ses_o", origin: "delegate" });
   const capped = await send(cap);
   assert.deepEqual([capped.status, capped.error], [409, CAP_ERROR]);
   // sessions Manta merely observes do not use a slot
   const obsCap = finishedWorld();
-  for (let i = 0; i < MAX_RUNNING_JOBS; i++) obsCap.jobs.push({ id: `o${i}`.padEnd(8, "0"), status: "running", childSessionID: `ses_o${i}`, parentSessionID: null, origin: "observed", completionOwner: "opencode" });
+  for (let i = 0; i < DEFAULT_MAX_RUNNING_JOBS; i++) obsCap.jobs.push({ id: `o${i}`.padEnd(8, "0"), status: "running", childSessionID: `ses_o${i}`, parentSessionID: null, origin: "observed", completionOwner: "opencode" });
   assert.equal((await send(obsCap)).ok, true);
 });
 
@@ -797,7 +797,7 @@ test("runningJobCount counts only what uses a slot", async () => {
 
 test("observed: never counts toward the cap or the nesting rule", async () => {
   const noWorktree = async () => { throw new Error("not a git repository"); };
-  const w = world({ jobs: Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => observedJob({ id: `o${i}`.padEnd(8, "0"), childSessionID: `ses_o${i}` })) });
+  const w = world({ jobs: Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) => observedJob({ id: `o${i}`.padEnd(8, "0"), childSessionID: `ses_o${i}` })) });
   w.deps.createChildSession = async (i) => { w.sessions.set(i.id, { id: i.id, directory: REPO }); return { id: i.id, directory: REPO }; };
   w.deps.moveSession = async () => {};
   w.deps.gitAddWorktree = noWorktree;

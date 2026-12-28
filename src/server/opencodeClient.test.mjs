@@ -325,7 +325,26 @@ const WIRE = [
     "sendPrompt (spoken: recorded as message metadata)",
     { "POST /api/session/ses_a/prompt": { data: {} } },
     () => oc.sendPrompt({ sessionId: "ses_a", text: "yes", messageID: "msg_3", delivery: "steer", spoken: { noteId: "n1", recordedAt: 5 } }),
-    [["POST", "/api/session/ses_a/prompt", {}, { text: "yes", id: "msg_3", delivery: "steer", metadata: { spoken: { noteId: "n1", recordedAt: 5 } } }]],
+    [
+      [
+        "POST",
+        "/api/session/ses_a/prompt",
+        {},
+        {
+          text: "yes",
+          files: [
+            {
+              // the model's note about a spoken message, as a file of the message
+              uri: `data:text/plain;base64,${Buffer.from("The user's message “yes” was spoken, not typed. It was said at 1970-01-01T00:00:00.005Z, which may be a while before it reached you, and words may have been misheard. If it says yes to something you must ask the user about first, don't act on it: put that to them with the question tool and wait for their tap.").toString("base64")}`,
+              name: "manta-spoken-note.txt",
+            },
+          ],
+          id: "msg_3",
+          delivery: "steer",
+          metadata: { spoken: { noteId: "n1", recordedAt: 5 } },
+        },
+      ],
+    ],
   ],
   ["abortSession", { "POST /api/session/ses_a/interrupt": { data: {} } }, () => oc.abortSession("ses_a"), [["POST", "/api/session/ses_a/interrupt", { resume: "false" }]]],
   ["interruptSession (resume)", { "POST /api/session/ses_a/interrupt": { data: {} } }, () => oc.interruptSession("ses_a", { resume: true }), [["POST", "/api/session/ses_a/interrupt", { resume: "true" }]]],

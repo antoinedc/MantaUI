@@ -41,10 +41,11 @@ import { hasYamlAliases } from "../shared/architectSources.mjs";
 import { SOURCES_IN_SETTINGS } from "../shared/researchSources.mjs";
 import { buildResearchBlock, appendResearchBlock } from "./researchBlock.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
-import { createFileSnapshotCache } from "./fileSnapshot.mjs";
+import { createFileSnapshotCache, deepFreeze } from "./fileSnapshot.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { agentOfDirectory, buildAgentConversations } from "./agentConversations.mjs";
-import { WORKTREE_AGENT_GRANTS, CAP_ERROR, ALREADY_RUNNING, rootJobOf, countsTowardCap, queuedInOrder, MAX_RUNNING_JOBS, resolveDirectoryOwner, completionOwnerOf } from "./delegate.mjs";
+import { maxRunningJobs } from "./jobLimit.mjs";
+import { WORKTREE_AGENT_GRANTS, CAP_ERROR, ALREADY_RUNNING, rootJobOf, countsTowardCap, queuedInOrder, resolveDirectoryOwner, completionOwnerOf } from "./delegate.mjs";
 import { renderRunningWork } from "./runningWork.mjs";
 import { jobEventsOf, recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
 import { jobModelOf } from "./jobModel.mjs";
@@ -1188,7 +1189,8 @@ export const ASK_LINE_RULES = [
   "- A message that wasn't read or whose reading failed: file it yourself with `open`, `add` or `none`.",
   "- A part of a read message that was left unfiled: `open` a line for it if it asks for something new, else close it with `none`.",
   "- What you do yourself: keep its sub-line with `now`, `finish` it when delivered, `drop` it when cancelled.",
-  "- Something live or delivered that only waits for the user to try it is finished, and work you do within the reply is finished in that same reply.",
+  "- An open line with nothing running says why: `wait` (what it waits for, with `until` when known; also what the user put on hold) or `needs` (the exact action only the user can take).",
+  "- Done follows how the project delivers, as its own instructions say: where merging into main is the delivery, merged is done and a later release doesn't keep the line open; where work must be live, it is done when live. The user wanting to try it doesn't keep it open. Work you do within the reply is finished in that same reply.",
   "- A finished line is taken up again by `add` with a new message or, when it has no conversation of its own, by `start` (or `now` when you do it yourself).",
   "- `merge` or `split` only when the user says two lines are one thing, or one line is two.",
   "- In your reply name the line: \"Following <title>\" for one you took on, \"Added to <title>\" for a message you passed on. Never mention the tool or these steps.",
@@ -1203,11 +1205,13 @@ export const ASK_WORK_RULES = [
   "",
   "- `now`: one plain sentence on what is happening, whenever that changes. Change `title` only when the goal itself changed.",
   "- `finish` with one sentence on what the user got, once it is delivered, live or accepted as asked. Manta shows it in their main chat.",
-  "- Something live or delivered that only waits for the user to try it is finished, and work you do within the reply is finished in that same reply.",
+  "- Done follows how the project delivers, as its own instructions say: where merging into main is the delivery, merged is done and a later release doesn't keep the line open; where work must be live, it is done when live. The user wanting to try it doesn't keep it open. Work you do within the reply is finished in that same reply.",
+  "- Before you stop with the line open and nothing running, say why: `wait` (what it waits for, with `until` when known; also what the user put on hold) or `needs` (the exact action only the user can take).",
   "- `drop` when the user cancels it; stop your tasks first. \"Drop this one\" from the user is that request, and \"Run it again\" means do the work again.",
   "- When the user answers your open question in their own words, here or passed on, take its card down with `question_withdraw`.",
   "- A finished line is taken up again with `now`, or by starting a task; a thanks reopens nothing.",
   "- A clearly separate wish gets a line of its own: `lines` for the message's id, `open` it, `start` it, and say \"Following <title>\". When unsure, it stays in this line.",
+  "- A message about another line, or something only the main chat can do for one, is passed on with `add`; say where it went. Never write a text for the user to paste or repeat in another chat, and when they assume this chat can't do something, check first.",
   "- `merge` or `split` only when the user says so.",
   "- Never mention the tool or these steps.",
 ].join("\n");
@@ -1635,6 +1639,7 @@ export function createAgentsEngine({
   root = statePath("agents"),
   templatesDir = defaultTemplatesDir(),
   fs = fsPromises,
+  readText, // (path) → text: how `scan` reads an agent.md / SKILL.md that changed (a test seam; default: the snapshot cache's own read)
   editConfig,
   reload,
   oc,
@@ -1710,6 +1715,10 @@ export function createAgentsEngine({
 } = {}) {
   const syncLock = createMutex();
   const chatLock = createMutex();
+  // `scan` runs many times a minute over files that almost never change: each is parsed again only when its (mtime, size, inode) moved.
+  // What is shared between scans is frozen whole, so a caller can't change what the next scan answers.
+  const agentMdFiles = createFileSnapshotCache({ parse: parseAgentMd, freeze: deepFreeze, readText });
+  const skillMdFiles = createFileSnapshotCache({ parse: (text) => skillHeaderOf(text, null), freeze: deepFreeze, readText });
   let lastStamp = null;
   let lastRefreshKey = null; // the slugs of the agents the refresh routines were last reconciled for
   // handoff invocations already used (messageID + callID): a replayed tool call is refused. Oldest forgotten first.
@@ -1780,8 +1789,9 @@ export function createAgentsEngine({
       names.map(async (dirName) => {
         const file = join(dir, "skills", dirName, "SKILL.md");
         try {
-          const [text, st] = await Promise.all([fs.readFile(file, "utf-8"), fs.stat(file)]);
-          return { file, mtime: st.mtimeMs, skill: { ...skillHeaderOf(text, dirName), path: file } };
+          const st = await fs.stat(file);
+          const header = skillMdFiles.get(file, null);
+          return header && { file, mtime: st.mtimeMs, skill: { ...header, name: header.name ?? dirName, path: file } };
         } catch {
           return null;
         }
@@ -1829,9 +1839,8 @@ export function createAgentsEngine({
       seats: [],
     };
     const file = join(dir, "agent.md");
-    const [claim, text, mtime] = await Promise.all([
+    const [claim, mtime] = await Promise.all([
       readOptional(fs, join(dir, CLAIM_FILE)),
-      readOptional(fs, file),
       fs.stat(file).then((st) => st.mtimeMs, () => 0),
     ]);
     if (claim != null) {
@@ -1842,8 +1851,8 @@ export function createAgentsEngine({
     }
     const stamp = `${slug}:${mtime}`;
     const row = (entry, extra = "") => ({ entry, stamp: stamp + extra, claim: null });
-    if (text == null) return row({ slug, dir, info: { ...info, error: "agent.md is missing" } });
-    const parsed = parseAgentMd(text);
+    const parsed = agentMdFiles.get(file, null); // after the stat above: the content is never older than the stamp's time
+    if (!parsed) return row({ slug, dir, info: { ...info, error: "agent.md is missing" } });
     if (!parsed.ok) return row({ slug, dir, info: { ...info, error: parsed.error } });
     const publicMeta = parsed.meta;
     // Only the built-in Manta can lead: the lead's slug AND `role: lead`. Anyone else claiming it is an error row.
@@ -8214,7 +8223,7 @@ export function createAgentsEngine({
       proposalWaiting: (job) => proposals.has(rootJobOf(job)),
       stillNeedsYou: (job) => isOpenDecision(job, reviewed),
       boxRunning,
-      cap: MAX_RUNNING_JOBS,
+      cap: maxRunningJobs(),
       queueOrder,
     };
     let shaped;
@@ -8420,6 +8429,8 @@ export function createAgentsEngine({
     const t = now();
     const wait = waitInFull ? null : pageWait();
     const projectOf = projectCache(wait);
+    let scanned = null;
+    const team = () => (scanned ??= scan()); // one scan for the whole read, only if something asks
     // the reads are independent: they go out together (on a busy box each waits its turn, so one after another they add up)
     const [questions, allChanges, fleetDoc, jobs, chatQuestions, chatPermissions] = await Promise.all([
       (async () => {
@@ -8433,7 +8444,7 @@ export function createAgentsEngine({
       readChanges(),
       readFleet(),
       readSpecialistJobs(),
-      openChatQuestions(),
+      openChatQuestions(team),
       openChatPermissions(projectOf),
     ]);
     const changes = allChanges
@@ -8478,7 +8489,7 @@ export function createAgentsEngine({
         changeProjects[c.id] = job ? await projectSlugOfJob(job, projectOf) : null;
       }),
     );
-    const itemWaits = await itemWaitsOf();
+    const itemWaits = await itemWaitsOf(team);
     // each entry that has a context text names its key (additive): the panel asks `needs:context` with it. A form nobody captured has none (no one raised it).
     const withKey = (list, keyOf) => list.map((e) => ({ ...e, contextKey: keyOf(e) }));
     const needs = { questions: withKey(questions, questionKey), changes, reviews: withKey(reviews, (r) => reviewKey(r.jobId)), changeProjects, chatQuestions, chatPermissions, ...(itemWaits ? { itemWaits } : {}), count: questions.length + changes.length + reviews.length + chatQuestions.length + chatPermissions.length + (itemWaits?.length ?? 0) };
@@ -8489,16 +8500,16 @@ export function createAgentsEngine({
    * What the tracker can't decide without the user, in the words the page needs: the agents' and the project's NAMES instead of slugs, and the
    * question of a duty conflict as a sentence. `undefined` when the tracker can't be read (the page then shows nothing of it and counts none).
    */
-  async function itemWaitsOf() {
-    const tracked = await trackerWaitsOf();
+  async function itemWaitsOf(team = scan) {
+    const tracked = await trackerWaitsOf(team);
     if (!failureQuestions) return tracked;
     return [...(tracked ?? []), ...(await failureQuestions.waits())];
   }
-  async function trackerWaitsOf() {
+  async function trackerWaitsOf(team) {
     const tracked = readTrackerView({ only: "waits" });
     if (!tracked) return undefined;
     if (tracked.waits.length === 0) return [];
-    const [names, { entries }] = await Promise.all([projectNames(), scan()]);
+    const [names, { entries }] = await Promise.all([projectNames(), team()]);
     const agentNameOf = (slug) => entries.find((e) => e.slug === slug)?.info.name ?? slug;
     let policy = null;
     try {
@@ -8583,13 +8594,14 @@ export function createAgentsEngine({
    * The open questions asked in an agent's own conversation (the `question` tool: nothing moves until the user answers; agent chat tasks
    * FR-011). Each is read from opencode per conversation; one that can't be read is skipped (logged), never an error.
    */
-  async function openChatQuestions(scanned = null) {
+  async function openChatQuestions(team = scan) {
     const out = [];
     // the questions the box holds from opencode's event stream when it can vouch for them (no opencode request); null: ask opencode, as before
     const held = pendingAsks?.questions?.() ?? null;
     const questionsOf = async (sessionId) => (held ? held.filter((q) => q.sessionID === sessionId) : ((await oc.listQuestions?.(sessionId)) ?? []));
     try {
-      const entries = (scanned ?? (await scan())).entries.filter((e) => !e.info.error && !isArchitect(e));
+      const scanned = await team();
+      const entries = scanned.entries.filter((e) => !e.info.error && !isArchitect(e));
       // every conversation is asked at once; the answers are put back in folder order
       const perAgent = await Promise.all(
         entries.map(async (e) => {
@@ -8617,7 +8629,7 @@ export function createAgentsEngine({
       try {
         // a question whose placeholder reply is still being retried is already a stored question (listed above in needsYou): its pending form isn't a second card
         const awaitingReply = new Set((await taskQuestions?.pendingReplyFormIds?.()) ?? []);
-        const everyone = (scanned ?? (await scan())).entries.filter((e) => !e.info.error);
+        const everyone = scanned.entries.filter((e) => !e.info.error);
         const lead = everyone.find((e) => e.info.role === "lead");
         // the agents' own conversations were read above (the Architect's is never listed): the box-wide read below is for every other session
         const agentChats = new Set((await Promise.all(everyone.map(async (e) => (await readJsonOptional(fs, join(e.dir, CHAT_FILE)))?.sessionId))).filter((x) => typeof x === "string" && x));

@@ -1,5 +1,5 @@
 // Type-only, erased at compile time (preloadAccess.ts does the same).
-import type { AskDoneMetadata, AskNoteMetadata, AskFromMetadata, AskMantaMetadata } from "./askTypes.js";
+import type { AskDoneMetadata, AskFromMetadata, AskMantaMetadata } from "./askTypes.js";
 import type { PreflightResult, PreflightFailure } from "../main/installer/preflight.js";
 import type { HostFingerprint } from "../main/installer/fingerprint.js";
 import type { SshTarget } from "./sshTarget.js";
@@ -29,6 +29,8 @@ export type SessionLink = {
 };
 
 export type AppConfig = {
+  /** How many tasks the box runs at once, in its config.json (`jobLimit.mjs`): set in Settings → Servers or by hand. */
+  maxRunningJobs?: unknown;
   projects: ProjectMeta[];
   // ----- HTTP/relay transport (M6 onboarding, BET-49) -----
   // Base URL of the manta-server the desktop pairs with, e.g.
@@ -1856,6 +1858,7 @@ export const IPC = {
   serversList: "servers:list", // () → ServersList | ServersError
   serversAddCommand: "servers:addCommand", // () → ServersAddCommand | ServersError
   serversRemove: "servers:remove", // ({ id }) → ServersRemoved | ServersError
+  serversSetLimit: "servers:setLimit", // ({ key, value }) → ServersSaved | ServersError
 
   // ---- routines (manta-server owned; docs/superpowers/specs/2026-10-30-routines-design.md §5.1) ----
   routinesSummary: "routines:summary", // () → RoutinesSummary
@@ -2443,7 +2446,9 @@ export type SecretMeta = {
   key: string; // env-var-style name, e.g. "GITHUB_PAT"
   scope: SecretScope; // shared = every session; session = one sessionID; project = one workspace
   sessionID: string | null; // set when scope === "session"
-  project: string | null; // set when scope === "project" (manta/tmux workspace name)
+  project: string | null; // set when scope === "project": the name it is shown under
+  // Project entries in the all=true listing: the workspaces whose pick would replace this one. Absent from an older box.
+  replaceableFrom?: string[];
   hint: string; // optional human usage note (safe to show the agent)
   hasValue: boolean; // a value is stored (always true for persisted secrets)
   createdAt: number | null;
@@ -3328,7 +3333,7 @@ export type DelegateApproval = {
 // chat session the job nests under; `directory` is the repo the worktree is
 // created in; `prompt` is the seeded instruction. Mirrors the /api/delegate
 // POST body. Result is { ok } or { ok:false, error } (e.g. no parent session,
-// at the MAX_RUNNING_JOBS cap, or the caller isn't a chat session).
+// at the running-tasks limit, or the caller isn't a chat session).
 export type DelegateStartInput = {
   prompt: string;
   sessionID: string;
@@ -3472,9 +3477,8 @@ export type OpencodeMessageInfo = {
   // True on a background child's result message (a `background-result` part,
   // OpencodeBackgroundResultPart below) — not something the model said.
   background?: true;
-  // Manta's own messages about a side chat, in the main conversation (askTypes.ts): the finish sentence, and the quiet line.
+  // Manta's own message about a side chat, in the main conversation (askTypes.ts): the finish sentence.
   askDone?: AskDoneMetadata["askDone"];
-  askNote?: AskNoteMetadata["askNote"];
   // Inside a line's conversation: where in the main conversation a user message was written, and a message that is Manta's or the box's words, not the user's.
   askFrom?: AskFromMetadata["askFrom"];
   askManta?: AskMantaMetadata["askManta"];

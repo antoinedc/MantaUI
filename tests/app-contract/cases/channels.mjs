@@ -56,11 +56,11 @@ export const cases = [
   {
     id: "channels-servers",
     area: "settings",
-    title: "the user's own servers: the list, an add command and removing one that isn't there (no server joins)",
-    surfaces: ["rpc:servers:list", "rpc:servers:addCommand", "rpc:servers:remove"],
+    title: "the user's own servers: the list, an add command, removing one that isn't there (no server joins) and a limit out of bounds",
+    surfaces: ["rpc:servers:list", "rpc:servers:addCommand", "rpc:servers:remove", "rpc:servers:setLimit"],
     async run(ctx) {
       await fixture(ctx);
-      await sweep(ctx, [["servers:list"], ["servers:addCommand", [], { mode: "status" }], ["servers:remove", [{ id: "no-such-server" }], { exact: true }]]);
+      await sweep(ctx, [["servers:list"], ["servers:addCommand", [], { mode: "status" }], ["servers:remove", [{ id: "no-such-server" }], { exact: true }], ["servers:setLimit", [{ key: "maxMachines", value: 0 }], { exact: true }]]);
     },
   },
   {

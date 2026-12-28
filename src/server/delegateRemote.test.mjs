@@ -1,4 +1,5 @@
 // A handed-off task on a machine (M1-F-split.md, "Seam 2"): `deps.remote` is a fake of the coordinator's side.
+import { DEFAULT_MAX_RUNNING_JOBS } from "../shared/jobLimit.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -13,9 +14,7 @@ import {
   createDelegateEngine,
   cutOffEnd,
   loadJobs,
-  MAX_RUNNING_JOBS,
   CAP_ERROR,
-  TRACKER_MAX_RUNNING,
   saveJobs,
   settleV2Job,
   startJob as startJobEngine,
@@ -32,6 +31,8 @@ import { createHandedActions } from "./work/handedActions.mjs";
 import { parseSetup } from "./tracker/setup.mjs";
 import { jobStoreFakes, listProjectsFake, sayAndFinish, sessionReadFakes, timelineFakes, windowFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
 
+/** The tracker's share of a box that sets no limit. */
+const TRACKER_SHARE = DEFAULT_MAX_RUNNING_JOBS - 2;
 const T0 = 1_700_000_000_000;
 const PARENT = "ses_parent";
 const REPO = "/repo";
@@ -314,7 +315,7 @@ test("never settled, stalled, timed out or judged lost by the box", async () => 
 
 test("machine tasks don't count in the ten", async () => {
   const w = world();
-  for (let i = 0; i < MAX_RUNNING_JOBS + 2; i++) await start(w, { prompt: `task ${i}`, name: `task ${i}` });
+  for (let i = 0; i < DEFAULT_MAX_RUNNING_JOBS + 2; i++) await start(w, { prompt: `task ${i}`, name: `task ${i}` });
   assert.equal(await w.engine.runningJobCount(), 0);
 });
 
@@ -1074,7 +1075,7 @@ function placedRemote({ max = 3, eligible = () => true } = {}) {
   return r;
 }
 const boxTask = (i) => ({ id: `box${i}`, name: `box ${i}`, status: "running", origin: "delegate", launchState: "running", parentSessionID: "ses_other", childSessionID: `ses_box${i}`, completionOwner: "manta", engine: "v2" });
-const fullBox = (remote) => world({ remote, jobs: Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => boxTask(i)) });
+const fullBox = (remote) => world({ remote, jobs: Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) => boxTask(i)) });
 const ask = (w, over = {}) => startJobEngine(input({ queueIfFull: true, ...over }), w.deps);
 const other = (n, over = {}) => ({ prompt: `Another piece of work, number ${n}`, name: `work ${n}`, ...over });
 const onBox = (w) => w.jobs.filter(countsTowardCap).length;
@@ -1093,8 +1094,8 @@ test("ten running on the box: a task a machine can take starts on a machine", as
   assert.equal(job.status, "running");
   assert.equal(job.launchState, "running");
   assert.equal(job.place.on, "machine");
-  assert.equal(onBox(w), MAX_RUNNING_JOBS);
-  assert.equal(w.jobs.length, MAX_RUNNING_JOBS + 1);
+  assert.equal(onBox(w), DEFAULT_MAX_RUNNING_JOBS);
+  assert.equal(w.jobs.length, DEFAULT_MAX_RUNNING_JOBS + 1);
   nothingOnTheBox(w);
 });
 
@@ -1116,8 +1117,8 @@ test("a machine that refuses with the box full: back in the queue, one record, n
   assert.deepEqual([res.ok, res.queued, res.position], [true, true, 1], JSON.stringify(res));
   const waiting = w.job(res.job.id);
   assert.deepEqual([waiting.status, waiting.noSlot], ["queued", undefined]);
-  assert.equal(w.jobs.length, MAX_RUNNING_JOBS + 1);
-  assert.equal(onBox(w), MAX_RUNNING_JOBS);
+  assert.equal(w.jobs.length, DEFAULT_MAX_RUNNING_JOBS + 1);
+  assert.equal(onBox(w), DEFAULT_MAX_RUNNING_JOBS);
   await w.engine.startQueued();
   await settled();
   assert.equal(remote.named("launch").length, 1);
@@ -1132,7 +1133,7 @@ test("a machine that refuses with the box full: back in the queue, one record, n
   assert.equal(job.completionMessageId, waiting.completionMessageId);
   // (the first key was given up: a second ask is a new run)
   assert.equal(job.place.key, `${job.id}:2`);
-  assert.equal(w.jobs.length, MAX_RUNNING_JOBS + 1);
+  assert.equal(w.jobs.length, DEFAULT_MAX_RUNNING_JOBS + 1);
 });
 
 test("a machine that can't be prepared with the box full: the task waits, never an eleventh on the box", async () => {
@@ -1143,7 +1144,7 @@ test("a machine that can't be prepared with the box full: the task waits, never 
   assert.equal(waiting.status, "queued");
   assert.equal(waiting.place, undefined);
   assert.equal(waiting.queuedAt, job.requeue.queuedAt);
-  assert.equal(onBox(w), MAX_RUNNING_JOBS);
+  assert.equal(onBox(w), DEFAULT_MAX_RUNNING_JOBS);
   assert.deepEqual(w.remote.named("remove"), [["remove", `${job.id}:1`]]);
   assert.deepEqual(texts(w), []);
   nothingOnTheBox(w);
@@ -1153,7 +1154,7 @@ test("a machine that can't be prepared with the box full: the task waits, never 
   assert.equal(w.job(job.id).status, "running");
   assert.equal(w.job(job.id).worktree, "/wt/fix-the-bug");
   assert.equal(w.calls.send.length, 1);
-  assert.equal(onBox(w), MAX_RUNNING_JOBS);
+  assert.equal(onBox(w), DEFAULT_MAX_RUNNING_JOBS);
 });
 
 test("a queued task a machine can take passes older ones it can't, only onto a machine; a free slot goes to the oldest", async () => {
@@ -1204,7 +1205,7 @@ test("two launches at the same time don't pass the machine limit", async () => {
   await settled();
   assert.equal(remote.up.size, 1);
   assert.deepEqual(both.map((r) => w.job(r.job.id).status).sort(), ["queued", "running"]);
-  assert.equal(onBox(w), MAX_RUNNING_JOBS);
+  assert.equal(onBox(w), DEFAULT_MAX_RUNNING_JOBS);
   nothingOnTheBox(w);
 });
 
@@ -1285,7 +1286,7 @@ for (const restarted of [false, true]) {
     assert.deepEqual([jobId, params.session.id, params.session.prompt.messageId, params.session.model], [waited.id, waited.childSessionID, waited.launch.messageId, CLAUDE]);
     const job = w.job(waited.id);
     assert.deepEqual([job.status, job.place.on, job.childSessionID, job.completionMessageId], ["running", "machine", waited.childSessionID, waited.completionMessageId]);
-    assert.equal(w.jobs.length, MAX_RUNNING_JOBS + 1);
+    assert.equal(w.jobs.length, DEFAULT_MAX_RUNNING_JOBS + 1);
     nothingOnTheBox(w);
   });
 }
@@ -1348,8 +1349,8 @@ test("restart while a task is asked for with the box full: the same key is asked
     const job = w.job(cut.id);
     assert.deepEqual(w.remote.named("launch").map((c) => c[1]), [`${cut.id}:1`]);
     assert.equal(job.status, refuse ? "queued" : "running");
-    assert.equal(onBox(w), MAX_RUNNING_JOBS);
-    assert.equal(w.jobs.length, MAX_RUNNING_JOBS + 1);
+    assert.equal(onBox(w), DEFAULT_MAX_RUNNING_JOBS);
+    assert.equal(w.jobs.length, DEFAULT_MAX_RUNNING_JOBS + 1);
     nothingOnTheBox(w);
   }
 });
@@ -1393,12 +1394,12 @@ test("a queued task with no base commit for a machine stays queued, and isn't wo
 test("a task launched on a free slot that goes back to the queue is still the same task", async () => {
   const w = world({ remote: placedRemote() });
   const job = w.job((await ask(w)).job.id);
-  w.jobs.push(...Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => boxTask(i)));
+  w.jobs.push(...Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) => boxTask(i)));
   await report(w, job, { outcome: "failed", endCode: "prepare-failed", git: undefined });
   const [waiting] = w.jobs.filter((j) => j.status === "queued");
   const ids = (j) => [j.id, j.rootJobId, j.childSessionID, j.completionMessageId, j.launch.messageId];
   assert.deepEqual(ids(waiting), ids(job));
-  assert.equal(w.jobs.length, MAX_RUNNING_JOBS + 1);
+  assert.equal(w.jobs.length, DEFAULT_MAX_RUNNING_JOBS + 1);
 });
 
 test("a queued task pinned to a code version keeps the pin when its machine refuses and the box starts it", async () => {
@@ -1548,7 +1549,7 @@ const tracked = (over = {}) => input({
   ...over,
 });
 const askTracker = (w, over) => startJobEngine(tracked(over), w.deps);
-const leftNothing = (w, records = MAX_RUNNING_JOBS) => {
+const leftNothing = (w, records = DEFAULT_MAX_RUNNING_JOBS) => {
   assert.equal(w.jobs.length, records);
   nothingOnTheBox(w);
   assert.equal(w.calls.window.length, 0);
@@ -1562,7 +1563,7 @@ test("tracker: with the box full a machine takes the task, and it uses no slot",
   const job = w.job(res.job.id);
   assert.deepEqual([job.status, job.launchState, job.place.on], ["running", "running", "machine"]);
   assert.equal(countsTowardCap(job), false);
-  assert.equal(onBox(w), MAX_RUNNING_JOBS);
+  assert.equal(onBox(w), DEFAULT_MAX_RUNNING_JOBS);
   nothingOnTheBox(w);
 });
 
@@ -1602,12 +1603,12 @@ test("tracker: a queued chat task a machine could run goes first; one only the b
 });
 
 test("tracker: its share of the box is full but a slot is free: a machine that turns it down does not give it that slot", async () => {
-  const jobs = Array.from({ length: TRACKER_MAX_RUNNING }, (_, i) => ({ ...boxTask(i), tracker: { itemId: "itm_9" } }));
+  const jobs = Array.from({ length: TRACKER_SHARE }, (_, i) => ({ ...boxTask(i), tracker: { itemId: "itm_9" } }));
   const w = world({ remote: placedRemote(), jobs });
   w.remote.refuse = "no";
   const res = await askTracker(w);
   assert.deepEqual([res.ok, res.error], [false, CAP_ERROR], JSON.stringify(res));
-  leftNothing(w, TRACKER_MAX_RUNNING);
+  leftNothing(w, TRACKER_SHARE);
 });
 
 test("tracker: a restart while its machine was asked, with the box full and the machine refusing, leaves nothing", async () => {
@@ -1778,7 +1779,7 @@ for (const answer of ["refuses", "accepts"]) {
     await w.engine.reconcileV2();
     await tracker.engine.recover();
     if (answer === "refuses") {
-      assert.equal(w.jobs.length, MAX_RUNNING_JOBS);
+      assert.equal(w.jobs.length, DEFAULT_MAX_RUNNING_JOBS);
       assert.equal(tracker.row().state, "waiting");
       w.remote.refuse = null;
       await tracker.engine.dispatchDue();
@@ -1786,7 +1787,7 @@ for (const answer of ["refuses", "accepts"]) {
     assert.equal(tracker.row().state, "launched");
     assert.equal(tracker.row().relaunched, 0);
     assert.equal(tracker.item().held, null);
-    assert.equal(w.jobs.length, MAX_RUNNING_JOBS + 1);
+    assert.equal(w.jobs.length, DEFAULT_MAX_RUNNING_JOBS + 1);
     assert.equal(w.jobs.at(-1).place.on, "machine");
     assert.equal(w.jobs.at(-1).status, "running");
   });
@@ -2314,7 +2315,7 @@ for (const queued of [false, true]) {
     const first = await ranOnTheBox(w);
     cleanWorktree(w, first);
     w.remote.fresh = true;
-    const busy = queued ? Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => ({ id: `busy${i}`, status: "running", childSessionID: `ses_busy${i}`, parentSessionID: PARENT, createdAt: T0 })) : [];
+    const busy = queued ? Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) => ({ id: `busy${i}`, status: "running", childSessionID: `ses_busy${i}`, parentSessionID: PARENT, createdAt: T0 })) : [];
     w.jobs.push(...busy);
     const res = await w.engine.continueJob(first.id, { prompt: "carry on", sessionID: PARENT, requestedBy: "manta", queueIfFull: true, stayOnBox: true });
     assert.equal(res.ok, true, JSON.stringify(res));
@@ -2447,7 +2448,7 @@ test("a task the lead kept on the box never asks a machine: at its start, from t
   assert.equal(first.onBox, true);
   assert.equal(first.place, undefined);
   // the box is full: the next one waits for a slot, and a free machine does not take it
-  for (let i = 1; i < MAX_RUNNING_JOBS; i++) await start(w, { prompt: `task ${i}`, name: `task ${i}`, onBox: true });
+  for (let i = 1; i < DEFAULT_MAX_RUNNING_JOBS; i++) await start(w, { prompt: `task ${i}`, name: `task ${i}`, onBox: true });
   const res = await startJobEngine(input({ prompt: "one more", name: "one more", onBox: true, queueIfFull: true }), w.deps);
   assert.equal(res.queued, true, JSON.stringify(res));
   await startQueued(w.deps); // a later pass, from the stored record

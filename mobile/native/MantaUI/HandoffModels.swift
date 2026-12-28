@@ -393,6 +393,14 @@ struct HandoffThreadState: Decodable, Equatable, Sendable {
         reason = (why?.isEmpty ?? true) ? nil : why
     }
 
+    /// A box that queues (`handoff-queue-1`) never pauses the composer; it still says `paused` for older apps.
+    func pausing(boxQueues: Bool) -> HandoffThreadState {
+        guard boxQueues else { return self }
+        var row = self
+        row.paused = false
+        return row
+    }
+
     /// The row of a box without `handoff-run-1`, from its records: it offers a suggestion (or says a handoff failed /
     /// is starting) and never pauses. Same choice as the box's own `handoffRow` (src/server/handoff/thread.mjs).
     static func fromRecords(_ records: [HandoffRecord], sessionId: String) -> HandoffThreadState? {
@@ -418,6 +426,8 @@ enum HandoffWords {
     static let failedLead = "Couldn’t hand off"
     /// What a blocked command or retry says while the composer is paused.
     static let blocked = "You can write again in a moment."
+    /// What Compact says during a handoff on a box that queues (the box's own words for a slash command).
+    static let starting = "A handoff is starting — try again in a moment."
 
     /// What follows `failedLead`.
     static func failedRest(_ reason: String?) -> String {

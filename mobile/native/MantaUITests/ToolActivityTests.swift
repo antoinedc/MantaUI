@@ -59,7 +59,7 @@ private func message(_ id: String, _ role: String, _ parts: [OpencodePart]) -> O
         parts: parts)
 }
 
-// MARK: - Status, durations, detail, disclosure, working line
+// MARK: - Status, durations, detail, disclosure
 
 final class ToolActivityTests: XCTestCase {
 
@@ -148,29 +148,6 @@ final class ToolActivityTests: XCTestCase {
         XCTAssertFalse(ActivityDisclosure.expanded(callCount: 5, status: .error, isTool: true, userToggled: false))
         XCTAssertTrue(ActivityDisclosure.expanded(callCount: 5, status: .completed, isTool: true, userToggled: true))
         XCTAssertFalse(ActivityDisclosure.expanded(callCount: 1, status: .completed, isTool: true, userToggled: false))
-    }
-
-    // MARK: Working line (spec §1.4) — the summary is the box's; only the assembly is the phone's
-
-    func testWorkingLineWhileAToolRuns() {
-        let summary = TranscriptRunSummary(label: "Read 2 files", calls: 2, failed: 0, tone: .running,
-                                           live: TranscriptLiveActivity(kind: .read, label: "Reading ChatScreen.swift"))
-        XCTAssertEqual(summary.workingLineHeadline(verb: "Pondering"), "Reading ChatScreen.swift…")
-        XCTAssertEqual(summary.workingLineMeta(elapsed: "12s"), "· 2 tools · 12s")
-    }
-
-    func testWorkingLineWithOneRunningToolDoesNotCountToolsOfOne() {
-        let summary = TranscriptRunSummary(label: "Read a file", calls: 1, failed: 0, tone: .running,
-                                           live: TranscriptLiveActivity(kind: .read, label: "Reading a.ts"))
-        XCTAssertEqual(summary.workingLineMeta(elapsed: "3s"), "· 3s")
-    }
-
-    func testWorkingLineBetweenTools() {
-        let summary = TranscriptRunSummary(label: "Read a file, ran a command", calls: 2, failed: 0, tone: .ok, live: nil)
-        XCTAssertEqual(summary.workingLineHeadline(verb: "Pondering"), "Pondering…")
-        XCTAssertEqual(summary.workingLineMeta(elapsed: "12s"), "· Read a file, ran a command · 12s")
-        XCTAssertEqual(summary.workingLineMeta(elapsed: nil), "· Read a file, ran a command",
-                       "an unknown turn start shows no timer rather than one restarting from zero")
     }
 
     func testARunSummaryIsRunningWhenTheBoxSaysSo() {

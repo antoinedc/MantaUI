@@ -10,7 +10,7 @@ import {
   _getOauthCallbacks,
   _resetOauthCallbacks,
 } from "./rpc.mjs";
-import { gunzipSync } from "node:zlib";
+import { gunzipSync, gzip } from "node:zlib";
 import { rm } from "node:fs/promises";
 import { savePages } from "./servePage.mjs";
 import { shipPush } from "./shipPush.mjs";
@@ -2880,7 +2880,7 @@ test("routines:* channels hand their args straight to the engine, with the pinne
 test("routines:send-to-chat hands the engine the input and the box's own user-prompt path: the message is stamped as a person's and queued", async () => {
   const { deps } = viewSendDeps();
   const sent = [];
-  deps.handoff = { ...deps.handoff, admitPrompt: async (p) => { sent.push(p); return {}; } };
+  deps.handoff = { ...deps.handoff, admitUserPrompt: async (p) => { sent.push(p); return {}; } };
   const seen = [];
   const handlers = buildHandlers({
     ...deps,
@@ -2941,7 +2941,7 @@ function viewSendDeps() {
     sendPrompt: async () => { order.push("send"); return { ok: true }; },
     runCommand: async () => { order.push("send"); },
   };
-  deps.handoff = { chainOf: (sid) => (sid === "ses_a" ? ["ses_old", "ses_a"] : [sid]), withChainExclusive: async (_sid, fn) => { order.push("exclusive"); return fn(); }, admitPrompt: async () => { order.push("send"); return {}; }, guardCommand: (sid) => ({ target: sid }) };
+  deps.handoff = { chainOf: (sid) => (sid === "ses_a" ? ["ses_old", "ses_a"] : [sid]), withChainExclusive: async (_sid, fn) => { order.push("exclusive"); return fn(); }, admitUserPrompt: async () => { order.push("send"); return {}; }, guardCommand: (sid) => ({ target: sid }) };
   return { handlers: buildHandlers(deps), order, deps, calls };
 }
 
@@ -3046,4 +3046,68 @@ test("servers:* go to the servers' calls, and say so when the box has none", asy
   assert.deepEqual(asked, [{ id: "s1" }]);
   const none = buildHandlers(makeDeps([]));
   assert.equal((await none["servers:list"]()).ok, false);
+});
+
+test("a gzipped /rpc response is compressed off the main thread, at level 1", async () => {
+  const big = { text: "repetitive payload ".repeat(400) };
+  const { req, res } = fakeExchange({ acceptEncoding: "gzip" });
+  const levels = [];
+  const compress = (raw, options, done) => (levels.push(options.level), setImmediate(() => gzip(raw, options, done)));
+  handleRpcRequest({ "x:big": () => big }, "x:big", req, res, { compress });
+  req._fire("data", JSON.stringify({ args: [] }));
+  const ended = req._fire("end");
+  await new Promise((r) => process.nextTick(r));
+  assert.equal(res.body, null, "nothing is sent until the compression answers");
+  await ended;
+  assert.deepEqual(levels, [1]);
+  assert.deepEqual(JSON.parse(gunzipSync(res.body).toString("utf8")), { result: big });
+});
+
+test("a /rpc response goes out once, as plain JSON, when compression fails", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const big = { text: "repetitive payload ".repeat(400) };
+  const failing = [(raw, options, done) => setImmediate(done, new Error("zlib failed")), () => { throw new Error("zlib threw"); }];
+  for (const compress of failing) {
+    const { req, res } = fakeExchange({ acceptEncoding: "gzip" });
+    let writes = 0;
+    const writeHead = res.writeHead;
+    res.writeHead = function (...args) { writes++; writeHead.apply(this, args); };
+    handleRpcRequest({ "x:big": () => big }, "x:big", req, res, { compress });
+    req._fire("data", JSON.stringify({ args: [] }));
+    await req._fire("end");
+    assert.equal(writes, 1);
+    assert.equal(res.headers["content-encoding"], undefined);
+    assert.deepEqual(JSON.parse(res.body.toString("utf8")), { result: big });
+  }
+});
+
+test("a client that disconnects while its response is compressed gets nothing written", async () => {
+  const big = { text: "repetitive payload ".repeat(400) };
+  const { req, res } = fakeExchange({ acceptEncoding: "gzip" });
+  const compress = (raw, options, done) => {
+    res.destroyed = true; // the socket closed meanwhile
+    setImmediate(() => gzip(raw, options, done));
+  };
+  handleRpcRequest({ "x:big": () => big }, "x:big", req, res, { compress });
+  req._fire("data", JSON.stringify({ args: [] }));
+  await req._fire("end");
+  assert.equal(res.status, null);
+  assert.equal(res.body, null);
+});
+
+test("a request error during compression doesn't send a second response", async () => {
+  const big = { text: "repetitive payload ".repeat(400) };
+  const { req, res } = fakeExchange({ acceptEncoding: "gzip" });
+  let writes = 0;
+  const writeHead = res.writeHead;
+  res.writeHead = function (...args) { writes++; writeHead.apply(this, args); };
+  const compress = (raw, options, done) => {
+    req._fire("error", new Error("aborted"));
+    setImmediate(() => gzip(raw, options, done));
+  };
+  handleRpcRequest({ "x:big": () => big }, "x:big", req, res, { compress });
+  req._fire("data", JSON.stringify({ args: [] }));
+  await req._fire("end");
+  assert.equal(writes, 1);
+  assert.equal(res.status, 200);
 });

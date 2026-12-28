@@ -7,6 +7,7 @@
 // exists to provide: no lost update, no terminal-job resurrection, no false
 // timeout, no cap overrun, and no temp-name collision.
 
+import { DEFAULT_MAX_RUNNING_JOBS } from "../shared/jobLimit.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, readdir } from "node:fs/promises";
@@ -114,11 +115,11 @@ test("two concurrent appendLog writers to one job: no lost update", async () => 
 });
 
 // ---------------------------------------------------------------------------
-// P2-2 (delegate): >MAX_RUNNING_JOBS concurrent delegate starts do not exceed
+// P2-2 (delegate): >DEFAULT_MAX_RUNNING_JOBS concurrent delegate starts do not exceed
 // the cap. The read-then-act cap check runs inside the jobs lock, so exactly
-// MAX_RUNNING_JOBS succeed.
+// DEFAULT_MAX_RUNNING_JOBS succeed.
 // ---------------------------------------------------------------------------
-test("concurrent delegate starts never exceed MAX_RUNNING_JOBS", async () => {
+test("concurrent delegate starts never exceed DEFAULT_MAX_RUNNING_JOBS", async () => {
   const dir = await tmpDir();
   const path = join(dir, "delegate.json");
   const load = () => del.loadJobs(path);
@@ -138,7 +139,7 @@ test("concurrent delegate starts never exceed MAX_RUNNING_JOBS", async () => {
     newWindow: async () => ({ windowIndex: 1 }),
   };
 
-  const N = del.MAX_RUNNING_JOBS + 3;
+  const N = DEFAULT_MAX_RUNNING_JOBS + 3;
   const attempt = (i) =>
     del.startJob({ prompt: `job ${i}`, parentSessionID: "PARENT", parentDirectory: "/repo", actor: "agent" }, deps);
   const results = await Promise.all(Array.from({ length: N }, (_, i) => attempt(i)));
@@ -147,9 +148,9 @@ test("concurrent delegate starts never exceed MAX_RUNNING_JOBS", async () => {
   const running = (await del.loadJobs(path)).filter((j) => j.status === "running").length;
   const refused = results.filter((r) => !r.ok && r.error === del.CAP_ERROR).length;
 
-  assert.equal(okCount, del.MAX_RUNNING_JOBS, "exactly MAX_RUNNING_JOBS starts succeed");
-  assert.equal(running, del.MAX_RUNNING_JOBS, "never more than MAX_RUNNING_JOBS running");
-  assert.equal(refused, N - del.MAX_RUNNING_JOBS, "the remainder are refused with the cap error");
+  assert.equal(okCount, DEFAULT_MAX_RUNNING_JOBS, "exactly DEFAULT_MAX_RUNNING_JOBS starts succeed");
+  assert.equal(running, DEFAULT_MAX_RUNNING_JOBS, "never more than DEFAULT_MAX_RUNNING_JOBS running");
+  assert.equal(refused, N - DEFAULT_MAX_RUNNING_JOBS, "the remainder are refused with the cap error");
   await rm(dir, { recursive: true, force: true });
 });
 

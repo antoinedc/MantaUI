@@ -102,6 +102,12 @@ export const labelOf = (p) => (p.aka?.length ? `${p.name} (also called ${p.aka.j
 
 export const namesOf = (p) => [p.name, ...(p.aka ?? [])];
 
+/** The project `words` name as it is written, by any of its names; undefined when none. */
+export const projectIn = (projects, words) => {
+  const said = keyOf(words);
+  return projects.find((p) => namesOf(p).some((n) => keyOf(n).length > 3 && said.includes(keyOf(n))));
+};
+
 function distance(a, b) {
   let row = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {

@@ -21,7 +21,7 @@ function rig(handoffOver = {}) {
     dismiss: async (id) => (log.push(["dismiss", id]), { id, state: "dismissed" }),
     setMode: async (sid, mode) => (log.push(["setMode", sid, mode]), mode),
     draftConsumed: async (id, rev) => void log.push(["draftConsumed", id, rev]),
-    admitPrompt: async (i) => (log.push(["admit", i]), { deliveredTo: "ses_live" }),
+    admitUserPrompt: async (i) => (log.push(["admit", i]), { deliveredTo: "ses_live" }),
     guardCommand: (sid) => ({ target: sid === "ses_old" ? "ses_live" : sid }),
     ...handoffOver,
   };

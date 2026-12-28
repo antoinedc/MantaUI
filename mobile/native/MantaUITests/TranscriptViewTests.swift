@@ -399,6 +399,101 @@ final class TranscriptViewTests: XCTestCase {
         XCTAssertEqual(trunc.output.compactMap { $0.view?.truncation?.kind }, ["output-cap", "tool-cutoff", "context-wall", "output-cap"])
         XCTAssertTrue(trunc.output.compactMap { $0.view?.truncation }.allSatisfy { $0.hint != nil })
     }
+
+    // MARK: The working line
+
+    private func msg(_ id: String, _ role: String, output: Double? = nil, tool: String? = nil, finished: Bool = false) -> OpencodeMessage {
+        var info = OpencodeMessageInfo(id: id, sessionID: "s", role: OpencodeRole(rawValue: role),
+                                       time: nil, modelID: nil, providerID: nil)
+        if let output { info.tokens = OpencodeTokenUsage(output: output) }
+        var parts: [OpencodePart] = []
+        if let tool { parts.append(OpencodePart(type: "tool", id: id + "t", messageID: id, extra: ["tool": .string(tool)])) }
+        var m = OpencodeMessage(info: info, parts: parts)
+        if finished { m.view = TranscriptMessageView(turn: TranscriptTurnView(verbSeedId: id)) }
+        return m
+    }
+
+    func testTheWorkingLineIsTheWordThenTheTokens() {
+        XCTAssertEqual(WorkingLine.text(verb: "Contemplating", tokens: 15_100), "Contemplating… 15.1k tokens")
+        XCTAssertEqual(WorkingLine.text(verb: "Contemplating", tokens: 0), "Contemplating…")
+    }
+
+    func testTheSheetStatusOmitsWhatIsNotKnown() {
+        XCTAssertEqual(WorkingLine.status(elapsed: "19s", tokens: 640), "running · 19s · 640 tokens")
+        XCTAssertEqual(WorkingLine.status(elapsed: nil, tokens: 0), "running")
+    }
+
+    private func steps(_ ids: ClosedRange<Int>, connGen: Int = 1) -> [LiveStep] {
+        ids.map { LiveStep(id: "a\($0)", tokens: 100, connGen: connGen) }
+    }
+
+    private func replies(_ ids: ClosedRange<Int>) -> [OpencodeMessage] {
+        ids.map { msg("a\($0)", "assistant", output: 100) }
+    }
+
+    private func count(_ messages: [OpencodeMessage], _ steps: [LiveStep], seenFrom: Int? = nil, read: Int? = 1,
+                       live: Int? = 1) -> Double {
+        var older: Set<String> = []
+        return WorkingLine.tokens(messages: messages, steps: steps, startConnGen: seenFrom, readConnGen: read,
+                                  liveConnGen: live, older: &older)
+    }
+
+    func testAChatOpenedAtStep50HasNoNumber() {
+        XCTAssertEqual(count(replies(21...50), []), 0)
+        XCTAssertEqual(count(replies(22...51), steps(51...51)), 0)
+    }
+
+    func testStepsMissedWhileLockedLeaveNoNumber() {
+        let seen = steps(1...10) + steps(41...50, connGen: 2)
+        XCTAssertEqual(count(replies(21...50), seen, seenFrom: 1, read: 2, live: 2), 0)
+    }
+
+    func testAMessageSentAfter40StepsCountsOnlyWhatFollowsIt() {
+        let window = replies(12...40) + [msg("u2", "user")]
+        var older: Set<String> = []
+        func tokens(_ messages: [OpencodeMessage], _ seen: [LiveStep]) -> Double {
+            WorkingLine.tokens(messages: messages, steps: seen, startConnGen: 1, readConnGen: 1, liveConnGen: 1, older: &older)
+        }
+        XCTAssertEqual(tokens(window + [msg("a41", "assistant")], steps(1...40)), 0)
+        XCTAssertEqual(tokens(window + replies(41...41), steps(1...41)), 100)
+        // The message has since left the loaded window: what preceded it stays out.
+        XCTAssertEqual(tokens(replies(42...71), steps(1...71)), 3_100)
+    }
+
+    func testATwentyStepTurnShowsItsTotal() {
+        let window = [msg("u1", "user")] + replies(1...20)
+        XCTAssertEqual(count(window, []), 2_000, "opened mid-turn, the start loaded")
+        XCTAssertEqual(count(window, steps(1...20), seenFrom: 1), 2_000, "seen live")
+    }
+
+    func testATurnSeenLiveFromItsStartNeedsNoLoadedStart() {
+        XCTAssertEqual(count(replies(6...35), steps(1...35), seenFrom: 1), 3_500)
+    }
+
+    func testStepsNewerThanTheReadAreAddedAndOlderOnesThanTheWindowAreNot() {
+        let window = [msg("u1", "user")] + replies(1...2)
+        XCTAssertEqual(count(window, [LiveStep(id: "a0", tokens: 900, connGen: 1)] + steps(1...3)), 300)
+    }
+
+    func testAReadFromBeforeAReconnectOrNoConnectionHasNoNumber() {
+        let window = [msg("u1", "user")] + replies(1...2)
+        XCTAssertEqual(count(window, steps(3...3, connGen: 2), read: 1, live: 2), 0)
+        XCTAssertEqual(count(window, [], live: nil), 0)
+    }
+
+    func testAFinishedTurnsTokensAreNotTheNewTurns() {
+        let messages = [msg("u0", "user"), msg("a0", "assistant", output: 999, finished: true)]
+        XCTAssertEqual(count(messages, []), 0)
+        XCTAssertEqual(count(messages, [LiveStep(id: "a1", tokens: 7, connGen: 1)], seenFrom: 1), 7)
+    }
+
+    func testHasRunCommandsBeforeAndAfterTheFirstOne() {
+        let before = [msg("u0", "user"), msg("a0", "assistant", tool: "bash", finished: true), msg("u1", "user")]
+        XCTAssertFalse(WorkingLine.hasRunCommands(messages: before, liveCallMessageIDs: ["a0"]))
+        XCTAssertTrue(WorkingLine.hasRunCommands(messages: before, liveCallMessageIDs: ["a1"]))
+        XCTAssertTrue(WorkingLine.hasRunCommands(messages: before + [msg("a1", "assistant", tool: "read")], liveCallMessageIDs: []))
+        XCTAssertFalse(WorkingLine.hasRunCommands(messages: before + [msg("a1", "assistant", tool: "todowrite")], liveCallMessageIDs: []))
+    }
 }
 
 /// `Fixtures/transcript-view.golden.json`: raw messages + the box's `view` annotation for each scenario. A test resource

@@ -14,7 +14,7 @@ import { hardenGitArgs } from "./gitHardening.mjs";
 import { armChildDeadline } from "./childDeadline.mjs";
 import { spawn as nodeSpawn } from "node:child_process";
 import { readdir, readFile, stat, realpath, mkdir } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname, basename, isAbsolute, resolve } from "node:path";
 import { statePath, expandTilde } from "../shared/paths.mjs";
@@ -25,8 +25,10 @@ import { headIsReferenced } from "./gitState.mjs";
 import { slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs";
 import { detectForge, repoKey } from "../shared/forge.mjs";
 import { runLoginShell } from "./launchers.mjs";
-import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
+import { createMutex, readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { dropRetiredLogKeys, migrateCacheTtlChoice, migrateCacheTtlDefault, migrateHandoffModeDefault } from "../shared/configMigration.mjs";
+import { withHandSetLimit } from "./jobLimit.mjs";
+import { limitError } from "../shared/limits.mjs";
 
 // ============================================================
 // Config persistence (real implementation — renderer depends on it)
@@ -103,17 +105,14 @@ const DEFAULT_CONFIG = {
 
 let _config = null;
 
+/** Old project shape (id/name) → { tmuxSession, defaultCwd }. */
+const currentShape = (p) => (p.tmuxSession ? p : { tmuxSession: p.name ?? "untitled", defaultCwd: p.defaultCwd ?? "~" });
+
 async function getConfig() {
-  if (_config) return _config;
+  if (_config) return withHandSetLimit(_config);
   const parsed = readJsonSync(CONFIG_PATH, null);
   if (parsed) {
-    // Migrate old project shape (id/name) → { tmuxSession, defaultCwd }
-    if (parsed.projects) {
-      parsed.projects = parsed.projects.map((p) => {
-        if (p.tmuxSession) return p;
-        return { tmuxSession: p.name ?? "untitled", defaultCwd: p.defaultCwd ?? "~" };
-      });
-    }
+    if (parsed.projects) parsed.projects = parsed.projects.map(currentShape);
     // One-time correction of the wrong "1h" prompt-cache default (opencode
     // measurably requests 5m). Pure logic + rationale live in
     // shared/configMigration.mjs; it is idempotent and self-marking, so it is
@@ -141,6 +140,30 @@ async function saveConfig(cfg) {
   _config = cfg;
 }
 
+/** The one-time corrections made at the first load: a later change keeps their marks, so none runs again over a later pick. */
+const CORRECTION_MARKS = ["cacheTtlDefaultMigrated", "cacheTtlChoiceMigrated", "handoffModeDefaultMigrated"];
+const configTurn = createMutex();
+
+/**
+ * Every change of config.json: one at a time, from what is on disk now, so a hand edit or another save is never put back.
+ * A file that is missing or isn't JSON leaves what was last loaded to start from.
+ */
+function changeConfig(change) {
+  return configTurn.runExclusive(async () => {
+    const loaded = await getConfig();
+    const disk = readJsonSync(CONFIG_PATH, null);
+    let current = loaded;
+    if (disk && typeof disk === "object" && !Array.isArray(disk)) {
+      const marks = Object.fromEntries(CORRECTION_MARKS.filter((k) => loaded[k] === true).map((k) => [k, true]));
+      current = { ...DEFAULT_CONFIG, ...marks, ...dropRetiredLogKeys(disk) };
+      if (disk.projects) current.projects = disk.projects.map(currentShape);
+    }
+    const next = change(current);
+    await saveConfig(next);
+    return next;
+  });
+}
+
 export async function configGet() {
   return getConfig();
 }
@@ -163,54 +186,77 @@ export async function readAgentAutonomyStrict(path = CONFIG_PATH) {
   return parsed.agentAutonomy;
 }
 
+/** → "editable", or "unreadable": a config.json that isn't JSON is never written over by a limit. `path`: tests. */
+export function taskLimitState(path = CONFIG_PATH) {
+  try {
+    const config = JSON.parse(readFileSync(path, "utf8"));
+    return config && typeof config === "object" && !Array.isArray(config) ? "editable" : "unreadable";
+  } catch (e) {
+    return e.code === "ENOENT" ? "editable" : "unreadable";
+  }
+}
+
+/**
+ * The box's task limit, as the user sets it in Settings → Servers (`jobLimit.mjs` reads it at each question). → `{ ok: true }`, or
+ * `{ ok: false, code, message }` with a sentence that is safe to show.
+ */
+export async function setTaskLimit(value, { state = taskLimitState, update = configUpdate, log = (line) => console.warn(`[limits] ${line}`) } = {}) {
+  const invalid = limitError("maxRunningJobs", value);
+  if (invalid) return { ok: false, code: "invalid", message: invalid };
+  if (state() === "unreadable") {
+    log("config.json can't be read as JSON: the task limit is not written over it");
+    return { ok: false, code: "failed", message: "Your box’s settings file can’t be read, so nothing was changed. Ask Manta to fix it." };
+  }
+  try {
+    await update({ maxRunningJobs: value });
+  } catch (e) {
+    log(`the task limit can't be saved: ${e?.message ?? e}`);
+    const why = e?.code === "ENOSPC" ? "its disk is full" : "it couldn’t write its settings file";
+    return { ok: false, code: "failed", message: `Your box didn’t save this: ${why}.` };
+  }
+  return { ok: true };
+}
+
 // configUpdate(patch) — merge patch, persist, return full config. Dotted keys
 // (e.g. "knowledge.enabled") are written as nested paths so the schemas that address
 // nested config land where the server reads them. Flat keys merge as
 // before. Deep objects are merged one level.
 // preload: ipcRenderer.invoke(IPC.configUpdate, patch) → args[0] = patch
-export async function configUpdate(patch, { remove = [] } = {}) {
-  const current = await getConfig();
-  const next = { ...current };
-  // `remove`: stored keys to drop (retired settings); applied before the patch, so a patch may still set one.
-  for (const key of Array.isArray(remove) ? remove : []) delete next[key];
-  for (const [key, value] of Object.entries(patch ?? {})) {
-    if (typeof key === "string" && key.includes(".")) {
-      const [head, ...rest] = key.split(".");
-      const target = { ...(next[head] ?? {}) };
-      let cur = target;
-      for (let i = 0; i < rest.length - 1; i++) {
-        cur[rest[i]] = { ...(cur[rest[i]] ?? {}) };
-        cur = cur[rest[i]];
+export function configUpdate(patch, { remove = [] } = {}) {
+  return changeConfig((current) => {
+    const next = { ...current };
+    // `remove`: stored keys to drop (retired settings); applied before the patch, so a patch may still set one.
+    for (const key of Array.isArray(remove) ? remove : []) delete next[key];
+    for (const [key, value] of Object.entries(patch ?? {})) {
+      if (typeof key === "string" && key.includes(".")) {
+        const [head, ...rest] = key.split(".");
+        const target = { ...(next[head] ?? {}) };
+        let cur = target;
+        for (let i = 0; i < rest.length - 1; i++) {
+          cur[rest[i]] = { ...(cur[rest[i]] ?? {}) };
+          cur = cur[rest[i]];
+        }
+        cur[rest[rest.length - 1]] = value;
+        next[head] = target;
+      } else {
+        next[key] = value;
       }
-      cur[rest[rest.length - 1]] = value;
-      next[head] = target;
-    } else {
-      next[key] = value;
     }
-  }
-  await saveConfig(next);
-  return next;
+    return next;
+  });
 }
 
 // projectMetaUpsert(meta: ProjectMeta) → AppConfig
 // preload: ipcRenderer.invoke(IPC.projectMetaUpsert, meta) → args[0] = meta
 // meta shape: { tmuxSession: string; defaultCwd: string }
-export async function projectMetaUpsert(meta) {
-  const cfg = await getConfig();
-  const projects = cfg.projects.filter((p) => p.tmuxSession !== meta.tmuxSession);
-  projects.push(meta);
-  const next = { ...cfg, projects };
-  await saveConfig(next);
-  return next;
+export function projectMetaUpsert(meta) {
+  return changeConfig((cfg) => ({ ...cfg, projects: [...cfg.projects.filter((p) => p.tmuxSession !== meta.tmuxSession), meta] }));
 }
 
 // projectMetaDelete(tmuxSession: string) → AppConfig
 // preload: ipcRenderer.invoke(IPC.projectMetaDelete, tmuxSession) → args[0] = tmuxSession
-export async function projectMetaDelete(tmuxSession) {
-  const cfg = await getConfig();
-  const next = { ...cfg, projects: cfg.projects.filter((p) => p.tmuxSession !== tmuxSession) };
-  await saveConfig(next);
-  return next;
+export function projectMetaDelete(tmuxSession) {
+  return changeConfig((cfg) => ({ ...cfg, projects: cfg.projects.filter((p) => p.tmuxSession !== tmuxSession) }));
 }
 
 // projectIdentityPersist({ upserts, removes }) — the §4.1 durable-key write
@@ -219,19 +265,18 @@ export async function projectMetaDelete(tmuxSession) {
 // rebind (move a record's name, keep its minted projectId) can never strand
 // two records carrying the same id. Same discipline as projectMetaUpsert:
 // additive metadata only; no wholesale config replace.
-export async function projectIdentityPersist({ upserts = [], removes = [] } = {}) {
-  const cfg = await getConfig();
-  let projects = (cfg.projects ?? []).filter((p) => !removes.includes(p?.tmuxSession));
-  for (const upsert of upserts) {
-    if (!upsert || typeof upsert.tmuxSession !== "string" || upsert.tmuxSession.length === 0) {
-      throw new Error("projectIdentityPersist: upsert requires a non-empty tmuxSession");
+export function projectIdentityPersist({ upserts = [], removes = [] } = {}) {
+  return changeConfig((cfg) => {
+    let projects = (cfg.projects ?? []).filter((p) => !removes.includes(p?.tmuxSession));
+    for (const upsert of upserts) {
+      if (!upsert || typeof upsert.tmuxSession !== "string" || upsert.tmuxSession.length === 0) {
+        throw new Error("projectIdentityPersist: upsert requires a non-empty tmuxSession");
+      }
+      projects = projects.filter((p) => p?.tmuxSession !== upsert.tmuxSession);
+      projects.push(upsert);
     }
-    projects = projects.filter((p) => p?.tmuxSession !== upsert.tmuxSession);
-    projects.push(upsert);
-  }
-  const next = { ...cfg, projects };
-  await saveConfig(next);
-  return next;
+    return { ...cfg, projects };
+  });
 }
 
 // ============================================================

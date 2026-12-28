@@ -71,3 +71,12 @@ Spec `docs/superpowers/specs/2026-11-28-agent-chat-tasks.md`; design `docs/scree
 - **Records and Fleet.** `project`, `startedFrom`, `knowledgeProject`, `seatOwed` on the job; the completion text starts `Project: <name>` and the result carries project/branch/isolation. Fleet shows such a task as its own `task` row in its project (Running and Ended today, in the tree or not: `shapeFleetTasks` keeps chat tasks out of every conversation row's subs), `askedBy` is `{by:"agent-chat"}` ("Dev, in your conversation"). Needs you has `chatQuestions` (open `question` forms of every Team conversation): a red "Waiting on you" item under "Team" whose Open conversation button selects the conversation.
 - **Renderer.** `ChatTaskCards.tsx` (+ `chatTask.ts`) is one card family: the running and result cards (`RunCard` / `BackgroundResultCard` hand over a job with `startedFrom`), the "starting" card and the quiet "Not started" row from the `agent_start_task` tool part (`ToolCall`), with plain-language refusals (`friendlyRefusal`; the agent's own sentence is the tooltip). The words are Fleet's (`endedBadge` over the one `outcomeOfJob` in `src/shared/fleetOutcome.mjs`).
 
+
+## A live check that needs a project on a real box
+
+A project whose recorded folders are all inside the system's temporary folder (`os.tmpdir()` or `/tmp`) is never listed in the sidebar, Home or the counts (`work/realProjects.mjs`, `why: "temporary"`). A check run against a live box therefore:
+
+1. makes its project's folder in the task's scratch folder, under the temporary folder;
+2. in the same run, in `finally` so it also happens on failure, closes its chats with `sessions:close` and `{ project }` (no `windowIndex`), then deletes the folder.
+
+Use `sessions:close`, not `tmux:kill-session`: both kill the tmux session, only `sessions:close` of a whole project also removes its entry from the box's config (`sessionClose.mjs`). It reports a kill that failed as `ok: false` and other problems in `warnings`: check both.

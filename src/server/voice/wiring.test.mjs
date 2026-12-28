@@ -7,7 +7,7 @@ import WebSocket, { WebSocketServer } from "ws";
 import { MAX_PAYLOAD_BYTES, parseToWindow } from "../../shared/voiceWire.mjs";
 import { authorizationForRequest, queryTokenAllowedForPath } from "../auth.mjs";
 import { buildHandlers, dispatch } from "../rpc.mjs";
-import { createVoice, readVoiceKey } from "./wiring.mjs";
+import { answerWriter, createVoice, patientIds, readVoiceKey } from "./wiring.mjs";
 
 const HELLO = { t: "hello", v: 1, screen: { view: "home", project: null, page: null } };
 const quiet = { write: async () => {} };
@@ -114,4 +114,37 @@ test("voice:status is an rpc channel; a box without voice says off", async () =>
   assert.deepEqual(await dispatch(wired, "voice:status", []), { available: true });
   const bare = buildHandlers({ tmux: stub, oc: stub, pty: stub, bus: stub, local: stub });
   assert.deepEqual(await dispatch(bare, "voice:status", []), { available: false, reason: "off" });
+});
+
+const SUMMARY = { providerID: "p", modelID: "m" };
+const picked = async (listModels, { writer = async () => SUMMARY, warnings = [] } = {}) => answerWriter({ writer, listModels, warn: (w) => warnings.push(w) })("ses_a");
+const listed = (providerID, ...variants) => async () => [{ providerID, id: "claude-sonnet-5-5", variants: variants.map((id) => ({ id })) }];
+
+test("an answer is written by Sonnet 5.5 at low effort when the Summary model's provider lists it", async () => {
+  assert.deepEqual(await picked(listed("p", "low", "high")), { providerID: "p", modelID: "claude-sonnet-5-5", variant: "low" });
+  assert.deepEqual(await picked(listed("p", "high")), { providerID: "p", modelID: "claude-sonnet-5-5" });
+});
+
+test("else by the Summary model as it is, also when the list can't be read", async () => {
+  assert.deepEqual(await picked(listed("another", "low")), SUMMARY);
+  assert.deepEqual(await picked(async () => [{ providerID: "p", id: "m", variants: [{ id: "low" }] }]), SUMMARY);
+  assert.equal(await picked(listed("p", "low"), { writer: async () => null }), null);
+  const warnings = [];
+  assert.deepEqual(await picked(async () => { throw new Error("down"); }, { warnings }), SUMMARY);
+  assert.equal(warnings.length, 1);
+});
+
+test("the box's own sessions are asked for again while one is being registered, and a broken list still fails", async () => {
+  let asked = 0;
+  const busy = async () => {
+    if (++asked < 4) throw new Error("provenance-timeout");
+    return new Set(["ses_x"]);
+  };
+  assert.deepEqual([...(await patientIds(busy)())], ["ses_x"]);
+  let t = 0;
+  await assert.rejects(patientIds(async () => { t += 750; throw new Error("provenance-timeout"); }, { now: () => t })(), /provenance-timeout/);
+  assert.ok(t >= 4000 && t < 6000, String(t));
+  let broken = 0;
+  await assert.rejects(patientIds(async () => { broken++; throw new Error("invalid-internal-provenance"); })(), /invalid/);
+  assert.equal(broken, 1);
 });

@@ -1,5 +1,6 @@
 // The list's line says what a conversation, a task or a question card does now (read.mjs), and none of those announces itself to the
 // list. This watches the box's own bus and publishes `asks.changed` for the ask's project, only while side chats are on for it.
+// A task announced without a line and the end of a turn are also when what a main conversation made is tied (ties.mjs).
 
 /**
  * @param {object} deps
@@ -8,9 +9,10 @@
  * @param {() => Promise<string[]>} deps.lineProjects
  * @param {(project: string) => Promise<boolean>} deps.lineEnabled
  * @param {(event: {kind: string, payload: object}) => void} deps.publish
+ * @param {(sessionID: string) => Promise<unknown>} deps.tieLoose
  * @returns {(event: object) => Promise<void>}
  */
-export function createListChanges({ store, askOfSession, lineProjects, lineEnabled, publish }) {
+export function createListChanges({ store, askOfSession, lineProjects, lineEnabled, publish, tieLoose }) {
   const last = new Map(); // what each conversation, task and card was last: these are said again and again
 
   const askOfLink = (kind, ref) => {
@@ -21,9 +23,16 @@ export function createListChanges({ store, askOfSession, lineProjects, lineEnabl
   function factOf(evt) {
     const p = evt?.payload;
     if (evt?.kind === "stream" && (evt.sub === "running" || evt.sub === "turnComplete") && evt.sessionId) {
-      return { key: `turn:${evt.sessionId}`, value: p?.running === true, ask: () => askOfSession(evt.sessionId) };
+      const running = p?.running === true;
+      return { key: `turn:${evt.sessionId}`, value: running, ask: () => askOfSession(evt.sessionId), loose: () => (running ? null : evt.sessionId) };
     }
-    if (evt?.kind === "delegate.updated" && p?.id && p.status) return { key: `run:${p.id}`, value: p.status, ask: () => askOfLink("run", p.id) };
+    if (evt?.kind === "delegate.updated" && p?.id && p.status) {
+      const loose = () => {
+        const row = store.link("run", p.id);
+        return row && !row.ask_id ? row.from_session : null;
+      };
+      return { key: `run:${p.id}`, value: p.status, ask: () => askOfLink("run", p.id), loose };
+    }
     if (evt?.kind === "taskQuestion" && p?.id) return { key: `card:${p.id}`, value: p.state, ask: () => askOfLink("card", p.id) };
     return null;
   }
@@ -35,5 +44,7 @@ export function createListChanges({ store, askOfSession, lineProjects, lineEnabl
     if (!(await lineProjects()).length) return;
     const project = fact.ask()?.project_slug;
     if (project && (await lineEnabled(project))) publish({ kind: "asks.changed", payload: { project } });
+    const session = fact.loose?.();
+    if (session) await tieLoose(session);
   };
 }

@@ -168,7 +168,9 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       if (!d.prepare("PRAGMA table_info(tracker_limit)").all().some((c) => c.name === "parked_at")) d.exec("ALTER TABLE tracker_limit ADD COLUMN parked_at INTEGER"); // (a store an earlier build of the plan-limit book made)
       // Side chats (asks Part 2): the columns the ask table gained. A store made before them keeps its rows.
       const askColumns = new Set(d.prepare("PRAGMA table_info(ask)").all().map((c) => c.name));
-      for (const [name, type] of [["work_session", "TEXT"], ["opening", "TEXT"], ["merged_into", "TEXT"], ["seen_at", "INTEGER"], ["opened_message", "TEXT"]]) {
+      for (const [name, type] of [["work_session", "TEXT"], ["opening", "TEXT"], ["merged_into", "TEXT"], ["seen_at", "INTEGER"], ["opened_message", "TEXT"],
+        // what an open line waits for or needs from the user, and the tries to get an unexplained one moving
+        ["needs_text", "TEXT"], ["wait_text", "TEXT"], ["wait_until", "INTEGER"], ["wait_at", "INTEGER"], ["picks", "INTEGER"], ["picked_at", "INTEGER"], ["gave_up", "INTEGER"]]) {
         if (!askColumns.has(name)) d.exec(`ALTER TABLE ask ADD COLUMN ${name} ${type}`);
       }
       d.exec(`CREATE INDEX IF NOT EXISTS ask_recent ON ask(project_slug,updated_at);

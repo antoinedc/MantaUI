@@ -5,14 +5,19 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { archiveFixtureSessions, createFixtureDb } from "./fixtures/opencodeV2DbFixture.mjs";
 import { main } from "./historyCli.mjs";
 import { ensureHistoryCommand } from "./historyShim.mjs";
 
 async function history(dbPath, ...argv) {
+  return historyWith({}, dbPath, ...argv);
+}
+
+async function historyWith(options, dbPath, ...argv) {
   let out = "";
   let err = "";
-  const code = await main(argv, { dbPath: () => dbPath, stdout: (s) => (out += s), stderr: (s) => (err += s) });
+  const code = await main(argv, { ...options, dbPath: () => dbPath, stdout: (s) => (out += s), stderr: (s) => (err += s) });
   return { code, rows: out.split("\n").filter(Boolean).map(JSON.parse), err };
 }
 
@@ -31,6 +36,34 @@ test("one row per line, archived conversations included, under today's names; no
     const two = await history(fx.dbPath, "select 1; select 2");
     assert.deepEqual([two.code, two.rows], [1, []]);
     assert.equal((await history(fx.dbPath)).code, 2);
+  } finally {
+    fx.close();
+  }
+});
+
+test("a query that unpacks too much archived text before a row stops and says to split it; the count starts again at every row", async () => {
+  const text = "x".repeat(400);
+  const fx = await createFixtureDb({
+    sessions: [{ id: "ses_old" }],
+    messages: [1, 2, 3].map((n) => ({ id: `msg_${n}`, sessionId: "ses_old", timeCreated: n, data: { role: "user", text } })),
+  });
+  try {
+    const live = new DatabaseSync(fx.dbPath);
+    live.exec("CREATE INDEX session_message_time_created_idx ON session_message (time_created)"); // as OpenCode's own; the archive copies it
+    live.close();
+    await archiveFixtureSessions(fx.dbPath, ["ses_old"]);
+    const limit = { maxUnpackedBytes: 1000 };
+    const all = await historyWith(limit, fx.dbPath, "select count(*) as n from session_message where data like '%x%'");
+    assert.deepEqual([all.code, all.rows], [1, []]);
+    assert.equal(all.err, "stopped: this query unpacked more than 1 GB of archived text before returning a row; split it by time_created\n");
+    // 1,200 bytes and more in all, but never that much for one row
+    const each = await historyWith(limit, fx.dbPath, "select id, data from session_message");
+    assert.deepEqual([each.code, each.rows.length], [0, 3]);
+    // the advised split works, however the condition is ordered: what it leaves out isn't unpacked
+    for (const where of ["data like '%x%' and time_created < 2", "time_created < 2 and data like '%x%'"]) {
+      const part = await historyWith(limit, fx.dbPath, `select count(*) as n from session_message where ${where}`);
+      assert.deepEqual([part.code, part.rows], [0, [{ n: 1 }]], where);
+    }
   } finally {
     fx.close();
   }

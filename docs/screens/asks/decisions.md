@@ -3,6 +3,10 @@
 26 December 2026. **Proposal, no production code.** Mockup: `mockup.html` in this folder (one design, invented data).
 The user chose option A of version 1, the list beside the conversation. Version 1, with the two other options and the history, is in git.
 
+**28 December 2026, decided by the user:** the group for lines where nothing was moving is gone. Its name suggested something was wrong when the work was
+usually ready and waiting to be tried. Finished work is Done, what only the user can do is in Needs you, the rest of what is idle
+is in a folded "Waiting" with its reason, and Manta itself picks up lines nobody explained.
+
 ## Problem
 Someone who gives Manta several things to do in one conversation comes back and can't tell where each one stands.
 It worked if they can find the third thing they asked for, its state and its result, without scrolling the chat.
@@ -22,7 +26,11 @@ It worked if they can find the third thing they asked for, its state and its res
 2. One ask = one line = one piece of work to open.
 3. Manta's reply names the line ("Following", "Added to"), so a mistake shows at once.
 4. "Done" exists only when Manta says so. No percentages, end times or step counts.
-5. "Not moving" never leaves by itself. Done lines move to "Done earlier" on the next visit, once seen.
+5. An open line with nothing running says why: what it waits for ("Waiting", folded) or what only the user can do ("Needs you").
+   Manta asks about one that says neither, twice at most, then puts it to the user. Done lines move to "Done earlier" on the next
+   visit, once seen.
+6. Done follows how the project delivers: merged where merging into main is the delivery, live where the work must be live.
+   Still wanting to try it doesn't keep a line open.
 
 **What is internal**
 1. Work started because of the user's words is the ask. Work started for any other reason (review, research, check, fix round) is internal to the ask that needed it.
@@ -41,8 +49,7 @@ It worked if they can find the third thing they asked for, its state and its res
 
 **What the main conversation shows**
 - That an ask started, that it needs the user, and its result in one sentence with a link.
-- When the user writes in a line: one quiet line ("Slow calendar on phones · You added a message"). Several in a row become one. Manta gets the message as a note and doesn't reply to it.
-- Why show it at all: otherwise the result of a reopened ask appears with no visible cause.
+- When the user writes in a line: nothing shows in the main conversation (changed 28 Dec 2026; it was one quiet line, "… · You added a message", which read as the message being there too). Manta gets the message as a hidden note and doesn't reply to it.
 
 ## How to write a line
 **Subject:** two to five everyday words, the user's own where possible. At most 32 characters, so it is never cut off. Name the thing, not the activity. It changes only when the ask changes.
@@ -54,7 +61,8 @@ It worked if they can find the third thing they asked for, its state and its res
 | Running | Found the cause, now testing the fix | Reviewer running tests, round 2 |
 | Needs you: the question itself, short | What about berths that are already booked? | Input required |
 | Didn't finish: what is in the way | 214 bookings have no email address | Failed: null key in 214 rows |
-| Not moving: since when | Nothing has happened since Tuesday | Stale |
+| Waiting: for what | The printer's delivery | Stale |
+| Needs you: the action only the user can take | Paste the text on your profile | Pending user input |
 | Done: what is different now | Opens in about a second now | Merged and deployed |
 | Internal step: what, then the outcome | Checked by a second pair of eyes: two things to fix | Review round 1: changes requested |
 
@@ -85,7 +93,7 @@ All are proposals unless marked asked.
 | "Back to Manta" | Return in one press | Small |
 | Quiet line in the main conversation | Explains later results; Manta knows | A silent note to Manta, plus the line |
 | "Following", "Added to" | A mistake shows at once | Replaces today's task pills |
-| "Not moving", "Done earlier" | Forgotten and finished asks | A rule on last movement; a fold |
+| "Waiting", "Done earlier" | Asks that wait on something else, and finished ones | What the line says it waits for; folds |
 
 Reused: question card, folded steps, text box with Stop, state colours and mark, Run again and Drop.
 

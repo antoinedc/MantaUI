@@ -63,6 +63,10 @@ type FieldProps = {
   leading?: ReactNode;
   /** Disabled the native input (e.g. while a probe is in flight). */
   disabled?: boolean;
+  /** The value was refused: said to assistive technology. */
+  invalid?: boolean;
+  /** The id of the text that says something about the value. */
+  describedBy?: string;
   /** A ref to the native input (e.g. to focus/select it on mount). */
   inputRef?: Ref<HTMLInputElement>;
   /** Render a `<textarea>` (same chrome, vertically resizable) instead of an `<input>`. */
@@ -94,6 +98,8 @@ export function Field({
   mono = true,
   leading,
   disabled = false,
+  invalid,
+  describedBy,
   inputRef,
   multiline = false,
   rows = 3,
@@ -144,6 +150,8 @@ export function Field({
           onBlur={onBlur}
           aria-label={ariaLabel}
           ref={inputRef}
+          aria-invalid={invalid || undefined}
+          aria-describedby={describedBy}
           autoComplete={autoComplete}
           spellCheck={false}
           disabled={disabled}

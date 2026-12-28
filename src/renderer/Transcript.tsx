@@ -35,7 +35,7 @@ import { NO_STEPS, computeSteps, stabilizeSteps, withoutToolBlocks, type StepsBy
 import { MOTION_FAST } from "./chatMotion";
 import { CardMount } from "./components/CardMount";
 import { DisclosureChevron, ToolActivityList } from "./ToolGroup";
-import { setGroupExpanded, useGroupExpanded } from "./toolGroupExpansion";
+import { setGroupExpanded } from "./toolGroupExpansion";
 import { opencodeMessagesTracked, useRunMaps } from "./runEpoch";
 import { HandoffRow } from "./HandoffParts";
 import { holdPlace, type HeldPlace } from "./holdPlace";
@@ -47,6 +47,7 @@ import {
   layoutTranscript,
   locateVisibleRow,
   stabilizeLayout,
+  turnHasRuns,
   type Block,
   type RowLocation,
   type ToolGroup,
@@ -61,13 +62,12 @@ import { anchorBackgroundCards, type BackgroundCard } from "./backgroundRun";
 import { BackgroundBlockRow, type ReplyDrawing } from "./BackgroundMessageRows";
 import { planBackground, revealFor, stabilizePlan, type BackgroundPlan, type SourceNames } from "./backgroundMessages";
 import { TRANSCRIPT_TAIL_LIMIT } from "./hooks/useTranscriptState";
-import type { OpencodeMessage, ProgressRecord, QuestionRequest, TruncationView, VoiceNoteRecord } from "../shared/types";
+import type { OpencodeMessage, QuestionRequest, TruncationView, VoiceNoteRecord } from "../shared/types";
 import {
   concatUserMessageText,
   createEntryMotionState,
   updateEntryMotion,
   formatDuration,
-  formatTokens,
   scrollElementToTail,
   classifyFollowOnScroll,
   isUpwardScrollGesture,
@@ -76,12 +76,11 @@ import {
   releaseUserScrollIntent,
   type EntryMotionState,
   type LiveTurn,
-  workingIndicatorLabel,
+  workingLineText,
   canonicalMediaToDraw,
   widgetsToDraw,
 } from "./chatUtils";
 import { LineLink } from "./asks/LineLink";
-import { QuietLine } from "./asks/QuietLine";
 import { LineEnd, LineRun, PassedOn, ShowInConversation } from "./asks/LineChat";
 import type { AskLine } from "../shared/askTypes";
 import { filedByRow, runsByRow, withStandIns, withoutResultPills, type MainAsks } from "./asks/model";
@@ -98,11 +97,11 @@ import { HideTasksContext } from "./work/StepsLine";
 export type TranscriptContext = {
   running: boolean;
   liveTurn: LiveTurn | null;
-  /** Live session-progress record (BET-790/791), if any. */
-  progress?: ProgressRecord | null;
-  /** The run of tool calls at the very tail of a running turn, shown (and
-   *  expandable) in the working line rather than inline. */
+  /** The run of tool calls at the very tail of a running turn, listed in the
+   *  opened working line rather than inline. */
   toolGroup?: ToolGroup | null;
+  /** Whether the running turn has run any command yet. */
+  turnRan?: boolean;
   showThinking?: boolean;
   showLoadEarlier: boolean;
   loadingEarlier: boolean;
@@ -297,122 +296,81 @@ function ThreadLine({ mark }: { mark: ThreadMark }) {
   );
 }
 
-// The live "working" indicator (BET-677). A real status line at the tail of
-// the transcript, rendered only while a turn is in flight: the loader, a
-// present-tense verb, the elapsed time ticking once per second, and the
-// turn's tokens so far. It mounts and unmounts (animated by CardMount) rather
-// than reserving a permanent slot, so the idle transcript collapses to zero
-// extra height — the opposite of the pre-BET-664 reserved-band design. Lives
-// in the virtualized footer (BET-679) so it sits at the tail and scrolls with
-// the conversation. Deliberately presentational: `running` comes from the
-// event stream, `liveTurn` (the trailing turn's metrics) from computeLiveTurn
-// — this component only renders.
+// The live "working" indicator (BET-677): the loader, one word and the turn's token count, always in the same type, at the
+// tail of a running turn. It is a button: opened, it shows the elapsed time, what ran, the failures and the commands.
+// It mounts and unmounts (animated by CardMount) rather than reserving a permanent slot, so the idle transcript collapses
+// to zero extra height. Lives in the virtualized footer (BET-679) so it scrolls with the conversation. Presentational:
+// `running` comes from the event stream, `liveTurn` (the trailing turn's metrics) from computeLiveTurn.
 export function WorkingIndicator({
   running,
   liveTurn,
-  progress,
   toolGroup = null,
+  turnRan = false,
   showThinking = false,
 }: {
   running: boolean;
   liveTurn: LiveTurn | null;
-  progress?: ProgressRecord | null;
-  /** The tool run at the tail of the running turn, if any. When set the line
-   *  reports it (live tool headline / run summary) and expands its cards. */
+  /** The tool run at the tail of the running turn, if any: what the opened line lists. */
   toolGroup?: ToolGroup | null;
+  /** Whether this turn has run any command yet, including ones that have since left the line. */
+  turnRan?: boolean;
   showThinking?: boolean;
 }) {
-  // Re-render (and thus re-read the clock during render) once per second so
-  // the elapsed label advances on its own. The component is only mounted
-  // while running — CardMount unmounts it when idle — so no ticker runs
-  // between turns.
-  useClockTick(WORKING_TICK_MS);
-  // A turn in flight is the breathing logo; the circling loader stays for short loads (UI build plan §2.2 #7).
-  // Keyed by the run's id and shared with ToolGroupRow: when the run settles
-  // inline, the list the user opened here stays open there.
-  const [expanded, toggleExpanded] = useGroupExpanded(toolGroup?.id ?? null);
-  const hasTurn = liveTurn != null;
-  // presentVerbFor returns the bare present tense (no ellipsis); the "…" is
-  // appended by workingIndicatorLabel, exactly as before BET-791.
-  const verb = hasTurn ? presentVerbFor(liveTurn.verbSeedId) : "Working";
-  const elapsed = hasTurn ? formatDuration(nowMs() - liveTurn.startedAt) : "";
-  const tokens = hasTurn ? liveTurn.tokens : 0;
-  // A model-authored label is content; the generic verb is chrome. When a
-  // WORKING progress record names the step, render the label as its own
-  // headline span (text-text font-medium) and the `· 3/5 · 4m 12s · 18k` run
-  // faint mono right of it — the mockup [C8] split. Only `working` ever does
-  // this: `blocked` yields to its card, `done`/`failed` to the turn ending.
-  const useModelLabel =
-    progress?.state === "working" && !!progress.label && progress.label.trim().length > 0;
-
-  // What the line says. `headline` is the emphasised part (text-text), `meta`
-  // the faint run after it; `failed` is the red count of failed tool calls.
-  let headline: string | null = null;
-  let meta: string;
-  let failed = 0;
-  const clock = [elapsed, tokens > 0 ? formatTokens(tokens) : ""].filter(Boolean);
-  // The run's summary is the box's (`toolGroup.view`); a box without runs sends only the stand-in group, which says no more
-  // than the turn verb (no live label, no counts).
-  const summary = toolGroup && !toolGroup.fallback ? toolGroup.view : null;
-  if (summary) failed = summary.failed;
-  if (summary?.live) {
-    // A tool is executing: it IS the headline ("Editing Transcript.tsx…"). A
-    // model progress label yields the headline to it and moves into the meta.
-    headline = `${summary.live.label}…`;
-    const parts = [
-      useModelLabel ? progress.label : "",
-      summary.calls > 1 ? `${summary.calls} tools` : "",
-      ...clock,
-    ].filter(Boolean);
-    meta = parts.length > 0 ? `· ${parts.join(" · ")}` : "";
-  } else if (summary && !useModelLabel) {
-    // Thinking between tools: today's verb, plus what the run did so far.
-    meta = [`${verb}…`, summary.label, ...clock].join(" · ");
-  } else if (useModelLabel) {
-    // Today's progress rendering, unchanged (a tool run, if any, is idle).
-    headline = progress.label;
-    meta = workingIndicatorLabel({ progress, fallbackVerb: verb, elapsed, tokens });
-  } else {
-    meta = hasTurn
-      ? workingIndicatorLabel({ progress, fallbackVerb: verb, elapsed, tokens })
-      : "Working…";
-  }
-
-  const content = (
-    <>
-      <StatusLogo state="run" />
-      {headline != null && (
-        <span className="text-text font-medium truncate min-w-0">{headline}</span>
-      )}
-      {meta && <span className="text-text-faint text-meta">{meta}</span>}
-      {failed > 0 && <span className="text-danger text-meta whitespace-nowrap">· {failed} failed</span>}
-      {toolGroup && <DisclosureChevron open={expanded} />}
-    </>
-  );
+  const [open, setOpen] = useState(false);
+  if (!running && open) setOpen(false);
+  // A press also opens or closes the run it lists where that run settles (shared by id). Runs that arrive later are left
+  // alone, so an open line doesn't unfold the finished reply's whole step list.
+  const toggle = () => {
+    if (toolGroup) setGroupExpanded(toolGroup.id, !open);
+    setOpen(!open);
+  };
+  const verb = liveTurn ? presentVerbFor(liveTurn.verbSeedId) : "Working";
 
   return (
     <CardMount show={running} k="working">
       <div className="manta-working-indicator shrink-0">
-        {toolGroup ? (
-          <button
-            type="button"
-            onClick={toggleExpanded}
-            aria-expanded={expanded}
-            title={expanded ? "Hide tool calls" : "Show tool calls"}
-            className="flex items-center gap-2 max-w-full text-left"
-          >
-            {content}
-          </button>
-        ) : (
-          <div className="flex items-center gap-2">{content}</div>
-        )}
-        {toolGroup && (
-          <CardMount show={expanded} k="working-tools">
-            <ToolActivityList group={toolGroup} showThinking={showThinking} />
-          </CardMount>
-        )}
+        <button
+          type="button"
+          onClick={toggle}
+          aria-expanded={open}
+          title={toolGroup ? (open ? "Hide tool calls" : "Show tool calls") : undefined}
+          className="flex items-center gap-2 max-w-full text-left"
+        >
+          <StatusLogo state="run" />
+          <span className="text-text-faint text-meta">{workingLineText(verb, liveTurn?.tokens ?? 0)}</span>
+          <DisclosureChevron open={open} />
+        </button>
+        <CardMount show={open} k="working-detail">
+          <div className="mt-2 ml-1 pl-3 border-l border-border-subtle flex flex-col gap-2">
+            <WorkingSummary startedAt={liveTurn?.startedAt ?? null} toolGroup={toolGroup} turnRan={turnRan} />
+            {toolGroup && <ToolActivityList group={toolGroup} showThinking={showThinking} embedded />}
+          </div>
+        </CardMount>
       </div>
     </CardMount>
+  );
+}
+
+/** The opened line's first row. It alone reads the clock, so a tick re-renders nothing else. */
+function WorkingSummary({ startedAt, toolGroup, turnRan }: { startedAt: number | null; toolGroup: ToolGroup | null; turnRan: boolean }) {
+  useClockTick(WORKING_TICK_MS);
+  // A box without runs sends only the stand-in group, which says no counts.
+  const run = toolGroup && !toolGroup.fallback ? toolGroup.view : null;
+  const words = [
+    startedAt != null ? formatDuration(nowMs() - startedAt) : "",
+    run ? (run.calls === 1 ? "1 command" : run.label) : "",
+    !toolGroup && !turnRan ? "No commands yet" : "",
+  ].filter(Boolean);
+  return (
+    <div className="text-text-faint text-meta" data-testid="working-summary">
+      {words.join(" · ")}
+      {run && run.failed > 0 && (
+        <>
+          {" · "}
+          <span className="text-danger">{run.failed} failed</span>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -478,8 +436,8 @@ export function TranscriptTail({ context }: { context: TranscriptContext }) {
       <WorkingIndicator
         running={context.running}
         liveTurn={context.liveTurn}
-        progress={context.progress}
         toolGroup={context.toolGroup}
+        turnRan={context.turnRan}
         showThinking={context.showThinking}
       />
       {context.activeTodos && context.activeTodos.length > 0 && (
@@ -528,8 +486,6 @@ export type TranscriptProps = {
   showThinking: boolean;
   running: boolean;
   liveTurn: LiveTurn | null;
-  /** Live session-progress record (BET-790/791), if any. */
-  progress: ProgressRecord | null;
   // Whether the user is actually viewing this panel. App.tsx keeps every
   // ChatPanel mounted and hides the inactive ones with display:none. Entry
   // motion is gated on this — a turn landing in a hidden panel is absorbed as
@@ -620,7 +576,6 @@ function TranscriptBody({
   showThinking,
   running,
   liveTurn,
-  progress,
   isActive,
   activeTodos,
   onDismissTodos,
@@ -672,11 +627,10 @@ function TranscriptBody({
     () => (earlier.length === 0 ? liveMessages : parts.flatMap((p) => p.messages)),
     [earlier, parts, liveMessages],
   );
-  // Finish sentences and quiet notes whose message isn't loaded yet. Drawn and jumped to like messages; laid out apart, so a running reply's
+  // Finish sentences whose message isn't loaded yet. Drawn and jumped to like messages; laid out apart, so a running reply's
   // last tool run stays in the working line.
   const finishes = asks?.finishes;
-  const notes = asks?.notes;
-  const { shown, standIns } = useMemo(() => withStandIns(joined, sessionId, finishes, notes), [joined, sessionId, finishes, notes]);
+  const { shown, standIns } = useMemo(() => withStandIns(joined, sessionId, finishes), [joined, sessionId, finishes]);
 
   // Entry motion (transcript-motion). A message that arrives while the user is
   // watching animates in; a transcript they merely LOADED does not. The whole
@@ -691,7 +645,7 @@ function TranscriptBody({
   motionStateRef.current ??= createEntryMotionState();
   const entryMotion = updateEntryMotion(
     motionStateRef.current,
-    (standIns.length === 0 ? messages : withStandIns(messages, sessionId, finishes, notes).shown).map((m) => ({ id: m.info.id, role: m.info.role })),
+    (standIns.length === 0 ? messages : withStandIns(messages, sessionId, finishes).shown).map((m) => ({ id: m.info.id, role: m.info.role })),
     isActive,
   );
 
@@ -930,8 +884,8 @@ function TranscriptBody({
   const virtuosoContext: TranscriptContext = {
     running,
     liveTurn,
-    progress,
     toolGroup: layout.trailing,
+    turnRan: running && turnHasRuns(messages),
     showThinking,
     showLoadEarlier: history ? history.hasMore : !loadedAllRef.current && messages.length >= TRANSCRIPT_TAIL_LIMIT,
     loadingEarlier: history ? history.loading : loadingLive,
@@ -1153,10 +1107,8 @@ function TranscriptBody({
                     ? voiceNoteByMessageId.get(m.info.id) ?? null
                     : null;
                 const block = bgPlan.blocks.get(m.info.id);
-                const row = insideLine && m.info.role === "user" && m.info.askManta ? (
+                const row = m.info.role === "user" && m.info.askManta ? (
                   <PassedOn messageId={m.info.id} text={concatUserMessageText(m)} />
-                ) : asks && m.info.askNote ? (
-                  <QuietLine messageId={m.info.id} note={m.info.askNote} line={askById.get(m.info.askNote.ask)} onOpen={asks.open} />
                 ) : m.info.role === "user" && m.view?.handoff ? (
                   <HandoffRow messageId={m.info.id} text={concatUserMessageText(m)} at={m.info.time?.created} onPress={detach} />
                 ) : block ? (

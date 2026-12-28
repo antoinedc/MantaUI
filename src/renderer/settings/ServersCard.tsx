@@ -316,14 +316,15 @@ export function ServersCard() {
       )}
       {!older && list && (
         <ul className="wm-card" aria-label="Your servers">
-          <BoxListRow box={list.box} />
+          {/* (a box without sandboxes in its list is already told to update, under Sandboxes) */}
+          <BoxListRow box={list.box} updateForLimits={!list.box.limits && !!list.sandboxes} onSaved={load} />
           {list.servers.map((s) => (
             <ServerListRow key={s.id} server={s} twin={addedIfTwin(s) !== undefined} removing={removing.has(s.id)} onRemove={() => setAsking(s.id)} />
           ))}
         </ul>
       )}
       {/* (without a list and with an error there is nothing to say about sandboxes) */}
-      {!older && (list || !loadError) && <SandboxSection list={list} />}
+      {!older && (list || !loadError) && <SandboxSection list={list} onSaved={load} />}
 
       {asked && <RemoveDialog open={!!askedNow} server={asked} added={addedIfTwin(asked)} onConfirm={() => void remove(asked)} onCancel={() => setAsking(null)} />}
       <CleanupDialog

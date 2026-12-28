@@ -83,6 +83,10 @@ struct MantaSessionStreamState: Equatable, Sendable {
     /// so the Plan chip turns itself off the moment the model exits planning.
     var planOn: Bool?
     var subagents: [StreamSubagentPayload] = []
+    /// This turn's finished steps (`stepEnded`), in arrival order: the working line's count between transcript reads.
+    var steps: [LiveStep] = []
+    /// The connection that saw this turn start; nil when it was already running when first heard of.
+    var turnStartConnGen: Int?
     /// The box's per-window rollup (busy beneath, direct subagent count, stopped) — WS11 D7. Replayed in the connect
     /// snapshot for every windowed session and streamed on change; nil until the first frame (or on an older box).
     var windowStatus: StreamWindowStatusPayload?
@@ -223,6 +227,10 @@ enum MantaStreamRouter {
             }
         case "running":
             if let p = try? frame.decodedPayload(StreamRunningPayload.self) {
+                if p.running && s.running != true {
+                    s.steps = []
+                    s.turnStartConnGen = connGen
+                }
                 s.running = p.running
                 s.runningSince = resolveRunningSince(running: p.running, since: p.since, current: s.runningSince)
                 // A new turn clears any stale error surfaced by the previous one.
@@ -276,6 +284,11 @@ enum MantaStreamRouter {
                 s.tools[p.idx] = t
                 // Stays in `toolStartOrder`: an ended call is still this turn's
                 // (`runningTools` filters on `ended`).
+            }
+        case "stepEnded":
+            if let p = try? frame.decodedPayload(StreamStepEndedPayload.self), !p.messageID.isEmpty {
+                let step = LiveStep(id: p.messageID, tokens: (p.tokens.output ?? 0) + (p.tokens.reasoning ?? 0), connGen: connGen)
+                if let i = s.steps.firstIndex(where: { $0.id == step.id }) { s.steps[i] = step } else { s.steps.append(step) }
             }
         case "truncation":
             s.truncation = try? frame.decodedPayload(StreamTruncationPayload.self)

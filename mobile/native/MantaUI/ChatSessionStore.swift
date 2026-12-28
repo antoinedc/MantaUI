@@ -195,6 +195,13 @@ final class ChatSessionStore: ObservableObject {
     /// opens the Activity sheet from it. When the turn settles it becomes an
     /// ordinary row with the same id.
     @Published private(set) var trailingRun: ToolRun?
+    /// The running turn's output+reasoning tokens (the working line and its sheet).
+    @Published private(set) var liveTurnTokens: Double = 0
+    /// The connection the loaded transcript was read on, and the steps known to precede the running turn (`WorkingLine`).
+    private var transcriptConnGen: Int?
+    private var preTurnSteps: Set<String> = []
+    /// Whether the running turn has run any command yet, including ones that have since left the working line.
+    @Published private(set) var turnRan = false
     /// Whether the transcript's todo card is expanded. Kept per session for the
     /// life of the app (`TodoCardExpansion`), so leaving and re-opening a chat
     /// does not collapse a list the user opened.
@@ -349,8 +356,16 @@ final class ChatSessionStore: ObservableObject {
     /// without `handoff-run-1`). Never worked out or timed here; it stays until the box answers again.
     @Published private(set) var handoffReading: HandoffReading?
     private var recordsReading: HandoffReading?
-    var handoffRow: HandoffThreadState? { handoffReading?.row }
+    var handoffRow: HandoffThreadState? { handoffReading?.row?.pausing(boxQueues: boxQueuesHandoff) }
     var handoffPaused: Bool { handoffRow?.paused == true }
+    /// What VoiceOver is told: the box's answer with `handoffRow`, never the raw row.
+    var announcedHandoff: HandoffReading? {
+        handoffReading.map { HandoffReading(sessionId: $0.sessionId, row: handoffRow) }
+    }
+    /// False until the box has said so: an unknown box pauses, as an older one does.
+    private var boxQueuesHandoff: Bool { capabilities.has(.handoffQueue) == true }
+    /// A handoff is under way and the box holds what is sent until it ends.
+    var handingOff: Bool { boxQueuesHandoff && handoffRow?.state == .running }
 
     /// A command or a retry while the composer is paused does nothing and says so.
     func refusedWhilePaused() -> Bool {
@@ -1019,6 +1034,8 @@ final class ChatSessionStore: ObservableObject {
         let connected = state == .connected
         let wasDisconnected = wasConnected == false
         wasConnected = connected
+        // A dropped or new connection can leave the count unknown: don't keep showing the last one.
+        updateLiveTurnTokens(sendingNewTurn: false)
         if connected && wasDisconnected {
             scheduleRefetch()
             // Anything asked of the box before the reconnect may be a dead
@@ -1139,6 +1156,15 @@ final class ChatSessionStore: ObservableObject {
         return true
     }
 
+    private func updateLiveTurnTokens(sendingNewTurn: Bool) {
+        let state = eventStore.sessionStates[sessionId]
+        let tokens = sendingNewTurn ? 0 : WorkingLine.tokens(
+            messages: messages, steps: state?.steps ?? [], startConnGen: state?.turnStartConnGen,
+            readConnGen: transcriptConnGen,
+            liveConnGen: eventStore.connectionState == .connected ? eventStore.connGen : nil, older: &preTurnSteps)
+        if liveTurnTokens != tokens { liveTurnTokens = tokens }
+    }
+
     // MARK: - Activity + todo card
 
     /// The run with this id — the live trailing run (drawn by the working line)
@@ -1229,6 +1255,10 @@ final class ChatSessionStore: ObservableObject {
         // frame: only publish a real change so the working line is not re-drawn
         // for nothing.
         if trailingRun != tail.trailing { trailingRun = tail.trailing }
+        updateLiveTurnTokens(sendingNewTurn: sendingNewTurn)
+        let ran = !sendingNewTurn
+            && WorkingLine.hasRunCommands(messages: messages, liveCallMessageIDs: liveRuns.parts.map(\.messageID))
+        if turnRan != ran { turnRan = ran }
 
         // The todo card: the LAST row of the transcript (after the queued
         // prompts), present at most once.
@@ -1435,6 +1465,7 @@ final class ChatSessionStore: ObservableObject {
                     // just-hydrated transcript to blank. Assign to the PROPERTY
                     // (self.messages), not the shadowed local.
                     self.messages = loaded
+                    if !didFail { transcriptConnGen = issued }
                     // The run views this answer carries join the run values by revision (WS11 D11) BEFORE the transcript is
                     // mapped; an answer that carries a membership a canonical rebuild has retired asks for one more read.
                     if !didFail {
@@ -1745,7 +1776,7 @@ final class ChatSessionStore: ObservableObject {
         case .run:
             break
         }
-        if running {
+        if running || handingOff {
             await sendWhileRunning(text: text, attachments: attachments, model: model,
                                    mentions: mentions, agent: agent, delivery: delivery)
         } else {
@@ -1824,7 +1855,7 @@ final class ChatSessionStore: ObservableObject {
     private func postWhileRunning(_ prompt: PendingPrompt) async {
         update(prompt.id) { $0.state = .sending; $0.failureReason = nil }
         do {
-            try await withBackgroundAssertion("send-prompt") {
+            _ = try await withBackgroundAssertion("send-prompt") {
                 try await api.sendPrompt(SendPromptInput(
                     sessionId: prompt.postSessionId(current: sessionId),
                     text: prompt.text,
@@ -2006,7 +2037,7 @@ final class ChatSessionStore: ObservableObject {
             }
         }
         do {
-            try await withBackgroundAssertion("send-prompt") {
+            let held = try await withBackgroundAssertion("send-prompt") {
                 try await api.sendPrompt(SendPromptInput(
                     sessionId: sid,
                     text: prompt.text,
@@ -2022,6 +2053,16 @@ final class ChatSessionStore: ObservableObject {
             // the canonical refetch already carries the real user message.
             remove(prompt.id)
             if !ownsTurn { scheduleRefetch() }
+            // Held for after a handoff: no turn started. The pending card shows it from here on.
+            if held {
+                if ownsTurn, sid == sessionId, optimisticRunning {
+                    rollBackOptimisticTurn()
+                    runningSince = nil
+                }
+                rebuildBlocks()
+                refreshInbox()
+                drainPendingPromptIfIdle()
+            }
             // A dictated note's user message now exists on the box; refetch the
             // notes so its player bubble attaches under it (BET-1029).
             Task { await refreshVoiceNotes() }
@@ -2035,17 +2076,7 @@ final class ChatSessionStore: ObservableObject {
             // separate `actionHint` for this flow.
             // The turn state below belongs to the session it was sent to.
             if ownsTurn, sid == sessionId {
-                optimisticRunning = false
-                let rolledBack = ChatStreamMerge.afterSendFailure(to: ChatStreamTurnState(
-                    running: running,
-                    turnComplete: turnComplete,
-                    streamingTailID: streamingTailID,
-                    locallyAnsweredQuestionIDs: locallyAnsweredQuestionIDs,
-                    questions: questions
-                ))
-                running = rolledBack.running
-                turnComplete = rolledBack.turnComplete
-                streamingTailID = rolledBack.streamingTailID
+                rollBackOptimisticTurn()
             }
             switch BusySendClassifier.classify(error) {
             case .delivered:
@@ -2060,6 +2091,21 @@ final class ChatSessionStore: ObservableObject {
             }
             rebuildBlocks()
         }
+    }
+
+    /// Undo the running state `deliver` assumed for a send that started no turn.
+    private func rollBackOptimisticTurn() {
+        optimisticRunning = false
+        let rolledBack = ChatStreamMerge.afterSendFailure(to: ChatStreamTurnState(
+            running: running,
+            turnComplete: turnComplete,
+            streamingTailID: streamingTailID,
+            locallyAnsweredQuestionIDs: locallyAnsweredQuestionIDs,
+            questions: questions
+        ))
+        running = rolledBack.running
+        turnComplete = rolledBack.turnComplete
+        streamingTailID = rolledBack.streamingTailID
     }
 
     /// Drain ONE pending prompt now that the session is idle. One per idle
@@ -2111,7 +2157,7 @@ final class ChatSessionStore: ObservableObject {
         case .run:
             break
         }
-        if pendingPrompts[index].isBusySend, running {
+        if pendingPrompts[index].isBusySend, running || handingOff {
             let busyRow = pendingPrompts[index]
             Task { @MainActor in await postWhileRunning(busyRow) }
             return
@@ -2193,6 +2239,10 @@ final class ChatSessionStore: ObservableObject {
     /// - failure surfaces "Compact failed — check the connection".
     func compact() {
         if refusedWhilePaused() { return }
+        if handingOff {
+            actionHint = HandoffWords.starting
+            return
+        }
         guard requireMutation() else { return }
         Task {
             do {
@@ -2730,6 +2780,10 @@ extension ChatSessionStore {
         widgets = []
         inProgressText = ""
         trailingRun = nil
+        liveTurnTokens = 0
+        transcriptConnGen = nil
+        preTurnSteps = []
+        turnRan = false
         running = false
         turnComplete = false
         context = nil

@@ -1,4 +1,5 @@
-// `workers.json`, the one setting of machines: read again when it changes, never written here. Missing or unreadable = off (null).
+// `workers.json`, the one setting of machines: read again when it changes, never written here (`server/freestyleLimits.mjs`
+// writes the two limits the user sets). Missing or unreadable = off (null).
 import { readFileSync, statSync } from "node:fs";
 
 /** The project's machine recipe, or null when it isn't listed. `projects: "all"` lists every project, with nothing to set up. */

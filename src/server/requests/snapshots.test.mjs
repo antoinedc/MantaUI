@@ -4,6 +4,8 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, readdir, lstat, rename } from 
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createSnapshots, git } from "./snapshots.mjs";
+import { createDeliveryJournal } from "./delivery.mjs";
+import { createRequestStore } from "./store.mjs";
 
 const COMMIT = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm"];
 async function world(t) {
@@ -20,6 +22,8 @@ async function world(t) {
     put: (k, id, d) => (rows.set(`${k}:${id}`, d), d),
     rows: (k) => [...rows].filter(([key]) => key.startsWith(`${k}:`)).map(([, d]) => d),
     entries: (k) => [...rows].filter(([key]) => key.startsWith(`${k}:`)).map(([key, data]) => ({ id: key.slice(k.length + 1), data })),
+    // every snapshot, so that `prune`'s own checks are what decide here; the store's narrower query has its own test below
+    duePins: () => [...rows].filter(([key]) => key.startsWith("snapshot:")).map(([key, data]) => ({ id: key.slice(9), data })),
   };
   const warnings = [];
   let clock = 1_000_000;
@@ -274,4 +278,44 @@ test("retention leaves a pin alone while its repository can't be opened, and pru
   await rename(moved, w.repo);
   assert.deepEqual(await w.snapshots.prune({ settled: () => true }), ["k"]);
   await assert.rejects(git(w.repo, ["rev-parse", "--verify", "--quiet", s.ref]));
+});
+
+test("retention asks the store only for the due pins, and they are the same ones reading every record would pick", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "request-due-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, "state.sqlite");
+  const store = createRequestStore({ path });
+  t.after(() => store.close());
+  const journal = createDeliveryJournal(store, path);
+  const now = 1_000 * DAY;
+  const cutoff = now - 90 * DAY;
+  const snapshotVariants = {
+    pin: { ref: "refs/manta/snapshots/a" },
+    pruningMark: { ref: "refs/manta/snapshots/b", pruning: true },
+    notPrunedYet: { ref: "refs/manta/snapshots/c", pruned: false },
+    pruned: { ref: "refs/manta/snapshots/d", pruned: true },
+    directoryReceipt: { directory: "/somewhere" },
+    emptyRef: { ref: "" },
+  };
+  const endVariants = { longAgo: { at: 1 }, atCutoff: { at: cutoff }, justAfter: { at: cutoff + 1 }, justNow: { at: now }, noTime: { at: null }, textTime: { at: "1" }, noRecord: null };
+  for (const [s, snapshot] of Object.entries(snapshotVariants)) {
+    for (const [e, end] of Object.entries(endVariants)) {
+      const id = `${s}.${e}`;
+      journal.put("snapshot", id, { ...snapshot, repository: join(root, "gone"), commitSha: "0" });
+      journal.put("job", id, { tracking: { request: { requestId: "r1" } } });
+      if (end) journal.put("terminal", id, end);
+    }
+  }
+  const byReadingAll = journal.entries("snapshot").filter(({ id, data }) => {
+    if (!data.ref || data.pruned) return false;
+    const endedAt = journal.get("terminal", id)?.at;
+    return Number.isFinite(endedAt) && now - endedAt >= 90 * DAY;
+  });
+  assert.deepEqual(byReadingAll.map((r) => r.id), ["pin", "pruningMark", "notPrunedYet"].flatMap((s) => [`${s}.longAgo`, `${s}.atCutoff`]));
+  assert.deepEqual(journal.duePins(cutoff), byReadingAll);
+
+  const warnings = [];
+  const snapshots = createSnapshots({ root: join(root, "snapshots"), journal: { ...journal, entries: () => assert.fail("retention read every record") }, now: () => now, warn: (w) => warnings.push(w) });
+  assert.deepEqual(await snapshots.prune({ settled: () => true }), [], "their repository can't be opened, so nothing goes");
+  assert.deepEqual(warnings.map((w) => /snapshot (\S+):/.exec(w)[1]), byReadingAll.map((r) => r.id), "it went through exactly the due ones");
 });
