@@ -10,6 +10,8 @@
 import { DEMO_T0 } from "./demoFixture.js";
 import { nowMs } from "../clock.js";
 import { statusOf } from "../../server/work/statusRule.mjs";
+import { outcomeOf } from "../../shared/pageChanges.mjs";
+import type { PageChangesDoc, PageChangesHint } from "../../shared/pageChanges.mjs";
 import type { Api } from "../../shared/api.js";
 import type {
   ActivityRow, ArtifactFeedbackSent, FailureAction, ArtifactFeedbackTarget, ArtifactGet, ArtifactPage, ArtifactResearch, ArtifactPageShare, ArtifactRow, ArtifactsAll, ArtifactsAllInput, ArtifactsReady, NextRow, NowRow, SentenceFacts, StatusBlock, WorkActivity, WorkActivityInput,
@@ -492,6 +494,80 @@ const demoPageWrites: Pick<Api, "artifactsSharePage" | "artifactsFeedbackTarget"
   },
 };
 
+// ---- the notes and changes kept on a page (the box's `artifacts:page-changes*`, in memory) ------------------------------------------------------------------------
+const changesHeard: Hear<PageChangesHint> = new Set();
+const changeDocs = new Map<string, PageChangesDoc & { sentN: number }>();
+function changesOf(id: string) {
+  const a = bySeed.get(id);
+  if (a?.kind !== "page") throw new Error("This artifact is not a page");
+  const page = pageOf(a);
+  const doc = changeDocs.get(page.lineage) ?? { v: 1 as const, lineage: page.lineage, rev: 0, changes: [], sentLine: null, sentN: 0 };
+  changeDocs.set(page.lineage, doc);
+  return { doc, page };
+}
+const changesAnswer = ({ sentN: _sentN, ...doc }: PageChangesDoc & { sentN: number }): PageChangesDoc => structuredClone(doc);
+/** The revision moves, and the hint goes out, only when a write changed something. */
+function changed(doc: PageChangesDoc) {
+  doc.changes.sort((a, b) => a.n - b.n);
+  doc.rev += 1;
+  for (const cb of changesHeard) cb({ lineage: doc.lineage, rev: doc.rev });
+}
+const demoPageChanges: Pick<Api, "artifactsPageChanges" | "artifactsPageChangesWrite" | "artifactsPageChangesSent" | "artifactsPageChangesChecked" | "onPageChanges"> = {
+  artifactsPageChanges: async ({ id }) => changesAnswer(changesOf(id).doc),
+  artifactsPageChangesWrite: async ({ id, set, remove }) => {
+    const { doc } = changesOf(id);
+    const refused: { id: string; why: "sent" | "full" }[] = [];
+    const before = JSON.stringify(doc.changes);
+    doc.changes = doc.changes.filter((c) => !remove.includes(c.id));
+    for (const c of set) {
+      const i = doc.changes.findIndex((x) => x.id === c.id);
+      const had = doc.changes[i];
+      const draft = { ...c, state: "draft" as const, sent: null, outcome: null, rev: doc.rev + 1 };
+      if (had?.state === "sent") refused.push({ id: c.id, why: "sent" });
+      else if (had) {
+        if (JSON.stringify({ ...had, rev: 0 }) !== JSON.stringify({ ...draft, n: had.n, rev: 0 })) doc.changes[i] = { ...draft, n: had.n };
+      } else if (doc.changes.filter((x) => x.state === "draft").length >= 100) refused.push({ id: c.id, why: "full" });
+      else {
+        const free = c.n > doc.sentN && !doc.changes.some((x) => x.n === c.n);
+        doc.changes.push({ ...draft, n: free ? c.n : Math.max(doc.sentN, ...doc.changes.map((x) => x.n)) + 1 });
+      }
+    }
+    if (JSON.stringify(doc.changes) !== before) changed(doc);
+    return { ...changesAnswer(doc), refused };
+  },
+  artifactsPageChangesSent: async ({ id, sent, line }) => {
+    const { doc, page } = changesOf(id);
+    let moved = false;
+    for (const c of doc.changes) {
+      if (c.state !== "draft" || !sent.some((s) => s.id === c.id && s.rev === c.rev)) continue;
+      Object.assign(c, { state: "sent", sent: { on: page.latestId, version: page.versions[0].version, at: nowMs() }, rev: doc.rev + 1 });
+      doc.sentN = Math.max(doc.sentN, c.n);
+      moved = true;
+    }
+    if (line && (doc.sentLine?.text !== line || doc.sentLine.version !== page.versions[0].version)) {
+      doc.sentLine = { text: line, version: page.versions[0].version };
+      moved = true;
+    }
+    if (moved) changed(doc);
+    return changesAnswer(doc);
+  },
+  artifactsPageChangesChecked: async ({ id, results }) => {
+    const { doc, page } = changesOf(id);
+    const numberOf = (v: string) => page.versions.find((x) => x.id === v)?.version ?? 0;
+    let moved = false;
+    for (const found of results) {
+      const c = doc.changes.find((x) => x.id === found.id);
+      if (!c?.sent || page.version <= numberOf(c.sent.on) || (c.outcome && page.version <= c.outcome.version)) continue;
+      c.outcome = { on: id, version: page.version, at: nowMs(), ...outcomeOf(c, found) };
+      c.rev = doc.rev + 1;
+      moved = true;
+    }
+    if (moved) changed(doc);
+    return changesAnswer(doc);
+  },
+  onPageChanges: subscribe(changesHeard),
+};
+
 const artifactsGet = async ({ id, markSeen }: { id: string; markSeen?: boolean }): Promise<ArtifactGet> => {
   const a = bySeed.get(id);
   if (!a) throw new Error("Artifact not found");
@@ -514,11 +590,12 @@ const write = (id: string, patch: { seenAt?: number; dismissedAt?: number }) => 
   return { ok: true, row: rowOf(a) };
 };
 
-export const demoWorkApi: Pick<Api, "workCounts" | "workHome" | "workProject" | "workActivity" | "workItem" | "workRunAgain" | "workResume" | "workDrop" | "workLooked" | "needsContext" | "artifactsReady" | "artifactsAll" | "artifactsGet" | "artifactsSeen" | "artifactsDismiss" | "artifactsSharePage" | "artifactsFeedbackTarget" | "artifactsSendFeedback" | "onWorkChanged" | "onArtifactsChanged" | "onNeedsContext"> = {
+export const demoWorkApi: Pick<Api, "workCounts" | "workHome" | "workProject" | "workActivity" | "workItem" | "workRunAgain" | "workResume" | "workDrop" | "workLooked" | "needsContext" | "artifactsReady" | "artifactsAll" | "artifactsGet" | "artifactsSeen" | "artifactsDismiss" | "artifactsSharePage" | "artifactsFeedbackTarget" | "artifactsSendFeedback" | "artifactsPageChanges" | "artifactsPageChangesWrite" | "artifactsPageChangesSent" | "artifactsPageChangesChecked" | "onPageChanges" | "onWorkChanged" | "onArtifactsChanged" | "onNeedsContext"> = {
   workCounts, workHome, workProject, workActivity, workItem, workRunAgain, workResume, workDrop, workLooked, needsContext, artifactsReady, artifactsAll, artifactsGet,
   artifactsSeen: async ({ id }) => write(id, { seenAt: nowMs() }),
   artifactsDismiss: async ({ id }) => write(id, { dismissedAt: nowMs() }),
   ...demoPageWrites,
+  ...demoPageChanges,
   onWorkChanged: subscribe(workHeard), onArtifactsChanged: subscribe(artifactsHeard), onNeedsContext: subscribe(contextHeard),
 };
 

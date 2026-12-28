@@ -51,13 +51,14 @@
 {"n":49,"name":"artifacts:ready","surface":"rpc:artifacts:ready","mode":"status","request":{"args":[{}]},"response":{"status":200,"error":false}},
 {"n":50,"name":"artifacts:get","surface":"rpc:artifacts:get","mode":"status","request":{"args":[{"id":"no-such"}]},"response":{"status":400,"error":true}},
 {"n":51,"name":"artifacts:feedback-target","surface":"rpc:artifacts:feedback-target","mode":"status","request":{"args":[{"id":"no-such"}]},"response":{"status":400,"error":true}},
-{"n":52,"name":"needs:context","surface":"rpc:needs:context","mode":"status","request":{"args":[{"key":"no-such"}]},"response":{"status":400,"error":true}},
-{"n":53,"name":"agents:tracker-item","surface":"rpc:agents:tracker-item","mode":"status","request":{"args":[{"item":"no-such"}]},"response":{"status":200,"error":false}},
-{"n":54,"name":"voice:list-notes","surface":"rpc:voice:list-notes","mode":"schema","request":{"args":["<ses:alpha/Chat one>"]},"response":{"status":200},"schema":{"type":"object","properties":{"result":{"type":"array"}},"required":["result"]}},
-{"n":55,"name":"claude:login-cancel","surface":"rpc:claude:login-cancel","mode":"schema","request":{"args":[]},"response":{"status":200},"schema":{"type":"object","properties":{"result":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}},"required":["result"]}},
-{"n":56,"name":"server:changelog","surface":"rpc:server:changelog","mode":"status","request":{"args":[]},"response":{"status":200,"error":false}},
-{"n":57,"name":"clipboard:write-text","surface":"rpc:clipboard:write-text","mode":"status","request":{"args":["x"]},"response":{"status":200,"error":false}},
-{"n":58,"name":"clipboard:read-image","surface":"rpc:clipboard:read-image","mode":"status","request":{"args":[]},"response":{"status":200,"error":false}},
-{"n":59,"name":"routing:choose","surface":"rpc:routing:choose","mode":"status","request":{"args":[{"sessionId":"<ses:alpha/Chat one>","text":"hi"}]},"response":{"status":200,"error":false}},
-{"n":60,"name":"model-prefs:seed","surface":"rpc:model-prefs:seed","mode":"status","request":{"args":[{"sessions":{}}]},"response":{"status":200,"error":false}}
+{"n":52,"name":"artifacts:page-changes","surface":"rpc:artifacts:page-changes","mode":"status","request":{"args":[{"id":"no-such"}]},"response":{"status":400,"error":true}},
+{"n":53,"name":"needs:context","surface":"rpc:needs:context","mode":"status","request":{"args":[{"key":"no-such"}]},"response":{"status":400,"error":true}},
+{"n":54,"name":"agents:tracker-item","surface":"rpc:agents:tracker-item","mode":"status","request":{"args":[{"item":"no-such"}]},"response":{"status":200,"error":false}},
+{"n":55,"name":"voice:list-notes","surface":"rpc:voice:list-notes","mode":"schema","request":{"args":["<ses:alpha/Chat one>"]},"response":{"status":200},"schema":{"type":"object","properties":{"result":{"type":"array"}},"required":["result"]}},
+{"n":56,"name":"claude:login-cancel","surface":"rpc:claude:login-cancel","mode":"schema","request":{"args":[]},"response":{"status":200},"schema":{"type":"object","properties":{"result":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}},"required":["result"]}},
+{"n":57,"name":"server:changelog","surface":"rpc:server:changelog","mode":"status","request":{"args":[]},"response":{"status":200,"error":false}},
+{"n":58,"name":"clipboard:write-text","surface":"rpc:clipboard:write-text","mode":"status","request":{"args":["x"]},"response":{"status":200,"error":false}},
+{"n":59,"name":"clipboard:read-image","surface":"rpc:clipboard:read-image","mode":"status","request":{"args":[]},"response":{"status":200,"error":false}},
+{"n":60,"name":"routing:choose","surface":"rpc:routing:choose","mode":"status","request":{"args":[{"sessionId":"<ses:alpha/Chat one>","text":"hi"}]},"response":{"status":200,"error":false}},
+{"n":61,"name":"model-prefs:seed","surface":"rpc:model-prefs:seed","mode":"status","request":{"args":[{"sessions":{}}]},"response":{"status":200,"error":false}}
 ]}
