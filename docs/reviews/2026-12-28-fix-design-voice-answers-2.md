@@ -56,7 +56,7 @@ Replay of (a2), same 12,000 characters, no model call:
 | | Today | Passages |
 |---|---|---|
 | Records in the prompt | 13 | 23 |
-| Reach back to | about 16 h | 20-23 h |
+| Reach back to | about 17 h | 20-23 h |
 | Direct statements of the reply | 0 to 1, usually cut | 3 or more, from chat and tracker, in 3 of 3 search variants |
 | Gathering in the replay | - | 0.4-0.85 s |
 
