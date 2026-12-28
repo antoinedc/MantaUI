@@ -16,7 +16,8 @@ export const READ_WAIT_MS = 20_000;
 const LIST_MAX = 100;
 const TIMELINE_PAGES = 5;
 const TEXT_SHOWN = 200;
-const NOTE_MAX = 5; // messages and lines the per-reply note names, newest first
+const NOTE_MAX = 5; // messages and lines nothing started on that the per-reply note names, newest first
+const STALE_MAX = 8; // lines it names as finished or out of date, longest idle first
 const NOTE_SINCE_MS = 24 * 60 * 60 * 1000; // older unfiled messages are not brought up again
 const NOTE_READ_MS = 700; // for the words of the messages: the whole note has 1.5 s
 export const LAUNCH_IN_LINE =
@@ -146,17 +147,26 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
     return out.reverse();
   }
 
-  /** The main conversation's per-reply note (§1): what is left to file, and lines nothing has started on. "" for every other conversation. */
+  /**
+   * The per-reply note (§1). The main conversation: what is left to file, lines nothing has started on, and lines it handles itself that
+   * look finished or out of date. A working conversation: its own line, when it looks so. "" for every other conversation.
+   */
   async function noteFor(sessionID) {
     const caller = await callerOf(sessionID);
-    if (caller?.role !== "main") return "";
+    if (!caller) return "";
+    if (caller.role === "work") {
+      const a = store.survivor(caller.mine);
+      const mine = a.state === "open" && runs(caller, a) ? [a] : [];
+      return lineNoteText({ own: await work.stale(mine, 1) });
+    }
     const unfiled = await Promise.all(leftUnfiled(caller.projects).map(async (m) => (m.part ? m : { ...m, text: await wordsOf(m.sessionId, m.id) })));
-    const idle = caller.projects
-      .flatMap((p) => store.openAsks(p, LIST_MAX))
+    const open = caller.projects.flatMap((p) => store.openAsks(p, -1));
+    const idle = open
       .filter((a) => !a.work_session && !a.now_text && !store.linksOfAsk(a.id).some((l) => l.kind === "run"))
       .sort((a, b) => b.updated_at - a.updated_at)
       .slice(0, NOTE_MAX);
-    return lineNoteText({ unfiled, idle, withProject: caller.own });
+    const stale = await work.stale(open.filter((a) => !a.work_session && !idle.includes(a)), STALE_MAX);
+    return lineNoteText({ unfiled, idle, stale, withProject: caller.own });
   }
 
   /** The user's messages an `open` or `none` is about: those named, else the one this reply answers. */
@@ -373,7 +383,7 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
 
   // Every operation: its fields, the ones it needs, who may call it, and its plan.
   const OPS = {
-    lines: { fields: {}, required: [], who: BOTH, plan: planLines },
+    lines: { fields: { messages: {} }, required: [], who: BOTH, plan: planLines },
     start: { fields: { ask, brief: str(20000), now: str(500) }, required: ["ask", "brief"], who: BOTH, plan: planStart },
     add: { fields: { ask, messages, context: str(4000), now: str(500) }, required: ["ask", "messages"], who: MAIN, plan: planAdd },
     now: { fields: { ask, now: str(500), title: str(500) }, required: ["ask", "now"], who: BOTH, plan: planNow },

@@ -263,6 +263,11 @@ test("the main conversation's note names what nobody filed and the lines nothing
   assert.equal(await w.side.lineTool.noteFor(w.asks.ask(gift.id).work_session), "");
 });
 
+test("Manta's own chat gets the ask_line tool once no project is in the trial", async (t) => {
+  const own = box(t);
+  assert.deepEqual(await own.side.toolScope(keep, "ses_own"), { status: "ok", keep: ["askLine"] });
+});
+
 test("without side chats there is no note and no conversation is looked up; a message that can't be read is named by its id", async (t) => {
   const off = box(t, { lines: [] });
   assert.equal(await off.side.lineTool.noteFor("ses_main"), "");

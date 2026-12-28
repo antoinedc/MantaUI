@@ -128,3 +128,8 @@ test("the lead brief carries the ask rules only in a chat that records asks", as
 test("the main conversation's side chat rules say a part left unfiled may be opened", () => {
   assert.match(ASK_LINE_RULES, /part of a read message that was left unfiled: `open`/);
 });
+
+test("both side chat rule sets say what counts as finished", () => {
+  const sentence = "Something live or delivered that only waits for the user to try it is finished, and work you do within the reply is finished in that same reply.";
+  for (const rules of [ASK_LINE_RULES, ASK_WORK_RULES]) assert.ok(rules.includes(sentence));
+});
