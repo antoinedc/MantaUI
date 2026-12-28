@@ -7,9 +7,11 @@
 // POST to manta-server's /api/app-control; this module is the dispatch target.
 //
 // Mirrors src/server/peers.mjs: pure logic with injected I/O, live reads, no
-// durable store. Every action resolves the caller's session the way peers.mjs
+// durable store. Every action resolves the caller's workspace the way peers.mjs
 // does — by sessionID first, falling back to matching `directory` against a
-// window's pane path — via the shared resolveWorkspace.
+// window's pane path — via the shared resolveWorkspace. A folder match gives the
+// workspace ONLY: a caller with no window (side chat, voice line, subagent) is
+// never the chat that happens to sit in its folder.
 //
 // Client-visible effects are published on the bus as ONE kind, `appControl`,
 // with an `action` discriminator. The bus envelope ({ kind:"appControl",
@@ -23,6 +25,11 @@ import { resolveWorkspace } from "./peers.mjs";
 import { fuzzyMatchModel, suggestModels } from "../shared/modelGuide.mjs";
 import { validateSessionName } from "./sessionNaming.mjs";
 
+// The caller's own window, or null when only its folder matched.
+function ownWindow(loc) {
+  return loc.matchedBy === "session" ? loc.self : null;
+}
+
 // Compact the caller's session. opencode already emits `session.compacted`
 // and the renderer already reacts to it, so no bus event is needed here.
 export async function compactSession({ sessionID, directory }, deps = {}) {
@@ -30,10 +37,10 @@ export async function compactSession({ sessionID, directory }, deps = {}) {
   const compact = deps.compactSession || oc.compactSession;
   const projects = await listProjects();
   const loc = resolveWorkspace(projects, sessionID, directory);
-  if (!loc) {
+  if (!loc || !sessionID) {
     return { ok: false, error: "Could not locate your session in any tmux workspace." };
   }
-  await compact(loc.self.opencodeSessionId);
+  await compact(sessionID);
   return { ok: true };
 }
 
@@ -50,7 +57,7 @@ export async function switchModel({ sessionID, directory, query }, deps = {}) {
   const publish = deps.publish || (() => {});
   const projects = await listProjects();
   const loc = resolveWorkspace(projects, sessionID, directory);
-  if (!loc) {
+  if (!loc || !sessionID) {
     return { ok: false, error: "Could not locate your session in any tmux workspace." };
   }
   if (!query || !String(query).trim()) {
@@ -70,7 +77,7 @@ export async function switchModel({ sessionID, directory, query }, deps = {}) {
   }
   publish({
     action: "switch-model",
-    sessionId: loc.self.opencodeSessionId,
+    sessionId: sessionID,
     providerID: resolved.providerID,
     modelID: resolved.id,
   });
@@ -84,7 +91,7 @@ export async function switchModel({ sessionID, directory, query }, deps = {}) {
   };
 }
 
-// Rename the caller's own window (session). Validates the name, calls the
+// Rename the caller's own window (session); a caller without one is refused. Validates the name, calls the
 // tmux rename-window path through src/server/tmux.mjs (which owns every tmux
 // invocation, including its locale-safe spawn environment), and publishes an
 // `appControl` event so sidebars refresh without waiting for a poll.
@@ -97,16 +104,23 @@ export async function renameSession({ sessionID, directory, name }, deps = {}) {
   if (!loc) {
     return { ok: false, error: "Could not locate your session in any tmux workspace." };
   }
+  const self = ownWindow(loc);
+  if (!self) {
+    return {
+      ok: false,
+      error: "This conversation has no window of its own (a side chat, for example), so it can't be renamed. Nothing was renamed.",
+    };
+  }
   const valid = validateSessionName(name);
   if (!valid.ok) return valid;
   await renameWindow({
     sessionName: loc.project.tmuxSession,
-    windowIndex: loc.self.index,
+    windowIndex: self.index,
     newName: valid.name,
   });
   publish({
     action: "rename-session",
-    sessionId: loc.self.opencodeSessionId,
+    sessionId: self.opencodeSessionId,
     name: valid.name,
   });
   return { ok: true, name: valid.name };
@@ -123,15 +137,14 @@ export async function listSessions({ sessionID, directory }, deps = {}) {
   if (!loc) {
     return { ok: false, error: "Could not locate your session in any tmux workspace." };
   }
+  const self = ownWindow(loc);
   const wins = loc.project.windows || [];
   const sessions = await Promise.all(
     wins.map(async (w) => {
       const branch = await getVcsBranch(w.paneCurrentPath).catch(() => null);
       const caller =
-        w === loc.self ||
-        (!!loc.self?.opencodeSessionId &&
-          !!w.opencodeSessionId &&
-          w.opencodeSessionId === loc.self.opencodeSessionId);
+        w === self ||
+        (!!self?.opencodeSessionId && w.opencodeSessionId === self.opencodeSessionId);
       return {
         name: w.name,
         index: w.index,
@@ -144,7 +157,7 @@ export async function listSessions({ sessionID, directory }, deps = {}) {
   return {
     ok: true,
     workspace: loc.project.tmuxSession,
-    self: loc.self.name,
+    self: self?.name ?? null,
     sessions,
   };
 }

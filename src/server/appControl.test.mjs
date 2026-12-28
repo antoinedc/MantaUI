@@ -64,11 +64,20 @@ test("compactSession resolves by sessionID and compacts that session", async () 
   assert.deepEqual(calls.compact, ["ses_a2"]);
 });
 
-test("compactSession falls back to resolving by directory", async () => {
+// A conversation with no window (side chat, voice line) matches its folder only:
+// that gives the workspace, never somebody else's chat as "this chat".
+test("compactSession compacts a window-less caller itself, not the chat in its folder", async () => {
   const { calls, deps } = harness();
-  const r = await compactSession({ sessionID: "ses_unknown", directory: "/work/beta" }, deps);
+  const r = await compactSession({ sessionID: "ses_side", directory: "/work/beta" }, deps);
   assert.equal(r.ok, true);
-  assert.deepEqual(calls.compact, ["ses_b0"]);
+  assert.deepEqual(calls.compact, ["ses_side"]);
+});
+
+test("compactSession without a sessionID compacts nothing", async () => {
+  const { calls, deps } = harness();
+  const r = await compactSession({ directory: "/work/beta" }, deps);
+  assert.equal(r.ok, false);
+  assert.equal(calls.compact.length, 0);
 });
 
 test("compactSession errors when the caller's workspace can't be resolved", async () => {
@@ -122,6 +131,22 @@ test("switchModel errors without a query and when unresolvable", async () => {
   assert.equal(published.length, 0);
 });
 
+test("switchModel switches a window-less caller itself, not the chat in its folder", async () => {
+  const { published, deps } = harness();
+  const r = await switchModel({ sessionID: "ses_side", directory: "/work/beta", query: "opus" }, deps);
+  assert.equal(r.ok, true);
+  assert.deepEqual(published, [
+    { action: "switch-model", sessionId: "ses_side", providerID: "anthropic", modelID: "claude-opus-4-7" },
+  ]);
+});
+
+test("switchModel without a sessionID switches nothing", async () => {
+  const { published, deps } = harness();
+  const r = await switchModel({ directory: "/work/beta", query: "opus" }, deps);
+  assert.equal(r.ok, false);
+  assert.equal(published.length, 0);
+});
+
 // ---------------------------------------------------------------------------
 // renameSession — validation + tmux call + bus payload
 // ---------------------------------------------------------------------------
@@ -141,6 +166,15 @@ test("renameSession rejects an invalid name without calling tmux", async () => {
   assert.equal(r.ok, false);
   assert.match(r.error, /can't contain “:”/);
   assert.equal(calls.rename.length, 0);
+});
+
+test("renameSession from a window-less caller renames nothing and says why", async () => {
+  const { published, calls, deps } = harness();
+  const r = await renameSession({ sessionID: "ses_side", directory: "/work/beta", name: "Mine" }, deps);
+  assert.equal(r.ok, false);
+  assert.match(r.error, /no window of its own.*Nothing was renamed/);
+  assert.equal(calls.rename.length, 0);
+  assert.equal(published.length, 0);
 });
 
 // ---------------------------------------------------------------------------
@@ -164,7 +198,8 @@ test("listSessions falls back to resolving by directory", async () => {
   const r = await listSessions({ sessionID: "ses_x", directory: "/work/beta" }, deps);
   assert.equal(r.ok, true);
   assert.equal(r.workspace, "beta");
-  assert.equal(r.self, "b0");
+  assert.equal(r.self, null);
+  assert.deepEqual(r.sessions.map((w) => w.caller), [false]);
 });
 
 test("listSessions errors when unresolvable", async () => {
