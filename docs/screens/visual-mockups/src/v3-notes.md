@@ -92,3 +92,12 @@ mockup opens; whether pages without boards get the toolbar instead of Add a note
 spec, try @panzoom/panzoom in the real example (bundle in /tmp may be gone: npm i @panzoom/panzoom@4.6.2, esbuild),
 delete src/v3 and this file, commit.
 Guides retrieved (modern-web-guidance): toolbar, tooltip, dialog, ime-safe-enter-submit; 2d-panning returned nothing.
+
+## Update 4: rework APPLIED and working (do NOT run rework.py again; edit template.html directly, src/v3 is stale and to delete)
+Smoke run in the locked frame (desktop, Chrome): select → double-click in three levels → edit text in place → Esc ladder →
+drag to move → corner and edge resize → arrows reorder → Tab / Shift+Enter / Enter → comment bubble → draw → Space-pan,
+Ctrl-wheel zoom, Shift+1 → undo all (exact original) → redo → Send → v4 checks. No console message.
+Fixed on the way: thin elements (edge grabbed from outside), markers under the handles, undo with focus on body, toast above toolbar.
+Scratch scripts: /tmp/opencode/task-e0845a3a/smoke.mjs and dbg.mjs (may be wiped; not the real checks).
+Still to do: phone by finger, full-size view, dark, shrink the rest of the page + the two research blocks + ≤2 decisions,
+rewrite src/checks/*.mjs (all eight still test v2 and will fail), spec, panzoom try, delete src/v3 + this file.

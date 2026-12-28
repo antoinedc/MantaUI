@@ -47,7 +47,6 @@ h2 { font-size: 18px; font-weight: 600; line-height: 1.3; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 .btn.quiet { border-color: transparent; background: none; color: var(--tx2); }
 .btn.quiet:hover { background: var(--fill-hover); }
-.btn[data-adding] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
 
 /* ---- the example: a stand-in for the page viewer */
 .sim { margin-top: 14px; font-size: 13px; color: var(--tx2); max-width: 90ch; }
@@ -57,9 +56,6 @@ h2 { font-size: 18px; font-weight: 600; line-height: 1.3; }
 .vhead .t { font-weight: 600; font-size: 14px; }
 .ver { font: 12px var(--mono); color: var(--tx2); padding: 3px 6px; border: 1px solid var(--border-subtle); border-radius: 4px; }
 .vhead .grow { flex: 1; }
-.zoomer { display: inline-flex; align-items: center; gap: 4px; }
-.zoomer .btn { min-width: 32px; padding: 5px 8px; }
-.zoomer output { font: 12px var(--mono); color: var(--tx2); min-width: 44px; text-align: center; }
 .mbar { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; padding: 8px 14px; border-bottom: 1px dashed var(--border); font-size: 13px; color: var(--tx2); }
 .mbar .ctl { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .opts { display: inline-flex; flex-wrap: wrap; gap: 4px; }
@@ -67,7 +63,6 @@ h2 { font-size: 18px; font-weight: 600; line-height: 1.3; }
 .opts button:hover { background: var(--raised); }
 .opts button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .opts button:disabled { opacity: .55; cursor: not-allowed; }
-.mbar .why { flex-basis: 100%; }
 
 .surface { position: relative; height: 470px; overflow: hidden; background: var(--panel); background-image: radial-gradient(var(--border) 1px, transparent 1px); background-size: 20px 20px; touch-action: pan-y; cursor: grab; -webkit-user-select: none; user-select: none; }
 .surface.panning { cursor: grabbing; }
@@ -75,14 +70,7 @@ h2 { font-size: 18px; font-weight: 600; line-height: 1.3; }
 .plane { position: absolute; left: 0; top: 0; transform-origin: 0 0; display: flex; gap: 36px; padding: 20px 24px 24px; width: max-content; align-items: flex-start; }
 .ov { position: absolute; inset: 0; pointer-events: none; }
 .ov > * { pointer-events: auto; }
-.adding .plane, .adding .plane * { cursor: crosshair; }
 .drawing .board { touch-action: none; }
-.tools { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 6px 14px; border-bottom: 1px solid var(--border-subtle); background: var(--accent-soft); }
-.tbar { display: inline-flex; flex-wrap: wrap; gap: 6px 12px; }
-.tg { display: inline-flex; gap: 4px; }
-.tools .btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
-.tools .xs { color: var(--tx2); flex: 1 1 220px; }
-.hint { padding: 6px 14px; font-size: 12px; color: var(--tx3); border-top: 1px solid var(--border-subtle); }
 .status { padding: 8px 14px; font-size: 13px; background: var(--card); border-bottom: 1px solid var(--border-subtle); min-height: 37px; }
 .status b { font-weight: 600; }
 .k-done b { color: var(--ok); } .k-failed b { color: var(--danger); } .k-changed b, .k-unclear b { color: var(--warn); }
@@ -101,7 +89,6 @@ h2 { font-size: 18px; font-weight: 600; line-height: 1.3; }
 .selecting .ink { touch-action: none; }
 .selecting .ink .hit { pointer-events: stroke; cursor: move; touch-action: none; } .selecting .ink .hit.fill { pointer-events: all; }
 .lifted { position: relative; z-index: 3; opacity: .9; box-shadow: 0 8px 24px rgba(0, 0, 0, .25); } .lifted, .lifted * { pointer-events: none !important; }
-.moving .plane, .moving .plane *, .moving .grip { cursor: grabbing !important; }
 .bname { display: inline-flex; align-items: center; min-height: 28px; padding: 2px 4px; margin-bottom: 4px; border: 0; border-radius: 4px; background: none; font: 600 12px/1.2 var(--sans); color: var(--tx2); cursor: zoom-in; }
 .bname:hover { color: var(--accent); }
 /* zoomed out, the name keeps a 24 px target: the extra reaches into the empty space above and to the right of it */
@@ -140,43 +127,9 @@ h2 { font-size: 18px; font-weight: 600; line-height: 1.3; }
 .mark { position: absolute; display: grid; place-items: center; min-width: 24px; height: 24px; padding: 0 6px; border: 2px solid var(--card); border-radius: 12px; background: var(--accent); color: var(--on-accent); font: 600 12px/1 var(--sans); cursor: pointer; }
 .mark.inkm { background: light-dark(#B4136F, #FF7AC3); }
 .mark.sent { background: light-dark(#5B6779, #8E9BB0); } .mark.built { background: var(--ok); } .mark.open { background: var(--warn); }
-.mine { position: absolute; border: 1.5px dashed var(--accent); border-radius: 4px; pointer-events: none !important; }
-.mine span { position: absolute; left: 16px; top: -11px; font: 600 10px/1 var(--sans); padding: 3px 5px; border-radius: 3px; background: var(--accent); color: var(--on-accent); white-space: nowrap; }
 .selbox { position: absolute; border: 2px solid var(--accent); border-radius: 4px; pointer-events: none !important; }
-.handle { position: absolute; width: 32px; height: 32px; margin: -16px 0 0 -16px; padding: 0; border: 0; background: none; touch-action: none; }
-.handle::after { content: ""; position: absolute; inset: 10px; border-radius: 50%; background: var(--card); border: 2px solid var(--accent); }
-.handle.e { cursor: ew-resize; } .handle.s { cursor: ns-resize; } .handle.se { cursor: nwse-resize; }
-/* the move grip: a visible place to drag the selected element by; with a mouse the element itself works too */
-.grip { position: absolute; width: 32px; height: 32px; margin: -16px 0 0 -16px; padding: 0; border: 0; background: none; touch-action: none; cursor: grab; -webkit-user-select: none; user-select: none; }
-.grip::after { content: ""; position: absolute; inset: 5px; border-radius: 6px; background: var(--accent) radial-gradient(var(--on-accent) 1.3px, transparent 1.6px) 1px 1px / 7px 7px; border: 2px solid var(--card); }
 .dropline { position: absolute; border-radius: 2px; background: var(--accent); box-shadow: 0 0 0 2px var(--card); pointer-events: none !important; }
-@media (pointer: coarse) { .handle, .grip { width: 44px; height: 44px; margin: -22px 0 0 -22px; } .handle::after { inset: 14px; } .grip::after { inset: 10px; } }
 
-.composer { position: sticky; bottom: 8px; z-index: 5; margin: 8px 10px; padding: 10px 12px; background: var(--card); border: 1px solid var(--accent); border-radius: var(--r-lg); box-shadow: 0 6px 24px rgba(0, 0, 0, .18); }
-/* words on the left, the element's own controls on the right; one column on a phone, where Close comes last */
-.composer { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 0 20px; }
-.composer:has(#c-el[hidden]) { grid-template-columns: minmax(0, 1fr); }
-.c-left { grid-column: 1; min-width: 0; display: flex; flex-direction: column; }
-.c-left textarea { flex: 1; }
-#c-el { grid-column: 2; grid-row: 1 / span 2; min-width: 0; }
-.c-acts { grid-column: 1; }
-#c-el .c-row:first-child { margin-top: 0; }
-.c-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
-.composer textarea { display: block; width: 100%; margin-top: 6px; min-height: 52px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--canvas); font-size: 14px; resize: vertical; }
-.c-row { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 8px; font-size: 13px; color: var(--tx2); }
-.c-l { flex: none; width: 38px; font-weight: 600; color: var(--tx1); }
-.c-row input { flex: 1 1 160px; min-width: 0; min-height: 32px; padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--canvas); font: inherit; font-size: 14px; color: var(--tx1); }
-.c-now { flex: 1 1 140px; }
-.c-ax { display: inline-flex; align-items: center; gap: 4px; }
-.c-ax .btn { min-width: 32px; padding: 5px 8px; }
-.c-ax output { font: 12px var(--mono); min-width: 96px; text-align: center; color: var(--tx1); }
-.c-msg { margin-top: 6px; font-size: 13px; color: var(--tx2); min-height: 20px; }
-.c-msg.warn { color: var(--warn); }
-.c-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-.notes { padding: 12px 14px 14px; border-top: 1px solid var(--border-subtle); }
-.notes h3 { font-size: 14px; font-weight: 600; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.notes .nlist, .notes .nempty, .notes .sentline { max-width: 760px; }
-.nsec { margin-top: 10px; font-size: 12px; font-weight: 600; color: var(--tx3); text-transform: uppercase; letter-spacing: .04em; }
 .nlist li { margin-top: 6px; }
 .ni { display: flex; gap: 8px; width: 100%; text-align: left; padding: 7px 9px; border: 1px solid var(--border-subtle); border-radius: var(--r-sm); background: var(--card); cursor: pointer; font-size: 13px; }
 .ni:hover { border-color: var(--border-strong); }
@@ -186,12 +139,6 @@ h2 { font-size: 18px; font-weight: 600; line-height: 1.3; }
 .ni .tx { display: block; overflow-wrap: anywhere; }
 .ni .o { display: block; font-size: 12px; margin-top: 2px; }
 .ni .o.built { color: var(--ok); } .ni .o.open { color: var(--warn); } .ni .o.yours { color: var(--accent); } .ni .o.unchecked, .ni .o.inkw { color: var(--tx2); }
-.nempty { margin-top: 8px; font-size: 13px; color: var(--tx2); }
-.nacts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
-.sentline { margin-top: 10px; font-size: 13px; padding: 7px 9px; border-radius: var(--r-sm); background: var(--ok-bg); }
-.saybar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 8px 14px; border-bottom: 1px solid var(--border-subtle); font-size: 13px; color: var(--tx2); }
-.saybar .sl { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
-.saybar .why { flex-basis: 100%; }
 .say { display: flex; flex-wrap: wrap; gap: 6px; }
 .say button { min-height: 30px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 15px; background: var(--card); cursor: pointer; font-size: 13px; text-align: left; }
 .say button:hover { background: var(--raised); }
@@ -252,29 +199,89 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
   h1 { font-size: 22px; }
   .wrap { padding: 0 12px; } .top { padding: 18px 12px 0; }
   /* on a phone the boards stack and the page scrolls as usual: no pan, no zoom */
-  .zoomer, .grip { display: none; }
   .surface { height: auto; overflow: visible; touch-action: auto; cursor: auto; }
   .plane { position: static; transform: none !important; flex-direction: column; align-items: center; width: auto; gap: 18px; padding: 14px 12px 18px; }
   .board { width: min(var(--w), 100%); }
   .bname { cursor: default; }
-  /* the boards come before the lines to say; the answer line stays in view */
-  .saybar { order: 1; border-bottom: 0; border-top: 1px solid var(--border-subtle); } .composer { order: 1; } .notes { order: 2; }
-  /* the tools stay in reach while the page scrolls: one row that sticks, the answer line under it */
-  .tools { display: contents; } .tools > .tag { display: none; }
-  .tbar { position: sticky; top: 0; z-index: 5; padding: 6px 10px; gap: 6px 8px; background: var(--accent-soft); border-bottom: 1px solid var(--border-subtle); } .tbar .btn { padding-inline: 9px; }
-  .tools > .xs { flex: none; padding: 6px 14px; background: var(--accent-soft); border-bottom: 1px solid var(--border-subtle); } .tools > .xs::before { content: "Proposal · "; font-weight: 600; }
-  .status { position: sticky; top: var(--th, 0px); z-index: 4; }
-  .handle { width: 44px; height: 44px; margin: -22px 0 0 -22px; } .handle::after { inset: 14px; }
   .cards, .decide, .inout { grid-template-columns: 1fr; }
-  .composer { grid-template-columns: minmax(0, 1fr); } #c-el { grid-column: 1; grid-row: auto; } #c-el .c-row:first-child { margin-top: 8px; }
-  .composer textarea { min-height: 38px; } .c-msg:empty { display: none; }
-  #r-size .c-ax { flex: 1 1 calc(100% - 50px); display: grid; grid-template-columns: 52px 44px 1fr 44px; } #r-size .c-ax + .c-ax { margin-left: 48px; }
   .tblwrap { overflow: visible; }
   table { min-width: 0; } table, tbody, tr, td { display: block; } thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   tr { padding: 10px 12px; border-bottom: 1px solid var(--border-subtle); } tr:last-child { border-bottom: 0; }
   td { padding: 0; border: 0; margin-top: 6px; } td:first-child { margin-top: 0; font-size: 14px; }
   td[data-th]::before { content: attr(data-th); display: block; font-size: 11px; font-weight: 600; color: var(--tx3); }
   td.pick { margin: 8px -6px 0; padding: 6px; border-radius: var(--r-sm); }
+}
+
+/* ---- v3: the canvas. One floating toolbar; selection, handles and comments are drawn over the page, never beside it. */
+.viewer { overflow: clip; }
+.vhead { gap: 6px; }
+.ib { display: inline-grid; place-items: center; min-width: 32px; min-height: 32px; padding: 0; border: 1px solid transparent; border-radius: var(--r-sm); background: none; color: var(--tx2); cursor: pointer; }
+.ib svg, .tb svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+@media (hover: hover) { .ib:hover { background: var(--fill-hover); color: var(--tx1); } }
+.ib[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.ib.sm { min-width: 28px; min-height: 28px; }
+.mbar { padding: 6px 14px; border-bottom: 1px solid var(--border-subtle); gap: 6px 16px; font-size: 12px; }
+.opts button { min-height: 26px; padding: 2px 9px; font-size: 12px; }
+.surface { height: clamp(420px, 68vh, 640px); }
+.glass { position: absolute; inset: 0; pointer-events: none !important; }
+.adding .glass { pointer-events: auto !important; cursor: default; }
+.viewer[data-tool="hand"] .glass, .viewer.space .glass { cursor: grab; touch-action: none; }
+.viewer .panning .glass { cursor: grabbing; }
+.viewer[data-tool="text"] .glass { cursor: text; }
+.viewer[data-tool="comment"] .glass { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M4 4h16v12h-9l-5 4v-4H4z' fill='%231764D8' stroke='white' stroke-width='1.5' stroke-linejoin='round'/%3E%3C/svg%3E") 5 20, crosshair; }
+.drawing .glass { cursor: crosshair; touch-action: none; }
+.editing .glass { pointer-events: none !important; }
+.moving .glass, .moving .selbox { cursor: grabbing !important; }
+.plane [contenteditable] { outline: none; cursor: text; -webkit-user-select: text; user-select: text; }
+.hov { position: absolute; border: 1.5px solid var(--accent); pointer-events: none !important; }
+.selbox { border: 1.5px solid var(--accent); border-radius: 0; pointer-events: auto !important; touch-action: none; }
+.viewer:not([data-tool="move"]) .selbox, .selbox.typing { pointer-events: none !important; }
+.sname { position: absolute; left: -1.5px; bottom: 100%; margin-bottom: 3px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; font: 500 11px/1.2 var(--sans); color: var(--accent); white-space: nowrap; pointer-events: none; }
+.ssize { position: absolute; left: 50%; top: 100%; translate: -50% 6px; padding: 3px 5px; border-radius: 3px; background: var(--accent); color: var(--on-accent); font: 500 11px/1 var(--sans); white-space: nowrap; pointer-events: none; }
+.ssize.warn { background: var(--warn); }
+.hd { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; background: var(--card); border: 1.5px solid var(--accent); touch-action: none; }
+.hd::after { content: ''; position: absolute; inset: -9.5px; }                 /* a 24 px target around an 8 px square */
+.hd.nw, .hd.se { cursor: nwse-resize; } .hd.ne, .hd.sw { cursor: nesw-resize; }
+.ed { position: absolute; touch-action: none; }
+.ed.n, .ed.s { cursor: ns-resize; } .ed.e, .ed.w { cursor: ew-resize; }
+@media (pointer: coarse) { .hd::after { inset: -19.5px; } }
+.mark { box-shadow: 0 1px 4px rgba(13, 17, 24, .25); }
+.dock { position: absolute; left: 50%; bottom: 14px; translate: -50% 0; z-index: 5; display: flex; flex-direction: column; align-items: center; gap: 6px; cursor: auto; }
+.tb { display: flex; align-items: center; gap: 2px; padding: 4px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); box-shadow: 0 6px 20px rgba(13, 17, 24, .16), 0 1px 3px rgba(13, 17, 24, .1); }
+.tb button { position: relative; display: grid; place-items: center; min-width: 36px; min-height: 36px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--tx1); cursor: pointer; }
+@media (hover: hover) { .tb button:hover { background: var(--fill-hover); } }
+.tb button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.tb button[aria-disabled="true"] { opacity: .4; cursor: default; }
+.tb [role="separator"] { width: 0; height: 20px; margin: 0 4px; border-left: 1px solid var(--border); }
+@media (pointer: coarse) { .tb button { min-width: 44px; min-height: 44px; } }
+/* the tool's name and letter, above the bar so it never covers the next tool; the product's window has no native hint popover yet */
+.tb button::after { content: attr(data-tip); position: absolute; left: 50%; bottom: calc(100% + 10px); translate: -50% 0; padding: 5px 8px; border: 1px solid transparent; border-radius: 6px; background: var(--tx1); color: var(--card); font: 500 12px/1 var(--sans); white-space: nowrap; pointer-events: none; opacity: 0; }
+@media (hover: hover) { .tb button:hover::after { opacity: 1; } }
+.tb button:focus-visible::after { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) { .tb button:hover::after { transition: opacity .1s .4s; } }
+.zbtn { position: absolute; right: 12px; bottom: 14px; z-index: 5; min-height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--tx2); font: 500 12px/1 var(--sans); cursor: pointer; }
+.status { width: max-content; max-width: min(560px, calc(100vw - 48px)); min-height: 0; padding: 7px 12px; border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 6px 20px rgba(13, 17, 24, .14); cursor: auto; -webkit-user-select: text; user-select: text; }
+.status:empty { display: none; }
+.bubble { position: absolute; z-index: 7; width: 252px; padding: 10px; border: 1px solid var(--border); border-radius: 2px 12px 12px 12px; background: var(--card); box-shadow: 0 8px 24px rgba(13, 17, 24, .2); cursor: auto; -webkit-user-select: text; user-select: text; }
+.b-h { margin-bottom: 6px; font-size: 12px; color: var(--tx2); overflow-wrap: anywhere; } .b-h b { color: var(--tx1); }
+.bubble textarea { display: block; width: 100%; min-height: 56px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); font-size: 13px; resize: none; }
+@media (pointer: coarse) { .bubble textarea { font-size: 16px; } }
+.b-o { margin-top: 6px; font-size: 12px; } .b-o.built { color: var(--ok); } .b-o.open { color: var(--warn); }
+.b-a { display: flex; justify-content: space-between; gap: 6px; margin-top: 8px; }
+.pop { position: fixed; inset: auto; margin: 0; width: min(380px, calc(100vw - 24px)); max-height: min(60vh, 480px); overflow: auto; overscroll-behavior: contain; padding: 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); color: var(--tx1); box-shadow: 0 12px 32px rgba(13, 17, 24, .2); }
+.pop h3 { font-size: 13px; font-weight: 600; }
+.pop .nlist li { display: flex; gap: 2px; align-items: flex-start; margin-top: 6px; } .pop .ni { flex: 1; min-width: 0; }
+.pop .say { flex-direction: column; margin-top: 8px; } .pop .say button { width: 100%; border-radius: 8px; }
+.pop .pf { display: flex; justify-content: flex-end; margin-top: 10px; }
+#full { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: var(--canvas); color: var(--tx1); overflow: hidden; overscroll-behavior: contain; }
+#full .viewer { height: 100%; margin: 0; border: 0; border-radius: 0; }
+#full .surface { flex: 1; height: auto; }
+html.full { overflow: hidden; }
+.how td:first-child, .how th:first-child { white-space: nowrap; }
+@media (max-width: 759px) {
+  .dock { position: sticky; left: auto; bottom: 10px; translate: none; width: max-content; margin: 8px auto 10px; }
+  .tb [data-tool="hand"], .tb [data-tool="draw"], .tb .d, #kinds, .zbtn, #fullbtn { display: none; }
+  .how td:first-child { white-space: normal; }
 }
 </style>
 </head>
@@ -288,24 +295,19 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
 
 <section class="wrap ex" aria-labelledby="ex-h">
   <h2 id="ex-h" class="vh">Working example</h2>
-  <p class="sim"><b>Try it: the frame below works. Press Add a note to get the tools.</b> Simulated in it: voice (you press a line instead of saying it), Send and the agent’s next version, and keeping notes after a restart. Controls marked <span class="tag">Proposal</span> do not exist in the product today.</p>
+  <p class="sim"><b>Try it.</b> The toolbar in the canvas is the <span class="tag">Proposal</span>. Simulated: voice, Send and the next version.</p>
 
-  <div class="viewer" id="viewer">
+  <div id="vslot">
+  <div class="viewer" id="viewer" data-tool="use">
     <div class="vhead">
       <span class="t">Servers: sandbox limit</span><span class="ver" id="ver">v3</span>
       <span class="grow"></span>
-      <span class="zoomer" id="zoomer"><span class="tag">Proposal</span>
-        <button type="button" class="btn" id="zout" aria-label="Zoom out">−</button><output id="zpct" aria-label="Zoom">100%</output><button type="button" class="btn" id="zin" aria-label="Zoom in">+</button>
-        <button type="button" class="btn" id="zfit">Fit</button></span>
-      <button type="button" class="btn" id="notesbtn">Add a note</button>
-    </div>
-
-    <div class="tools" id="tools" hidden>
-      <span class="tag">Proposal</span>
-      <span class="tbar" id="tbar" role="toolbar" aria-label="Editing tools"><span class="tg" role="group" aria-label="Tool">
-        <button type="button" class="btn" data-tool="select" aria-pressed="true">Select</button><button type="button" class="btn" data-tool="pen" aria-pressed="false">Pen</button><button type="button" class="btn" data-tool="arrow" aria-pressed="false">Arrow</button><button type="button" class="btn" data-tool="box" aria-pressed="false">Box</button></span>
-      <span class="tg"><button type="button" class="btn" id="t-undo">Undo</button><button type="button" class="btn" id="t-redo">Redo</button></span></span>
-      <span class="xs" id="t-hint"></span>
+      <button type="button" class="ib" id="t-undo" hidden aria-label="Undo" title="Undo (Ctrl or ⌘ + Z)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6 4 11l5 5M4 11h10a5 5 0 0 1 0 10h-3"/></svg></button>
+      <button type="button" class="ib" id="t-redo" hidden aria-label="Redo" title="Redo (Ctrl or ⌘ + Shift + Z)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6 5 5-5 5M20 11H10a5 5 0 0 0 0 10h3"/></svg></button>
+      <button type="button" class="btn" id="chg" popovertarget="chg-pop" hidden></button>
+      <button type="button" class="btn primary" id="n-send" hidden>Send</button>
+      <button type="button" class="ib" id="mic" popovertarget="say-pop" aria-label="Say it (simulated voice)" title="Say it (simulated voice)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V7a3 3 0 0 0-3-3ZM6 11.5a6 6 0 0 0 12 0M12 17.5V21"/></svg></button>
+      <button type="button" class="ib" id="fullbtn" aria-pressed="false" aria-label="Full size" title="Full size"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9V5h4M19 9V5h-4M5 15v4h4M19 15v4h-4"/></svg></button>
     </div>
 
     <!-- The mockup's own controls. Each option says which choice it sets, to what, and (for "Show") what must be showing afterwards. -->
@@ -322,69 +324,57 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
           <button type="button" data-manta-control="rows" data-manta-value="comfortable" aria-pressed="true">Comfortable</button>
           <button type="button" data-manta-control="rows" data-manta-value="compact" aria-pressed="false">Compact</button>
         </div></div>
-      <p class="xs why" id="mwhy">These are the mockup’s own controls. “Paused” is wired to nothing on purpose, to show an honest failure.</p>
     </div>
 
-    <div class="saybar" id="voice">
-      <span class="sl">Say it <span class="tag">Simulated voice</span></span>
-      <ul class="say" id="say"></ul>
-      <p class="xs why" id="v-why"></p>
-    </div>
-    <p class="status" id="status" role="status">Click a control, say a line, or use a board: “Start a sandbox” works.</p>
-
-    <div class="surface" id="surface" tabindex="0" role="group" aria-label="Boards. Arrow keys move the view, plus and minus zoom, zero fits.">
+    <div class="surface" id="surface" tabindex="0" role="group" aria-label="Canvas with three boards">
       <div class="plane" id="plane"></div>
       <div class="ov" id="ov">
+        <div class="glass" id="glass"></div>
+        <div class="hov" id="hov" hidden></div>
         <div id="marks"></div>
-        <div class="selbox" id="selbox" hidden></div>
-        <button type="button" class="handle e" id="h-e" hidden aria-label="Width handle. Left and right arrow keys resize."></button>
-        <button type="button" class="handle s" id="h-s" hidden aria-label="Height handle. Up and down arrow keys resize."></button>
-        <button type="button" class="handle se" id="h-se" hidden aria-label="Corner handle. Arrow keys resize width and height."></button>
-        <button type="button" class="grip" id="grip" hidden aria-label="Move handle. Drag to a new place, or use the arrow keys to move one place."></button>
+        <div class="selbox" id="selbox" hidden><span class="sname" id="sname"></span><span class="ssize" id="ssize"></span></div>
+        <i class="ed n" data-h="n" hidden></i><i class="ed s" data-h="s" hidden></i><i class="ed e" data-h="e" hidden></i><i class="ed w" data-h="w" hidden></i>
+        <i class="hd nw" data-h="nw" hidden></i><i class="hd ne" data-h="ne" hidden></i><i class="hd sw" data-h="sw" hidden></i><i class="hd se" data-h="se" hidden></i>
         <div class="dropline" id="drop" hidden></div>
+        <div class="bubble" id="bubble" hidden role="group" aria-labelledby="b-t">
+          <p class="b-h"><b id="b-t">Comment</b> <span id="b-w"></span></p>
+          <textarea id="b-x" rows="2" aria-label="Your comment" placeholder="Say what should change"></textarea>
+          <p class="b-o" id="b-o" hidden></p>
+          <div class="b-a"><button type="button" class="btn quiet" id="b-rm">Remove</button><button type="button" class="btn primary" id="b-ok">Done</button></div>
+        </div>
       </div>
-    </div>
-    <p class="hint" id="hint"></p>
-    <div class="composer" id="composer" hidden role="group" aria-labelledby="c-title">
-      <div class="c-left">
-        <div class="c-head"><b id="c-title">Note</b><span class="xs" id="c-where"></span></div>
-        <label class="vh" for="c-text">Your note</label>
-        <textarea id="c-text" rows="2" placeholder="Type a note"></textarea>
-        <p class="c-msg" id="c-msg"></p>
+      <div class="dock" id="dock">
+        <p class="status" id="status" role="status"></p>
+        <div class="tb" id="kinds" role="group" aria-label="Kind of mark" hidden>
+          <button type="button" data-kind="pen" aria-pressed="true" aria-label="Pen" data-tip="Pen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16c3-9 5 6 8-2s5 3 8-5"/></svg></button>
+          <button type="button" data-kind="arrow" aria-pressed="false" aria-label="Arrow" data-tip="Arrow"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M11 5h8v8"/></svg></button>
+          <button type="button" data-kind="box" aria-pressed="false" aria-label="Box" data-tip="Box"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="6.5" width="15" height="11" rx="1.5"/></svg></button>
+        </div>
+        <div class="tb" id="tbar" role="toolbar" aria-label="Tools" focusgroup="toolbar wrap">
+          <button type="button" data-tool="use" aria-pressed="true" aria-label="Use the mockup" data-tip="Use the mockup"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10-6.5Z"/></svg></button>
+          <span role="separator" aria-orientation="vertical"></span>
+          <button type="button" data-tool="move" aria-pressed="false" aria-label="Move" aria-keyshortcuts="V" data-tip="Move · V"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 4 12.5 6.5-5.3 1.7L11 18Z"/></svg></button>
+          <button type="button" data-tool="hand" aria-pressed="false" aria-label="Hand" aria-keyshortcuts="H" data-tip="Hand · H or hold Space"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 12V6.5a1.5 1.5 0 0 1 3 0V11m0-5.5a1.5 1.5 0 0 1 3 0V11m0-3.5a1.5 1.5 0 0 1 3 0V14a6 6 0 0 1-6 6h-.5a6 6 0 0 1-5-2.7L4.7 14a1.5 1.5 0 0 1 2.5-1.7l1.3 1.7"/></svg></button>
+          <button type="button" data-tool="text" aria-pressed="false" aria-label="Text" aria-keyshortcuts="T" data-tip="Text · T"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7V5.5h12V7M12 5.5v13M9.5 18.5h5"/></svg></button>
+          <button type="button" data-tool="comment" aria-pressed="false" aria-label="Comment" aria-keyshortcuts="C" data-tip="Comment · C"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5.5h14v10.5h-8l-4 3.5V16H5Z"/></svg></button>
+          <span role="separator" aria-orientation="vertical" class="d"></span>
+          <button type="button" data-tool="draw" aria-pressed="false" aria-label="Draw" aria-keyshortcuts="P" data-tip="Draw · P"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 19 1-4.5L15.5 5l3.5 3.5L9.5 18ZM13.5 7l3.5 3.5"/></svg></button>
+        </div>
       </div>
-      <div id="c-el">
-        <div class="c-row" id="r-size"><span class="c-l">Size</span>
-          <span class="c-ax">Width <button type="button" class="btn" id="w-less" aria-label="Narrower">−</button><output id="c-w"></output><button type="button" class="btn" id="w-more" aria-label="Wider">+</button></span>
-          <span class="c-ax">Height <button type="button" class="btn" id="h-less" aria-label="Shorter">−</button><output id="c-h"></output><button type="button" class="btn" id="h-more" aria-label="Taller">+</button></span>
-          <button type="button" class="btn quiet" id="c-unsize" hidden>Reset size</button></div>
-        <div class="c-row" id="r-move"><span class="c-l">Place</span>
-          <button type="button" class="btn" id="m-prev">Move up</button><button type="button" class="btn" id="m-next">Move down</button>
-          <span class="c-now" id="c-place"></span>
-          <button type="button" class="btn quiet" id="c-unmove" hidden>Put back</button></div>
-        <div class="c-row" id="r-text"><label class="c-l" for="c-txt">Text</label>
-          <input id="c-txt" type="text" autocomplete="off" spellcheck="false">
-          <span class="c-now" id="c-notext" hidden>Several parts here, so no single text to change. Say the new words in the note.</span>
-          <button type="button" class="btn quiet" id="c-untext" hidden>Reset text</button></div>
-        <div class="c-row"><span class="tag">Proposal</span>
-          <button type="button" class="btn" id="c-del">Delete this element</button>
-          <button type="button" class="btn quiet" id="c-outer">Select what it sits in</button></div>
-      </div>
-      <div class="c-acts">
-        <button type="button" class="btn" id="c-close">Close</button>
-        <button type="button" class="btn quiet" id="c-remove" hidden>Remove note</button>
-      </div>
+      <button type="button" class="zbtn" id="zfit" aria-label="Zoom to fit" title="Zoom to fit (Shift + 1)">100%</button>
     </div>
 
-    <div class="notes" id="notes">
-        <h3>Notes <span class="xs" id="n-sub"></span></h3>
-        <div id="n-body"></div>
-        <div class="nacts">
-          <button type="button" class="btn" id="n-add">Add a note</button>
-          <button type="button" class="btn primary" id="n-send" hidden>Send</button>
-          <button type="button" class="btn quiet" id="n-reset" hidden>Start over at v3</button>
-        </div>
-        <p class="sentline" id="n-sent" hidden></p>
+    <div popover id="chg-pop" class="pop" aria-labelledby="chg-h">
+      <h3 id="chg-h">Changes</h3>
+      <div id="n-body"></div>
+      <div class="pf"><button type="button" class="btn" id="n-reset" hidden>Start over at v3</button></div>
     </div>
+    <div popover id="say-pop" class="pop" aria-labelledby="say-h">
+      <h3 id="say-h">Say it <span class="tag">Simulated voice</span></h3>
+      <ul class="say" id="say"></ul>
+    </div>
+    <p class="vh" id="sr" role="status"></p>
+  </div>
   </div>
 </section>
 
@@ -519,6 +509,7 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
   </details>
 </section>
 </main>
+<dialog id="full" popover="manual" aria-label="Mockup, full size"></dialog>
 
 <!-- perfect-freehand 1.2.3 (MIT, see the notice inside): turns the points of a pen stroke into its outline. The only library on this page. -->
 <script>/*PF*/</script>
@@ -527,7 +518,7 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
 'use strict';
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const viewer = $('#viewer'), surface = $('#surface'), plane = $('#plane'), status = $('#status');
-const S = { state: 'ready', running: 8, rows: 'comfortable', version: 3, built: null, adding: false, tool: 'select', sel: null, notes: [], nextN: 1, seq: 1, hist: [], fut: [], ghost: null, z: { x: 0, y: 0, s: 1 }, canvas: true, pressing: false, swallow: false, sending: false, lift: 0 };
+const S = { state: 'ready', running: 8, rows: 'comfortable', version: 3, built: null, adding: false, tool: 'use', lastDraw: 'pen', sel: null, edit: null, bub: null, at: new Map(), full: false, notes: [], nextN: 1, seq: 1, hist: [], fut: [], ghost: null, z: { x: 0, y: 0, s: 1 }, canvas: true, pressing: false, swallow: false, sending: false, lift: 0 };
 const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const shown = el => !!el && el.getClientRects().length > 0;
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
@@ -538,7 +529,7 @@ const ROWS = [['web-preview', 'running', '12 min'], ['test-runner', 'running', '
 const RESULT = { ready: 'capacity-ready', full: 'capacity-full', error: 'load-error' };
 
 function boardHTML(b) {
-  const rows = '<ul class="rows" data-n="List">' + ROWS.map(r => `<li data-n="Row ${r[0]}"><b>${r[0]}</b><span class="st ${r[1]}">${r[1]}</span><span class="age">${r[2]}</span></li>`).join('') + '<li class="more" data-n="More line"><span>and <span class="js-more">5</span> more</span></li></ul>';
+  const rows = '<ul class="rows" data-n="List">' + ROWS.map(r => `<li data-n="Row ${r[0]}"><b data-n="Name ${r[0]}">${r[0]}</b><span class="st ${r[1]}" data-n="State ${r[0]}">${r[1]}</span><span class="age" data-n="Age ${r[0]}">${r[2]}</span></li>`).join('') + '<li class="more" data-n="More line"><span>and <span class="js-more">5</span> more</span></li></ul>';
   const meter = full => b.kind === 'meter' ? `<div class="meter big${full ? ' full' : ''}" data-n="Meter"><i></i><span class="js-meter"></span></div>` : `<div class="meter${full ? ' full' : ''}" data-n="Meter"><i></i></div>`;
   const start = off => `<button type="button" class="pbtn" data-n="Start button" ${off ? 'disabled' : 'data-act="start"'}>Start a sandbox</button>`;
   const foot = S.version === 3 ? '<p class="foot" data-n="Footnote">Sandboxes stop after 30 minutes idle.</p>' : '';   // the simulated v4 drops the footnote
@@ -632,10 +623,11 @@ const SENTENCE = {
   changed: l => ['k-changed', 'Changed, not confirmed', `“${l}” was pressed and the page changed. This mockup does not name what should appear, so no screen is confirmed.`],
   nothing: l => ['k-failed', 'Not done', `“${l}” was pressed and nothing changed.`],
 };
-function say(kind, by, text, lead) { status.className = 'status ' + kind; status.innerHTML = `${esc(by)}${by.endsWith('Manta') ? ':' : ' ·'} ${lead ? `<b>${esc(lead)}.</b> ` : ''}${esc(text)}`; }
+let sayT = 0;                                               // a short message over the canvas; it leaves by itself
+function say(kind, by, text, lead) { status.className = 'status ' + kind; status.innerHTML = `${esc(by)}${by.endsWith('Manta') ? ':' : ' ·'} ${lead ? `<b>${esc(lead)}.</b> ` : ''}${esc(text)}`; clearTimeout(sayT); sayT = setTimeout(() => { status.textContent = ''; }, 12000); }
 /* a click by hand goes through the same check */
 document.addEventListener('click', e => {
-  if (S.pressing || S.adding) return;
+  if (S.pressing) return;
   const opt = e.target.closest?.('[data-manta-control]'); if (!opt || !viewer.contains(opt)) return;
   const before = fingerprint(), was = opt.getAttribute('aria-pressed') === 'true';
   setTimeout(() => {
@@ -645,75 +637,101 @@ document.addEventListener('click', e => {
   }, 0);
 }, true);
 
-/* ================= 3. THE VIEWER: boards that move and zoom (stacked on a phone) ================= */
+/* ================= 3. THE CANVAS: boards that pan and zoom (stacked on a phone) ================= */
 const wide = matchMedia('(min-width: 760px)');
 const zoomNow = () => S.canvas ? S.z.s : 1;
-function applyView() { plane.style.transform = `translate(${S.z.x}px, ${S.z.y}px) scale(${S.z.s})`; plane.style.setProperty('--z', S.z.s); $('#zpct').textContent = Math.round(S.z.s * 100) + '%'; placeOverlay(); }
+function applyView() { plane.style.transform = `translate(${S.z.x}px, ${S.z.y}px) scale(${S.z.s})`; plane.style.setProperty('--z', S.z.s); $('#zfit').textContent = Math.round(S.z.s * 100) + '%'; placeOverlay(); }
 function fit() {
   if (!S.canvas) { S.z = { x: 0, y: 0, s: 1 }; return placeOverlay(); }
   const W = surface.clientWidth, H = surface.clientHeight, w = plane.offsetWidth, h = plane.offsetHeight;
-  const s = Math.min((W - 16) / w, (H - 16) / h, 1.25);
-  S.z = { s, x: (W - w * s) / 2, y: Math.max(8, (H - h * s) / 2) }; applyView();
+  const s = Math.min((W - 32) / w, (H - 84) / h, 1.25);        // room below for the toolbar
+  S.z = { s, x: (W - w * s) / 2, y: Math.max(8, (H - 60 - h * s) / 2) }; applyView();
 }
 function zoomTo(id) {
   if (!S.canvas) return $(`[data-board="${id}"]`, plane).scrollIntoView({ block: 'nearest' });
   const b = $(`[data-board="${id}"]`, plane), W = surface.clientWidth, H = surface.clientHeight;
-  const s = Math.min((W - 48) / b.offsetWidth, (H - 32) / b.offsetHeight, 2);
-  S.z = { s, x: W / 2 - (b.offsetLeft + b.offsetWidth / 2) * s, y: H / 2 - (b.offsetTop + b.offsetHeight / 2) * s }; applyView();
+  const s = Math.min((W - 48) / b.offsetWidth, (H - 100) / b.offsetHeight, 2);
+  S.z = { s, x: W / 2 - (b.offsetLeft + b.offsetWidth / 2) * s, y: (H - 60) / 2 - (b.offsetTop + b.offsetHeight / 2) * s }; applyView();
 }
 function zoomAt(cx, cy, factor) {
-  const r = surface.getBoundingClientRect(), px = cx - r.left, py = cy - r.top, s = Math.min(3, Math.max(.3, S.z.s * factor)), k = s / S.z.s;
+  const r = surface.getBoundingClientRect(), px = cx - r.left, py = cy - r.top, s = Math.min(4, Math.max(.2, S.z.s * factor)), k = s / S.z.s;
   S.z = { s, x: px - (px - S.z.x) * k, y: py - (py - S.z.y) * k }; applyView();
 }
 const centre = f => { const r = surface.getBoundingClientRect(); zoomAt(r.left + r.width / 2, r.top + r.height / 2, f); };
-$('#zin').onclick = () => centre(1.25); $('#zout').onclick = () => centre(.8); $('#zfit').onclick = fit;
+$('#zfit').onclick = fit;
 plane.addEventListener('click', e => { const b = e.target.closest('[data-zoom]'); if (b) zoomTo(b.dataset.zoom); });
-/* Ctrl or Cmd + wheel zooms. A plain wheel is left alone, so the page keeps scrolling. */
-surface.addEventListener('wheel', e => { if (!S.canvas || !(e.ctrlKey || e.metaKey)) return; e.preventDefault(); zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * .002)); }, { passive: false });
-surface.addEventListener('keydown', e => {
-  if (e.target !== surface || !S.canvas) return;
-  const move = { ArrowLeft: [40, 0], ArrowRight: [-40, 0], ArrowUp: [0, 40], ArrowDown: [0, -40] }[e.key];
-  if (move) { S.z.x += move[0]; S.z.y += move[1]; applyView(); } else if (e.key === '+' || e.key === '=') centre(1.25); else if (e.key === '-') centre(.8); else if (e.key === '0') fit(); else return;
-  e.preventDefault();
-});
-/* one pointer at a time on the surface: it draws (a draw tool is on), moves a drawing, or moves the boards */
-let pan = null, dr = null, dm = null;
-surface.addEventListener('pointerdown', e => {
-  if (e.button !== 0 || pan || dr || dm || e.target.closest('.handle, .mark, .grip')) return;
-  if (S.adding && S.tool !== 'select') return startDraw(e);
-  const shape = S.adding && e.target.closest('[data-draw]');
-  if (shape) { dm = { id: e.pointerId, n: +shape.dataset.draw, x: e.clientX, y: e.clientY, moved: false }; return; }
+/* Ctrl or Cmd + wheel (and a trackpad pinch, which arrives the same way) zooms at the pointer. A plain wheel pans when the canvas
+   fills the window; inside this page it is left alone, so the page keeps scrolling. */
+surface.addEventListener('wheel', e => {
   if (!S.canvas) return;
-  const sel = S.adding && e.pointerType !== 'touch' && selEl();
-  if (sel && sel.contains(e.target) && movable(sel)) { if (!mv) mv = { id: e.pointerId, el: sel, x: e.clientX, y: e.clientY, slot: null, on: false }; return; }   // dragging the selected element moves it, like its grip
-  if (!S.adding && e.target.closest('button')) return;
-  pan = { id: e.pointerId, x: e.clientX, y: e.clientY, tx: S.z.x, ty: S.z.y, moved: false };
+  if (e.ctrlKey || e.metaKey) { e.preventDefault(); return zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * .002 * (e.deltaMode ? 16 : 1))); }
+  if (!S.full) return;
+  e.preventDefault(); const side = e.shiftKey && !e.deltaX; S.z.x -= side ? e.deltaY : e.deltaX; S.z.y -= side ? 0 : e.deltaY; applyView();
+}, { passive: false });
+
+/* one pointer at a time: it pans, draws, moves a drawing, moves the selected element or resizes it */
+let pan = null, dr = null, dm = null, mv = null, rz = null, space = false, lastType = 'mouse';
+const DRAW = ['pen', 'arrow', 'box'], CHROME = '.dock, .zbtn, .bubble, .mark, .status';
+const under = (x, y) => document.elementsFromPoint(x, y).find(n => plane.contains(n) && !n.closest('.ink'))?.closest('[data-k]') ?? null;
+const inkAt = (x, y) => document.elementsFromPoint(x, y).find(n => n.closest?.('[data-draw]'))?.closest('[data-draw]') ?? null;
+surface.addEventListener('pointerdown', e => {
+  lastType = e.pointerType;
+  if (e.button !== 0 || pan || dr || dm || mv || rz || S.edit || e.target.closest(CHROME)) return;
+  if (S.bub != null) closeBubble();
+  if (S.adding) surface.focus({ preventScroll: true });
+  const pt = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  if (S.canvas && (S.tool === 'hand' || space)) { pan = { ...pt, tx: S.z.x, ty: S.z.y, moved: false, free: true }; return; }
+  if (DRAW.includes(S.tool)) return startDraw(e);
+  if (S.tool === 'move') {
+    const h = e.target.closest('[data-h]'); if (h) return startResize(e, h.dataset.h);
+    const shape = inkAt(e.clientX, e.clientY); if (shape) { dm = { ...pt, n: +shape.dataset.draw, moved: false }; return; }
+    const sel = selEl(); if (e.target === selbox && sel && movable(sel)) mv = { ...pt, el: sel, slot: null, on: false };
+    return;
+  }
+  if (S.tool === 'use' && S.canvas && !e.target.closest('button, a, input')) pan = { ...pt, tx: S.z.x, ty: S.z.y, moved: false, free: false };
 });
 surface.addEventListener('pointermove', e => {
   if (dr && e.pointerId === dr.id) return moveDraw(e);
   if (dm && e.pointerId === dm.id) return dragDrawing(e);
-  if (mv && e.pointerId === mv.id && !grip.hasPointerCapture(e.pointerId)) { if (Math.hypot(e.clientX - mv.x, e.clientY - mv.y) >= 4) grip.setPointerCapture(e.pointerId); return; }   // the grip takes the drag over; a plain click still selects
-  if (!pan || e.pointerId !== pan.id) return;
+  if (rz && e.pointerId === rz.id) return moveResize(e);
+  if (mv && e.pointerId === mv.id) return dragMove(e);
+  if (!pan || e.pointerId !== pan.id) return hover(e);
   const dx = e.clientX - pan.x, dy = e.clientY - pan.y;
   if (!pan.moved) {
     if (Math.hypot(dx, dy) < 4) return;
-    if (e.pointerType === 'touch' && Math.abs(dy) > Math.abs(dx)) { pan = null; return; }   // a finger moving up or down is scrolling the page, not moving the boards
-    pan.moved = true; surface.setPointerCapture(e.pointerId); surface.classList.add('panning');
+    if (!pan.free && e.pointerType === 'touch' && Math.abs(dy) > Math.abs(dx)) { pan = null; return; }   // a finger moving up or down is scrolling the page
+    pan.moved = true; surface.setPointerCapture(e.pointerId); surface.classList.add('panning'); hov.hidden = true;
   }
   S.z.x = pan.tx + dx; S.z.y = pan.ty + dy; applyView();
 });
+surface.addEventListener('pointerleave', () => { hov.hidden = true; });
 const swallowClick = () => { S.swallow = true; setTimeout(() => { S.swallow = false; }, 0); };
 function endPointer(e) {
   if (dr && e.pointerId === dr.id) return endDraw(e.type === 'pointerup');
   if (dm && e.pointerId === dm.id) return endDragDrawing();
-  if (mv && e.pointerId === mv.id && !mv.on) { mv = null; return; }
+  if (rz && e.pointerId === rz.id) { rz = null; return swallowClick(); }
+  if (mv && e.pointerId === mv.id) return endMove(e.type === 'pointerup');
   if (!pan || e.pointerId !== pan.id) return;
   if (pan.moved) swallowClick(); pan = null; surface.classList.remove('panning');
 }
 surface.addEventListener('pointerup', endPointer); surface.addEventListener('pointercancel', endPointer);
-function layoutMode() { S.canvas = wide.matches; if (!S.canvas) plane.style.transform = ''; drawTools(); fit(); }
+function layoutMode() {
+  S.canvas = wide.matches;
+  if (!S.canvas) { plane.style.transform = ''; if (S.full) setFull(false); if (S.tool === 'hand' || DRAW.includes(S.tool)) setTool('move'); }
+  drawTools(); fit();
+}
 wide.addEventListener('change', layoutMode);
 new ResizeObserver(() => { if (S.canvas) fit(); else placeOverlay(); }).observe(surface);
+/* Full size: the canvas fills the window, as it would in the viewer. Not a modal dialog: Esc has to step out of the selection one
+   level at a time, and a modal's Esc closes it. The page behind is made inert instead. */
+function setFull(on) {
+  if (on === S.full) return; S.full = on; const d = $('#full'), b = $('#fullbtn');
+  if (on) { d.append(viewer); d.showPopover(); } else { d.hidePopover(); $('#vslot').append(viewer); }
+  $('main').inert = on; document.documentElement.classList.toggle('full', on);
+  b.setAttribute('aria-pressed', String(on)); b.title = on ? 'Back to the page' : 'Full size'; b.setAttribute('aria-label', b.title);
+  fit(); b.focus({ preventScroll: true });
+}
+$('#fullbtn').onclick = () => setFull(!S.full);
 
 /* ================= 4. NOTES AND THE PROPOSED TOOLS =================
    A note belongs to one element and holds your words plus up to four changes to it (size, place, text, deleted),
@@ -783,8 +801,7 @@ function applyPreviews() {
   drawInk(); placeOverlay();
 }
 /** While the tools are on, every named part takes keyboard focus, so Tab and Enter can select what a click can. Done takes it away again. */
-function reach() { for (const el of $$('[data-k]', plane)) { const want = S.adding && S.tool === 'select' && !el.matches('button, a[href], input, .board'); if (want) el.tabIndex = 0; else if (el.getAttribute('tabindex') === '0') el.removeAttribute('tabindex'); } }
-function refresh() { applyPreviews(); reach(); drawComposer(); drawNotes(); drawTools(); }
+function refresh() { applyPreviews(); drawChanges(); drawTools(); }
 
 /* ---- drawings: marks on top of a board, in one marker colour. A pointer for the agent, never built as drawn. */
 const outline = pts => {                                     // perfect-freehand gives the outline of a stroke; this turns it into a path
@@ -811,7 +828,7 @@ function drawInk() {
 }
 const pointIn = (e, board) => { const r = board.getBoundingClientRect(), k = zoomNow(); return [Math.round((e.clientX - r.left) / k * 10) / 10, Math.round((e.clientY - r.top) / k * 10) / 10, e.pressure || .5]; };
 function startDraw(e) {
-  const board = e.target.closest?.('.board');
+  const board = under(e.clientX, e.clientY)?.closest('.board');
   if (!board) return say('k-unclear', 'Draw', 'Start the mark on a board.', 'Nothing drawn');
   e.preventDefault(); surface.setPointerCapture(e.pointerId);
   dr = { id: e.pointerId, board }; S.ghost = { type: S.tool, board: board.dataset.board, pts: [pointIn(e, board)] };
@@ -828,8 +845,7 @@ function endDraw(done) {
   snap();
   const n = { n: S.nextN++, key: board.dataset.k, name: { pen: 'Pen mark', arrow: 'Arrow', box: 'Box' }[g.type], version: S.version, screen: { state: S.state, rows: S.rows }, text: '', size: null, move: null, txt: null, del: false, draw: { type: g.type, board: g.board, pts: g.pts, dx: 0, dy: 0, about: '' }, sent: null, outcome: null };
   n.draw.about = aboutOf(n.draw, board); S.notes.push(n);
-  S.tool = 'select'; S.sel = { n: n.n }; refresh();          // one mark, then back to Select, so a finger can scroll the page again
-  say('', 'Drawn', `${n.name} ${n.draw.about}. Say in words what should change; without words the agent is told only “look here”.`);
+  S.tool = 'move'; S.adding = true; S.sel = { n: n.n }; refresh(); openBubble(n);   // one mark, then back to Move; the bubble takes your words
 }
 /** What the agent is told a mark points at: the named parts under it, never a guess at what to build. */
 function aboutOf(d, board) {
@@ -859,85 +875,114 @@ function endDragDrawing() {
   say('', 'Moved', `${n.name} is now ${n.draw.about}.`);
 }
 
-/* ---- the overlay: markers, the selected element, its handles and its move grip, drawn in the page like today's markers */
-const marks = $('#marks'), selbox = $('#selbox'), grip = $('#grip'), drop = $('#drop'), H = { e: $('#h-e'), s: $('#h-s'), se: $('#h-se') };
+/* ---- the overlay: markers, the hover outline, the selection with its handles and its size, drawn over the page */
+const marks = $('#marks'), selbox = $('#selbox'), hov = $('#hov'), drop = $('#drop'), bubble = $('#bubble'), HD = $$('[data-h]', surface);
 const toneOf = n => !n.sent ? 'draft' : n.outcome?.tone === 'built' ? 'built' : n.outcome?.tone === 'open' || n.outcome?.tone === 'gone' ? 'open' : 'sent';
 const toneWords = { draft: 'not sent yet', sent: 'sent, not checked', built: 'built in v4', open: 'still open' };
 const selEl = () => S.sel?.key ? elOf(S.sel.key) : null;
+const noteN = k => S.notes.find(n => n.n === k) ?? null;
 const movable = el => isBoard(el) ? kids(plane).length > 1 : !isBoard(el.parentElement);
+const rel = el => { const sr = surface.getBoundingClientRect(), r = el.getBoundingClientRect(); return { x: r.left - sr.left, y: r.top - sr.top, w: r.width, h: r.height }; };
+const coarse = matchMedia('(pointer: coarse)');
+const boxCss = b => `left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px`;
 function placeOverlay() {
-  const sr = surface.getBoundingClientRect(), box = el => { const r = el.getBoundingClientRect(); return { x: r.left - sr.left, y: r.top - sr.top, w: r.width, h: r.height }; };
-  const k = zoomNow(); marks.textContent = '';
+  const k = zoomNow(); marks.textContent = ''; S.at = new Map();
   for (const n of S.notes) {
     const el = elOf(n.key), tone = toneOf(n);
-    const mark = (x, y, ink) => { const m = document.createElement('button'); m.type = 'button'; m.className = 'mark ' + tone + (ink ? ' inkm' : ''); m.textContent = n.n; m.style.left = x + 'px'; m.style.top = y + 'px'; m.setAttribute('aria-label', `Note ${n.n}, ${n.draw ? n.name.toLowerCase() + ' ' + n.draw.about + ', ' : ''}${toneWords[tone]}`); m.onclick = () => openNote(n); marks.append(m); };
-    if (n.draw) { if (!live(n) || !sameScreen(n.screen) || !shown(el)) continue; const [x, y] = boxOf(n.draw), b = box(el); mark(b.x + (x + n.draw.dx) * k - 22, b.y + (y + n.draw.dy) * k - 22, true); continue; }
-    if (!shown(el)) continue;
-    const b = box(el);
-    if (tone === 'draft' && hasChange(n)) { const o = document.createElement('div'); o.className = 'mine'; o.style.cssText = `left:${b.x - 3}px;top:${b.y - 3}px;width:${b.w + 6}px;height:${b.h + 6}px`; o.innerHTML = `<span>${S.sel?.key === n.key || !S.adding ? 'yours · not built yet' : 'yours'}</span>`; marks.append(o); }
-    if (S.sel?.key !== n.key) mark(b.x - 20, b.y - 14);
+    const mark = (x, y, ink) => { const m = document.createElement('button'); m.type = 'button'; m.className = 'mark ' + tone + (ink ? ' inkm' : ''); m.textContent = n.n; m.style.left = x + 'px'; m.style.top = y + 'px'; m.setAttribute('aria-label', `Change ${n.n}, ${n.name}, ${toneWords[tone]}`); m.onclick = () => goToNote(n); if (!(S.tool === 'move' && S.sel?.key === n.key && !n.draw)) marks.append(m); S.at.set(n.n, [x, y]); };   // the selected element's own marker steps aside for its handles
+    if (n.draw) { if (!live(n) || !sameScreen(n.screen) || !shown(el)) continue; const [x, y] = boxOf(n.draw), b = rel(el); mark(b.x + (x + n.draw.dx) * k - 22, b.y + (y + n.draw.dy) * k - 22, true); continue; }
+    if (!shown(el)) continue; const b = rel(el); mark(b.x + b.w - 10, b.y - 12);
   }
   const el = selEl(), on = S.adding && shown(el);
-  selbox.hidden = H.e.hidden = H.s.hidden = H.se.hidden = !on; grip.hidden = !on || !movable(el);
+  selbox.hidden = !on; for (const h of HD) h.hidden = !on || S.tool !== 'move' || !!S.edit || !!mv?.on;
   if (on) {
-    const b = box(el);
-    selbox.style.cssText = `left:${b.x - 2}px;top:${b.y - 2}px;width:${b.w + 4}px;height:${b.h + 4}px`;
-    H.e.style.left = (b.x + b.w) + 'px'; H.e.style.top = (b.y + b.h / 2) + 'px';
-    H.s.style.left = (b.x + b.w / 2) + 'px'; H.s.style.top = (b.y + b.h) + 'px';
-    H.se.style.left = (b.x + b.w) + 'px'; H.se.style.top = (b.y + b.h) + 'px';
-    grip.style.left = (b.x - 16) + 'px'; grip.style.top = (b.y + b.h / 2) + 'px';   // outside the left edge, clear of the three size handles
-    if (b.h < 30 || b.w < 30) H.se.hidden = true;            // too small for a corner handle beside the other two
+    const b = rel(el), r = noteOn(el.dataset.k)?.size, now = { w: el.offsetWidth, h: el.offsetHeight };
+    selbox.style.cssText = boxCss(b); selbox.classList.toggle('typing', !!S.edit);
+    $('#sname').textContent = nameOf(el);
+    /* the size is what the layout really gives; when that is not what you asked for, the label says both */
+    const off = r ? changed(r).filter(([a]) => Math.abs(now[a] - r.to[a]) > 1) : [], size = $('#ssize');
+    size.textContent = `${now.w} × ${now.h}` + (off.length ? ` · asked ${off.map(([a, , word]) => `${r.to[a]} ${word}`).join(', ')}` : ''); size.classList.toggle('warn', off.length > 0); size.hidden = !!S.edit;
+    const out = coarse.matches ? 18 : 7;                     // an edge is grabbed from just outside, so a thin element can still be dragged by its middle
+    for (const h of HD) {
+      const d = h.dataset.h;
+      if (d.length === 2) { h.style.left = b.x + (d[1] === 'e' ? b.w : 0) + 'px'; h.style.top = b.y + (d[0] === 's' ? b.h : 0) + 'px'; }
+      else if (d === 'n' || d === 's') { const inn = b.h < 24 ? 0 : 3; h.style.cssText = `left:${b.x + 8}px;width:${Math.max(0, b.w - 16)}px;top:${d === 's' ? b.y + b.h - inn : b.y - out}px;height:${out + inn}px`; }
+      else { const inn = b.w < 24 ? 0 : 3; h.style.cssText = `top:${b.y + 8}px;height:${Math.max(0, b.h - 16)}px;left:${d === 'e' ? b.x + b.w - inn : b.x - out}px;width:${out + inn}px`; }
+    }
   }
+  placeBubble();
 }
 function follow(ms) { const end = performance.now() + ms, tick = () => { placeOverlay(); if (performance.now() < end) requestAnimationFrame(tick); }; requestAnimationFrame(tick); }
 
-/* ---- Select: a click picks the element under it and never reaches the mockup */
+/* ---- what a click selects. As on a design canvas: the outer part first, a double-click goes one level in, and once you are inside,
+   a click picks among the parts at that level. Ctrl or Cmd + click goes straight to the deepest part. */
+const wrapper = el => isBoard(el.parentElement) && kids(el.parentElement).length === 1;    // a part that only wraps its whole board is passed over
+const chainOf = t => { const c = []; for (let el = t; el && el !== plane; el = el.parentElement) if (el.dataset.k != null && !wrapper(el)) c.unshift(el); return c; };
+const textAt = (x, y) => { const t = under(x, y); return t && t !== plane && textOnly(t) ? t : null; };
+function pick(x, y, deep) {
+  const t = under(x, y); if (!t || t === plane) return null;
+  const c = chainOf(t), sel = selEl(); if (deep || c.length < 2) return c[c.length - 1] ?? null;
+  return c.slice(1).find(el => el === sel || !sel || !el.contains(sel)) ?? c[c.length - 1];
+}
+const down = el => { const k = kids(el).filter(shown); return k.length === 1 && wrapper(k[0]) ? down(k[0]) : k; };
+const up = el => { let p = el.parentElement; while (p && p !== plane && wrapper(p)) p = p.parentElement; return p && p !== plane ? p : null; };
+const sibs = el => isBoard(el) ? kids(plane).filter(shown) : down(up(el));
+function hover(e) {
+  let el = null;
+  if (e.pointerType === 'mouse' && S.adding && !S.edit && !space && e.target !== selbox && !e.target.closest(CHROME + ', [data-h]')) {
+    const x = e.clientX, y = e.clientY;
+    el = S.tool === 'move' ? (inkAt(x, y) ? null : pick(x, y, e.ctrlKey || e.metaKey)) : S.tool === 'text' ? textAt(x, y) : S.tool === 'comment' ? pick(x, y, true) : null;
+    if (el && el === selEl()) el = null;
+  }
+  hov.hidden = !el; if (el) hov.style.cssText = boxCss(rel(el));
+}
+/* with a tool on, a sheet of glass lies over the page: a click is read by where it lands and never reaches the mockup */
 document.addEventListener('click', e => {
   if (S.swallow) { S.swallow = false; e.preventDefault(); e.stopImmediatePropagation(); return; }
-  if (!S.adding || !plane.contains(e.target)) return;
+  if (!S.adding || S.edit || !surface.contains(e.target) || e.target.closest(CHROME)) return;
   e.preventDefault(); e.stopImmediatePropagation();
-  if (S.tool !== 'select') return;
-  const d = e.target.closest('[data-draw]'); if (d) return selectNote(+d.dataset.draw);
-  const el = e.target.closest('[data-k]'); if (el && el !== plane) select(el);
+  const x = e.clientX, y = e.clientY;
+  if (S.tool === 'text') { const t = under(x, y); if (t && t !== plane) startEdit(t); return; }
+  if (S.tool === 'comment') {
+    const g = inkAt(x, y); if (g) return openBubble(noteN(+g.dataset.draw));
+    const el = pick(x, y, true); if (el) { const n = ensure(el.dataset.k); refresh(); openBubble(n); }
+    return;
+  }
+  if (S.tool !== 'move') return;
+  const g = inkAt(x, y); if (g) return selectNote(+g.dataset.draw);
+  const el = pick(x, y, e.ctrlKey || e.metaKey);
+  if (!el) return deselect();
+  if (el === selEl()) { if ((e.pointerType || lastType) === 'touch') goIn(x, y); return; }   // by finger, a second tap goes in
+  select(el);
 }, true);
-plane.addEventListener('keydown', e => { if (!S.adding || S.tool !== 'select' || e.target.matches('button') || !['Enter', ' '].includes(e.key)) return; const el = e.target.closest('[data-k]'); if (el && el !== plane) { e.preventDefault(); select(el); } });
-plane.addEventListener('dblclick', e => { if (S.adding && S.tool === 'select' && selEl() && textOnly(selEl())) $('#c-txt').focus(); });
-function select(el) { tidy(); S.sel = { key: el.dataset.k }; refresh(); keepClear(); }
-function selectNote(n) { tidy(); S.sel = { n }; refresh(); }
-function deselect() { tidy(); S.sel = null; refresh(); settle(); }
-/** The note box floats over the foot of the page: keep the selected element clear of it. */
-function keepClear() {
-  const el = selEl(); if (!shown(el)) return;
-  const r = el.getBoundingClientRect(), c = $('#composer').getBoundingClientRect();
-  let over = r.right > c.left && r.left < c.right ? r.bottom + 30 - c.top : 0;
-  if (S.canvas) over = Math.min(over, r.top - surface.getBoundingClientRect().top - 40);   // never push it out of the top
-  if (over > 0 && S.canvas) { S.z.y -= over; S.lift += over; applyView(); } else if (over > 0) { scrollBy(0, over); placeOverlay(); }
+surface.addEventListener('dblclick', e => {
+  if (S.tool !== 'move' || S.edit || e.target.closest(CHROME)) return;
+  e.preventDefault(); const g = inkAt(e.clientX, e.clientY); if (g) return openBubble(noteN(+g.dataset.draw));
+  goIn(e.clientX, e.clientY);
+});
+function goIn(x, y) {
+  const sel = selEl(), t = under(x, y); if (!sel || !t) return;
+  const c = chainOf(t), i = c.indexOf(sel);
+  if (i >= 0 && i < c.length - 1) return select(c[i + 1]);
+  if (i === c.length - 1) startEdit(sel);                    // nothing deeper: a text is edited in place
 }
-/** When the note box closes, the boards go back to where they were. */
-function settle() { if (S.lift && S.canvas) { S.z.y += S.lift; applyView(); } S.lift = 0; }
+function select(el) { tidy(); S.sel = { key: el.dataset.k }; hov.hidden = true; refresh(); $('#sr').textContent = `${nameOf(el)} selected, ${el.offsetWidth} by ${el.offsetHeight}`; }
+function selectNote(n) { tidy(); S.sel = { n }; refresh(); }
+function deselect() { if (!S.sel) return; tidy(); S.sel = null; refresh(); $('#sr').textContent = 'Nothing selected'; }
 
-/* ---- resize */
+/* ---- resize: corners and edges; the element keeps its place in the layout, so only its width and height change */
 function resizeTo(size, step) {
   const el = selEl(); if (!el) return false;
   const n0 = noteOn(el.dataset.k), from = n0?.size?.from ?? { w: el.offsetWidth, h: el.offsetHeight }, was = n0?.size?.to ?? from, to = { ...was };
-  for (const a of ['w', 'h']) if (size[a] != null) to[a] = Math.max(24, Math.min(1200, Math.round(size[a])));
+  for (const a of ['w', 'h']) if (size[a] != null) to[a] = Math.max(8, Math.min(1600, Math.round(size[a])));
   if (to.w === was.w && to.h === was.h) return false;
   if (step) snap();
   const n = ensure(el.dataset.k); n.size = { from, to }; if (!changed(n.size).length) n.size = null;
-  tidy(); refresh(); keepClear(); return true;
+  tidy(); refresh(); return true;
 }
 const asked = () => { const el = selEl(), n = noteOn(el.dataset.k); return n?.size?.to ?? { w: el.offsetWidth, h: el.offsetHeight }; };
-for (const [id, a, d] of [['w-less', 'w', -8], ['w-more', 'w', 8], ['h-less', 'h', -8], ['h-more', 'h', 8]]) $('#' + id).onclick = () => resizeTo({ [a]: asked()[a] + d }, true);
-for (const [dir, h] of Object.entries(H)) {
-  let drag = null;
-  h.addEventListener('pointerdown', e => { if (e.button !== 0) return; e.preventDefault(); h.setPointerCapture(e.pointerId); drag = { x: e.clientX, y: e.clientY, ...asked(), stepped: false }; });
-  h.addEventListener('pointermove', e => { if (!drag || !h.hasPointerCapture(e.pointerId)) return; const k = zoomNow(); if (resizeTo({ w: dir !== 's' ? drag.w + (e.clientX - drag.x) / k : null, h: dir !== 'e' ? drag.h + (e.clientY - drag.y) / k : null }, !drag.stepped)) drag.stepped = true; });
-  h.addEventListener('lostpointercapture', () => { drag = null; });
-  h.addEventListener('keydown', e => {
-    const d = { ArrowLeft: ['w', -8], ArrowRight: ['w', 8], ArrowUp: ['h', -8], ArrowDown: ['h', 8] }[e.key]; if (!d || (dir === 'e' && d[0] === 'h') || (dir === 's' && d[0] === 'w')) return;
-    e.preventDefault(); resizeTo({ [d[0]]: asked()[d[0]] + d[1] }, true);
-  });
-}
+function startResize(e, d) { if (!selEl()) return; e.preventDefault(); surface.setPointerCapture(e.pointerId); rz = { id: e.pointerId, sx: d.includes('e') ? 1 : d.includes('w') ? -1 : 0, sy: d.includes('s') ? 1 : d.includes('n') ? -1 : 0, x: e.clientX, y: e.clientY, ...asked(), stepped: false }; }
+function moveResize(e) { const k = zoomNow(); if (resizeTo({ w: rz.sx ? rz.w + rz.sx * (e.clientX - rz.x) / k : null, h: rz.sy ? rz.h + rz.sy * (e.clientY - rz.y) / k : null }, !rz.stepped)) rz.stepped = true; }
 
 /* ---- move: a new place in the order, never a free position. The layout puts it there and the rest follows. */
 const holds = c => c !== plane && !isBoard(c) && kids(c).some(shown);          // a container: it already holds a named part that is showing
@@ -991,67 +1036,75 @@ function moveTo(slot) {
   else { const a = was.get(el), b = el.getBoundingClientRect(); n.move.stuck = Math.abs(a.left - b.left) < 1 && Math.abs(a.top - b.top) < 1; }
   tidy(); refresh();
   if (!calm.matches) for (const [x, a] of was) { const b = x.getBoundingClientRect(), dx = (a.left - b.left) / k, dy = (a.top - b.top) / k; if (x.isConnected && Math.abs(dx) + Math.abs(dy) > 1 && !x.parentElement.closest('[data-flip]')) { x.dataset.flip = ''; x.animate([{ translate: `${dx}px ${dy}px` }, { translate: '0 0' }], { duration: 160, easing: 'ease-out' }).finished.finally(() => delete x.dataset.flip); } }
-  follow(220); keepClear();
-  say(thin(el) ? 'k-changed' : '', 'Moved', `${nameOf(el)} is now ${placeWords(el)}. ${thin(el) ? `The layout gives it no ${thin(el)} there, so it can’t be seen: give it a ${thin(el)} in the note box, or move it again.` : 'The rest of the layout followed.'}`);
+  follow(220);
+  say(thin(el) ? 'k-changed' : '', 'Moved', `${nameOf(el)} is now ${placeWords(el)}. ${thin(el) ? `The layout gives it no ${thin(el)} there, so it can’t be seen: resize it, or move it again.` : n.move?.stuck ? 'The layout decides the place here, so nothing moved on screen. Send still asks for it.' : 'The rest of the layout followed.'}`);
 }
-$('#m-prev').onclick = () => moveTo(stepSlot(selEl(), -1)); $('#m-next').onclick = () => moveTo(stepSlot(selEl(), 1));
-let mv = null;
-grip.addEventListener('pointerdown', e => { const el = selEl(); if (e.button !== 0 || !el || mv) return; e.preventDefault(); grip.setPointerCapture(e.pointerId); mv = { id: e.pointerId, el, x: e.clientX, y: e.clientY, slot: null, on: false }; });
-grip.addEventListener('pointermove', e => {
-  if (!mv || e.pointerId !== mv.id) return;
+/* dragging the selected element moves it: a line shows the place, and nothing in the page changes until you let go */
+function dragMove(e) {
   const dx = e.clientX - mv.x, dy = e.clientY - mv.y, k = zoomNow(), el = mv.el;
-  if (!mv.on) { if (Math.hypot(dx, dy) < 4) return; mv.on = true; el.classList.add('lifted'); viewer.classList.add('moving'); }
+  if (!mv.on) { if (Math.hypot(dx, dy) < 4) return; mv.on = true; surface.setPointerCapture(e.pointerId); el.classList.add('lifted'); viewer.classList.add('moving'); hov.hidden = true; }
   el.style.translate = `${dx / k}px ${dy / k}px`;
   const s = mv.slot = slotAt(e.clientX, e.clientY, el), sr = surface.getBoundingClientRect();
   drop.hidden = !s || noMove(el, s);
   if (!drop.hidden) {                                        // a line in the gap where it will land
     const p = s.p.getBoundingClientRect(), a = s.prev?.getBoundingClientRect(), b = s.next?.getBoundingClientRect();
-    if (s.ax === 'y') { const y = a && b ? (a.bottom + b.top) / 2 : a ? a.bottom + 4 * k : b ? b.top - 4 * k : p.top + p.height / 2; drop.style.cssText = `left:${p.left - sr.left + 4}px;top:${y - sr.top - 1.5}px;width:${p.width - 8}px;height:3px`; }
-    else { const x = a && b ? (a.right + b.left) / 2 : a ? a.right + 4 * k : b ? b.left - 4 * k : p.left + p.width / 2; drop.style.cssText = `left:${x - sr.left - 1.5}px;top:${p.top - sr.top + 4}px;width:3px;height:${p.height - 8}px`; }
+    if (s.ax === 'y') { const y = a && b ? (a.bottom + b.top) / 2 : a ? a.bottom + 4 * k : b ? b.top - 4 * k : p.top + p.height / 2; drop.style.cssText = `left:${p.left - sr.left + 4}px;top:${y - sr.top - 1}px;width:${p.width - 8}px;height:2px`; }
+    else { const x = a && b ? (a.right + b.left) / 2 : a ? a.right + 4 * k : b ? b.left - 4 * k : p.left + p.width / 2; drop.style.cssText = `left:${x - sr.left - 1}px;top:${p.top - sr.top + 4}px;width:2px;height:${p.height - 8}px`; }
   }
   placeOverlay();
-});
-function endMove(commit) {
-  if (!mv) return; const { el, slot, on, id } = mv; mv = null;
-  if (grip.hasPointerCapture(id)) grip.releasePointerCapture(id);
-  el.classList.remove('lifted'); viewer.classList.remove('moving'); el.style.removeProperty('translate'); tidyStyle(el); drop.hidden = true;
-  if (commit && on && slot) moveTo(slot); else { placeOverlay(); if (on && !commit) say('', 'Move', `${nameOf(el)} stays where it was.`, 'Cancelled'); }
 }
-grip.addEventListener('pointerup', () => endMove(true)); grip.addEventListener('pointercancel', () => endMove(false)); grip.addEventListener('lostpointercapture', () => endMove(false));
-grip.addEventListener('keydown', e => {
-  const d = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key]; if (!d) return;
-  e.preventDefault(); moveTo(stepSlot(selEl(), d)); grip.focus({ preventScroll: true });
-});
-grip.addEventListener('click', e => { if (e.detail === 0) { $('#m-prev').disabled ? $('#m-next').focus() : $('#m-prev').focus(); say('', 'Move', 'Use the two Move buttons, or the arrow keys on this handle.'); } });
+function endMove(commit) {
+  if (!mv) return; const { el, slot, on } = mv; mv = null; if (!on) return;
+  swallowClick(); el.classList.remove('lifted'); viewer.classList.remove('moving'); el.style.removeProperty('translate'); tidyStyle(el); drop.hidden = true;
+  if (commit && slot) moveTo(slot); else { placeOverlay(); if (!commit) say('', 'Move', `${nameOf(el)} stays where it was.`, 'Cancelled'); }
+}
 
-/* ---- text, delete, the container */
+/* ---- text: edited in place, on the element itself. The page keeps the delivered words; yours are a change like any other. */
 let typing = false;                                          // one history step per visit to a field
 const startTyping = () => { if (!typing) { typing = true; snap(); } };
-for (const id of ['c-text', 'c-txt']) $('#' + id).addEventListener('blur', () => { typing = false; });
-$('#c-txt').addEventListener('input', e => {
-  const el = selEl(); if (!el) return;
-  const n0 = noteOn(el.dataset.k), from = n0?.txt?.from ?? el.textContent, v = e.target.value;
-  startTyping(); const n = ensure(el.dataset.k); n.txt = v.trim() && v !== from ? { from, to: v } : null; tidy();
-  applyPreviews(); drawNotes(); drawTools(); drawComposer(true); keepClear();
-});
-$('#c-txt').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); e.target.blur(); } });
-$('#c-text').addEventListener('input', e => {
-  startTyping();
-  const n = S.sel?.n != null ? S.notes.find(x => x.n === S.sel.n) : ensure(S.sel.key); n.text = e.target.value; tidy();
-  drawNotes(); drawTools(); drawComposer(true); placeOverlay();
-});
-const drop1 = field => () => { const n = noteOn(S.sel.key); if (!n) return; snap(); n[field] = field === 'del' ? false : null; applyOrder(); tidy(); refresh(); };
-$('#c-unsize').onclick = drop1('size'); $('#c-unmove').onclick = drop1('move'); $('#c-untext').onclick = drop1('txt');
-$('#c-del').onclick = () => {
-  const el = selEl(), n0 = noteOn(el.dataset.k); snap();
-  if (n0?.del) { n0.del = false; tidy(); refresh(); return say('', 'Put back', `${nameOf(el)} is back.`); }
-  ensure(el.dataset.k).del = true; refresh();
-  say('', 'Deleted', `${nameOf(el)} is gone from your preview, not from the page. Undo, or this note, puts it back. Send asks the agent to take it out.`);
-};
-$('#c-outer').onclick = () => { const p = selEl().parentElement; if (p?.dataset.k && p !== plane) select(p); };
-$('#c-close').onclick = deselect;
-$('#c-remove').onclick = () => { const n = S.sel.n != null ? S.notes.find(x => x.n === S.sel.n) : noteOn(S.sel.key); if (!n) return; snap(); S.notes = S.notes.filter(x => x !== n); S.sel = null; applyOrder(); tidy(); refresh(); settle(); say('', 'Removed', `Note ${n.n} and everything it changed are gone. Undo brings them back.`); };
-
+function startEdit(el) {
+  if (!textOnly(el)) return say('k-unclear', 'Text', `${nameOf(el)} is more than one piece of text. Go one level in, or leave a comment.`, 'Not changed');
+  if (selEl() !== el) select(el);
+  S.edit = { el, from: noteOn(el.dataset.k)?.txt?.from ?? el.textContent, was: el.textContent };
+  el.setAttribute('contenteditable', 'plaintext-only'); if (el.contentEditable !== 'plaintext-only') el.contentEditable = 'true';
+  viewer.classList.add('editing'); hov.hidden = true; placeOverlay();
+  el.focus({ preventScroll: true }); const r = document.createRange(); r.selectNodeContents(el); getSelection().removeAllRanges(); getSelection().addRange(r);
+}
+function endEdit(keep) {
+  const ed = S.edit; if (!ed) return; S.edit = null; const { el, from, was } = ed, v = el.textContent.replace(/\s+/g, ' ').trim();
+  el.removeAttribute('contenteditable'); viewer.classList.remove('editing'); getSelection().removeAllRanges();
+  el.textContent = was;                                      // back to what the notes say; the note below is what changes it
+  if (keep && v && v !== was) { snap(); const n = ensure(el.dataset.k); n.txt = v !== from ? { from, to: v } : null; tidy(); }
+  refresh(); surface.focus({ preventScroll: true });
+}
+document.addEventListener('pointerdown', e => { if (S.edit && !S.edit.el.contains(e.target)) endEdit(true); }, true);
+plane.addEventListener('input', () => { if (S.edit) placeOverlay(); });
+/* ---- Delete takes the selected element out of your preview, or removes the selected drawing */
+function removeSel() {
+  if (S.sel?.n != null) { const n = noteN(S.sel.n); if (!n) return; snap(); S.notes = S.notes.filter(x => x !== n); S.sel = null; tidy(); refresh(); return say('', 'Removed', `${n.name} is gone. Undo brings it back.`); }
+  const el = selEl(); if (!el) return; snap(); ensure(el.dataset.k).del = true; S.sel = null; refresh();
+  say('', 'Deleted', `${nameOf(el)} is out of your preview. Undo brings it back; Send asks the agent to remove it.`);
+}
+/* ---- a comment is a small bubble at its pin */
+function openBubble(n) {
+  if (!n) return; S.bub = n.n; const x = $('#b-x'), draft = !n.sent;
+  $('#b-t').textContent = n.draw ? n.name : 'Comment'; $('#b-w').textContent = n.draw ? n.draw.about : 'on ' + n.name;
+  x.value = n.text; x.readOnly = !draft; x.hidden = !draft && !n.text.trim();
+  const o = $('#b-o'); o.hidden = !n.outcome; o.className = 'b-o ' + toneOf(n); o.textContent = n.outcome ? n.outcome.lines.join(' ') : '';
+  $('#b-rm').hidden = !draft; $('#b-rm').textContent = n.draw ? 'Remove drawing' : 'Remove';
+  bubble.hidden = false; placeOverlay(); (draft ? x : $('#b-ok')).focus({ preventScroll: true });
+}
+function closeBubble() { if (S.bub == null) return; S.bub = null; typing = false; bubble.hidden = true; tidy(); refresh(); }
+function placeBubble() {
+  if (S.bub == null) return; const at = S.at.get(S.bub); if (!at) { S.bub = null; bubble.hidden = true; return; }
+  const W = surface.clientWidth, H = surface.clientHeight, w = bubble.offsetWidth, h = bubble.offsetHeight;
+  let x = at[0] + 30, y = at[1]; if (x + w > W - 8) x = at[0] - w - 6; x = Math.max(8, x); if (S.canvas) y = Math.max(8, Math.min(y, H - h - 70));
+  bubble.style.left = x + 'px'; bubble.style.top = y + 'px';
+}
+$('#b-x').addEventListener('input', e => { const n = noteN(S.bub); if (!n || n.sent) return; startTyping(); n.text = e.target.value; drawChanges(); });
+$('#b-x').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); closeBubble(); surface.focus({ preventScroll: true }); } });
+$('#b-ok').onclick = () => { closeBubble(); surface.focus({ preventScroll: true }); };
+$('#b-rm').onclick = () => { const n = noteN(S.bub); if (!n) return; snap(); if (n.draw) S.notes = S.notes.filter(x => x !== n); else n.text = ''; if (S.sel?.n === n.n) S.sel = null; closeBubble(); surface.focus({ preventScroll: true }); };
 /* ---- the note box */
 function changeWords(n) {
   const el = elOf(n.key), out = [];
@@ -1061,118 +1114,116 @@ function changeWords(n) {
   if (n.txt) out.push(`text: “${n.txt.to.trim()}”`);
   return out;
 }
-function drawComposer(typingNow) {
-  const c = $('#composer'), sel = S.adding ? S.sel : null; c.hidden = !sel; if (!sel) return;
-  const msg = $('#c-msg'); msg.className = 'c-msg'; msg.textContent = '';
-  if (sel.n != null) {                                       // a drawing
-    const n = S.notes.find(x => x.n === sel.n);
-    $('#c-title').textContent = `Note ${n.n}: ${n.name.toLowerCase()}`;
-    $('#c-where').textContent = `Board ${boardName(n.key)} · on ${screenWords(n.screen)}`;
-    $('#c-el').hidden = true; $('#c-remove').hidden = false;
-    if (!typingNow) $('#c-text').value = n.text; $('#c-text').placeholder = 'Say what should change here';
-    msg.textContent = `The agent is told: ${n.name.toLowerCase()} ${n.draw.about}. A drawing shows where to look and is never built as drawn; your words say what to do. Drag it to move it.`;
+/* ---- the toolbar: one tool is on. "Use" leaves the mockup alone; every other tool reads your clicks itself. */
+function drawTools() {
+  const draw = DRAW.includes(S.tool), end = S.version !== 3;
+  viewer.dataset.tool = S.tool; viewer.classList.toggle('adding', S.adding); viewer.classList.toggle('drawing', draw); viewer.classList.toggle('selecting', S.tool === 'move');
+  for (const b of $$('#tbar [data-tool]')) { const t = b.dataset.tool; b.setAttribute('aria-pressed', String(t === S.tool || (t === 'draw' && draw))); b.setAttribute('aria-disabled', String(end && !['use', 'hand'].includes(t))); }
+  $('#kinds').hidden = !draw; for (const b of $$('#kinds [data-kind]')) b.setAttribute('aria-pressed', String(b.dataset.kind === S.tool));
+}
+function setTool(t) {
+  if (t === 'draw') t = S.lastDraw;
+  if (!S.canvas && (t === 'hand' || DRAW.includes(t))) return;
+  if (S.version !== 3 && !['use', 'hand'].includes(t)) return say('', 'v4', 'The example ends at v4. Start over, in the list of changes, to edit again.');
+  if (S.edit) endEdit(true); if (mv) endMove(false); closeBubble();
+  if (DRAW.includes(t)) S.lastDraw = t;
+  if (t !== 'move') { tidy(); S.sel = null; }
+  S.tool = t; S.adding = t !== 'use'; hov.hidden = true; refresh();
+}
+$('#tbar').addEventListener('click', e => { const b = e.target.closest('[data-tool]'); if (b) setTool(b.dataset.tool); });
+$('#kinds').addEventListener('click', e => { const b = e.target.closest('[data-kind]'); if (b) setTool(b.dataset.kind); });
+$('#t-undo').onclick = undo; $('#t-redo').onclick = redo;
+/* one tab stop for the toolbar, arrow keys inside it: the browser does this where it knows focusgroup, this does it elsewhere */
+if (!('focusGroup' in HTMLElement.prototype)) {
+  const bar = $('#tbar'), all = () => $$('button', bar), tab = b => { for (const x of all()) x.tabIndex = x === b ? 0 : -1; };
+  tab(all()[0]); bar.addEventListener('focusin', e => tab(e.target));
+  bar.addEventListener('keydown', e => { const l = all().filter(shown), i = l.indexOf(e.target), to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: l.length - 1 }[e.key]; if (to == null || i < 0) return; e.preventDefault(); l[(to + l.length) % l.length].focus(); });
+}
+/* ---- keys. Letters and arrows act only while the canvas or its toolbar has focus, never while you type. */
+const TOOL_KEY = { v: 'move', h: 'hand', t: 'text', c: 'comment', p: 'draw' };
+document.addEventListener('keydown', e => {
+  const mod = e.ctrlKey || e.metaKey, key = e.key, t = e.target, onCanvas = t === surface;
+  if (!viewer.contains(t) && !(t === document.body && mod)) return;      // undo and redo also work when nothing has focus
+  if (S.edit) {
+    if (key === 'Escape' || (key === 'Enter' && !e.isComposing && e.keyCode !== 229)) { e.preventDefault(); endEdit(true); }
+    else if (key === ' ' && S.edit.el.matches('button')) { e.preventDefault(); document.execCommand('insertText', false, ' '); }   // a space would press the button
     return;
   }
-  const el = elOf(sel.key), n = noteOn(sel.key), gone = !!n?.del, name = nameOf(el);
-  $('#c-title').textContent = (n ? `Note ${n.n} on ` : 'Note on ') + name;
-  $('#c-where').textContent = `Board ${boardName(sel.key)} · remembers its screen: ${screenWords(n?.screen ?? { state: S.state, rows: S.rows })}`;
-  if (!typingNow) $('#c-text').value = n?.text ?? ''; $('#c-text').placeholder = 'Type a note';
-  $('#c-el').hidden = false; $('#c-remove').hidden = !n;
-  for (const id of ['r-size', 'r-move', 'r-text']) $('#' + id).hidden = gone;
-  $('#c-del').textContent = gone ? 'Put it back' : 'Delete this element';
-  const outer = el.parentElement?.dataset.k && el.parentElement !== plane ? el.parentElement : null;
-  $('#c-outer').hidden = !outer || gone; if (outer) $('#c-outer').textContent = `Select what it sits in: ${nameOf(outer)}`;
-  if (gone) { msg.textContent = `${name} is deleted in your preview, not in the page. Send asks the agent to take it out.`; return; }
-  const r = n?.size, now = { w: el.offsetWidth, h: el.offsetHeight };
-  $('#c-w').textContent = r && r.to.w !== r.from.w ? `${r.from.w} → ${r.to.w} px` : `${now.w} px`;
-  $('#c-h').textContent = r && r.to.h !== r.from.h ? `${r.from.h} → ${r.to.h} px` : `${now.h} px`;
-  $('#c-unsize').hidden = !r; $('#c-unmove').hidden = !n?.move; $('#c-untext').hidden = !n?.txt;
-  const can = movable(el), ax = can ? axisOf(el.parentElement) : 'y', prev = can && stepSlot(el, -1), next = can && stepSlot(el, 1);
-  $('#m-prev').textContent = ax === 'x' ? 'Move left' : 'Move up'; $('#m-next').textContent = ax === 'x' ? 'Move right' : 'Move down';
-  $('#m-prev').disabled = !prev; $('#m-next').disabled = !next;
-  $('#m-prev').title = prev ? '' : can ? 'It is already first.' : 'The whole screen stays in its board.'; $('#m-next').title = next ? '' : can ? 'It is already last.' : 'The whole screen stays in its board.';
-  $('#c-place').textContent = can ? `Now ${placeWords(el)}.` : 'The whole screen stays in its board. Select the board to move it.';
-  const tx = $('#c-txt'), canText = textOnly(el);
-  tx.hidden = !canText; $('#c-notext').hidden = canText; $('#c-notext').textContent = el.textContent.trim() ? 'Several parts here, so no single text to change. Say the new words in the note.' : 'This element has no text.';
-  if (canText && !typingNow) tx.value = n?.txt?.to ?? el.textContent.trim();
-  if (canText && typingNow && !tx.value.trim()) { msg.classList.add('warn'); msg.textContent = 'Text can’t be empty: the element keeps its words. To take it away, use Delete this element.'; return; }
-  const off = r ? changed(r).filter(([a]) => Math.abs(now[a] - r.to[a]) > 1) : [];
-  if (off.length) { msg.classList.add('warn'); msg.textContent = `The layout decides the ${off.map(x => x[1]).join(' and ')} here: you asked for ${off.map(([a]) => r.to[a] + ' px').join(' and ')} and it gives ${off.map(([a]) => now[a] + ' px').join(' and ')}. The note still asks for your size.`; }
-  else if (n?.move && !n.size && thin(el)) { msg.classList.add('warn'); msg.textContent = `The layout gives it no ${thin(el)} here, so it can’t be seen. Give it a ${thin(el)} with +, or move it again.`; }
-  else if (n?.move?.stuck) { msg.classList.add('warn'); msg.textContent = 'The layout decides the place here: it did not move on screen. The note still asks for the new place.'; }
-  else if (n && hasChange(n)) msg.textContent = 'Shown here as yours, not built yet. Send asks the agent to build it in.';
-}
-
-/* ---- the mode and its toolbar */
-const TOOL_HINT = { select: 'Click an element to change it.', pen: 'Draw on a board. One mark, then back to Select.', arrow: 'Drag from one thing to another.', box: 'Drag a box around something.' };
-function drawTools() {
-  $('#tools').hidden = !S.adding; viewer.style.setProperty('--th', (S.adding && getComputedStyle($('#tbar')).position === 'sticky' ? $('#tbar').offsetHeight : 0) + 'px');
-  viewer.classList.toggle('adding', S.adding); viewer.classList.toggle('drawing', S.adding && S.tool !== 'select'); viewer.classList.toggle('selecting', S.adding && S.tool === 'select');
-  for (const b of $$('[data-tool]')) b.setAttribute('aria-pressed', String(b.dataset.tool === S.tool));
-  const u = $('#t-undo'), r = $('#t-redo'); u.disabled = !S.hist.length; r.disabled = !S.fut.length; u.title = S.hist.length ? '' : 'Nothing to undo yet'; r.title = S.fut.length ? '' : 'Nothing to redo';
-  $('#t-hint').textContent = TOOL_HINT[S.tool] + (S.tool === 'select' && S.canvas ? ' Drag the background to move the boards.' : '');
-  $('#hint').textContent = S.adding ? (S.canvas ? 'On a selected element: the round handles resize; drag the element, or the dotted handle on its left, to move it. A board’s name selects the board. A dashed outline is yours, not built yet.' : 'On a phone you move with the two Move buttons; the round handles resize. A dashed outline is yours, not built yet.')
-    : S.canvas ? 'Drag to move · Ctrl or ⌘ + scroll, or the buttons, to zoom · press a board’s name to zoom to it · Fit shows all three.' : 'On a phone the boards stack and the page scrolls as usual: no moving, no zooming.';
-}
-function setTool(t) { if (t !== 'select') deselect(); S.tool = t; reach(); drawTools(); drawInk(); placeOverlay(); }
-for (const b of $$('[data-tool]')) b.onclick = () => setTool(b.dataset.tool);
-$('#t-undo').onclick = undo; $('#t-redo').onclick = redo;
-function setAdding(on) {
-  if (on && S.version !== 3) return;
-  tidy(); S.adding = on; S.tool = 'select'; S.sel = null; settle();
-  for (const b of $$('#mbar button, #say button')) b.disabled = on;
-  $('#voice').hidden = on; if (on && viewer.getBoundingClientRect().top > 8) viewer.scrollIntoView({ block: 'start' });   // room for the boards and the note box together
-                                    // voice waits while the tools are on: a request is tied to the screen it was made on
-  $('#mwhy').textContent = on ? 'While the tools are on, a click selects instead of pressing, and voice waits. Press Done to use the mockup or switch screens again.' : 'These are the mockup’s own controls. “Paused” is wired to nothing on purpose, to show an honest failure.';
-  refresh();
-}
-document.addEventListener('keydown', e => {
-  if (!S.adding) return;
-  const field = e.target.matches?.('input, textarea');
-  if ((e.ctrlKey || e.metaKey) && !field && e.key.toLowerCase() === 'z') { e.preventDefault(); return e.shiftKey ? redo() : undo(); }
-  if ((e.ctrlKey || e.metaKey) && !field && e.key.toLowerCase() === 'y') { e.preventDefault(); return redo(); }
-  if (e.key !== 'Escape') return;
-  if (mv) endMove(false); else if (dr) endDraw(false); else if (S.tool !== 'select') setTool('select');
-  else if (S.sel) { const back = selEl(); deselect(); (back?.isConnected && shown(back) && back.matches('[tabindex], button') ? back : $('[data-tool="select"]')).focus({ preventScroll: true }); }   // focus goes back to what was selected
-  else { setAdding(false); $('#notesbtn').focus({ preventScroll: true }); }
+  if (t.matches('input, textarea')) { if (key === 'Escape') { closeBubble(); surface.focus({ preventScroll: true }); } return; }
+  if (mod && !e.altKey && key.toLowerCase() === 'z') { e.preventDefault(); return e.shiftKey ? redo() : undo(); }
+  if (mod && key.toLowerCase() === 'y') { e.preventDefault(); return redo(); }
+  const arrow = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[key], el = selEl();
+  if (key === 'Escape') {                                    // one step out at a time
+    if ($('.pop:popover-open')) return;
+    if (mv) return endMove(false); if (dr) return endDraw(false); if (S.bub != null) return closeBubble();
+    if (S.sel) { const p = el && up(el); return p ? select(p) : deselect(); }
+    if (!['use', 'move'].includes(S.tool)) setTool('move');
+    return;
+  }
+  if (mod || e.altKey) {                                     // Ctrl or Cmd + arrows resize what is selected
+    if (mod && arrow && onCanvas && el && S.tool === 'move') { e.preventDefault(); const s = asked(), d = e.shiftKey ? 10 : 1; resizeTo({ w: arrow[0] ? s.w + arrow[0] * d : null, h: arrow[1] ? s.h + arrow[1] * d : null }, true); }
+    return;
+  }
+  if (!onCanvas && !t.closest('.dock')) return;
+  if (!e.shiftKey && TOOL_KEY[key.toLowerCase()]) { e.preventDefault(); return setTool(TOOL_KEY[key.toLowerCase()]); }
+  if (!onCanvas) return;
+  if (key === ' ') { e.preventDefault(); if (S.canvas && !e.repeat) { space = true; viewer.classList.add('space'); hov.hidden = true; } return; }
+  if (S.canvas && e.shiftKey && e.code === 'Digit1') { e.preventDefault(); return fit(); }
+  if (S.canvas && (key === '+' || key === '=')) { e.preventDefault(); return centre(1.25); }
+  if (S.canvas && key === '-') { e.preventDefault(); return centre(.8); }
+  const panBy = () => { if (arrow && S.canvas) { e.preventDefault(); S.z.x -= arrow[0] * 40; S.z.y -= arrow[1] * 40; applyView(); } };
+  if (S.tool !== 'move') return panBy();
+  if (key === 'Enter') {
+    e.preventDefault();
+    if (S.sel?.n != null) return openBubble(noteN(S.sel.n));
+    if (e.shiftKey) { const p = el && up(el); if (p) select(p); return; }
+    if (!el) { const b = kids(plane).find(shown); if (b) select(b); return; }
+    const c = down(el)[0]; return c ? select(c) : startEdit(el);
+  }
+  if (key === 'Tab' && el) { const s = sibs(el), nx = s[(s.indexOf(el) + (e.shiftKey ? -1 : 1) + s.length) % s.length]; e.preventDefault(); if (nx && nx !== el) select(nx); return; }
+  if ((key === 'Delete' || key === 'Backspace') && S.sel) { e.preventDefault(); return removeSel(); }
+  if (arrow && el) { e.preventDefault(); if (movable(el)) moveTo(stepSlot(el, arrow[0] + arrow[1])); return; }
+  panBy();
 });
-$('#notesbtn').onclick = () => { if (S.adding) setAdding(false); else if (!S.notes.length) setAdding(true); else { $('#notes').scrollIntoView({ block: 'nearest' }); (S.version === 3 ? $('#n-add') : $('#n-reset')).focus(); } };
-$('#n-add').onclick = () => setAdding(!S.adding);
-/** Back to a note: only the mockup's declared screen choices are set again. Product actions (Start a sandbox) are never replayed. */
-function openNote(n) {
-  if (S.adding && n.sent) setAdding(false);
-  const el0 = elOf(n.key);
-  if (el0 || n.draw) for (const [c, v] of Object.entries(n.screen)) { const opt = optionOf(c, v); if (opt.getAttribute('aria-pressed') !== 'true') { const off = opt.disabled; opt.disabled = false; press(opt); opt.disabled = off; } }
+const noSpace = () => { space = false; viewer.classList.remove('space'); };
+document.addEventListener('keyup', e => { if (e.key === ' ') noSpace(); }); addEventListener('blur', noSpace);
+
+/* ---- the changes: one quiet count in the head, the list on request, one Send */
+function placePop(pop, btn) { const r = btn.getBoundingClientRect(), w = Math.min(380, innerWidth - 24); pop.style.top = Math.round(r.bottom + 6) + 'px'; pop.style.left = Math.round(Math.max(12, Math.min(r.right - w, innerWidth - w - 12))) + 'px'; }
+for (const [p, b] of [['#chg-pop', '#chg'], ['#say-pop', '#mic']]) $(p).addEventListener('beforetoggle', e => { if (e.newState === 'open') placePop($(p), $(b)); });
+const hidePop = id => { const p = $(id); if (p.matches(':popover-open')) p.hidePopover(); };
+$('#say').addEventListener('click', () => hidePop('#say-pop'));
+/** Back to a change: only the mockup's declared screen choices are set again. Product actions (Start a sandbox) are never replayed. */
+function goToNote(n, fromList) {
+  hidePop('#chg-pop');
+  if (elOf(n.key) || n.draw) for (const [c, v] of Object.entries(n.screen)) { const opt = optionOf(c, v); if (opt.getAttribute('aria-pressed') !== 'true') press(opt); }
   const el = elOf(n.key);
-  if (n.sent && (!el || n.draw)) return say(toneOf(n) === 'built' ? 'k-done' : 'k-changed', 'Note ' + n.n, n.outcome.lines.join(' '));
-  if (S.canvas) zoomTo(n.key.split('|')[0]); else if (shown(el)) el.scrollIntoView({ block: 'center' });
-  if (n.sent) return say('k-' + (toneOf(n) === 'built' ? 'done' : 'changed'), 'Note ' + n.n, n.outcome.lines.join(' ') + ` Reopened on ${screenWords(n.screen)}.`);
-  if (!S.adding) setAdding(true);
-  S.tool = 'select'; S.sel = n.draw ? { n: n.n } : { key: n.key }; refresh(); keepClear(); $('#c-text').focus({ preventScroll: true });
+  if (!shown(el) || (n.draw && n.sent)) return say(!n.sent ? '' : toneOf(n) === 'built' ? 'k-done' : 'k-changed', 'Change ' + n.n, n.sent ? n.outcome.lines.join(' ') : `${n.name} is out of your preview. Undo, or remove this change in the list, to bring it back.`);
+  if (fromList) { if (S.canvas) zoomTo(n.key.split('|')[0]); else el.scrollIntoView({ block: 'center' }); }
+  openBubble(n);
 }
-function drawNotes() {
-  const mine = S.notes.filter(n => !n.sent), open = S.notes.filter(n => n.outcome?.tone === 'open'), gone = S.notes.filter(n => n.outcome?.tone === 'gone'), earlier = S.notes.filter(n => ['built', 'answered'].includes(n.outcome?.tone));
+function drawChanges() {
+  const mine = S.notes.filter(n => !n.sent), v4 = S.version === 4, plural = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`;
   const item = n => {
-    const t = toneOf(n), draft = !n.sent, ch = n.draw ? [] : changeWords(n);
-    return `<li><button type="button" class="ni" data-note="${n.n}"><span class="mark ${t}${n.draw ? ' inkm' : ''}">${n.n}</span><span class="b"><span class="w">${esc(n.name)} · board ${boardName(n.key)} · on ${esc(screenWords(n.screen))}</span>${n.text.trim() ? `<span class="tx">${esc(n.text)}</span>` : ''}${draft && ch.length ? `<span class="o yours">${esc(ch.join(' · '))} · yours, not built yet</span>` : ''}${draft && n.draw ? `<span class="o inkw">${esc(n.draw.about)} · a pointer for the agent, never built as drawn</span>` : ''}${n.sent ? n.outcome.lines.map(l => `<span class="o ${l.startsWith('Still open') || l.startsWith('Not placed') ? 'open' : l.startsWith('Not checked') ? 'unchecked' : 'built'}">${esc(l)}</span>`).join('') : ''}</span></button></li>`;
+    const t = toneOf(n), ch = n.draw ? [`${n.name} ${n.draw.about}`] : changeWords(n);
+    return `<li><button type="button" class="ni" data-note="${n.n}"><span class="mark ${t}${n.draw ? ' inkm' : ''}">${n.n}</span><span class="b"><span class="w">${esc(n.draw ? 'Drawing' : n.name)} · board ${boardName(n.key)}${sameScreen(n.screen) ? '' : ' · on ' + esc(screenWords(n.screen))}</span>${ch.length ? `<span class="tx">${esc(ch.join(' · '))}</span>` : ''}${n.text.trim() ? `<span class="tx">“${esc(n.text.trim())}”</span>` : ''}${n.outcome ? `<span class="o ${t}">${esc(n.outcome.lines.join(' '))}</span>` : ''}</span></button>${n.sent ? '' : `<button type="button" class="ib sm" data-rm="${n.n}" aria-label="Remove change ${n.n}" title="Remove this change"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg></button>`}</li>`;
   };
-  const group = (title, list) => list.length ? `<p class="nsec">${title}</p><ul class="nlist">${list.map(item).join('')}</ul>` : '';
-  $('#n-body').innerHTML = S.notes.length ? group('Your notes', [...mine, ...open]) + group('Not placed', gone) + group('Earlier notes', earlier) : '<p class="nempty">No notes yet. Press Add a note, then try each tool. To see every outcome after Send: resize the meter (built) and a row (its list decides the width, so not met), move something into the title row (the agent refuses), delete the Start button (refused) or the footnote (done), and draw an arrow (answered, never checked).</p>';
-  for (const b of $$('[data-note]', $('#n-body'))) b.onclick = () => openNote(S.notes.find(n => n.n === +b.dataset.note));
-  const head = $('#notesbtn');
-  head.textContent = S.adding ? 'Done' : S.notes.length ? `Notes ${S.notes.length}` : 'Add a note'; head.toggleAttribute('data-adding', S.adding);
-  $('#n-add').textContent = S.adding ? 'Done' : 'Add a note'; $('#n-add').hidden = S.version === 4;
-  $('#n-sub').textContent = S.version === 4 ? 'on v4 (simulated). The example ends here: start over to edit again.' : '';
-  const send = $('#n-send'); send.hidden = !mine.length || S.version === 4; send.disabled = S.sending; send.textContent = `Send ${mine.length} note${mine.length === 1 ? '' : 's'}`;
-  $('#n-reset').hidden = S.version !== 4;
+  $('#n-body').innerHTML = S.notes.length ? `<ul class="nlist">${[...mine, ...S.notes.filter(n => n.sent)].map(item).join('')}</ul>` : '<p class="xs">Nothing changed yet.</p>';
+  const chip = $('#chg'); chip.hidden = !S.notes.length && !v4; chip.textContent = S.sending ? 'Sending…' : v4 ? `v4 · ${plural(S.notes.length, 'answer')}` : plural(mine.length, 'change');
+  $('#n-send').hidden = !mine.length || v4 || S.sending; $('#n-reset').hidden = !v4;
+  const u = $('#t-undo'), r = $('#t-redo'), had = [chip, u, r, $('#n-send')].includes(document.activeElement);
+  u.hidden = r.hidden = v4 || !(S.hist.length || S.fut.length);
+  if (had && !shown(document.activeElement)) surface.focus({ preventScroll: true });   // a button that goes away hands its focus to the canvas
+  u.setAttribute('aria-disabled', String(!S.hist.length)); r.setAttribute('aria-disabled', String(!S.fut.length));
 }
+$('#n-body').addEventListener('click', e => {
+  const rm = e.target.closest('[data-rm]'), go = e.target.closest('[data-note]');
+  if (rm) { const n = noteN(+rm.dataset.rm); if (!n) return; snap(); S.notes = S.notes.filter(x => x !== n); if (S.sel?.n === n.n) S.sel = null; applyOrder(); tidy(); refresh(); if (!S.notes.length) hidePop('#chg-pop'); }
+  else if (go) goToNote(noteN(+go.dataset.note), true);
+});
 
 /* ================= 5. SIMULATED: Send, and the agent's next version ================= */
-$('#n-send').onclick = () => {
-  setAdding(false); S.sending = true; drawNotes();
-  const line = $('#n-sent'); line.hidden = false; line.textContent = 'Sent to the agent. It will come back as v4 of this page. (Simulated: it arrives in a moment.)';
-  setTimeout(nextVersion, 1100);
-};
+$('#n-send').onclick = () => { setTool('use'); S.sending = true; drawChanges(); say('', 'Sent', 'The agent is building v4. (Simulated: it arrives in a moment.)'); setTimeout(nextVersion, 1100); };
 const onScreenOf = (n, fn) => { S.state = n.screen.state; S.rows = n.screen.rows; render(); return fn(); };
 function nextVersion() {
   const sent = S.notes.filter(n => !n.sent), keep = { state: S.state, rows: S.rows };
@@ -1216,13 +1267,13 @@ function nextVersion() {
   Object.assign(S, keep); render(); fit(); refresh();
   const count = k => sent.filter(n => n.outcome.tone === k).length;
   const parts = [[count('built'), 'built as asked'], [count('open'), 'not met'], [count('gone'), 'not placed'], [count('answered'), 'not checked']].filter(x => x[0]).map(x => x.join(' '));
-  $('#n-sent').textContent = `v4 arrived (simulated) and was checked as built, without your previews: ${parts.join(', ')}.`;
-  say('k-done', 'Next version', 'v4 is showing. Each note below says what was found.');
+  S.sending = false; drawChanges();
+  say('k-done', 'v4', `Checked as built, without your previews: ${parts.join(', ')}.`, 'v4 is showing');
+  $('#chg-pop').showPopover();
 }
-$('#n-reset').onclick = () => { Object.assign(S, { state: 'ready', running: 8, rows: 'comfortable', version: 3, built: null, sel: null, notes: [], nextN: 1, seq: 1, hist: [], fut: [], tool: 'select' }); $('#ver').textContent = 'v3'; $('#n-sent').hidden = true; S.adding = false; buildBoards(); setAdding(false); fit(); say('', 'Start over', 'Back on v3, with no notes.'); };
+$('#n-reset').onclick = () => { hidePop('#chg-pop'); bubble.hidden = true; Object.assign(S, { state: 'ready', running: 8, rows: 'comfortable', version: 3, built: null, sel: null, notes: [], nextN: 1, seq: 1, hist: [], fut: [], tool: 'use', adding: false, bub: null, edit: null, sending: false }); $('#ver').textContent = 'v3'; buildBoards(); fit(); refresh(); say('', 'Start over', 'Back on v3, with nothing changed.'); };
 
 /* ================= 6. SIMULATED VOICE: which option a sentence means is fixed here; in the product a small, separate choice picks it from the stored list ================= */
-const WHY_V = 'Pressing a line stands in for saying it; it presses the same control you can click. In the product you would just talk.';
 const SAY = [
   { t: 'Show me what happens at the limit', pick: ['state', 'full'] },
   { t: 'Back to the usual case', pick: ['state', 'ready'] },
@@ -1232,7 +1283,7 @@ const SAY = [
   { t: 'Don’t show the error', unclear: true, hint: 'unclear on purpose' },
   { t: 'Show it paused', pick: ['state', 'paused'], hint: 'fails honestly' },
 ];
-$('#say').innerHTML = SAY.map((l, i) => `<li><button type="button" data-say="${i}">“${esc(l.t)}”${l.hint ? `<small>${esc(l.hint)}</small>` : ''}</button></li>`).join(''); $('#v-why').textContent = WHY_V;
+$('#say').innerHTML = SAY.map((l, i) => `<li><button type="button" data-say="${i}">“${esc(l.t)}”${l.hint ? `<small>${esc(l.hint)}</small>` : ''}</button></li>`).join('');
 $('#say').addEventListener('click', e => {
   const b = e.target.closest('[data-say]'); if (!b) return; const l = SAY[+b.dataset.say];
   const answer = (kind, lead, text) => say(kind, `You: “${l.t}” · Manta`, text, lead);
