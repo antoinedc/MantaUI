@@ -281,9 +281,8 @@ struct ActivitySheet: View {
         // The id names a whole reply (its steps line) or one run (the working line, a run of the reply).
         let working = runID == ActivityTarget.workingID
         let reply = working ? nil : store.replySteps(id: runID)
-        let run = working
-            ? store.trailingRun ?? lastRunID.flatMap { store.activityRun(id: $0) }
-            : reply == nil ? store.activityRun(id: runID) : nil
+        let shownID = working ? store.trailingRun?.id ?? lastRunID : runID
+        let run = reply == nil ? shownID.flatMap { store.activityRun(id: $0) } : nil
         NavigationStack {
             Group {
                 if let reply {
