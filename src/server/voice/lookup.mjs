@@ -605,7 +605,7 @@ export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS,
     const [happened, open, detail] = [part("happened"), part("open"), part("detail")];
     if (!happened) return cant("empty");
     // every source sent counts, cited or not
-    const basis = [name, ...prepared.map((s) => `${s.date} ${s.text}`)].join("\n");
+    const basis = [name, reach ? stamp(reach) : "", ...prepared.map((s) => `${s.date} ${s.text}`)].join("\n");
     const unsupported = unsupportedFacts(`${happened}\n${open}\n${detail}`, basis);
     if (unsupported.length) {
       stats.refused = [...new Set(unsupported.map(kindOfFact))];

@@ -515,3 +515,25 @@ test("a long answer keeps what is still open within 400 spoken characters, and i
   // the last sentence that fits ends with the month's dot: the whole sentence goes, not its end
   assert.doesNotMatch(out.say, /confirmed/);
 });
+
+test("the time from which the sources are whole can be said in the answer; another invented time is still refused", async () => {
+  const records = [record("m1", at(12, 8, 16), "The speed fix is live.")];
+  const asked = (language, happened) =>
+    rig({ records, reply: (sources) => ({ found: true, happened, open: "", detail: "", sources: [sources[0].id] }) }).ask("What was done this week?", "done week", { language });
+  for (const [language, happened] of [
+    ["en", "The speed fix is live. I only have everything since December 10 at 09:10."],
+    ["en", "The speed fix is live. I only have everything since December 10."],
+    ["fr", "Le correctif est en ligne. Je n'ai tout que depuis le 10 décembre à 09:10."],
+    ["fr", "Le correctif est en ligne. Je n'ai tout que depuis le 10 décembre."],
+  ]) {
+    const out = await asked(language, happened);
+    assert.equal(out.found, true, happened);
+    assert.equal(out.say, happened);
+  }
+  for (const [language, happened] of [
+    ["en", "The speed fix is live. I only have everything since December 9 at 07:35."],
+    ["fr", "Le correctif est en ligne. Je n'ai tout que depuis le 9 décembre à 07:35."],
+  ]) {
+    assert.equal((await asked(language, happened)).stats.failed, "facts", happened);
+  }
+});
