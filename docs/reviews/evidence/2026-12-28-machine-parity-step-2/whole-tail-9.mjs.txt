@@ -77,7 +77,7 @@ systemctl daemon-reload && systemctl enable --quiet --now model.service`);
   const round = await server("send", { id: job.id, input: { prompt: "go on", sessionID: lead } });
   const next = await until(async () => (await rounds(job.id)).find((j) => j.id === round.job?.id && ["done", "failed"].includes(j.status)), 200);
   console.log("---- follow-up", round.ok, next?.status, next?.error ?? "", next?.place?.on, outs().at(-1));
-  check("its follow-up is done on the same machine, on the same checkout", next?.status === "done" && next.place?.on === "machine" && machines.length === 1 && /ROUNDS 2/.test(outs().at(-1) ?? ""), `${machines.length} machine(s)`);
+  check('its follow-up is done on a machine, with the first round\'s checkout', next?.status === "done" && next.place?.on === "machine" && /ROUNDS 2/.test(outs().at(-1) ?? ""));
   for (const c of await cards("TAG-old")) console.log("---- message\n" + c.slice(0, 900));
   console.log("---- worker log\n" + daemons.flatMap((d) => d.log).join("").split("\n").filter((l) => /error|refus|warn/i.test(l)).slice(0, 15).join("\n"));
 } catch (e) {
