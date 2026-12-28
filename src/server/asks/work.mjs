@@ -13,6 +13,7 @@ import { NOW_MAX, TITLE_MAX, textProblem } from "./text.mjs";
 export const WORK_STAMP = "mantaAsk";
 const OUTBOX = "ask:outbox";
 const IDLE_MS = 2 * 60 * 60 * 1000;
+const NAMED_QUIET_MS = 24 * 60 * 60 * 1000;
 const FINISHES_SHOWN_MS = 7 * 24 * 60 * 60 * 1000;
 const BACKOFF_MS = 30_000;
 const BACKOFF_CAP_MS = 8 * 60_000;
@@ -484,6 +485,38 @@ export function createAskWork({
     return { ok: true, ...out };
   }
 
+  // ---- the reminder of the per-reply note ----
+
+  /**
+   * The first `max` of the open lines `asks` that look finished or out of date, longest idle first: nothing running or queued, no open
+   * question, no change for two hours. It records that they were named: one updated after that isn't named again for 24 hours.
+   */
+  async function stale(asks, max) {
+    if (!asks.length) return [];
+    const jobs = new Map((await runs()).map((j) => [j.id, j]));
+    const idle = [];
+    for (const a of asks) {
+      const links = linksOf(a.id);
+      const mine = links.filter((l) => l.kind === "run").map((l) => jobs.get(l.ref)).filter(Boolean);
+      if (mine.some((j) => RUN_LIVE.has(j.status))) continue;
+      const moved = Math.max(a.updated_at, a.now_at ?? 0, ...mine.map((j) => j.finishedAt ?? 0));
+      if (now() - moved < IDLE_MS) continue;
+      const named = value(`ask:named:${a.id}`);
+      if (named !== undefined && a.now_at >= named && now() - a.now_at < NAMED_QUIET_MS) continue;
+      idle.push({ a, links, moved });
+    }
+    const out = [];
+    for (const { a, links } of idle.sort((x, y) => x.moved - y.moved)) {
+      if (out.length >= max) break;
+      let asked = false;
+      for (const l of links) asked ||= l.kind === "card" && (await card(l.ref))?.state === "open";
+      if (asked) continue;
+      keep(`ask:named:${a.id}`, now());
+      out.push(a);
+    }
+    return out;
+  }
+
   // ---- the sweep ----
 
   const openWithConversation = async () => (await lineProjects()).flatMap((p) => store.openAsks(p, -1)).filter((a) => a.work_session);
@@ -529,5 +562,5 @@ export function createAskWork({
   // notes.mjs keeps its notes in this outbox. No transaction of its own here: the caller's, or the one statement.
   const outboxOf = { list: outbox, add: enqueue, patch: write, newId: mintPromptId };
 
-  return { outbox: outboxOf, start, tell, finish, merge, split, plans, pump, sent, named, mainOf, sweep, finishes, workSessions, family, askOfSession: (sid) => askOfSession(store, thread, sid) };
+  return { outbox: outboxOf, start, tell, finish, merge, split, plans, pump, sent, named, mainOf, stale, sweep, finishes, workSessions, family, askOfSession: (sid) => askOfSession(store, thread, sid) };
 }
