@@ -20,6 +20,9 @@ export function createConversationWork({ listRunningShells, readSession, readLas
   const shells = new Map(); // folder -> {value: Promise, at}
   const turns = new Map(); // session -> {value, at}
   const commands = new Map(); // shell id -> session, as announced
+  const inTurn = new Set(); // sessions running a turn, as announced
+  const changedInTurn = new Map(); // session -> folder whose commands changed during its turn (null: not named)
+  const forget = (directory) => (directory ? shells.delete(directory) : shells.clear());
 
   const kept = (map, key, ms) => {
     const hit = map.get(key);
@@ -75,22 +78,38 @@ export function createConversationWork({ listRunningShells, readSession, readLas
       }
     },
 
-    /** Reads the box's bus. Answers the conversation whose command just started or ended, else null. */
+    /**
+     * Reads the box's bus. Answers the conversation whose command just started or ended between its turns, else null. During a turn its
+     * commands change nothing anyone reads (it is running): the folder is read afresh once the turn ends.
+     */
     observe(evt) {
       if (evt?.kind !== "opencode") return null;
       const { type, data, location } = evt.payload ?? {};
-      if (String(type).startsWith("session.execution.")) turns.delete(data?.sessionID);
-      if (!String(type).startsWith("shell.")) return null;
-      if (location?.directory) shells.delete(location.directory);
-      else shells.clear();
-      if (type === "shell.created") {
-        const sessionID = data?.info?.metadata?.sessionID;
-        if (!sessionID) return null;
-        commands.set(data.info.id, sessionID);
-        return sessionID;
+      if (String(type).startsWith("session.execution.")) {
+        const sid = data?.sessionID;
+        turns.delete(sid);
+        if (type === "session.execution.started") inTurn.add(sid);
+        else {
+          inTurn.delete(sid);
+          if (changedInTurn.has(sid)) forget(changedInTurn.get(sid));
+          changedInTurn.delete(sid);
+        }
+        return null;
       }
-      const sessionID = commands.get(data?.id) ?? null;
-      commands.delete(data?.id);
+      if (!String(type).startsWith("shell.")) return null;
+      let sessionID;
+      if (type === "shell.created") {
+        sessionID = data?.info?.metadata?.sessionID ?? null;
+        if (sessionID) commands.set(data.info.id, sessionID);
+      } else {
+        sessionID = commands.get(data?.id) ?? null;
+        commands.delete(data?.id);
+      }
+      if (inTurn.has(sessionID)) {
+        changedInTurn.set(sessionID, location?.directory ?? null);
+        return null;
+      }
+      forget(location?.directory);
       return sessionID;
     },
 
@@ -99,6 +118,8 @@ export function createConversationWork({ listRunningShells, readSession, readLas
       shells.clear();
       turns.clear();
       commands.clear();
+      inTurn.clear();
+      changedInTurn.clear();
     },
   };
 }

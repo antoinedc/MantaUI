@@ -78,3 +78,25 @@ test("a turn completed since a moment: read once, and again after the conversati
   assert.equal(await w.work.completedSince("ses_work", 200), true);
   assert.equal(w.turnReads, 2);
 });
+
+test("commands during the conversation's turn tell nothing and cost no read; the turn end reads afresh, and a later end is told", async () => {
+  const w = rig();
+  const turn = (type) => w.work.observe({ kind: "opencode", payload: { type: `session.execution.${type}`, data: { sessionID: "ses_work" } } });
+  assert.equal(await w.work.background("ses_other"), false); // the folder was read before any command started
+  turn("started");
+  for (let i = 0; i < 50; i++) {
+    const info = { id: `sh_${i}`, metadata: { sessionID: "ses_work" } };
+    assert.equal(w.command("shell.created", { info }), null);
+    assert.equal(w.command("shell.exited", { id: info.id }), null);
+    await w.work.background("ses_other");
+  }
+  assert.equal(w.command("shell.created", created), null);
+  w.shells = [running("ses_work")];
+  assert.equal(w.reads, 1);
+  turn("succeeded");
+  assert.equal(await w.work.background("ses_work"), true);
+  assert.equal(w.reads, 2);
+  w.shells = [];
+  assert.equal(w.command("shell.exited", { id: "sh_1" }), "ses_work");
+  assert.equal(await w.work.background("ses_work"), false);
+});
