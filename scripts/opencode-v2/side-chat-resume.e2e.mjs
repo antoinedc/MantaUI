@@ -136,9 +136,11 @@ try {
   });
   sup.start({ everyMs: 5_000 });
   const adapter = createLifecycleAdapter();
+  const turnsSeen = new Set(); // turn ends the box has heard of (the app reads the list again on these, not on the store's record)
   stopPump = oc.subscribeEvents(
     (raw) => {
       bus.publish({ kind: "opencode", payload: raw });
+      if (raw.type === "session.execution.succeeded") turnsSeen.add(raw.data.sessionID);
       for (const evt of adapter.adapt(raw)) {
         delivery.observeEvent(evt);
         sup.observeEvent(evt);
@@ -167,7 +169,7 @@ try {
     asks.putLink({ kind: "run", ref: "job_1", askId: a.id, fromSession: a.sid, how: "named", at: Date.now() });
     check("before the chat's turn the line didn't finish", (await lineOf(a.id)).state === "stopped", j(await lineOf(a.id)));
     await oc.sendPrompt({ sessionId: a.sid, text: "SCENARIO-BG run the remaining checks" });
-    await until("the turn ended", async () => (await lastEnd(a.sid)).outcome === "succeeded");
+    await until("the box heard the turn end", () => turnsSeen.has(a.sid));
     const during = await lineOf(a.id);
     const shells = await oc.listRunningShells({ directory: repo });
     check("the turn is over and a command of the chat still runs", !(await oc.listActiveSessionIds()).includes(a.sid) && shells.some((s) => s.sessionID === a.sid), j(shells));

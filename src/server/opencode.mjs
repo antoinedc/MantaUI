@@ -1804,7 +1804,8 @@ export async function readLastTurnEnd(sessionId, { signal } = {}) {
 
 const isUnfinishedReply = (r) => r?.type === "assistant" && !r.error && !r.time?.completed && Number.isFinite(r.time?.created);
 
-/** `readLastTurnEnd` over a session's newest records, oldest first. `running: false`: OpenCode said no turn of it runs. Pure. */
+/** `readLastTurnEnd` over a session's newest records, oldest first. `running: false`: OpenCode said no turn of it runs. Pure.
+ * @param {any[]} records @param {{ running?: boolean }} [options] */
 export function lastTurnEndOf(records, { running } = {}) {
   const ends = records.filter((r) => r?.type === "idle" && Number.isFinite(r.time?.created) && typeof r.outcome === "string");
   const ok = [...ends].reverse().find((r) => r.outcome === "succeeded");
