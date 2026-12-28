@@ -72,11 +72,18 @@ afterEach(async () => {
 });
 
 // The deadline is 20 s in production; shrink it so the stalled cases run in real time.
-function shortDeadline() {
+// Only the FIRST attempt gets the short deadline: it is the one the test stalls on purpose.
+// A retry keeps the real deadline, so a slow machine (a loaded CI VM) cannot make the
+// retry that is meant to succeed time out too and add an attempt the test doesn't expect.
+function shortDeadline(ms = 60) {
   const real = AbortSignal.timeout.bind(AbortSignal);
-  const spy = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => real(60));
+  const spy = vi.spyOn(AbortSignal, "timeout").mockImplementationOnce(() => real(ms));
   return spy;
 }
+
+// A stalled attempt must still reach the server before its deadline, or the stall step stays
+// in the plan and the retry stalls on the real 20 s deadline; give it room under load.
+const STALL_DEADLINE_MS = 300;
 
 const send = () => httpApi.opencodePrompt("ses_1", "hello", undefined, undefined, undefined, undefined, { messageID: "msg_fixed" });
 const sendRetried = () => sendWithRetry(send, { delays: [1, 1], sleep: (ms) => new Promise((r) => setTimeout(r, ms)) });
@@ -106,15 +113,16 @@ describe("composer send over the real HTTP adapter", () => {
   });
 
   it("a connection that never answers hits the deadline and is retried", async () => {
-    shortDeadline();
+    shortDeadline(STALL_DEADLINE_MS);
     plan = ["stall", "ok"];
     await expect(sendRetried()).resolves.toEqual({ ok: true });
     expect(seenIds).toEqual(["msg_fixed", "msg_fixed"]);
   });
 
   it("a reply that starts and then stalls hits the same deadline", async () => {
-    shortDeadline();
-    plan = ["stall-reply", "ok"];
+    shortDeadline(STALL_DEADLINE_MS);
+    // The retry answers after 200 ms, as it would on a loaded machine; it must not be cut off.
+    plan = ["stall-reply", "slow-ok"];
     await expect(sendRetried()).resolves.toEqual({ ok: true });
     expect(seenIds).toHaveLength(2);
   });
