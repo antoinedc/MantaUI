@@ -56,13 +56,13 @@ recipe_env=()
 as_user() { runuser -u "$U" -- env HOME="$H" PATH="/usr/local/bin:/usr/bin:/bin" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 ELECTRON_SKIP_BINARY_DOWNLOAD=1 "$@"; }
 chmod 755 "$IN"
 chmod 644 "$IN/project.bundle" "$IN/setup.sh"
+chmod 711 /root
 # the user's own commands: their programs, and what npm installs
 if [ -f "$IN/commands.sh" ]; then
   mkdir -p "$IN/commands"
   chmod -R a+rX "$IN/commands.sh" "$IN/commands"
   as_user env "${recipe_env[@]}" bash "$IN/commands.sh" "$IN/commands"
 fi
-chmod 711 /root
 as_user git config --global user.name "Manta worker"
 as_user git config --global user.email worker@manta.invalid
 as_user git init -q "$H/project"
