@@ -477,29 +477,25 @@ test("a rule about 5,000 characters into the project's instructions reaches the 
   assert.equal(w.closings(line)[0].words, WORDS);
 });
 
-test("a merge recorded without its base closes nothing, and isn't said to be in another branch", async (t) => {
-  const w = checked(t);
-  await w.tick();
-  const line = w.line();
-  w.task(line, { commit: SHA });
-  w.answer = done(/pull request/);
-  await w.side.onMerged({ project: PROJECT, repo: "acme/shop", number: 7, sha: SHA, branch: "gift-cards", sessionID: "ses_main", at: Date.now() + 1 });
-  await w.tick();
-  assert.match(w.asked()[0].instruction, /pull request acme\/shop#7 \(branch "gift-cards"\) merged$/m);
-  assertAsked(w, line);
-});
-
-test("a merge into another branch than the default closes nothing", async (t) => {
-  const w = checked(t);
-  await w.tick();
-  const line = w.line();
-  w.task(line, { commit: SHA });
-  w.answer = done(/pull request/);
-  await w.side.onMerged({ project: PROJECT, repo: "acme/shop", number: 7, sha: SHA, base: "next", branch: "gift-cards", sessionID: "ses_main", at: Date.now() + 1 });
-  await w.tick();
-  assert.equal(w.asked().length, 1);
-  assertAsked(w, line);
-});
+for (const [name, base, merged] of [
+  ["a merge into another branch than the default closes nothing", "next", / merged into another branch$/m],
+  ["a merge recorded without its base closes nothing, and isn't said to be in another branch", undefined, / merged$/m],
+]) {
+  test(name, async (t) => {
+    const w = checked(t);
+    await w.tick();
+    const line = w.line();
+    w.task(line, { commit: SHA });
+    w.answer = done(/pull request/);
+    await w.side.onMerged({ project: PROJECT, repo: "acme/shop", number: 7, sha: SHA, base, branch: "gift-cards", sessionID: "ses_main", at: Date.now() + 1 });
+    await w.tick();
+    assert.equal(w.asked().length, 1);
+    const said = w.asked()[0].instruction.split("\n").find((l) => l.includes("pull request acme/shop#7"));
+    assert.match(said, /\(branch "gift-cards"\)/);
+    assert.match(said, merged);
+    assertAsked(w, line);
+  });
+}
 
 for (const [name, set, clear] of [
   ["running", (w) => w.busy.push("ses_main"), (w) => w.busy.splice(0)],
