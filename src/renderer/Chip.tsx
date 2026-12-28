@@ -20,7 +20,8 @@
 //
 // Split rule (BET-634): hover is a fill on BOTH (`hover:bg-fill-hover`). On
 // `Chip` the whole chip fills; on `SplitChip` only the hovered segment does,
-// so a split control still tells you which half you're about to click.
+// so a split control still tells you which half you're about to click. The
+// border is the whole shell's (`tone-chip`).
 //
 // Icons are the caller's job (a lucide icon at `size={13}`); the primitive does
 // not style children beyond reserving the gap. There is deliberately no size
@@ -32,7 +33,8 @@ const CHIP_SHELL =
   "inline-flex items-center h-[29px] rounded-md border whitespace-nowrap " +
   "text-meta font-normal leading-none transition-colors";
 const CHIP_REST = "border-border bg-bg-soft text-text-muted";
-const CHIP_HOVER = "hover:bg-fill-hover hover:text-text";
+// `tone-chip`: the hover/focus border in the status colour (workPrimitives.css). Resting chips only.
+const CHIP_HOVER = "tone-chip hover:bg-fill-hover hover:text-text";
 const CHIP_ON = "border-accent bg-accent-bg text-accent-tx";
 const CHIP_PAD = "gap-[6px] px-[11px]";
 
@@ -309,7 +311,7 @@ export function SplitChip({
     `${extraTone} ${extraInteraction}`;
   return (
     <div
-      className={`${hook ? `${hook} ` : ""}${CHIP_SHELL} p-0 overflow-hidden ${CHIP_REST}`}
+      className={`${hook ? `${hook} ` : ""}${CHIP_SHELL} p-0 overflow-hidden ${CHIP_REST}${loading ? "" : " tone-chip"}`}
       aria-busy={loading || undefined}
     >
       <button ref={leftBtnRef} type="button" onClick={onLeftClick} title={leftTitle} className={leftClass} {...leftListbox} {...leftAria}>

@@ -61,7 +61,7 @@ function Pill({ tone, label, sentence, at, onOpen }: { tone: Parameters<typeof S
   const time = formatClockTime(at);
   return (
     <div className="wm-stline">
-      <button type="button" className="wm-st" aria-haspopup="dialog" onClick={onOpen} title={sentence}>
+      <button type="button" className="wm-st tone-chip" aria-haspopup="dialog" onClick={onOpen} title={sentence}>
         <StatusLogo state={tone} label={label} />
         <span className="wm-st-text">{sentence}</span>
         {time && <span className="wm-st-tm">{time}</span>}

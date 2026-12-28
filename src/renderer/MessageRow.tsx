@@ -461,7 +461,7 @@ export const MessageRow = memo(function MessageRow({
                 return (
                   <span
                     key={p.id}
-                    className="rounded-sm border border-border-strong px-2 py-px bg-bg-elev text-text-muted truncate max-w-[260px]"
+                    className="tone-chip rounded-sm border border-border-strong px-2 py-px bg-bg-elev text-text-muted truncate max-w-[260px]"
                     title={url}
                   >
                     {filename}
