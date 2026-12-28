@@ -137,24 +137,38 @@ export function canvasFrame(window, document, parent) {
     var same = (p ? c : null) === cv && p === plane && (!p || (found.length === boards.length && found.every(function (b, i) { return b === boards[i]; })));
     narrow = window.innerWidth < NARROW;
     if (!same) {
-      stop();
-      if (p) start(c, p, found);
+      // boards re-drawn inside the same plane: the view and Full size stay as the person has them
+      if (p && c === cv && p === plane) take(found);
+      else {
+        stop();
+        if (p) start(c, p, found);
+      }
     }
     say();
   }
   function start(c, p, found) {
     cv = c;
     plane = p;
-    boards = found;
     moved = false;
-    own = boards.map(function (b) { return parseFloat(window.getComputedStyle(b).marginTop) || 0; });
     if (window.ResizeObserver) {
       resizer = new window.ResizeObserver(later);
       resizer.observe(cv);
       resizer.observe(plane);
-      boards.forEach(function (b) { resizer.observe(b); });
     }
+    take(found);
     layout();
+  }
+  function take(found) {
+    // (a board already here has this script's margin on it: keep what was read from the page)
+    own = found.map(function (b) {
+      var i = boards.indexOf(b);
+      return i >= 0 ? own[i] : parseFloat(window.getComputedStyle(b).marginTop) || 0;
+    });
+    boards = found;
+    if (resizer) boards.forEach(function (b) { resizer.observe(b); });
+    if (overlay) overlay.remove();
+    overlay = shadow = figure = null;
+    names = [];
   }
   function stop() {
     if (!cv) return;
@@ -170,6 +184,7 @@ export function canvasFrame(window, document, parent) {
     names = [];
     cv = plane = null;
     boards = [];
+    own = [];
     redrawPins();
   }
 
@@ -197,7 +212,9 @@ export function canvasFrame(window, document, parent) {
     return box || { l: 0, t: 0, r: 1, b: 1 };
   }
   var own = []; // each board's own top margin, as the page has it
+  var nameRoom = NAMEROOM; // the room for a name added to it
   function margins(gap) {
+    nameRoom = gap;
     for (var i = 0; i < boards.length; i++) base.style(boards[i], "margin-top", own[i] + gap + "px");
   }
   /** Try the row at a few widths and as one line, and keep the one that shows the boards largest. */
@@ -234,7 +251,7 @@ export function canvasFrame(window, document, parent) {
     if (next === mode) return;
     base.undo();
     mode = next;
-    if (next === "narrow") return margins(NAMEROOM);
+    if (next === "narrow") return;
     if (window.getComputedStyle(cv).position === "static") base.style(cv, "position", "relative");
     base.style(cv, "overflow", "clip");
     base.style(cv, "touch-action", "pan-y");
@@ -251,13 +268,16 @@ export function canvasFrame(window, document, parent) {
     if (narrow) {
       leaveFull();
       dress("narrow");
+      margins(NAMEROOM);
       moved = false;
       draw();
     } else {
       // (a new dress starts from the page's own styles, so it is fitted again)
       if (mode !== "wide") moved = false;
       dress("wide");
-      if (!moved) fit();
+      // (boards drawn since the last fit need room for their names too)
+      if (moved) margins(nameRoom);
+      else fit();
       apply();
     }
     say();

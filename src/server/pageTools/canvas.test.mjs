@@ -319,3 +319,19 @@ test("while a note is being added a drag moves the boards and places no pin; a n
   f.drag(f.$("p"), 0, 0);
   assert.equal(pins(), 1, "a click still places one");
 });
+
+test("boards re-drawn by the page's script keep the view the person chose, and full size", async () => {
+  const f = await boot(page(3));
+  await f.tools({ do: { seq: 1, kind: "full" } });
+  f.drag(f.$("p"), 40, 0);
+  const t = f.view();
+  f.$(".row").innerHTML = '<section data-manta-board="X">x</section><section data-manta-board="Y">y</section><section data-manta-board="Z">z</section>';
+  await wait(100);
+  assert.deepEqual(f.view(), t);
+  assert.equal(f.said().at(-1).full, true);
+  assert.deepEqual(f.ui("data-manta-canvas-ui").slice(0, 3).map((e) => e.textContent), ["X", "Y", "Z"]);
+  assert.ok(f.$("section").style.marginTop, "room for its name");
+  f.ui("data-manta-canvas-ui")[1].click();
+  const r = f.$("section:nth-of-type(2)").getBoundingClientRect();
+  assert.ok(Math.abs(r.left + r.width / 2 - 550) < 0.5, "the name zooms to the new board");
+});
