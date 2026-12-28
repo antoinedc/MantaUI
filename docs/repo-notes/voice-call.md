@@ -12,7 +12,18 @@ Spec `docs/superpowers/specs/2026-12-27-voice-mode-v1.md`; code `src/server/voic
   (wired in `index.mjs`), never `rpc` or a sender; one tool-less model call writes the answer and code checks it (cited sources, numbers,
   secrets, age). `forSpeech` there is the one place that decides what is spoken (it goes to Meta). Excerpts and the answer never enter
   later choices: history holds "(answered about X)". `names.mjs` gives projects their other names.
+  Recent things are not chosen by words: the last 48 hours go newest first, up to 90,000 characters (`window.mjs`: every reply each ended
+  turn finished, the running turn's texts, what he wrote or answered, the tracker's events at 300 characters each), and only what is older or
+  isn't a record of those days goes by passages (matching paragraphs, 12,000 characters). One sender rule (`senderRule`) says which `user`
+  rows are his, in the window and among search hits. Secrets are removed from each whole record before any cut. The call's last question
+  and answer on the same project go along; that answer is not a source, and an objection never gets the same one again. The writer returns
+  `happened` and `open`; a draft the check refuses is "I couldn't look that up". Spoken: 400 characters, what is open keeping its room.
+  The writer is Claude Sonnet 5.5 at `low` effort when the box lists it under the Summary model's provider, else the Summary model
+  (`answerWriter`); a call with an effort that fails, other than by abort or timeout, is asked once without it.
 - Meta's small model: only the default `tool_choice` works. It sometimes writes its call as plain text; rules that say "call a tool; write no
   text" reduce that, and a reply with no call is "What should I do?".
 - Paid scripts, key by `META_API_KEY_FILE` only: `scripts/voice/probe.mjs` (held replies and timings), `drive.mjs` (a call against a fake
   window), `chooser-eval.mjs` (the chooser test; run it after changing the chooser's rules or a command's description).
+- `scripts/voice/answer-eval.mjs` (paid: one writer call per question; run on the box): the real lookup over questions from a file outside the
+  repo, printing each answer and its times; `--sandbox` writes through a throwaway OpenCode on this checkout's Claude plugin and prints the model
+  and effort really sent. Its header says how.

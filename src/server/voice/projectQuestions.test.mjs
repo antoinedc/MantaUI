@@ -19,19 +19,20 @@ function replay({ harbor, lantern, choices, language, ...more }) {
   // the writer: cites the first source holding a word of the question, and says it; a second look takes the next one
   const generate = async ({ instruction }) => {
     prompts.push(instruction);
-    const { sources, answerHeSaidWasNotWhatHeAsked: wrong } = JSON.parse(instruction.match(/^<data>(.*)<\/data>$/m)[1]);
+    const { sources, earlier } = JSON.parse(instruction.match(/^<data>(.*)<\/data>$/m)[1]);
+    const wrong = earlier?.heSaidItWasNotWhatHeAsked ? earlier.answer : undefined;
     const words = instruction.match(/HIS QUESTION: (.*)/)[1].toLowerCase().match(/invoices|refunds|nora|omar/g) ?? [];
     // sources come oldest first: the newest is looked at first
     const hits = sources.filter((s) => words.some((w) => s.text.toLowerCase().includes(w))).reverse();
     const hit = wrong ? hits.find((s) => !wrong.includes(s.text)) ?? hits[0] : hits[0];
-    return JSON.stringify(hit ? { found: true, say: `${wrong ? "Looked again: " : ""}${instruction.includes("in French") ? "En bref : " : ""}${hit.text}`, detail: "More on screen.", sources: [hit.id] } : { found: false, say: "", sources: [] });
+    return JSON.stringify(hit ? { found: true, happened: `${wrong ? "Looked again: " : ""}${instruction.includes("in French") ? "En bref : " : ""}${hit.text}`, detail: "More on screen.", sources: [hit.id] } : { found: false, happened: "", sources: [] });
   };
   const slugs = { [`ses_${harbor}`]: harbor, [`ses_${lantern}`]: lantern };
   const lookup = createLookup({
-    workProject: async () => ({}), workActivity: async () => ({}), needsYou: async () => ({}), trackerItems: async () => ({}), readItem: async () => ({}), taskResult: async () => null,
+    workProject: async () => ({}), needsYou: async () => ({}), trackerItems: async () => ({}), readItem: async () => ({}), taskResult: async () => null,
     summary: async () => null, searchConversations: async () => ({}),
-    recentSessions: () => Object.keys(slugs), sessionProject: (sid) => slugs[sid], internalSessions: async () => new Set(),
-    messages: async (sid) => store[slugs[sid]].map((text, i) => ({ info: { id: `${sid}-${i}`, role: "assistant", time: { created: AT - i } }, parts: [{ type: "text", text }] })),
+    sessionProject: (sid) => slugs[sid], internalSessions: async () => new Set(), trackerEvents: async () => [],
+    projectWindow: async (slug) => ({ newest: `ses_${slug}`, complete: true, records: store[slug].map((text, i) => ({ id: `${slug}-${i}`, at: AT - i, who: "an agent", text })) }),
     redactor: () => ({ redact: async (text) => ({ text, unavailable: false }) }),
     writer: async () => ({ providerID: "p", modelID: "m" }),
     generate,

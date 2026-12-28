@@ -90,6 +90,23 @@ export function applyPreamble(kind, args, preamble) {
   return { ...shiftOffsets(args, prefix.length), text: `${prefix}${text}` };
 }
 
+/** The handoff texts delivered around a conversation, from the stored records. PURE. */
+export function summariesOf(records, sessionId) {
+  const delivered = (r) => {
+    if (r?.state !== "committed") return "";
+    const t = r.internal?.textOverride ?? r.text;
+    return typeof t === "string" && t.trim() ? t : "";
+  };
+  const all = Object.values(records);
+  const asPredecessor = all
+    .filter((r) => r.fromSessionId === sessionId && delivered(r))
+    .sort((a, b) => a.createdAt - b.createdAt)
+    .map((r) => ({ recordId: r.id, createdAt: r.createdAt, text: delivered(r), successorId: r.successorId, disposition: r.disposition, messageId: r.messageId }));
+  const succ = all.filter((r) => r.successorId === sessionId && delivered(r)).sort((a, b) => b.createdAt - a.createdAt)[0];
+  const asSuccessor = succ ? { recordId: succ.id, fromSessionId: succ.fromSessionId, createdAt: succ.createdAt, text: delivered(succ), disposition: succ.disposition, messageId: succ.messageId } : null;
+  return { asPredecessor, asSuccessor };
+}
+
 /**
  * @param {object} deps  see the field comments below
  */
@@ -2500,21 +2517,7 @@ export function createHandoffEngine(deps = {}) {
    * @returns {{ asPredecessor: {recordId:string, createdAt:number, text:string, successorId:string, disposition:string|undefined, messageId:string|undefined}[],
    *             asSuccessor: {recordId:string, fromSessionId:string, createdAt:number, text:string, disposition:string|undefined, messageId:string|undefined} | null }}
    */
-  function summariesFor(sessionId) {
-    const delivered = (r) => {
-      if (r?.state !== "committed") return "";
-      const t = r.internal?.textOverride ?? r.text;
-      return typeof t === "string" && t.trim() ? t : "";
-    };
-    const all = Object.values(state.records);
-    const asPredecessor = all
-      .filter((r) => r.fromSessionId === sessionId && delivered(r))
-      .sort((a, b) => a.createdAt - b.createdAt)
-      .map((r) => ({ recordId: r.id, createdAt: r.createdAt, text: delivered(r), successorId: r.successorId, disposition: r.disposition, messageId: r.messageId }));
-    const succ = all.filter((r) => r.successorId === sessionId && delivered(r)).sort((a, b) => b.createdAt - a.createdAt)[0];
-    const asSuccessor = succ ? { recordId: succ.id, fromSessionId: succ.fromSessionId, createdAt: succ.createdAt, text: delivered(succ), disposition: succ.disposition, messageId: succ.messageId } : null;
-    return { asPredecessor, asSuccessor };
-  }
+  const summariesFor = (sessionId) => summariesOf(state.records, sessionId);
 
   /** §15: the plugin's budget policy. Authoritative per session only — null when this session has no measurement. */
   async function policyFor(sessionId) {

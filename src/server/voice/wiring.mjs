@@ -26,13 +26,26 @@ export function readVoiceKey({ load = loadSecretsStrict, warn = console.warn } =
   }
 }
 
+// better at these answers than the Summary model: the user took the longer wait and the higher cost
+const ANSWER_MODEL = "claude-sonnet-5-5";
+
 /**
- * The lookup's reader of a project's newest conversations: its four most recently updated top-level ones, internal ones left out, read
- * from the database so that a restart forgets nothing.
- * @param {{ sessionsFor: (slug: string) => string[], internalSessions: () => Promise<Iterable<string>>, runDbTask: Function }} deps
+ * The writer of an answer: Claude Sonnet 5.5, at `low` effort when it offers that level, when the box lists it under the provider of
+ * `writer`'s model. Otherwise, or when the model list can't be read, that model as it is.
  */
-export const newestSessionsOf = ({ sessionsFor, internalSessions, runDbTask }) => async (slug) =>
-  (await runDbTask("newestSessions", { ids: sessionsFor(slug), exclude: [...(await internalSessions())], limit: 4 }, { lane: "user", timeoutMs: 5_000 })).ids;
+export const answerWriter = ({ writer, listModels, warn = console.warn }) => async (sid) => {
+  const model = await writer(sid);
+  if (!model) return model;
+  try {
+    const listed = (await listModels()).find((m) => m.providerID === model.providerID && m.id === ANSWER_MODEL);
+    if (!listed) return model;
+    const low = listed.variants?.some((v) => v.id === "low");
+    return { providerID: model.providerID, modelID: ANSWER_MODEL, ...(low ? { variant: "low" } : {}) };
+  } catch (e) {
+    warn(`[voice] couldn't read the model list, writing with the Summary model: ${e?.code ?? e?.name ?? "error"}`);
+    return model;
+  }
+};
 
 /**
  * @param {object} deps
