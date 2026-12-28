@@ -77,10 +77,13 @@ struct HomeScreen: View {
     let actions: HomeActions
     /// Sessions a plan limit stopped, resumable from here as from the session list.
     let stoppedCount: Int
+    /// The side chat's name on a question was pressed.
+    let onOpenLine: @MainActor (LineDoor) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @StateObject private var artifacts = ArtifactPresser()
     @State private var cardVoice: Decision?
+    @StateObject private var lines = QuestionLines()
 
     private var tokens: Tokens { Tokens.scheme(colorScheme) }
 
@@ -117,6 +120,8 @@ struct HomeScreen: View {
         .modifier(WorkRefresh(eventStore: eventStore) { await model.load() })
         .task { await model.appeared() }
         .toolbar(.hidden, for: .navigationBar)
+        // Never drawn here: it is what Back is called on a screen opened from Home.
+        .navigationTitle("Home")
     }
 
     private var header: some View {
@@ -155,7 +160,7 @@ struct HomeScreen: View {
             }
         }
         HomeNeedsSection(model: model, tokens: tokens, projectName: projectName,
-                         onSayElse: { cardVoice = $0 }, onOpen: open)
+                         onSayElse: { cardVoice = $0 }, onOpen: open, lineLinks: lineLinks)
         if !model.ready.isEmpty {
             HomeSectionTitle(text: "Ready for you", tokens: tokens)
             HomeCard(tokens: tokens) {
@@ -175,6 +180,16 @@ struct HomeScreen: View {
                 }
             }
         }
+    }
+
+    private var lineLinks: HomeLineLinks {
+        HomeLineLinks(
+            found: lines.found,
+            look: { [lines] decision in
+                let api = AsksAPI.live()
+                await lines.look(decision.key, find: { try await api.find($0) })
+            },
+            open: onOpenLine)
     }
 
     private func projectRow(_ project: WorkHome.Project) -> some View {

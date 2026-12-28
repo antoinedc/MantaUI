@@ -188,6 +188,8 @@ struct HomeNeedsSection: View {
     let projectName: @MainActor (String?) -> String?
     let onSayElse: @MainActor (Decision) -> Void
     let onOpen: @MainActor (OtherAction) -> Void
+    /// Home names each question's side chat; a project's page lists those questions as their side chats.
+    var lineLinks: HomeLineLinks? = nil
 
     var body: some View {
         if model.hasNeeds {
@@ -211,7 +213,8 @@ struct HomeNeedsSection: View {
                     ForEach(Array(model.decisions.enumerated()), id: \.element.key) { index, decision in
                         if index > 0 { Divider() }
                         DecisionRow(model: model, decision: decision, tokens: tokens,
-                                    project: projectName(decision.project), onSayElse: onSayElse)
+                                    project: projectName(decision.project), onSayElse: onSayElse,
+                                    lineLinks: lineLinks)
                     }
                     ForEach(Array(model.others.enumerated()), id: \.element.key) { index, other in
                         if index > 0 || !model.decisions.isEmpty { Divider() }
@@ -243,6 +246,7 @@ private struct DecisionRow: View {
     let tokens: Tokens
     let project: String?
     let onSayElse: @MainActor (Decision) -> Void
+    let lineLinks: HomeLineLinks?
 
     @State private var picked: String?
 
@@ -294,6 +298,9 @@ private struct DecisionRow: View {
                     .font(.manta(size: Metrics.type.small))
                     .foregroundColor(tokens.tx3)
             }
+            if let lineLinks, let place = lineLinks.found[decision.key] {
+                HomeLineName(place: place, tokens: tokens, open: lineLinks.open)
+            }
             if decision.form || model.typing == decision.key {
                 // Several questions, a multiple choice or "Type instead": the chat's own answer form.
                 QuestionCard(
@@ -324,6 +331,7 @@ private struct DecisionRow: View {
         .padding(Metrics.spacing.sp3)
         .frame(maxWidth: .infinity, alignment: .leading)
         .id(decision.key)
+        .task(id: decision.key) { await lineLinks?.look(decision) }
     }
 
     /// The answer of a card that failed.

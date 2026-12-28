@@ -91,6 +91,9 @@ struct ThreadRoutes: Sendable {
         return latest
     }
 
+    /// false: something else was opened since that ticket was taken.
+    func isCurrent(_ ticket: Int) -> Bool { ticket == latest }
+
     /// nil: that session is being looked up already, and the first lookup opens it.
     mutating func lookUp(_ sessionID: String) -> Int? {
         guard lookingUp != sessionID else { return nil }
