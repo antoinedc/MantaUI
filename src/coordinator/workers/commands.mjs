@@ -145,6 +145,14 @@ export function commandScript({ npm, programs }) {
 }
 
 const NAMED = 10;
+const TOO_OLD = "the machine's software is too old to receive it";
+/** The result's line, with the attached files its worker could not be sent (`attachedNotTaken`) named in it too. */
+export function withNotTaken(line, paths) {
+  const more = notSentNote(paths?.map((path) => ({ path, reason: TOO_OLD })));
+  if (!line || !more) return line ?? more;
+  return `${line.slice(0, -1)}, ${more.slice(more.indexOf("`"))}`;
+}
+
 /** The line for the lead about what did not go to the machine, or nothing. A file is named, never what it holds. */
 export function notSentNote(left) {
   if (!left?.length) return undefined;

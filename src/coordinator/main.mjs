@@ -5,6 +5,7 @@
 // `plugin`: a module path; its `createPlugin({ core, store, gateway, events, config })` is where the machines (unit D) join: any of
 // submitted(key, login), result(row) → { note }, remove(key), settings(s), login(l), worker(name, workerId). The session answers (unit E,
 // `/engine/*`) are loaded beside it, unless it has an engine route of its own.
+import { withNotTaken } from "./workers/commands.mjs";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { createCoordinatorCore } from "../shared/workerProtocol/coordinatorCore.mjs";
@@ -62,7 +63,7 @@ export async function run(config) {
       onResult: async (r) => {
         // the machines pause first: a kept machine's note goes with the result
         const note = forFolder(store.getRun(r.key)?.params) ? null : (await plugin.result?.(r))?.note;
-        const notSent = store.getRun(r.key)?.notSent;
+        const notSent = withNotTaken(store.getRun(r.key)?.notSent, store.getRun(r.key)?.notTaken);
         await link.result({ ...r, ...(note ? { note } : {}), ...(notSent ? { notSent } : {}) });
         const convId = store.getRun(r.key)?.convId;
         const ids = convId ? core.waitingMessages(convId) : [];

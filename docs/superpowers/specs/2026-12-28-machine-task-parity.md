@@ -204,7 +204,7 @@ One branch, four commits, in this order: each is useful alone, and the files ove
 - Gone: `boxOnlyPath` with its reading of sentences, and the "attached files" reason (`boxFiles`). With them the record's `plainBrief`, which only placement read.
 - Kept, each a fact and not a reading of the text: `onBox`, no worktree, not a Claude model, routine, the Architect, a later round of a task that ran on the box; workers off, project or agent not listed, the account or server takes no task, nothing prepared, the limits, the base commit missing.
 - **This step must not reach main before step 3.** Until then a task on a machine lacks the project's secrets, and a brief that needs one no longer keeps it on the box.
-- A worker that doesn't know `paths` (a server not yet updated) is not sent attached files, and the result doesn't say so.
+- A worker that doesn't know `paths` (a server not yet updated) is not sent attached files; the result's "Not sent to the machine" line names them.
 - Attached files count towards the pack's 16 MiB. One that doesn't fit is named as not sent; the task still goes to the machine.
 
 5. **Machine facts for the lead** (section 12). A branch and brief of its own; steps 1 to 4 don't wait for it, nor it for them.

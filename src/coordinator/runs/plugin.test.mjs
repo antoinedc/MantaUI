@@ -655,3 +655,28 @@ test("a file attached to a task is on its machine, under the same path of the ho
   assert.deepEqual(seen, ["the attached words\n"]);
   assert.equal(box.results[0].notSent, undefined);
 });
+
+test("a worker too old to receive an attached file: the task still runs there, and its result names the file", LONG, async (t) => {
+  const file = join(uploadRoot(), "p", "2", "old.txt");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, "words\n");
+  // one the box itself leaves out, so there is a line already
+  const outside = join(stateHome(), "outside.txt");
+  writeFileSync(outside, "words\n");
+  // the played daemon says it knows nothing beyond the first protocol
+  const box = await createBox(t);
+  await box.ready();
+  const remote = createRemoteJobs({
+    link: box.link, engine: () => ({}), settings: () => ({ enabled: true, projects: "all", agents: "all", maxMachines: 3, dailyUsd: 30 }), home: stateHome(),
+    projectOf: async () => "proj-1", author: async () => ({ name: "n", email: "e@x" }),
+    git: async (dir, args) => execFileSync("git", ["-C", dir, ...args]).toString(), loginFor: async () => LOGIN, onLoginChange: () => {},
+    liveRuns: async () => [], packFor: async () => ({ home: stateHome(), agent: "qa" }), log: () => {},
+  });
+  const answer = await remote.launch(
+    { id: "j1", name: "j1", agent: "agent-qa", isolation: "worktree", parentDirectory: box.repo, childSessionID: "ses_j1", launch: {}, place: { on: "machine", key: "j1:1" }, attachedFiles: [file, outside] },
+    { model: { providerID: "anthropic", modelID: "claude-x" }, agent: "agent-qa", prompt: "go", baseCommit: box.baseSha, permission: [] },
+  );
+  assert.equal(answer.accepted, true, answer.why);
+  await endRound(box);
+  assert.equal(box.results[0].notSent, "Not sent to the machine: `~/outside.txt` (attached from outside the uploads folder), `~/.manta-uploads/p/2/old.txt` (the machine's software is too old to receive it).");
+});
