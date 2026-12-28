@@ -7,7 +7,7 @@ import WebSocket, { WebSocketServer } from "ws";
 import { MAX_PAYLOAD_BYTES, parseToWindow } from "../../shared/voiceWire.mjs";
 import { authorizationForRequest, queryTokenAllowedForPath } from "../auth.mjs";
 import { buildHandlers, dispatch } from "../rpc.mjs";
-import { createVoice, readVoiceKey } from "./wiring.mjs";
+import { createVoice, lowEffortWriter, readVoiceKey } from "./wiring.mjs";
 
 const HELLO = { t: "hello", v: 1, screen: { view: "home", project: null, page: null } };
 const quiet = { write: async () => {} };
@@ -114,4 +114,18 @@ test("voice:status is an rpc channel; a box without voice says off", async () =>
   assert.deepEqual(await dispatch(wired, "voice:status", []), { available: true });
   const bare = buildHandlers({ tmux: stub, oc: stub, pty: stub, bus: stub, local: stub });
   assert.deepEqual(await dispatch(bare, "voice:status", []), { available: false, reason: "off" });
+});
+
+test("an answer is written at low effort only when the model lists it", async () => {
+  const warnings = [];
+  const writer = async () => ({ providerID: "p", modelID: "m" });
+  const pick = (listModels, of = writer) => lowEffortWriter({ writer: of, listModels, warn: (w) => warnings.push(w) })("ses_a");
+  const listed = (...ids) => async () => [{ providerID: "p", id: "m", variants: ids.map((id) => ({ id })) }];
+  assert.deepEqual(await pick(listed("low", "high")), { providerID: "p", modelID: "m", variant: "low" });
+  assert.deepEqual(await pick(listed("high")), { providerID: "p", modelID: "m" });
+  assert.deepEqual(await pick(async () => [{ providerID: "p", id: "m" }]), { providerID: "p", modelID: "m" });
+  assert.equal(await pick(listed("low"), async () => null), null);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(await pick(async () => { throw new Error("down"); }), { providerID: "p", modelID: "m" });
+  assert.equal(warnings.length, 1);
 });

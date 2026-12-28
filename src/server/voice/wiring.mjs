@@ -35,6 +35,22 @@ export const newestSessionsOf = ({ sessionsFor, internalSessions, runDbTask }) =
   (await runDbTask("newestSessions", { ids: sessionsFor(slug), exclude: [...(await internalSessions())], limit: 4 }, { lane: "user", timeoutMs: 5_000 })).ids;
 
 /**
+ * The writer of an answer, asked to think less (`low`) when its model offers that level: the answer is waited for by voice. Any other
+ * model, or a model list that can't be read, leaves the writer as it was.
+ */
+export const lowEffortWriter = ({ writer, listModels, warn = console.warn }) => async (sid) => {
+  const model = await writer(sid);
+  if (!model) return model;
+  try {
+    const listed = (await listModels()).find((m) => m.providerID === model.providerID && m.id === model.modelID);
+    return listed?.variants?.some((v) => v.id === "low") ? { ...model, variant: "low" } : model;
+  } catch (e) {
+    warn(`[voice] couldn't read the model list, writing at the default effort: ${e?.code ?? e?.name ?? "error"}`);
+    return model;
+  }
+};
+
+/**
  * @param {object} deps
  * @param {() => Promise<object>} deps.configGet
  * @param {(channel: string, arg?: unknown) => Promise<any>} deps.rpc  the same handlers the buttons use

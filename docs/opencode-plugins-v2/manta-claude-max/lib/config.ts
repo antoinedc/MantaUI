@@ -72,7 +72,10 @@ interface ModelOverride {
 
 // FIRST MATCH WINS (insertion order, `includes` on the lowercased id): keep
 // "haiku" ahead of anything broader so claude-haiku-4-5 never receives effort.
+// Haiku 5.5 accepts one, so a level chosen for it (a model variant) goes through;
+// OpenCode sends none when nothing was chosen.
 const MODEL_OVERRIDES: ReadonlyArray<readonly [string, ModelOverride]> = [
+  ["haiku-5-5", { exclude: ["effort-2025-11-24"] }],
   ["haiku", { exclude: ["effort-2025-11-24"], disableEffort: true }],
   ["opus-4-5", { add: ["effort-2025-11-24"] }],
   ["4-6", { add: ["effort-2025-11-24"] }],

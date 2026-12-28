@@ -175,11 +175,18 @@ describe("transformBody", () => {
     assert.equal(body.stripToolPrefix('{"name":"mcp_Zed"}', r.nameMap), '{"name":"zed"}'); // unknown → flip
   });
 
-  test("haiku loses effort; other models keep it", () => {
-    const h = JSON.parse(body.transformBody(input(), {}).body);
-    assert.equal(h.output_config, undefined);
-    const o = JSON.parse(body.transformBody(input().replace("claude-haiku-5-5", "claude-opus-4-5"), {}).body);
-    assert.equal(o.output_config.effort, "high");
+  test("an effort chosen for Haiku 5.5 is carried; Haiku 4.5 never carries one; other models keep it", () => {
+    const sent = (model) => JSON.parse(body.transformBody(input().replace("claude-haiku-5-5", model).replace('"high"', '"low"'), {}).body);
+    assert.deepEqual(sent("claude-haiku-5-5").output_config, { effort: "low" });
+    assert.equal(sent("claude-haiku-4-5").output_config, undefined);
+    assert.equal(sent("claude-haiku-4-5-20251001").output_config, undefined);
+    assert.equal(sent("claude-opus-4-5").output_config.effort, "low");
+  });
+
+  test("a Haiku 5.5 request with no chosen effort gets none added", () => {
+    const plain = JSON.parse(input());
+    delete plain.output_config;
+    assert.equal(JSON.parse(body.transformBody(JSON.stringify(plain), {}).body).output_config, undefined);
   });
 
   test("orphan tool_use gets a synthesized adjacent tool_result; orphan tool_result is dropped", () => {

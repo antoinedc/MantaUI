@@ -318,7 +318,7 @@ import { createRefusals } from "./work/recovery/refusals.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
 import { createNeedsCounts, needsCountsOf } from "./work/needsCounts.mjs";
 import { createSpokenNotes } from "./spokenNotes.mjs";
-import { createVoice, newestSessionsOf } from "./voice/wiring.mjs";
+import { createVoice, lowEffortWriter, newestSessionsOf } from "./voice/wiring.mjs";
 import { MAX_PAYLOAD_BYTES as VOICE_MAX_PAYLOAD } from "../shared/voiceWire.mjs";
 import { createReadMemos, inPeopleLane } from "./work/needsMemo.mjs";
 import { createProjectNames, createStatusReads } from "./work/statusReads.mjs";
@@ -4126,7 +4126,7 @@ const voice = createVoice({
     internalSessions: () => internalSessionIds(),
     messages: (sid) => oc.listMessages(sid, { limit: 20, slim: true }),
     redactor: () => trialScanner.snapshot(),
-    writer: (sid) => summaryModel.resolveCheapWriter(sid),
+    writer: lowEffortWriter({ writer: (sid) => summaryModel.resolveCheapWriter(sid), listModels: () => oc.listModels({}, { strict: true }) }),
     generate: (a) => oc.generateTextStrict(a),
   },
 });

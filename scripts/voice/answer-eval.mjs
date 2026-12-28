@@ -2,7 +2,9 @@
 // Asks the real voice lookup (src/server/voice/lookup.mjs) some questions on this box and prints each answer and its times. Each question
 // is one paid call to the writer (the box's Summary model). It only reads: nothing is sent or tapped. Answers are printed, never written.
 //
-//   node scripts/voice/answer-eval.mjs --questions <file outside the repo> [--runs 3]
+//   node scripts/voice/answer-eval.mjs --questions <file outside the repo> [--effort default|low] [--runs 3]
+//
+// `low` is what a voice call uses when the model offers it; the effort really asked for is printed with each answer.
 //
 // The file: [{ "slug": "harbor", "name": "Harbor", "names": ["Harbor"], "question": "Has Nora replied?", "lookFor": "Nora replied",
 //              "words": "has Nora replied", "language": "en" }]   (`names`, `words`, `language` optional)
@@ -27,15 +29,15 @@ import { createRequestStore } from "../../src/server/requests/store.mjs";
 import { createTrackerEngine } from "../../src/server/tracker/engine.mjs";
 import { createTranscriptIndex } from "../../src/server/transcriptIndex.mjs";
 import { createLookup } from "../../src/server/voice/lookup.mjs";
-import { newestSessionsOf } from "../../src/server/voice/wiring.mjs";
+import { lowEffortWriter, newestSessionsOf } from "../../src/server/voice/wiring.mjs";
 import { createWorkFeed } from "../../src/server/work/feed.mjs";
 import { statePath } from "../../src/shared/paths.mjs";
 import { readStoredSummaryModel } from "../../src/server/summaryModel.mjs";
 
-const { values } = parseArgs({ options: { questions: { type: "string" }, runs: { type: "string", default: "1" } } });
+const { values } = parseArgs({ options: { questions: { type: "string" }, effort: { type: "string", default: "default" }, runs: { type: "string", default: "1" } } });
 const runs = Number(values.runs);
-if (!values.questions || !Number.isInteger(runs) || runs < 1) {
-  console.error("usage: node scripts/voice/answer-eval.mjs --questions <file outside the repo> [--runs 3]");
+if (!values.questions || !["default", "low"].includes(values.effort) || !Number.isInteger(runs) || runs < 1) {
+  console.error("usage: node scripts/voice/answer-eval.mjs --questions <file outside the repo> [--effort default|low] [--runs 3]");
   process.exit(2);
 }
 const repo = realpathSync(fileURLToPath(new URL("../..", import.meta.url)));
@@ -76,6 +78,7 @@ const sessionMap = createSessionMap({ state: { db: new DatabaseSync(statePath("k
 const transcripts = createTranscriptIndex({ provenance: internalSessionIds });
 const summaries = createSummaryStore({ path: join(statePath("agents"), ".project-summaries.json") });
 const scanner = createSecretScanner();
+const summaryWriter = async () => ({ providerID: model.providerID, modelID: model.modelID });
 const you = (slug) => ({ kind: "you", id: "user", project: slug });
 
 const lookup = createLookup({
@@ -95,7 +98,7 @@ const lookup = createLookup({
   internalSessions: internalSessionIds,
   messages: (sid) => oc.listMessages(sid, { limit: 20, slim: true }),
   redactor: () => scanner.snapshot(),
-  writer: async () => ({ providerID: model.providerID, modelID: model.modelID }),
+  writer: values.effort === "low" ? lowEffortWriter({ writer: summaryWriter, listModels: () => oc.listModels({}, { strict: true }) }) : summaryWriter,
   generate: (a) => oc.generateTextStrict(a),
 });
 
