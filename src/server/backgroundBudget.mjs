@@ -5,7 +5,8 @@
 // On a subscription plan the budget is a SHARE of the plan's quota windows (Off / Light / Normal);
 // on a pay-per-token key it is a dollar cap per local day. `check` decides before a call, `record`
 // books what it really cost, `tick` attributes the plan's reported usage movement to background work,
-// `status` is what the UI shows. Everything is dependency-injected; nothing here touches a live box.
+// `status` is what the UI shows. Shared knowledge has its own share: its calls are checked against its own
+// counter, so no other work (the tracker's above all) can use it up. Everything is dependency-injected; nothing here touches a live box.
 //
 // `check` and `record` never throw. A gate that cannot decide refuses (`unavailable`): it fails closed.
 
@@ -84,6 +85,17 @@ export const WORK_CLASS = Object.freeze({
   "context-text": CLASS.CONTINUOUS,
 });
 export const WORK_TYPES = Object.freeze(Object.keys(WORK_CLASS));
+/** Shared knowledge's work types: checked against knowledge's own counter. Their use still counts in the total too. */
+export const KNOWLEDGE_WORK_TYPES = Object.freeze([
+  "knowledge-capture",
+  "knowledge-corrections",
+  "knowledge-actions",
+  "knowledge-tidy",
+  "knowledge-trial",
+  "curator-notes",
+  "curator-rules",
+  "curator-skills",
+]);
 /** Router band that prices a model with no price of its own (§5.5). */
 export const WORK_BANDS = Object.freeze({
   "knowledge-capture": "fast",
@@ -295,8 +307,10 @@ function newWindowState(w, t) {
     windowStart: finite(w.startedAt) ? w.startedAt : null,
     bgPct: 0,
     batchPct: 0,
+    knowledgePct: 0,
     bgTokensSinceTick: 0,
     batchTokensSinceTick: 0,
+    knowledgeTokensSinceTick: 0,
     bgNotInLedgerSinceTick: 0,
     lastTick: { at: t, pct: w.pct },
     tokensPerPct: null,
@@ -314,6 +328,7 @@ const isStaleWindow = (w, t) => w.stale === true || (finite(w.resetsAt) && w.res
 const zeroCounters = (ws) => {
   ws.bgTokensSinceTick = 0;
   ws.batchTokensSinceTick = 0;
+  ws.knowledgeTokensSinceTick = 0;
   ws.bgNotInLedgerSinceTick = 0;
 };
 
@@ -530,6 +545,7 @@ export function createBackgroundBudget({
     const tpp = ws ? (finite(ws.tokensPerPct) && ws.tokensPerPct > 0 ? ws.tokensPerPct : ws.bgTokensSinceTick > 0 ? await pacingTokensPerPct(key) : null) : null;
     const inFlight = tpp ? num(ws.bgTokensSinceTick) / tpp : 0;
     const inFlightBatch = tpp ? num(ws.batchTokensSinceTick) / tpp : 0;
+    const inFlightKnowledge = tpp ? num(ws.knowledgeTokensSinceTick) / tpp : 0;
     const projectedPct = stale
       ? null
       : projectWeeklyPct({ kind: w.kind, spanMs: w.spanMs, pct: w.pct, resetsAt: w.resetsAt, startedAt: w.startedAt, windowStart: ws?.windowStart, now: ts });
@@ -542,6 +558,7 @@ export function createBackgroundBudget({
       pct: w.pct,
       bgPct: num(ws?.bgPct) + inFlight,
       batchPct: num(ws?.batchPct) + inFlightBatch,
+      knowledgePct: num(ws?.knowledgePct) + inFlightKnowledge,
       cap,
       projectedPct,
       resetsAt: finite(w.resetsAt) ? w.resetsAt : null,
@@ -560,18 +577,23 @@ export function createBackgroundBudget({
     ...(v.projectedPct != null ? { projectedPct: round2(v.projectedPct) } : {}),
   });
 
-  async function planDecision({ snapshot, windows, cls, level, runWhenBusy = false, ts }) {
+  async function planDecision({ snapshot, windows, cls, level, knowledge = false, runWhenBusy = false, ts }) {
+    // For knowledge work the share used is knowledge's own, everywhere it is compared or reported.
+    const viewOf = async (w) => {
+      const v = await windowView({ snapshot, w, level, ts });
+      return knowledge ? { ...v, bgPct: v.knowledgePct } : v;
+    };
     const refuse = (reason, v, resumesAt, ceiling = false) => ({
       d: { ok: false, mode: "plan", fallback: false, reason, window: publicWindow(v), resumesAt: finite(resumesAt) ? resumesAt : null },
       cap: v.cap,
       ceiling,
     });
     if (level === "off") {
-      const first = windows[0] ? await windowView({ snapshot, w: windows[0], level, ts }) : null;
+      const first = windows[0] ? await viewOf(windows[0]) : null;
       return { d: { ok: false, mode: "plan", fallback: false, reason: "off", ...(first ? { window: publicWindow(first) } : {}), resumesAt: null }, cap: 0, ceiling: false };
     }
     const views = [];
-    for (const w of windows) views.push(await windowView({ snapshot, w, level, ts }));
+    for (const w of windows) views.push(await viewOf(w));
     const fresh = views.filter((v) => !v.stale);
     // §17.5: within 24 h of a weekly-kind reset the batch ceiling lifts to the full cap.
     const lift = cls === CLASS.BATCH && fresh.some((v) => v.weekly && finite(v.resetsAt) && v.resetsAt > ts && v.resetsAt - ts <= NEAR_RESET_MS);
@@ -626,7 +648,7 @@ export function createBackgroundBudget({
     const bm = billingFor(m, await snapshots());
     const r = bm.mode === "payg"
       ? paygDecision({ cfg, cls, fallback: bm.fallback, ts })
-      : await planDecision({ snapshot: bm.snapshot, windows: bm.windows, cls, level: cfg.level, runWhenBusy: cfg.runWhenBusy || evenWhenBusy, ts });
+      : await planDecision({ snapshot: bm.snapshot, windows: bm.windows, cls, level: cfg.level, knowledge: KNOWLEDGE_WORK_TYPES.includes(workType), runWhenBusy: cfg.runWhenBusy || evenWhenBusy, ts });
     if (!r.d.ok && !quiet) noteRefusal(workType, cls, r.d, { cap: r.cap, ceiling: r.ceiling });
     return { ...r, cls };
   }
@@ -677,6 +699,7 @@ export function createBackgroundBudget({
       const sent = tokens ? tokensSent(tokens) : 0;
       const cls = WORK_CLASS[workType] ?? CLASS.CONTINUOUS;
       const batch = cls === CLASS.BATCH;
+      const knowledge = KNOWLEDGE_WORK_TYPES.includes(workType);
       const ts = now();
       const planWindows = bm.mode === "plan" ? bm.windows.map((w) => ({ key: windowKey(bm.snapshot, w), w })) : [];
       const keys = planWindows.map((x) => x.key);
@@ -692,9 +715,10 @@ export function createBackgroundBudget({
           if (batch) day.payg.batchUsd += cost;
           // §17.9: a plan whose snapshot is missing still spent plan quota — attributed at the next good tick.
           if (bm.fallback && bm.adapterId && sent > 0) {
-            const fb = (st.fallbackTokens[bm.adapterId] ??= { bg: 0, batch: 0, notInLedger: 0 });
+            const fb = (st.fallbackTokens[bm.adapterId] ??= { bg: 0, batch: 0, knowledge: 0, notInLedger: 0 });
             fb.bg += sent;
             if (batch) fb.batch += sent;
+            if (knowledge) fb.knowledge = num(fb.knowledge) + sent;
             if (inLedger === false) fb.notInLedger += sent;
           }
         } else {
@@ -711,6 +735,7 @@ export function createBackgroundBudget({
             }
             ws.bgTokensSinceTick += sent;
             if (batch) ws.batchTokensSinceTick += sent;
+            if (knowledge) ws.knowledgeTokensSinceTick = num(ws.knowledgeTokensSinceTick) + sent;
             if (inLedger === false) ws.bgNotInLedgerSinceTick += sent;
           }
         }
@@ -870,6 +895,7 @@ export function createBackgroundBudget({
           if (pending) {
             ws.bgTokensSinceTick += pending.bg;
             ws.batchTokensSinceTick += pending.batch;
+            ws.knowledgeTokensSinceTick = num(ws.knowledgeTokensSinceTick) + num(pending.knowledge);
             ws.bgNotInLedgerSinceTick += pending.notInLedger;
           }
           // The provider has not published the new window yet — or this reading is the last one reused after its window
@@ -897,6 +923,7 @@ export function createBackgroundBudget({
             ws.resetsAt = newReset;
             ws.bgPct = 0;
             ws.batchPct = 0;
+            ws.knowledgePct = 0;
             zeroCounters(ws);
             ws.lastTick = { at: t, pct: w.pct };
             ws.hit100At = w.pct >= 100 ? t : null;
@@ -922,7 +949,7 @@ export function createBackgroundBudget({
             at: ws.lastTick.at,
             pct: w.pct,
             dPct,
-            captured: { bg: ws.bgTokensSinceTick, batch: ws.batchTokensSinceTick, notInLedger: ws.bgNotInLedgerSinceTick },
+            captured: { bg: ws.bgTokensSinceTick, batch: ws.batchTokensSinceTick, knowledge: num(ws.knowledgeTokensSinceTick), notInLedger: ws.bgNotInLedgerSinceTick },
           });
         }
         if (pending) delete st.fallbackTokens[snap.provider];
@@ -950,6 +977,7 @@ export function createBackgroundBudget({
         if (T > 0) {
           ws.bgPct += it.dPct * Math.min(1, it.captured.bg / T);
           ws.batchPct += it.dPct * Math.min(1, it.captured.batch / T);
+          ws.knowledgePct = num(ws.knowledgePct) + it.dPct * Math.min(1, it.captured.knowledge / T);
           if (it.dPct >= 1) ws.tokensPerPct = T / it.dPct;
         }
         emit({
@@ -965,6 +993,7 @@ export function createBackgroundBudget({
         ws.lastTick = { at: t, pct: it.pct };
         ws.bgTokensSinceTick = Math.max(0, ws.bgTokensSinceTick - it.captured.bg);
         ws.batchTokensSinceTick = Math.max(0, ws.batchTokensSinceTick - it.captured.batch);
+        ws.knowledgeTokensSinceTick = Math.max(0, num(ws.knowledgeTokensSinceTick) - it.captured.knowledge);
         ws.bgNotInLedgerSinceTick = Math.max(0, ws.bgNotInLedgerSinceTick - it.captured.notInLedger);
       }
     });
