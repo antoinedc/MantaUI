@@ -502,6 +502,7 @@ const streamInterp = createStreamInterpreter({
   fetchShellOutput: (a) => oc.readShellOutput(a),
   // K3: the pending-user-message list is hydrated from V2's inbox.
   listInbox: (sid) => oc.listInbox(sid),
+  heldItems: (sid) => replacedChats.current?.heldItems(sid) ?? [], // (the handoff engine is built further down)
 });
 // Slash-command origin (spec 2026-10-23 §3): the durable messageID → command
 // record + the correlator that fills it. runCommand (opencode.mjs) opens a
@@ -785,6 +786,7 @@ const handoffEngine = createProductionHandoff({
   contextLimitFor: (providerID, modelID) => contextLimitFor(providerID, modelID) ?? catalogContextLimit(modelID, catalogMatchModel),
   onLinksChanged: () => sessionStatusRef.current?.linksChanged(),
   onReplaced: (sid) => streamInterp.retireAttention(sid),
+  onHeldChanged: (sid) => streamInterp.heldChanged(sid),
   inheritChatOrigin: (pred, succ, directory) => knowledgeEngine.inheritChatOrigin(pred, succ, directory), // a successor keeps its chat's project
   inheritSeat: (pred, succ) => seatAssigner.inherit(pred, succ), // …and its account organisation
   onConversationReplaced: async (pred, succ) => {

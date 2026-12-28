@@ -1,5 +1,5 @@
-// What arrives while an automatic handoff is being WRITTEN (one to three minutes on a big conversation): a result waits for the
-// successor, a prompt never waits.
+// What arrives while an automatic handoff is being WRITTEN (one to three minutes on a big conversation): results and prompts
+// wait for the successor.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FULL_BODY, settle, standardWorld } from "./testWorld.mjs";
@@ -42,27 +42,16 @@ test("a result that arrives while the handoff is written is held, and reaches th
   assert.deepEqual(w.engine._state.held, {});
 });
 
-test("a prompt during the writing goes out at once, behind the results that were held, and the start stands back", async () => {
+test("a prompt during the writing waits behind the results that were held, and the handoff goes on", async () => {
   const { w, finish } = await writingWorld();
   await w.engine.admitSynthetic("ses_p", result("msg_a"));
-  await w.engine.admitPrompt({ sessionId: "ses_p", text: "hello", messageID: "msg_u" });
-  await settle();
-  assert.deepEqual(w.acceptedIds("ses_p"), ["msg_a", "msg_u"], "before the handoff is finished");
-  await w.engine.admitSynthetic("ses_p", result("msg_c"));
-  assert.deepEqual(w.acceptedIds("ses_p"), ["msg_a", "msg_u", "msg_c"], "the hold ended with the prompt");
-  await finish();
-  assert.equal(records(w)[0].state, "cancelled");
-  assert.equal(records(w)[0].reason, "you kept working");
-  assert.equal(w.engine.thread("ses_p").handoff, null);
-  assert.equal(w.created.length, 0);
-});
-
-test("a prompt with nothing held is posted directly, as before", async () => {
-  const { w, finish } = await writingWorld();
   const out = await w.engine.admitPrompt({ sessionId: "ses_p", text: "hello", messageID: "msg_u" });
-  assert.deepEqual(out, { deliveredTo: "ses_p" });
+  assert.equal(out.held, true);
+  assert.deepEqual(w.acceptedIds("ses_p"), []);
   await finish();
-  assert.equal(records(w)[0].reason, "you kept working");
+  const [rec] = records(w);
+  assert.equal(rec.state, "committed");
+  assert.deepEqual(w.acceptedIds(rec.successorId), [rec.messageId, "msg_a", "msg_u"]);
 });
 
 test("a handoff that couldn't be written gives the held results back to the conversation", async () => {
@@ -84,10 +73,9 @@ test("a restart during the writing gives the held results back to the conversati
   assert.deepEqual(w.acceptedIds("ses_p"), ["msg_a"]);
 });
 
-test("a slash command is not refused because a result is held", async () => {
+test("a slash command is refused while the text is written", async () => {
   const { w, finish } = await writingWorld();
-  await w.engine.admitSynthetic("ses_p", result("msg_a"));
-  assert.deepEqual(w.engine.guardCommand("ses_p"), { target: "ses_p" });
+  assert.throws(() => w.engine.guardCommand("ses_p"), { code: "busy" });
   await finish();
 });
 
@@ -104,13 +92,13 @@ test("an automatic attempt that finds the conversation busy gives back the finis
   assert.match(records(w)[0].text, /## Goal/);
 });
 
-test("a prompt that ends the hold and is refused by opencode tells its sender", async () => {
+test("a waiting prompt no app sent, refused by opencode, is reported", async () => {
   const { w, finish } = await writingWorld();
-  await w.engine.admitSynthetic("ses_p", result("msg_a"));
-  w.failures.send.push(null, { status: 400 }); // the held result lands, the prompt is refused
-  await assert.rejects(w.engine.admitPrompt({ sessionId: "ses_p", text: "hello", messageID: "msg_u" }));
-  assert.deepEqual(w.acceptedIds("ses_p"), ["msg_a"]);
+  await w.engine.admitPrompt({ sessionId: "ses_p", text: "hello", messageID: "msg_u" });
+  w.failures.send.push(null, { status: 400 }); // the handoff message lands, the prompt is refused
   await finish();
+  assert.equal(w.heldFailures.length, 1);
+  assert.deepEqual(w.engine.heldItems(records(w)[0].successorId), []);
 });
 
 test("stopping a job during the writing gives the held results back before the stop returns, and nothing wakes it later", async () => {
@@ -149,7 +137,7 @@ test("a slash command is refused once the start has fenced the conversation", as
   assert.equal(seen, "busy");
 });
 
-test("a prompt that lands while the start is being saved, with a result held, makes the start stand back", async () => {
+test("a prompt that lands while the start is being saved follows the handoff", async () => {
   let landed = null;
   const { w, finish } = await writingWorld((x) => ({
     save: async (state) => {
@@ -161,9 +149,9 @@ test("a prompt that lands while the start is being saved, with a result held, ma
   await w.engine.admitSynthetic("ses_p", result("msg_a"));
   await finish();
   await landed;
-  assert.equal(w.created.length, 0);
-  assert.equal(records(w)[0].reason, "you kept working");
-  assert.deepEqual(w.acceptedIds("ses_p"), ["msg_a", "msg_u"]);
+  await settle(20);
+  const [rec] = records(w);
+  assert.deepEqual(w.acceptedIds(rec.successorId), [rec.messageId, "msg_a", "msg_u"]);
 });
 
 for (const at of ["send", "attach"]) {

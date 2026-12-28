@@ -2880,7 +2880,7 @@ test("routines:* channels hand their args straight to the engine, with the pinne
 test("routines:send-to-chat hands the engine the input and the box's own user-prompt path: the message is stamped as a person's and queued", async () => {
   const { deps } = viewSendDeps();
   const sent = [];
-  deps.handoff = { ...deps.handoff, admitPrompt: async (p) => { sent.push(p); return {}; } };
+  deps.handoff = { ...deps.handoff, admitUserPrompt: async (p) => { sent.push(p); return {}; } };
   const seen = [];
   const handlers = buildHandlers({
     ...deps,
@@ -2941,7 +2941,7 @@ function viewSendDeps() {
     sendPrompt: async () => { order.push("send"); return { ok: true }; },
     runCommand: async () => { order.push("send"); },
   };
-  deps.handoff = { chainOf: (sid) => (sid === "ses_a" ? ["ses_old", "ses_a"] : [sid]), withChainExclusive: async (_sid, fn) => { order.push("exclusive"); return fn(); }, admitPrompt: async () => { order.push("send"); return {}; }, guardCommand: (sid) => ({ target: sid }) };
+  deps.handoff = { chainOf: (sid) => (sid === "ses_a" ? ["ses_old", "ses_a"] : [sid]), withChainExclusive: async (_sid, fn) => { order.push("exclusive"); return fn(); }, admitUserPrompt: async () => { order.push("send"); return {}; }, guardCommand: (sid) => ({ target: sid }) };
   return { handlers: buildHandlers(deps), order, deps, calls };
 }
 
