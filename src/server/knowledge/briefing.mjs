@@ -12,6 +12,10 @@
 // `assistantMessages`; sessions that predate the upgrade therefore start receiving
 // it at their next compaction.
 //
+// A task on a sandbox machine gets the OFF-BOX variant (`offBox: true`, set by the server): no common pages, every text
+// secret-redacted before it is cut, precomputed beside the normal one (`project-<slug>.offbox.txt`) and kept per session
+// apart from it (`<sessionID>.offbox.txt`). No scanner: empty.
+//
 // Empty for internal sessions, routine runs, curator
 // sessions, and when `enabled` is off or `observeOnly` is on. A request never
 // errors: any failure answers `{text:"", token:null}`.
@@ -73,9 +77,10 @@ export function composeBriefing({ rules = [], held = [], section = "", entries =
  * deps: state, store, registry, sessionMap, settings, estimateTokens, getSession(id),
  * isActive() (engine enabled && !observeOnly; may be async), projectRules(slug, {repoRules}) → string[]
  * (default: bullets of projects/<slug>/rules.md when repoRules is box-only), heldRules(slug) → string[] (rules added outside
- * Manta: shown as unconfirmed reference notes, never as standing rules), dir, now.
+ * Manta: shown as unconfirmed reference notes, never as standing rules), scanner (secretScan.mjs; absent → no off-box briefing),
+ * dir, now.
  */
-export function createBriefings({ state, store, registry, sessionMap, settings, estimateTokens, getSession, isActive = () => true, projectRules, heldRules, onApplied, dir = statePath("knowledge", ".briefings"), now = Date.now } = {}) {
+export function createBriefings({ state, store, registry, sessionMap, settings, estimateTokens, getSession, isActive = () => true, projectRules, heldRules, onApplied, scanner, dir = statePath("knowledge", ".briefings"), now = Date.now } = {}) {
   const db = state.db;
   // Sessions Manta itself pins to a project's briefing although they are excluded kinds (an agent trial's copy of a project): a
   // trial must receive what a real task of that agent in that project receives. In memory only — a trial lasts minutes.
@@ -83,6 +88,9 @@ export function createBriefings({ state, store, registry, sessionMap, settings, 
   const MAX_ASSIGNED = 500;
   const projectFile = (slug) => join(dir, `project-${slug}.txt`);
   const sessionFile = (sid) => join(dir, `${sid}.txt`);
+  const offProjectFile = (slug) => join(dir, `project-${slug}.offbox.txt`);
+  const offSessionFile = (sid) => join(dir, `${sid}.offbox.txt`);
+  const offValues = new Map(); // slug → the secret values its off-box text was last checked against
 
   async function defaultRules(slug, { repoRules }) {
     if (repoRules !== "box-only") return [];
@@ -94,27 +102,78 @@ export function createBriefings({ state, store, registry, sessionMap, settings, 
       .filter(Boolean);
   }
 
-  async function precompute(slug) {
+  /** The briefing of project `slug`, made of what `read` and `redact` let through; `common`: may common pages be listed? */
+  async function compose(slug, { common, read = store.read, redact = (t) => t }) {
     const eff = await settings.effectiveRepoRules(slug);
     const mode = (await settings.effective(slug)).sharing;
-    const rules = await (projectRules ?? defaultRules)(slug, { repoRules: eff.repoRules });
-    const overview = await store.read(`projects/${slug}/overview.md`);
+    const clean = (lines) => Promise.all(lines.map((l) => redact(l)));
+    const rules = await clean(await (projectRules ?? defaultRules)(slug, { repoRules: eff.repoRules }));
+    const overview = await read(`projects/${slug}/overview.md`);
     const section = overview ? (getSection(overview, "Briefing") ?? "") : "";
-    const pages = (await store.listPages()).filter((p) => p.startsWith(`projects/${slug}/runbooks/`) || (readsCommons(mode) && p.startsWith("commons/howto/")));
+    const pages = (await store.listPages()).filter((p) => p.startsWith(`projects/${slug}/runbooks/`) || (common && readsCommons(mode) && p.startsWith("commons/howto/")));
     const uses = new Map(db.prepare("SELECT path, uses FROM page_use").all().map((r) => [r.path, r.uses]));
     const entries = [];
     for (const path of pages) {
-      const src = await store.read(path);
+      const src = await read(path);
       if (src === null) continue;
       const p = parsePage(src);
       entries.push({ path, title: pageTitle(src, path), summary: summarizeBody(p.body), uses: uses.get(path) ?? 0, verified: String(p.frontMatter?.verified ?? "") });
     }
     entries.sort((a, b) => b.uses - a.uses || (a.verified < b.verified ? 1 : a.verified > b.verified ? -1 : 0) || (a.path < b.path ? -1 : 1));
-    const held = await (heldRules ?? (async () => []))(slug).catch(() => []);
-    const text = composeBriefing({ rules, held, section, entries, estimateTokens });
+    const held = await clean(await (heldRules ?? (async () => []))(slug).catch(() => []));
+    return redact(composeBriefing({ rules, held, section, entries, estimateTokens }));
+  }
+
+  /** One read of the secret values → `redact`, which throws when a text can't be checked. */
+  function checker() {
+    const snap = scanner?.snapshot();
+    const redact = async (text) => {
+      const r = snap ? await snap.redact(text) : null;
+      if (!r || r.unavailable) throw new Error("the secret scanner is unavailable");
+      return r.text;
+    };
+    return { redact, valuesId: snap?.valuesId };
+  }
+
+  async function precomputeOffBox(slug, { redact, valuesId } = checker()) {
+    try {
+      // each page is redacted whole, before a title, a section or a summary is cut out of it
+      const read = async (path) => {
+        const src = await store.read(path);
+        return src === null ? null : redact(src);
+      };
+      const text = await compose(slug, { common: false, read, redact });
+      await mkdir(dir, { recursive: true });
+      await writeFile(offProjectFile(slug), text);
+      offValues.set(slug, valuesId);
+      return text;
+    } catch (e) {
+      offValues.delete(slug);
+      await rm(offProjectFile(slug), { force: true });
+      throw e;
+    }
+  }
+
+  async function precompute(slug) {
+    const text = await compose(slug, { common: true });
     await mkdir(dir, { recursive: true });
     await writeFile(projectFile(slug), text);
+    if (scanner) await precomputeOffBox(slug).catch((e) => console.warn("[knowledge] off-box briefing precompute failed:", e?.message ?? e));
     return text;
+  }
+
+  /** The off-box briefing of a project, redacted against the secret values of now. Throws when that can't be done. */
+  async function offProject(slug) {
+    const check = checker();
+    await check.redact("");
+    if (offValues.get(slug) === check.valuesId) {
+      try {
+        return await check.redact(await readFile(offProjectFile(slug), "utf8"));
+      } catch (e) {
+        if (e?.code !== "ENOENT") throw e;
+      }
+    }
+    return precomputeOffBox(slug, check);
   }
 
   async function precomputeAll() {
@@ -136,17 +195,28 @@ export function createBriefings({ state, store, registry, sessionMap, settings, 
     db.prepare(`INSERT INTO briefing_week (week, ${col}) VALUES (?, 1) ON CONFLICT(week) DO UPDATE SET ${col} = ${col} + 1`).run(wk);
   };
 
-  async function readSessionText(sid) {
+  async function readSessionText(file) {
     try {
-      return await readFile(sessionFile(sid), "utf8");
+      return await readFile(file, "utf8");
     } catch {
       return "";
     }
   }
 
+  /** What an acked session was given. A task that moved between the box and a machine gets the variant of where it is now. */
+  async function ackedText(sid, slug, offBox) {
+    if (!offBox) return (await readSessionText(sessionFile(sid))) || readSessionText(offSessionFile(sid));
+    const kept = await readSessionText(offSessionFile(sid));
+    if (kept !== "") return checker().redact(kept);
+    const text = await offProject(slug);
+    await mkdir(dir, { recursive: true });
+    await writeFile(offSessionFile(sid), text);
+    return text;
+  }
+
   const NONE = () => ({ text: "", token: null });
 
-  async function request({ sessionID, directory, assistantMessages } = {}) {
+  async function request({ sessionID, directory, assistantMessages, offBox = false } = {}) {
     try {
       if (typeof sessionID !== "string" || !SESSION_RE.test(sessionID) || !(await isActive())) return NONE();
       const pinnedSlug = assigned.get(sessionID) ?? null;
@@ -160,7 +230,10 @@ export function createBriefings({ state, store, registry, sessionMap, settings, 
       if (!pinnedSlug && sessionExclusion(session)) return NONE();
 
       const row = getRow(sessionID);
-      if (row && row.state === "acked" && !row.permit) return { text: await readSessionText(sessionID), token: row.token };
+      if (row && row.state === "acked" && !row.permit) {
+        const text = await ackedText(sessionID, row.slug, offBox);
+        return offBox && text === "" ? NONE() : { text, token: row.token };
+      }
       if (row && row.state === "empty" && !row.permit) return NONE();
 
       let slug = pinnedSlug ?? sessionMap.get(sessionID)?.slug ?? null;
@@ -177,16 +250,18 @@ export function createBriefings({ state, store, registry, sessionMap, settings, 
         db.prepare(`INSERT INTO briefing_session (session_id, slug, state, permit, issued_at) VALUES (?, ?, 'empty', 0, ?)
           ON CONFLICT(session_id) DO UPDATE SET state = 'empty', token = NULL, bytes = 0`).run(sessionID, slug, now());
         await rm(sessionFile(sessionID), { force: true });
+        await rm(offSessionFile(sessionID), { force: true });
         return NONE();
       }
 
-      const text = await forProject(slug);
+      const text = offBox ? await offProject(slug) : await forProject(slug);
+      const file = offBox ? offSessionFile(sessionID) : sessionFile(sessionID);
       if (text === "") return NONE();
-      let token = row?.state === "pending" && row.token && (await readSessionText(sessionID)) === text ? row.token : null;
+      let token = row?.state === "pending" && row.token && (await readSessionText(file)) === text ? row.token : null;
       if (!token) {
         token = randomBytes(8).toString("hex");
         await mkdir(dir, { recursive: true });
-        await writeFile(sessionFile(sessionID), text);
+        await writeFile(file, text);
         db.prepare(`INSERT INTO briefing_session (session_id, slug, state, token, permit, issued_at, missed, bytes) VALUES (?, ?, 'pending', ?, ?, ?, 0, ?)
           ON CONFLICT(session_id) DO UPDATE SET slug = excluded.slug, state = 'pending', token = excluded.token, issued_at = excluded.issued_at, missed = 0, bytes = excluded.bytes`).run(sessionID, slug, token, permit ? 1 : 0, now(), Buffer.byteLength(text));
       }
@@ -232,6 +307,7 @@ export function createBriefings({ state, store, registry, sessionMap, settings, 
     for (const r of old) {
       db.prepare("DELETE FROM briefing_session WHERE session_id = ?").run(r.session_id);
       await rm(sessionFile(r.session_id), { force: true });
+      await rm(offSessionFile(r.session_id), { force: true });
     }
     db.prepare("DELETE FROM briefing_week WHERE week < ?").run(weekKey(t - 60 * 24 * 3600 * 1000));
     return { missed: late.length, pruned: old.length };

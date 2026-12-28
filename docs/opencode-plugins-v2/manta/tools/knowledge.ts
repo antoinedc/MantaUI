@@ -3,18 +3,22 @@
 // Thin registrars over /api/knowledge/*. A server refusal is returned to the model
 // as plain text (it can act on it), never thrown.
 
-import { authHeaders, reach, serverUrl } from "../lib/server.ts";
+import { authHeaders, callSignal, reach, serverUrl } from "../lib/server.ts";
 import { arr, input, oneOf, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
 
 const KINDS = ["howto", "gotcha", "decision", "preference", "status"];
 const SOURCES = ["wiki", "sessions"];
 const REQUEST_TIMEOUT_MS = 20_000;
+const RETRY_AFTER_MS = 1_000;
 
 type Reply = { status: number; json: any } | null;
 
-/** One JSON request to manta-server; null when it cannot be reached. */
-async function request(method: "GET" | "POST", path: string, query?: Record<string, string>, body?: unknown): Promise<Reply> {
+/**
+ * One JSON request to manta-server; null when it cannot be reached. A read (GET) that got no answer at all is tried once more, after a
+ * second; an HTTP error is an answer, and so is the 20 s timeout. A note (POST) is never sent twice.
+ */
+async function request(method: "GET" | "POST", path: string, query?: Record<string, string>, body?: unknown, retry = method === "GET"): Promise<Reply> {
   try {
     const qs = query ? `?${new URLSearchParams(query)}` : "";
     const res = await reach(`${serverUrl()}${path}${qs}`, {
@@ -31,8 +35,12 @@ async function request(method: "GET" | "POST", path: string, query?: Record<stri
       json = { error: text };
     }
     return { status: res.status, json };
-  } catch {
-    return null;
+  } catch (e: any) {
+    // (a stopped call ends here too: it must send nothing more)
+    if (!retry || e?.name === "TimeoutError" || e?.name === "AbortError" || callSignal.getStore()?.aborted) return null;
+    await new Promise((resolve) => setTimeout(resolve, RETRY_AFTER_MS));
+    if (callSignal.getStore()?.aborted) return null;
+    return request(method, path, query, body, false);
   }
 }
 
