@@ -110,6 +110,8 @@ describe("the list", () => {
     fireEvent.click(fold);
     expect(fold.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("Reviews from past guests")).toBeTruthy();
+    // calm, not the warning colour
+    expect(document.querySelector('[data-state="waiting"] .wm-logo')!.getAttribute("data-state")).toBe("idle");
     expect(screen.queryByText("Shorter sign-up")).toBeNull();
     fireEvent.click(screen.getByText("Done earlier · 1"));
     expect(screen.getByText("Shorter sign-up")).toBeTruthy();

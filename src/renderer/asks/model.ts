@@ -12,7 +12,7 @@ import type { LogoState } from "../work/StatusLogo";
 export const STATE_WORDS: Record<AskState, string> = { needs: "Needs you", stopped: "Didn’t finish", running: "Running", waiting: "Waiting", done: "Done", earlier: "Done" };
 /** What a line's state is called: a dropped line is listed with the done ones, but was not done. */
 export const stateWords = (a: Pick<AskLine, "state" | "dropped">): string => (a.dropped ? "Dropped" : STATE_WORDS[a.state]);
-export const STATE_MARK: Record<AskState, LogoState> = { needs: "you", stopped: "bad", running: "run", waiting: "wait", done: "ok", earlier: "idle" };
+export const STATE_MARK: Record<AskState, LogoState> = { needs: "you", stopped: "bad", running: "run", waiting: "idle", done: "ok", earlier: "idle" };
 
 /** `folded`: closed until pressed, and left out of the narrow bar's counts. */
 const GROUPS: Array<{ state: AskState; heading: string; count: string; folded?: boolean }> = [
