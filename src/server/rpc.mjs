@@ -1920,13 +1920,9 @@ export function buildHandlers({
         return result;
       };
       if (userInput?.spoken === undefined) return send(userInput);
-      // A spoken message (iPhone app spec C3): one prompt per noteId, and the model is told when it was said.
+      // A spoken message (iPhone app spec C3): one prompt per noteId (sendPrompt tells the model when it was said).
       if (!spokenNotes) throw new Error("This box can't take spoken messages");
-      return spokenNotes.send(userInput, {
-        // The note is the box's own: during a handoff it waits with its message rather than being refused.
-        postNote: (sessionId, note) => (handoff ? handoff.admitOwnedSynthetic(sessionId, note) : oc.postSynthetic(sessionId, note)),
-        postPrompt: send,
-      });
+      return spokenNotes.send(userInput, { postPrompt: send });
     },
 
     // preload: ipcRenderer.invoke(IPC.opencodeAbort, sessionId)

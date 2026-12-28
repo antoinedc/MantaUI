@@ -11,6 +11,7 @@
 
 import type { OpencodeMessage, OpencodePart, PartView, RunRef, RunSegmentView, RunSummaryView, RunView } from "../shared/types";
 import { isRenderableMessage, visibleAssistantParts } from "./chatUtils";
+import { isBackgroundResultMessage } from "./backgroundRun";
 import { isAgentChangePart } from "./agentChange";
 import { isHandoffToolPart } from "./handoff";
 import { routineToolKind } from "./routineToolParts";
@@ -266,6 +267,17 @@ export function layoutTranscript(
     if (owner && i >= 0) owner.splice(i, 1);
   }
   return { blocksByMessage, trailing };
+}
+
+/** Whether the turn at the tail has run any command, wherever it is drawn now. A background result starts a turn like a user message. */
+export function turnHasRuns(messages: readonly OpencodeMessage[]): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.info.role === "user") return false;
+    if (visibleAssistantParts(m).some(isRunPart)) return true;
+    if (isBackgroundResultMessage(m)) return false;
+  }
+  return false;
 }
 
 const sameView = (a: RunSummaryView, b: RunSummaryView): boolean =>

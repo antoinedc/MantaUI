@@ -31,7 +31,7 @@ Rejected: OpenCode's own inbox (the old session would run the message, and it ca
 | Entry | During a handoff |
 |---|---|
 | Composer, attachments (stored as paths) | Changes: queued |
-| Voice, spoken note | Changes: note and message both queued, note first (`postNote` uses the owned door) |
+| Voice, spoken note | Changes: queued as one message; the note is a hidden file of it, so it moves and is removed with it |
 | Slash commands | Changes: refused, text kept. OpenCode's command route takes no message id, so exactly-once can't be kept |
 | `/clear`, `@agent` tasks, background runs | Stay |
 | `/compact` | Stays blocked |
@@ -48,7 +48,7 @@ Rejected: OpenCode's own inbox (the old session would run the message, and it ca
   - `guardCommand(sid, {background})` refuses while `handingOff`, except background runs outside the switch.
 - `handoff/state.mjs`: `returned` in `emptyState` and `normalizeState`. `handoff/wiring.mjs`, `index.mjs`: wire `onHeldChanged`.
 - `streamInterp.mjs`: injected `heldItems`, merged in `inboxSnapshot`; `heldChanged(sid)` raises `rev` and emits (hydrates first if unknown).
-- `rpc.mjs`: the prompt door, `postNote`, and held-first in the two inbox actions; keep `requests.cancel`.
+- `rpc.mjs`: the prompt door, and held-first in the two inbox actions; keep `requests.cancel`.
 - `boxCapabilities.mjs`, `src/shared/api.ts` (the prompt's reply), notes in `src/server/handoff/AGENTS.md`, `chat-inbox.md`, `agents-handoff-and-tasks.md`.
 
 ## Desktop changes
@@ -71,7 +71,7 @@ Box, in `engine.queue.test.mjs` plus the rpc and `streamInterp` tests:
 5. ×, edit last, Wait, Send now on a queued row; frames carry a rising `rev`.
 6. Refused message: stays listed, later ones go, Send now retries.
 7. A schedule firing while the text is written neither drains the queue nor restarts the handoff.
-8. Spoken note and message arrive together; a slash command is refused.
+8. A spoken message arrives once, still marked as spoken; a slash command is refused.
 
 Each app: new box (no pause, row appears, survives the session switch), old box (pauses as today), late `held` answer to an idle send. Old app with a new box: `paused` still served.
 

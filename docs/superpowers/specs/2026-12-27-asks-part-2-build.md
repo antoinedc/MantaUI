@@ -28,9 +28,9 @@ The new tool is **`ask_line`**, in its own tool group. Today's `ask` tool stays 
 
 | Op | Fields | Rule |
 |---|---|---|
-| `lines` | | Waits for the readings, returns them and the open asks |
+| `lines` | | Waits for the readings, returns them and the open asks; to a working conversation also those ended in the last 7 days |
 | `start` | `ask`, `brief`, `now?` | Opens the ask's working conversation with the brief and the user's messages word for word. Refused if it has one: use `add` |
-| `add` | `ask`, `messages`, `context?`, `now?` | Passes the user's own message to the working conversation, once per ask |
+| `add` | `ask`, `messages`, `context?`, `now?` | Passes the user's own message to the working conversation, once per ask. A working conversation uses it for another line of its project; a line without a conversation then gets it in the main one |
 | `answer` | `ask`, `messages` | Spec 3.2 |
 | `now`, `finish`, `drop` | as spec 2.2 | `drop` from the main conversation on an ask with a working one is delivered there, and that one stops its tasks |
 | `open`, `none` | as spec 2.2 | Main: only for a message whose reading is off or `failed`. Otherwise refused, naming the lines it has. Working conversation: see section 4 |

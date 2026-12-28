@@ -7,6 +7,7 @@ import { splitAttachedFiles } from "../../shared/attachedFiles.mjs";
 import { replyInputs } from "../chatCommandRules.mjs";
 import { canonical, verifyRequestCall } from "../requests/delivery.mjs";
 import { RequestError, refuse, requireObject, requireString } from "../requests/errors.mjs";
+import { ENDED_SHOWN_MS } from "./engine.mjs";
 import { createAskStore } from "./store.mjs";
 import { messageText } from "./reader/packet.mjs";
 import { NOW_MAX, TITLE_MAX, isExplained, lineNoteText, textProblem } from "./text.mjs";
@@ -233,15 +234,20 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
           ...(state === "done" ? { opened: opened.map(line), joined: joined.map(line), unfiled } : {}),
         };
       }),
-      asks: caller.projects.flatMap((p) => store.openAsks(p, LIST_MAX)).map((a) => ({
+      // A side chat also gets the lines that just ended: the finish notes that carry their ids go to the main conversation only.
+      asks: caller.projects.flatMap((p) => [
+        ...store.openAsks(p, LIST_MAX),
+        ...(caller.role === "work" ? store.endedAsks(p, now() - ENDED_SHOWN_MS).slice(0, LIST_MAX) : []),
+      ]).map((a) => ({
         ask: a.id,
         project: a.project_slug,
         title: a.title,
+        ...(a.state === "open" ? {} : { state: a.state }),
         ...(a.now_text ? { now: a.now_text } : {}),
         conversation: !!a.work_session,
         ...(a.wait_text ? { waiting: a.wait_text, ...(a.wait_until ? { until: new Date(a.wait_until).toISOString() } : {}) } : {}),
         ...(a.needs_text ? { needs: a.needs_text } : {}),
-        ...(a.work_session || store.linksOfAsk(a.id).some((l) => l.kind === "run") ? {} : { nothingStarted: true }),
+        ...(a.state !== "open" || a.work_session || store.linksOfAsk(a.id).some((l) => l.kind === "run") ? {} : { nothingStarted: true }),
         ...(a.id === caller.mine ? { thisOne: true } : {}),
       })),
     });
@@ -259,8 +265,10 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
 
   async function planAdd(o, { caller, adds }) {
     const a = askIn(caller, o.ask);
+    const side = caller.role === "work";
+    if (side && runs(caller, a)) refuse("invalid_input", `${a.id} is this conversation's line: the message is already in this conversation`, 409);
     const alsoNamed = adds.filter((x) => x.ask !== o.ask && x.messages.some((m) => o.messages.includes(m))).map((x) => store.survivor(x.ask)?.id);
-    return planned("add", await work.plans.tell({ ...o, ask: a.id, sessionID: caller.sessionID, alsoNamed }), { sends: true });
+    return planned("add", await work.plans.tell({ ...o, ask: a.id, sessionID: caller.sessionID, alsoNamed, side }), { sends: true });
   }
 
   async function planNow(o, { caller }) {
@@ -377,7 +385,7 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
   const OPS = {
     lines: { fields: { messages: {} }, required: [], who: BOTH, plan: planLines },
     start: { fields: { ask, brief: str(20000), now: str(500) }, required: ["ask", "brief"], who: BOTH, plan: planStart },
-    add: { fields: { ask, messages, context: str(4000), now: str(500) }, required: ["ask", "messages"], who: MAIN, plan: planAdd },
+    add: { fields: { ask, messages, context: str(4000), now: str(500) }, required: ["ask", "messages"], who: BOTH, plan: planAdd },
     now: { fields: { ask, now: str(500), title: str(500) }, required: ["ask", "now"], who: BOTH, plan: planNow },
     wait: { fields: { ask, what: str(500), until: str(40) }, required: ["ask", "what"], who: BOTH, plan: planFact },
     needs: { fields: { ask, what: str(500) }, required: ["ask", "what"], who: BOTH, plan: planFact },

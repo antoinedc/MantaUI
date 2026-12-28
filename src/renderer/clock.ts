@@ -8,7 +8,7 @@
 // per-frame from `DEMO_T0 - t*1000`. With this seam, every elapsed-time
 // label that used to read `Date.now()` — Sidebar's session-age chip
 // (`Sidebar.tsx`) and the transcript's working row
-// (`Transcript.tsx:WorkingIndicator`) — becomes a function of the
+// (`Transcript.tsx:WorkingSummary`) — becomes a function of the
 // fixture's anchored time, not the wall clock. Two consecutive renders
 // are byte-identical for that frame.
 //

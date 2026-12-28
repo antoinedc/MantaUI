@@ -7,6 +7,8 @@ export const OPEN = "<manta-attached-files>";
 export const CLOSE = "</manta-attached-files>";
 // A slash command's arguments can be substituted into a shell line, so there the note travels as this file.
 const NOTE_FILE = "manta-attached-files.txt";
+// What the model is told about a spoken message travels as this file of the message, so removing the message removes it too.
+const SPOKEN_FILE = "manta-spoken-note.txt";
 const INTRO = "Files attached to this message. They are saved on this computer and not included here: open them with your tools when you need them.";
 const BLOCK = new RegExp(`(?:\\n\\n)?${OPEN}\\n${INTRO.replace(/\./g, "\\.")}\\n((?:- [^\\n]+\\n)+)${CLOSE}`);
 const LINE = /^- ([^\n]+) \(([^,()]+), [^()]+\)$/;
@@ -43,16 +45,24 @@ export function splitAttachedFiles(raw) {
   return { text: text.slice(0, found.index) + text.slice(found.index + found[0].length), files };
 }
 
+const textFile = (text, name) => ({ uri: `data:text/plain;base64,${Buffer.from(text).toString("base64")}`, name });
+
 /** The note for `files` as a file of its own, for a slash command. */
 export function attachedFilesNoteFile(files) {
-  return { uri: `data:text/plain;base64,${Buffer.from(withAttachedFiles("", files)).toString("base64")}`, name: NOTE_FILE };
+  return textFile(withAttachedFiles("", files), NOTE_FILE);
 }
 
-/** A stored message's `files` with the note file taken out: `{ files, saved: [{path, name, mime}] }`. */
+/** The box's note about a spoken message, as a file of that message. */
+export function spokenNoteFile(text) {
+  return textFile(text, SPOKEN_FILE);
+}
+
+/** A stored message's `files` with the box's notes taken out: `{ files, saved: [{path, name, mime}] }`. */
 export function splitNoteFile(files) {
   const rest = [];
   const saved = [];
   for (const f of files ?? []) {
+    if (f?.name === SPOKEN_FILE) continue;
     const note =
       f?.name === NOTE_FILE && typeof f.data === "string"
         ? splitAttachedFiles(new TextDecoder().decode(Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0))))
