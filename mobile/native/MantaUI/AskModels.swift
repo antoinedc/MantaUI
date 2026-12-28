@@ -151,7 +151,7 @@ struct AsksChangedHint: Decodable, Equatable, Sendable {
 }
 
 /// What `asks:find` is asked about.
-enum AskLookup: Equatable, Sendable {
+enum AskLookup: Hashable, Sendable {
     case session(String)
     case question(String)
 

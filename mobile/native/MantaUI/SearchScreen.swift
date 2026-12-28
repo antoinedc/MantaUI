@@ -26,6 +26,8 @@ struct SearchScreen: View {
     @State private var pendingJump: TranscriptHit?
     @State private var notice: String?
     @State private var noticeTask: Task<Void, Never>?
+    /// The box being asked whether a hit with no window is in a side chat.
+    @State private var lookUpTask: Task<Void, Never>?
 
     private var tokens: Tokens { Tokens.scheme(colorScheme) }
 
@@ -77,6 +79,7 @@ struct SearchScreen: View {
         .onDisappear {
             store.dismissed()
             noticeTask?.cancel()
+            lookUpTask?.cancel()
             // Navigate only after the sheet has fully gone, so the push is not
             // dropped mid-dismiss.
             if let hit = pendingJump {
@@ -250,13 +253,28 @@ struct SearchScreen: View {
     // MARK: - Jump
 
     private func open(_ hit: TranscriptHit) {
+        lookUpTask?.cancel()
         let reachable = SearchJump.isReachable(sessionId: hit.routeSessionId) { sid in
             sessionStore.window(forSessionID: sid) != nil
         }
-        guard reachable else {
-            showNotice(SearchCopy.jumpUnreachable)
+        guard !reachable else {
+            jump(hit)
             return
         }
+        // A side chat has no window.
+        lookUpTask = Task {
+            let api = AsksAPI.live()
+            let answer = await LineAnswer.of(.session(hit.routeSessionId), find: { try await api.find($0) })
+            guard !Task.isCancelled else { return }
+            if LineDoor.of(answer) == .asBefore {
+                showNotice(SearchCopy.jumpUnreachable)
+            } else {
+                jump(hit)
+            }
+        }
+    }
+
+    private func jump(_ hit: TranscriptHit) {
         SessionHaptics.fire(.selection, enabled: sessionStore.hapticsEnabled)
         pendingJump = hit
         dismiss()
