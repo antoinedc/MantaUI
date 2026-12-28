@@ -62,7 +62,8 @@ const TOKEN = "ab34".repeat(8);
 const sharedState = join(process.env.TMPDIR ?? "/tmp", `handoff-e2e-${process.pid}`);
 mkdirSync(join(sharedState, ".manta"), { recursive: true });
 mkdirSync(join(sharedState, "tmux"), { recursive: true });
-writeFileSync(join(sharedState, ".manta", "config.json"), JSON.stringify({ projects: [], handoffMode: "auto" }));
+writeFileSync(join(sharedState, ".manta", "config.json"), // (the markers: without them the server's one-time config migrations reset the mode to "suggest")
+JSON.stringify({ projects: [], handoffMode: "auto", handoffModeDefaultMigrated: true, cacheTtlChoiceMigrated: true }));
 const sb = await startSandbox({
   binary: await ensureBinary({ log: (m) => console.log(`[binary] ${m}`) }),
   dirs: ["repo"],
@@ -252,13 +253,11 @@ const scenarios = {
     await turn(sid);
     await turn(sid);
     const said = (await timeline(sid)).filter((r) => r.type === "user").map((r) => r.id);
-    let full = true;
+    // one step reports a nearly full window and goes on with a tool; everything after it is small again
+    let asked = 0;
     script = {
-      tokens: (n) => {
-        if (n === 0 && full) return 185_000;
-        return 20_000;
-      },
-      tool: (n, _all, body) => (n === 0 && full ? ((full = false), shell(body, "true")) : null),
+      tokens: () => (asked === 1 ? 185_000 : 20_000),
+      tool: (_n, _all, body) => (++asked === 1 ? shell(body, "true") : null),
     };
     await send(sid);
     await until("the turn ends", () => idle(sid), 90_000);
