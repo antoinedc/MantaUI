@@ -158,7 +158,7 @@ function pump(lane) {
     slot.busy = job;
     slot.worker.ref?.(); // an in-flight job keeps the process alive until it answers or times out
     if (!job.timer) arm(lane, job, job.timeoutMs); // background: the limit starts now
-    slot.worker.postMessage({ id: job.id, task: job.task, path: job.path, storePath: job.storePath, args: job.args });
+    slot.worker.postMessage({ id: job.id, task: job.task, path: job.path, storePath: job.storePath, storeOnly: job.storeOnly, args: job.args });
   }
 }
 
@@ -176,19 +176,31 @@ function pump(lane) {
  * no number on either side nothing is dropped.
  * `store`: also read the coordinator's store when its file exists (dbTasks `runOverFiles`; the history readers only). The result then
  * has `unreadable`, and an unreadable opencode.db is no rejection as long as the store answers.
+ * `store: "only"`: the task reads the coordinator's store alone (abandoned attempts included) and OpenCode's database is never opened;
+ * resolves `null` when there is no store file.
  */
 export async function runDbTask(task, args = {}, { timeoutMs, lane: laneName = "background", replaceKey, replaceOrder, store = false } = {}) {
   const askedAt = Date.now();
   if (typeof TASKS[task] !== "function") throw new DbOffloadError("task_failed", `unknown db task: ${task}`);
   const lane = Object.hasOwn(lanes, laneName) ? lanes[laneName] : null;
   if (!lane) throw new DbOffloadError("task_failed", `unknown db lane: ${laneName}`);
+  const storeOnly = store === "only";
   // getDb() applies the V2-schema guard and tracks the current path; the worker
   // opens the same file by path.
-  const db = await getDb();
+  const db = storeOnly ? null : await getDb();
   const storePath = store ? storeFile() : null;
+  if (storeOnly && !storePath) return null;
   if (!db && !storePath) throw new DbOffloadError("no_db", "no readable opencode.db");
   if (mode === "inline") {
     if (!storePath) return TASKS[task](db, args);
+    if (storeOnly) {
+      const only = openStoreReader(storePath, { abandoned: true });
+      try {
+        return TASKS[task](only, args);
+      } finally {
+        only.close();
+      }
+    }
     const engine = () => {
       if (!db) throw new DbOffloadError("no_db", "no readable opencode.db");
       return db;
@@ -200,7 +212,7 @@ export async function runDbTask(task, args = {}, { timeoutMs, lane: laneName = "
   if (lane.abandoned >= MAX_ABANDONED) throw new DbOffloadError("busy", "too many abandoned db workers; refusing new jobs");
   const budget = Number.isFinite(args.budgetMs) ? args.budgetMs : 15_000;
   return new Promise((resolve, reject) => {
-    const job = { id: nextId++, task, path, storePath, args, resolve, reject, replaceKey, replaceOrder, timeoutMs: timeoutMs ?? budget + GRACE_MS, deadlineAt: Infinity, timer: null };
+    const job = { id: nextId++, task, path, storePath, storeOnly, args, resolve, reject, replaceKey, replaceOrder, timeoutMs: timeoutMs ?? budget + GRACE_MS, deadlineAt: Infinity, timer: null };
     if (replaceKey) {
       for (const old of lane.queue.filter((j) => j.replaceKey === replaceKey && replaceOrder > j.replaceOrder)) {
         lane.queue.splice(lane.queue.indexOf(old), 1);

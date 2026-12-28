@@ -57,6 +57,10 @@ describe("the work-modes channels", () => {
     ["artifactsSharePage", () => httpApi.artifactsSharePage({ id: "art_1" }), "artifacts:share-page", [{ id: "art_1" }]],
     ["artifactsFeedbackTarget", () => httpApi.artifactsFeedbackTarget({ id: "art_1" }), "artifacts:feedback-target", [{ id: "art_1" }]],
     ["artifactsSendFeedback", () => httpApi.artifactsSendFeedback({ id: "art_1", text: "hi", messageId: "msg_a" }), "artifacts:send-feedback", [{ id: "art_1", text: "hi", messageId: "msg_a" }]],
+    ["artifactsPageChanges", () => httpApi.artifactsPageChanges({ id: "art_1" }), "artifacts:page-changes", [{ id: "art_1" }]],
+    ["artifactsPageChangesWrite", () => httpApi.artifactsPageChangesWrite({ id: "art_1", set: [], remove: ["chg_1"] }), "artifacts:page-changes-write", [{ id: "art_1", set: [], remove: ["chg_1"] }]],
+    ["artifactsPageChangesSent", () => httpApi.artifactsPageChangesSent({ id: "art_1", sent: [{ id: "chg_1", rev: 2 }], line: "1 change" }), "artifacts:page-changes-sent", [{ id: "art_1", sent: [{ id: "chg_1", rev: 2 }], line: "1 change" }]],
+    ["artifactsPageChangesChecked", () => httpApi.artifactsPageChangesChecked({ id: "art_1", results: [] }), "artifacts:page-changes-checked", [{ id: "art_1", results: [] }]],
   ];
   for (const [name, call, channel, args] of cases) {
     it(`${name} is one call to ${channel}`, async () => {
@@ -74,9 +78,10 @@ describe("the work-modes hints", () => {
     vi.stubGlobal("WebSocket", class { readyState = 0; onopen = null; onclose = null; onerror = null; onmessage = null; close = vi.fn(); });
     vi.stubGlobal("location", { protocol: "https:", hostname: "example.com", origin: "https://example.com" });
   });
-  const hints: Array<["onWorkChanged" | "onArtifactsChanged" | "onNeedsContext" | "onAsksChanged", string, unknown]> = [
+  const hints: Array<["onWorkChanged" | "onPageChanges" | "onArtifactsChanged" | "onNeedsContext" | "onAsksChanged", string, unknown]> = [
     ["onWorkChanged", "work.changed", { projects: ["envie"], version: 7 }],
     ["onArtifactsChanged", "artifacts.changed", { project: "envie" }],
+    ["onPageChanges", "page.changes", { lineage: "abc", rev: 2 }],
     ["onNeedsContext", "needs.context", { key: "q:item:itm_13:1" }],
     ["onAsksChanged", "asks.changed", { project: "envie" }],
   ];
@@ -99,6 +104,8 @@ describe("the own-servers channels", () => {
     ["serversList", () => httpApi.serversList(), "servers:list", []],
     ["serversAddCommand", () => httpApi.serversAddCommand(), "servers:addCommand", []],
     ["serversRemove", () => httpApi.serversRemove("srv-1"), "servers:remove", [{ id: "srv-1" }]],
+    ["serversTime", () => httpApi.serversTime(), "servers:time", []],
+    ["serversTimeSteps", () => httpApi.serversTimeSteps("job-1"), "servers:timeSteps", [{ id: "job-1" }]],
   ];
   for (const [name, call, channel, args] of cases) {
     it(`${name} is one call to ${channel}`, async () => {

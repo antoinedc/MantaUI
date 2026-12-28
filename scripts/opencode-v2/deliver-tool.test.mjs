@@ -103,6 +103,22 @@ describe("the deliver tool", () => {
     assert.match(missing, /The person sees no "what changed" for this version: pass `changes` next time\./);
   });
 
+  test("relays what the box read of the page's declared controls, and adds nothing when the box said nothing", async () => {
+    serveJson(200, { ok: true, id: "art_1", title: "Mock", controls: "Controls read from this page:\n- theme: 2 options, no result named\nNot read: none" });
+    const read = await deliver.execute({ kind: "page", title: "Mock", path: "mock.html" }, CTX);
+    assert.match(read, /Mention it in one sentence\.\nControls read from this page:\n- theme: 2 options, no result named\nNot read: none$/);
+    serveJson(200, { ok: true, id: "art_2", title: "Mock" });
+    assert.match(await deliver.execute({ kind: "page", title: "Mock", path: "mock.html" }, CTX), /Mention it in one sentence\.$/);
+  });
+
+  test("its description has the control declaration and the diagram recipe, with diagrams drawn unasked and their boxes left unmarked", () => {
+    assert.match(deliver.description, /data-manta-control=.*data-manta-shows=.*data-result=.*id="manta-views"/);
+    assert.match(deliver.description, /fork, a loop, or three or more parts that talk to each other, draw one .*without being asked/);
+    assert.match(deliver.description, /mermaid@13\.0\.0 render/);
+    assert.match(deliver.description, /no `data-feedback` on a diagram's boxes/);
+    assert.doesNotMatch(deliver.description, /only an anchor/);
+  });
+
   test("the box's refusal is the error the model reads, word for word", async () => {
     serveJson(409, { error: "This conversation isn't in a project, so there is nowhere to deliver this. Put it in your reply instead" });
     await assert.rejects(() => deliver.execute({ kind: "text", title: "t", body: "b" }, CTX), /^Error: This conversation isn't in a project/);

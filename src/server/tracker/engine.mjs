@@ -2410,7 +2410,8 @@ export function createTrackerEngine({
     const stale = [];
     for (const i of all("SELECT * FROM item WHERE held IS NOT NULL AND project_slug IS NOT NULL")) {
       const held = parse(i.held);
-      const since = get("SELECT seq FROM item_event WHERE item_id=? AND kind='held' ORDER BY seq DESC LIMIT 1", i.id)?.seq;
+      const asked = get("SELECT seq, json_extract(actor,'$.jobId') AS jobId FROM item_event WHERE item_id=? AND kind='held' ORDER BY seq DESC LIMIT 1", i.id);
+      const since = asked?.seq;
       if (ownedByLead(held)) {
         // the lead's hold lapses on any movement after it (spec 2026-12-17 needs-you-signal §4.3); a comment or a chaser's pass is not movement
         const why = isClosed(i) ? `the item is ${i.state_category}` : since != null && get(`SELECT 1 AS x FROM item_event WHERE item_id=? AND seq>? AND ${LEAD_MOVES} LIMIT 1`, i.id, since) ? "the item moved on since it was handed to the lead" : null;
@@ -2420,12 +2421,13 @@ export function createTrackerEngine({
       if (!holdIsForUser(held)) continue;
       // A hold about a step (an approval, a task that kept dying) stays while that step is open: the report that closed the step before it and the
       // task's own end are not "the work moved on". Only the step closing, or the item closing, settles it.
+      // Nor is the end of the very task that asked: it asks, reports and ends.
       const aboutStep = held.labelId && held.round != null;
       const stepOpen = aboutStep && !!get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND round=? AND removed_at IS NULL", i.id, held.labelId, held.round);
       let why = null;
       if (isClosed(i)) why = `the item is ${i.state_category}`;
       else if (aboutStep && !stepOpen && get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND round=? AND removed_at IS NOT NULL", i.id, held.labelId, held.round)) why = "the step the question was about was closed";
-      else if (!stepOpen && since != null && get("SELECT 1 AS x FROM item_event WHERE item_id=? AND seq>? AND (kind='work-started' OR (kind='code-version' AND COALESCE(json_extract(data,'$.endStatus'),'done')='done') OR (kind='work-ended' AND json_extract(data,'$.status')='done')) LIMIT 1", i.id, since)) why = "work moved on since the question was asked";
+      else if (!stepOpen && since != null && get("SELECT 1 AS x FROM item_event WHERE item_id=? AND seq>? AND json_extract(data,'$.jobId') IS NOT ? AND (kind='work-started' OR (kind='code-version' AND COALESCE(json_extract(data,'$.endStatus'),'done')='done') OR (kind='work-ended' AND json_extract(data,'$.status')='done')) LIMIT 1", i.id, since, asked.jobId ?? "")) why = "work moved on since the question was asked";
       if (why) stale.push({ id: i.id, why });
     }
     if (!stale.length) return 0;

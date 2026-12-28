@@ -409,6 +409,17 @@ test("a page is a kind of its own: `page` is a Pages chip with its own count, an
   } finally { fx.close(); }
 });
 
+test("a page's declared controls come back with it, and a page that declares none has no such field", async () => {
+  const { fx, book } = pageBookWithoutAddress();
+  try {
+    const views = { choices: [{ name: "theme", label: "theme", values: [{ value: "dark", label: "dark" }] }], actions: [] };
+    const declared = book.record(pageInput(1, { payload: { ...pagePayload(1), views } })).row;
+    const plain = book.record(pageInput(2, { versionKey: "deliver:envie:page:plain" })).row;
+    assert.deepEqual((await book.get({ id: declared.id })).page.views, views);
+    assert.equal("views" in (await book.get({ id: plain.id })).page, false);
+  } finally { fx.close(); }
+});
+
 test("get on a page answers its frame address, its version number, all its versions newest first (the older ones stay readable) and its marked feedback spots; the file's presence says whether it is available", async () => {
   const fx = openFixture({ now: () => T0 + 10_000 });
   try {

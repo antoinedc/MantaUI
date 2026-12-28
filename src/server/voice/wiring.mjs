@@ -114,6 +114,7 @@ export function createVoice({
       summaryOf,
       lookup,
       projects,
+      redactor: readers?.redactor,
       log: (entry) => void log.write(entry),
       clock,
       onEnd,
@@ -161,5 +162,5 @@ export function createVoice({
     for (const [data, isBinary] of early.splice(0)) receive(data, isBinary);
   }
 
-  return { status, accept, keepLog, close: () => desk.close() };
+  return { status, accept, keepLog, offer: desk.offer, close: () => desk.close() };
 }

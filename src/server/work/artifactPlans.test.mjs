@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { openFixture } from "./artifactFixture.mjs";
 import { STATEMENTS, BOUNDED_SCANS, pageSql } from "./artifactBook.mjs";
 import { RUN_STATEMENTS } from "./runLookup.mjs";
+import { PAGE_CHANGE_STATEMENTS } from "./pageChanges.mjs";
 
 const planOf = (fx, sql) => {
   const args = Array.from({ length: (sql.match(/\?/g) ?? []).length }, () => 1);
@@ -28,6 +29,15 @@ test("A9.1 no artifact statement scans a table; the one allowed scan is a scan o
         if (!plan.some((d) => d.startsWith(`SCAN artifact USING INDEX ${BOUNDED_SCANS[name]}`) || d.startsWith(`SCAN artifact USING COVERING INDEX ${BOUNDED_SCANS[name]}`))) bad.push(`${name}: expected a scan of only ${BOUNDED_SCANS[name]}, got ${plan.join(" | ")}`);
       } else if (hits.length) bad.push(`${name}: ${plan.join(" | ")}`);
     }
+    assert.deepEqual(bad, []);
+  } finally { fx.close(); }
+});
+
+test("A9.1 every statement of the page changes is a key lookup", () => {
+  const fx = openFixture();
+  try {
+    const tables = tablesOf(fx);
+    const bad = Object.entries(PAGE_CHANGE_STATEMENTS).map(([name, sql]) => [name, planOf(fx, sql)]).filter(([, plan]) => scans(plan, tables).length);
     assert.deepEqual(bad, []);
   } finally { fx.close(); }
 });
@@ -84,7 +94,7 @@ test("A9.1 the producer lookups, with and without the run table, answer by key",
 
 test("A9.3 the artifact reads never import the job store, the routines store or the opencode database", async () => {
   const { readFileSync } = await import("node:fs");
-  for (const f of ["artifactBook.mjs", "runLookup.mjs", "artifactRpc.mjs", "artifactSchema.mjs", "deliver.mjs", "pullArtifacts.mjs"]) {
+  for (const f of ["artifactBook.mjs", "runLookup.mjs", "artifactRpc.mjs", "artifactSchema.mjs", "pageChanges.mjs", "deliver.mjs", "pullArtifacts.mjs"]) {
     const src = readFileSync(new URL(`./${f}`, import.meta.url), "utf8");
     const imports = [...src.matchAll(/^import .* from "([^"]+)"/gm)].map((m) => m[1]);
     assert.deepEqual(imports.filter((m) => /delegate|routines|opencodeDb|dbTasks|jsonStore/.test(m)), [], `${f} imports`);
