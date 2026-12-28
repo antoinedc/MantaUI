@@ -369,7 +369,7 @@ test("C1 startJob: a non-repository job (no worktree) is NOT moved", async () =>
 
 // ---- agent jobs (agents phase 1): `agent`, `isolation`, `agentName`, `request` ----
 
-const READ_ONLY_KEYS = ["read", "glob", "grep", "list", "webfetch", "websearch", "todowrite", "progress_report", "external_directory", "research_fetch", "research_read", "research_search", "research_library_find", "research_library_save", "question", "question_withdraw"];
+const READ_ONLY_KEYS = ["read", "glob", "grep", "list", "webfetch", "websearch", "todowrite", "progress_report", "external_directory", "research_fetch", "research_read", "research_search", "research_library_find", "research_library_save", "knowledge_search", "knowledge_read", "question", "question_withdraw"];
 
 test("agent job, isolation none: no worktree, no move, the agent reaches create AND send, a read-only ruleset, no commit advice", async () => {
   const w = world();
@@ -461,6 +461,17 @@ test("buildReadOnlyAgentRuleset: no agent folder grant without agentDir; the fol
   assert.ok(bare.some((r) => r.permission === "external_directory" && r.pattern === "/h/.local/share/opencode/tool-output/*"));
   const withDir = buildReadOnlyAgentRuleset({ home: "/h", agentDir: "/h/.manta/agents/a/" });
   assert.deepEqual(withDir.at(-1), { permission: "external_directory", pattern: "/h/.manta/agents/a/**", action: "allow" });
+});
+
+test("an agent task may search and read shared knowledge, never write a note: read-only and worktree tasks alike", async () => {
+  for (const isolation of ["none", "worktree"]) {
+    const w = world();
+    await start(w, { agent: "agent-scout", isolation, agentDir: "/home/x/.manta/agents/scout" });
+    const rules = w.calls.create[0].permission;
+    assert.deepEqual(rules[0], { permission: "*", pattern: "**", action: "deny" }, isolation);
+    for (const t of ["knowledge_search", "knowledge_read"]) assert.equal(rules.findLast((r) => r.permission === t)?.action, "allow", `${isolation}: ${t}`);
+    assert.ok(!rules.some((r) => r.permission === "knowledge_note" && r.action === "allow"), `${isolation}: knowledge_note`);
+  }
 });
 
 /** A refused launch made no session, move, window or message and left no job record. */
@@ -2806,7 +2817,7 @@ test("autonomy: a caller-supplied (approval-resolved) base is kept and the denie
   const withResearch = withGitToolAllows(withResearchToolAllows(caller));
   assert.deepEqual(withResearch.slice(0, 1), caller.slice(0, 1));
   assert.deepEqual(withResearch.slice(-1), caller.slice(-1));
-  assert.equal(withResearch.length, caller.length + 7 + 2);
+  assert.equal(withResearch.length, caller.length + 9 + 2);
   for (const t of ["git_publish", "git_fetch"]) assert.ok(ruleAt(w.job(id).permission, t, "*", "allow") > 0, `${t} under an approval-edited grant list`);
   assert.deepEqual(w.job(id).basePermission, withResearch);
   assert.deepEqual(w.job(id).permission, [...withResearch, ...jobRules(BAL, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: w.job(id).childSessionID }), ...TRACKER_SPECIALIST_ALLOWS]);

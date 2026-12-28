@@ -79,6 +79,16 @@ test("off: no coordinator, no remote, every gate and list as today", async (t) =
   assert.deepEqual(workers.localSessions(["a"]), ["a"]);
 });
 
+test("set up for sandboxes: the box's own list of projects, or every project for a saved key", async (t) => {
+  const listed = await world(t, { settings: ON });
+  assert.equal(listed.workers.setUpForSandboxes("proj"), true);
+  assert.equal(listed.workers.setUpForSandboxes("another"), false);
+  const none = await world(t);
+  assert.equal(none.workers.setUpForSandboxes("proj"), false);
+  savedKey(t, none.workers);
+  assert.equal(none.workers.setUpForSandboxes("another"), true);
+});
+
 /** Manta's copy of a saved key, as `ownFreestyleKey.mjs` writes it (the state folder here is the test's sandbox). */
 function savedKey(t, workers) {
   mkdirSync(dirname(workers.keyCopy), { recursive: true });

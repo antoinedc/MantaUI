@@ -13,7 +13,7 @@ import { createSessionHost } from "../coordinator/link/sessionHost.mjs";
 import { createLocalWorker } from "./localWorker.mjs";
 import { createRemoteJobs, within } from "../coordinator/runs/remoteJobs.mjs";
 import { createStartTracker, serverState } from "../coordinator/runs/serverState.mjs";
-import { createWorkerSettings, OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
+import { createWorkerSettings, OWN_ACCOUNT, recipeOf } from "../coordinator/runs/settings.mjs";
 import { serverOnlyRoot, statePath } from "../shared/paths.mjs";
 import { describeBuild } from "../cli/manta.mjs";
 import { CREDENTIALS_PATH } from "./claudeAuth.mjs";
@@ -516,6 +516,8 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
     },
     /** The coordinator's own calls of the server's API for a machine's tools: its token, the allowlisted routes, this machine only. */
     authorizes: fromMachine,
+    /** Is this project listed for sandbox machines in the box's own settings? Shared knowledge sends a common page out only if so. */
+    setUpForSandboxes: (projectId) => Boolean(recipeOf(read(), projectId)),
     /** The uploaded copy a machine's tool call names, to be read in place of the path in the call. Only on the coordinator's own call. */
     fileOf: (req) => (req.headers[FILE_HEADER] && fromMachine(req) ? decodeURIComponent(req.headers[FILE_HEADER]) : undefined),
     /** The sessions whose hosted pages a machine's call covers; undefined for the box's own calls, which cover all. */

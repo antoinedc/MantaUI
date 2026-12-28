@@ -36,6 +36,7 @@ import { createSecretScanner } from "./secretScan.mjs";
 import { createQueue, NoteRejected, validateNote } from "./queue.mjs";
 import { createBriefings } from "./briefing.mjs";
 import { createPageIndex, createSearch } from "./search.mjs";
+import { createOffBox } from "./offBox.mjs";
 import { createBudget } from "./budget.mjs";
 import { readBackgroundWork } from "../backgroundBudget.mjs";
 import { createChangeLog } from "./changes.mjs";
@@ -61,6 +62,7 @@ const disabled = (reason = "Shared knowledge is off.") => new KnowledgeError("di
  *   searchTranscripts({query, directories, anyTerms, limit}) → {hits, truncated}   [INTEGRATION: transcriptSearchIndex]
  *   isManagedSession(sessionID) → boolean   a session that is the child of a Manta-owned background job (never inherits its parent's project)
  *   readMessages({sessionID, messageIDs, radius}) → [{id, role, text, at}] | null
+ *   isSandboxProject(slug) → boolean         is the project set up for sandbox machines? (absent → none is: no shared page leaves the box)
  *   isUserAuthoredRef(ref, {sessionID}) → boolean                                   [INTEGRATION: prompt origins]
  *   getRepoAccess({kind, host, owner, repo}) → {canPush, isFork, defaultBranch}     [INTEGRATION: forge]
  *   hasForgeLogin(kind) → boolean                                                   [INTEGRATION: forge]
@@ -215,11 +217,12 @@ export function createKnowledgeEngine(deps = {}) {
         projectRules: deps.projectRules ?? ((slug, o) => rules.projectRulesForBriefing(slug, o)),
         heldRules: (slug) => rules.heldBack(slug),
         onApplied: deps.onBriefingApplied,
+        scanner,
         dir: join(dir, ".briefings"),
         now,
       });
       const pageIndex = createPageIndex({ state, store, now });
-      const search = createSearch({ state, store, registry, sessionMap, settings, searchTranscripts: deps.searchTranscripts, readMessages: deps.readMessages, scanner });
+      const search = createSearch({ state, store, registry, sessionMap, settings, searchTranscripts: deps.searchTranscripts, readMessages: deps.readMessages, scanner, offBox: createOffBox({ scanner, rules, registry, isSandboxProject: deps.isSandboxProject }) });
       const briefingsDir = join(dir, ".briefings");
       // The parts on top of the foundation (capture, corrections, repository writes, skills):
       // built by the composition root's factory from the handles that exist only now.
@@ -232,11 +235,15 @@ export function createKnowledgeEngine(deps = {}) {
           deps.sessionBriefingText ??
           (async (sid) => {
             if (typeof sid !== "string" || !/^[A-Za-z0-9_-]{3,80}$/.test(sid)) return "";
-            try {
-              return await readFile(join(briefingsDir, `${sid}.txt`), "utf8");
-            } catch {
-              return "";
+            // (a session that only ever ran on a sandbox machine was given the off-box variant)
+            for (const name of [`${sid}.txt`, `${sid}.offbox.txt`]) {
+              try {
+                return await readFile(join(briefingsDir, name), "utf8");
+              } catch {
+                /* try the next */
+              }
             }
+            return "";
           }),
       };
       const layer = createCuratorLayer({ store, state, queue, settings, budget, changes, registry, sessionMap, briefings, rules, scanner, git, dir, deps: layerDeps, now, log, estimateTokens });

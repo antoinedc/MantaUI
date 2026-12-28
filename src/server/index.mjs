@@ -2644,6 +2644,7 @@ const knowledgeRunner = createKnowledgeRunner({
 });
 const knowledgePathsOnBox = knowledgePaths();
 const knowledgeEngine = createKnowledgeEngine({
+  isSandboxProject: (slug) => workers.setUpForSandboxes(slug), // what may leave the box for a task on a sandbox machine
   // Manta's own folders belong to no project (a folder outside any repository is otherwise a project of its own); `dir` is a real path
   isBoxFolder: (dir) => [homedir(), realpathSync(homedir())].some((h) => isInsideMantaFolders(dir, h)),
   // the knowledge briefing a task actually received (its size) goes to the context report of whichever task owns the session
@@ -5602,7 +5603,7 @@ const handleRequest = async (req, res) => {
   // GET /api/knowledge/briefing | POST /api/knowledge/briefing/ack | POST /api/knowledge/briefing/reset.
   // Consumer is the model (class-2 errors); the desktop card uses the `knowledge:*` rpc channels. Spec §11.2.
   if (path.startsWith("/api/knowledge/")) {
-    await handleKnowledgeRoute({ engine: knowledgeEngine, req, res, path, url, readJsonBody, respondJson });
+    await handleKnowledgeRoute({ engine: knowledgeEngine, req, res, path, url, readJsonBody, respondJson, offBox: workers.authorizes(req) });
     return;
   }
 

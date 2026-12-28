@@ -45,6 +45,18 @@ const clip = (s, n) => {
   return t.length > n ? `${t.slice(0, n - 1)}…` : t;
 };
 
+/** A cut of `text` (already redacted) around the first of `terms` it holds. */
+function excerpt(text, terms) {
+  const t = String(text ?? "").replace(/\s+/g, " ").trim();
+  const low = t.toLowerCase();
+  const at = terms.map((w) => low.indexOf(w.toLowerCase())).filter((i) => i >= 0);
+  const from = at.length ? Math.max(0, Math.min(...at) - 80) : 0;
+  return clip(`${from > 0 ? "…" : ""}${t.slice(from)}`, SNIPPET_MAX);
+}
+
+// The transcript index cuts a session's title at 512 bytes: one that long may hold half a secret no scanner knows.
+const WHOLE_TITLE_BYTES = 500;
+
 /** Keep `state.page_fts` / `page_meta` equal to the store's pages. */
 export function createPageIndex({ state, store, now = Date.now } = {}) {
   const db = state.db;
@@ -108,8 +120,10 @@ export function createPageIndex({ state, store, now = Date.now } = {}) {
  * Transcript text that leaves a project is secret-redacted: a snippet or message of a session that belongs to
  * a project OTHER than the caller's goes through `scanner.redact`; with no scanner, or one that is unavailable,
  * the text is omitted rather than shown raw. The caller's own project (and own session) is shown as is.
+ *
+ * `offBox: true` (set by the server, never taken from a request) applies the rules of offBox.mjs to search and read.
  */
-export function createSearch({ state, store, registry, sessionMap, settings, searchTranscripts, readMessages, scanner } = {}) {
+export function createSearch({ state, store, registry, sessionMap, settings, searchTranscripts, readMessages, scanner, offBox } = {}) {
   const db = state.db;
 
   async function callerContext(sessionID) {
@@ -144,7 +158,7 @@ export function createSearch({ state, store, registry, sessionMap, settings, sea
     return { q, scope: sc, sources: new Set(src), limit: lim };
   }
 
-  function wikiHits(q, ctx, readable, limit) {
+  function wikiHits(q, ctx, readable, mayLeave) {
     const m = ftsMatchExpression(q);
     if (!m.ok) throw new KnowledgeError("invalid-query", m.reason, { status: 400 });
     const meta = db.prepare("SELECT mtime FROM page_meta WHERE path = ?");
@@ -161,55 +175,97 @@ export function createSearch({ state, store, registry, sessionMap, settings, sea
     for (const r of rows) {
       if (r.area === "project" ? !readable.has(r.slug) : !canReadPage(r.path, { ...ctx })) continue;
       if (r.area === "commons" && !readsCommons(ctx.callerMode)) continue;
+      if (mayLeave && !mayLeave(r.path)) continue;
       out.push({ source: "wiki", project: r.area === "project" ? r.slug : r.area, title: r.title, snippet: clip(r.snip, SNIPPET_MAX), ref: `page:${r.path}`, at: meta.get(r.path)?.mtime ?? null });
     }
     return out;
   }
 
-  async function search({ sessionID, query, scope, sources, limit } = {}) {
-    const v = validate({ query, scope, sources, limit });
-    const ctx = await callerContext(sessionID);
-    const all = (await registry.list()).map((p) => p.slug);
-    const readable = readableProjects({ callerSlug: ctx.callerSlug, callerMode: ctx.callerMode, scope: v.scope, allSlugs: all, modeOf: ctx.modeOf });
-    const hits = [];
-    let truncated = false;
-    if (v.sources.has("wiki")) hits.push(...wikiHits(v.q, ctx, readable, v.limit));
-    if (v.sources.has("sessions") && searchTranscripts && readable.size > 0) {
-      const directories = sessionMap.directoriesFor([...readable]);
-      if (directories.length > 0) {
-        let r = null;
-        try {
-          r = await searchTranscripts({ query: significantTerms(v.q.split(/\s+/)).join(" "), directories, anyTerms: true, limit: v.limit * 3 });
-        } catch (e) {
-          console.warn("[knowledge] transcript search failed:", e?.message ?? e);
-        }
-        if (r?.truncated) truncated = true;
-        const sess = [];
-        for (const h of r?.hits ?? []) {
-          const slug = sessionMap.get(h.sessionID)?.slug ?? null;
-          if (!slug || !readable.has(slug)) continue;
-          const own = h.sessionID === sessionID;
-          // Redact the WHOLE text first, truncate after: a secret cut at the limit would otherwise slip past the scanner.
-          const snippet = await shown(h.snippet, slug, ctx, { own });
-          const title = await shown(h.title ?? "Session", slug, ctx, { own });
-          sess.push({ source: "sessions", project: slug, title: clip(title || "Session", 80), snippet: clip(snippet, SNIPPET_MAX), ref: `msg:${h.sessionID}/${h.messageID}`, at: h.at ?? null });
-        }
-        sess.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
-        hits.push(...sess);
+  /** The sessions' hits, newest first. Off the box the text is left to `leaving`, which needs the whole message. */
+  async function sessionHits(v, ctx, readable, sessionID, off) {
+    const directories = sessionMap.directoriesFor([...readable]);
+    if (directories.length === 0) return { hits: [], truncated: false };
+    let r = null;
+    try {
+      r = await searchTranscripts({ query: significantTerms(v.q.split(/\s+/)).join(" "), directories, anyTerms: true, limit: v.limit * 3 });
+    } catch (e) {
+      console.warn("[knowledge] transcript search failed:", e?.message ?? e);
+    }
+    const sess = [];
+    for (const h of r?.hits ?? []) {
+      const slug = sessionMap.get(h.sessionID)?.slug ?? null;
+      if (!slug || !readable.has(slug)) continue;
+      const own = h.sessionID === sessionID;
+      const hit = { source: "sessions", project: slug, title: "", snippet: "", ref: `msg:${h.sessionID}/${h.messageID}`, at: h.at ?? null };
+      if (off) sess.push({ ...hit, raw: h });
+      else {
+        // Redact the WHOLE text first, truncate after: a secret cut at the limit would otherwise slip past the scanner.
+        const snippet = await shown(h.snippet, slug, ctx, { own });
+        const title = await shown(h.title ?? "Session", slug, ctx, { own });
+        sess.push({ ...hit, title: clip(title || "Session", 80), snippet: clip(snippet, SNIPPET_MAX) });
       }
     }
-    if (hits.length > v.limit) truncated = true;
-    return { hits: hits.slice(0, v.limit), truncated };
+    sess.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+    return { hits: sess, truncated: r?.truncated === true };
   }
 
-  async function page({ sessionID, ref } = {}) {
+  /** The hits as they may leave the box: titles and snippets cut again here, from the whole text once it is redacted. */
+  async function leaving(hits, q, redact) {
+    const terms = significantTerms(q.split(/\s+/));
+    const conversations = new Map(); // sessionID → its hits' messages, read once
+    const out = [];
+    for (const { raw, ...hit } of hits) {
+      if (hit.source === "wiki") {
+        const path = hit.ref.slice("page:".length);
+        const src = await store.read(path);
+        if (src === null) continue;
+        const safe = await redact(src);
+        out.push({ ...hit, title: pageTitle(safe, path), snippet: excerpt(parsePage(safe).body, terms) });
+        continue;
+      }
+      if (!conversations.has(raw.sessionID)) {
+        const messageIDs = hits.filter((h) => h.raw?.sessionID === raw.sessionID).map((h) => h.raw.messageID);
+        conversations.set(raw.sessionID, (await readMessages?.({ sessionID: raw.sessionID, messageIDs, radius: Number.MAX_SAFE_INTEGER })) ?? []);
+      }
+      const message = conversations.get(raw.sessionID).find((m) => m.id === raw.messageID);
+      const title = Buffer.byteLength(raw.title ?? "") < WHOLE_TITLE_BYTES ? await redact(raw.title ?? "") : "";
+      out.push({ ...hit, title: clip(title || "Session", 80), snippet: message ? excerpt(await redact(String(message.text ?? "")), terms) : "" });
+    }
+    return out;
+  }
+
+  async function search({ sessionID, query, scope, sources, limit, offBox: away = false } = {}) {
+    const v = validate({ query, scope, sources, limit });
+    const off = away ? await offBox.redactor() : null;
+    const ctx = await callerContext(sessionID);
+    const all = (await registry.list()).map((p) => p.slug);
+    // off the box: the task's own project only, whatever scope was asked
+    const readable = readableProjects({ callerSlug: ctx.callerSlug, callerMode: ctx.callerMode, scope: off ? "project" : v.scope, allSlugs: all, modeOf: ctx.modeOf });
+    const hits = [];
+    let truncated = false;
+    if (v.sources.has("wiki")) hits.push(...wikiHits(v.q, ctx, readable, off ? await offBox.pageCheck(ctx) : null));
+    if (v.sources.has("sessions") && searchTranscripts && readable.size > 0) {
+      const sess = await sessionHits(v, ctx, readable, sessionID, off);
+      if (sess.truncated) truncated = true;
+      hits.push(...sess.hits);
+    }
+    if (hits.length > v.limit) truncated = true;
+    const top = hits.slice(0, v.limit);
+    if (!off) return { hits: top, truncated };
+    return offBox.scrub({ hits: await leaving(top, v.q, off.redact), truncated }, off.redact);
+  }
+
+  async function page({ sessionID, ref, offBox: away = false } = {}) {
+    const off = away ? await offBox.redactor() : null;
+    const answer = (out) => (off ? offBox.scrub(out, off.redact) : out);
     const r = typeof ref === "string" ? ref.trim() : "";
     const ctx = await callerContext(sessionID);
     const pg = /^page:(.+)$/.exec(r);
     if (pg) {
       const path = pg[1];
       if (!isSafePagePath(path)) throw new KnowledgeError("not-found", "No such page.", { status: 404 });
-      if (!canReadPage(path, ctx)) throw new KnowledgeError("not-shared", "That page isn't shared with this project.", { status: 403 });
+      const allowed = off ? (await offBox.pageCheck(ctx))(path) : canReadPage(path, ctx);
+      if (!allowed) throw new KnowledgeError("not-shared", "That page isn't shared with this project.", { status: 403 });
       const src = await store.read(path);
       if (src === null) throw new KnowledgeError("not-found", "No such page.", { status: 404 });
       const p = parsePage(src);
@@ -217,24 +273,26 @@ export function createSearch({ state, store, registry, sessionMap, settings, sea
       const out = { kind: "page", title: pageTitle(src, path), body: p.body };
       if (p.frontMatter?.verified != null) out.verified = String(p.frontMatter.verified);
       if (Array.isArray(p.frontMatter?.sources)) out.sources = p.frontMatter.sources.map(String);
-      return out;
+      return answer(out);
     }
     const msg = /^(msg|part):([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)$/.exec(r);
     if (!msg) throw new KnowledgeError("not-found", "That ref can't be read.", { status: 404 });
     const [, type, sid, id] = msg;
     const own = typeof sessionID === "string" && sid === sessionID;
     const slug = sessionMap.get(sid)?.slug ?? null;
-    if (!own && !canReadSessionOf(slug, ctx)) throw new KnowledgeError("not-shared", "That session isn't shared with this project.", { status: 403 });
+    const shared = off ? Boolean(slug) && slug === ctx.callerSlug : canReadSessionOf(slug, ctx);
+    if (!own && !shared) throw new KnowledgeError("not-shared", "That session isn't shared with this project.", { status: 403 });
     const messageIDs = type === "msg" ? [id] : (parsePartId(id)?.messageIds ?? []);
     if (messageIDs.length === 0 || !readMessages) throw new KnowledgeError("not-found", "No such message.", { status: 404 });
     const rows = await readMessages({ sessionID: sid, messageIDs, radius: NEIGHBORHOOD });
     if (!rows || rows.length === 0) throw new KnowledgeError("not-found", "No such message.", { status: 404 });
     const messages = [];
     for (const m of rows) {
-      const text = await shown(String(m.text ?? ""), slug, ctx, { own });
+      const whole = String(m.text ?? "");
+      const text = off ? await off.redact(whole) : await shown(whole, slug, ctx, { own });
       messages.push({ id: m.id, role: m.role, text: text.slice(0, MESSAGE_TEXT_MAX), at: m.at });
     }
-    return { kind: "session", sessionID: sid, messages };
+    return answer({ kind: "session", sessionID: sid, messages });
   }
 
   return { search, page };

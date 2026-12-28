@@ -22,7 +22,7 @@
 
 import { authHeaders, serverUrl } from "./server.ts";
 
-export const BRIEFING_WAIT_MS = 1000;
+export const BRIEFING_WAIT_MS = 3000; // the first request only: right after a task starts the box can be slow to answer
 /** The one retry of a failed first fetch: a short attempt, never longer than the first wait. */
 export const BRIEFING_RETRY_WAIT_MS = 500;
 const REQUEST_TIMEOUT_MS = 5000;
