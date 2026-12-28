@@ -99,7 +99,9 @@ window.__t = {};
       shown = E.layer.apply(t.changes(list)).filter(function (w) { return w.el; }).length;
       if (i % 25 === 24) await t.frames(1);
     }
-    return { list: list, made: made, shown: shown };
+    var where = E.layer.apply(t.changes(list));
+    var wrong = where.filter(function (w, i) { return w.el && w.el !== list[i].el; }).length;
+    return { list: list, made: made, shown: shown, listed: list.length, wrong: wrong };
   };
   t.ours = function () { return Array.from(document.querySelectorAll("[style*=important]")); };
 })(window.__t);
@@ -153,7 +155,7 @@ const roundTrip = async ([seed, between, noMoveBefore]) => {
     tick(-1);
     await t.settle();
   }
-  return { made: run.made, shown: run.shown, changed: !!changed, still, moveBefore, kept, left: t.differs(base, t.state()) };
+  return { made: run.made, shown: run.shown, listed: run.listed, wrong: run.wrong, changed: !!changed, still, moveBefore, kept, left: t.differs(base, t.state()) };
 };
 
 /** describe then here, on every selectable part of every screen. */
@@ -389,7 +391,7 @@ for (const p of PAGES) {
   for (const [title, between, noMove] of runs) {
     const frame = await open(p.name);
     const r = await frame.evaluate(roundTrip, [SEED, between, noMove]);
-    check(`${title}: the page is exactly as before`, !r.left && r.changed && r.kept !== false, `${r.kept === null ? "" : `preview still on the ticked element: ${r.kept}, `}${r.made} edits, ${r.shown} elements shown at the end, page differed: ${r.changed}, moveBefore: ${r.moveBefore}${r.still ? `, the page moves by itself: ${r.still}` : ""}${r.left ? `, left: ${r.left}` : ""}`);
+    check(`${title}: the page is exactly as before`, !r.left && r.changed && r.kept !== false && r.wrong === 0, `${r.kept === null ? "" : `preview still on the ticked element: ${r.kept}, `}${r.made} edits, ${r.shown} of ${r.listed} changed elements shown at the end, ${r.wrong} on another element, page differed: ${r.changed}, moveBefore: ${r.moveBefore}${r.still ? `, the page moves by itself: ${r.still}` : ""}${r.left ? `, left: ${r.left}` : ""}`);
   }
 
   let frame = await open(p.name);

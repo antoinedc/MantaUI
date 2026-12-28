@@ -34,6 +34,57 @@ test("apply shows every edit, and an empty list gives back the exact markup", ()
   assert.equal(f.document.body.innerHTML, before);
 });
 
+test("an element described while previews show is described as delivered, so the edit lands on it", () => {
+  const f = boot(PAGE);
+  const [alpha, beta] = f.document.querySelectorAll("#one li");
+  const first = change(f.locate.describe(alpha), place(f, alpha, f.$("#two"), null), "a");
+  f.layer.apply([first]);
+  // beta now stands where alpha did; `into` and `alpha` are asked for with the move on screen
+  const second = change(f.locate.describe(beta), { size: { to: { w: 200 } } }, "b");
+  const where = f.layer.apply([first, second]);
+  assert.equal(where[1].el, beta);
+  assert.equal(beta.style.width, "200px");
+  assert.match(f.locate.ref(alpha).path, /ul#one > li:nth-of-type\(1\)$/);
+  assert.equal(alpha.parentElement.id, "two", "and the preview is back");
+});
+
+test("a scrolling box keeps its place when a preview moves what is in it", () => {
+  const f = boot(PAGE);
+  const box = f.$("#one");
+  let top = 40;
+  Object.defineProperty(box, "scrollTop", { get: () => top, set: (v) => (top = v) });
+  // as a browser does when something leaves a scrolling box
+  const insert = box.parentElement.insertBefore;
+  const alpha = f.$("#one li");
+  const two = f.$("#two");
+  two.insertBefore = function (node, before) {
+    if (node === alpha) top = 0;
+    return insert.call(this, node, before);
+  };
+  f.layer.apply([change(f.locate.describe(alpha), place(f, alpha, two, null))]);
+  assert.equal(top, 40);
+});
+
+test("a box a shorter preview forced up goes back, unless the person scrolled since", () => {
+  const f = boot(PAGE);
+  const box = f.$("#one");
+  const gone = f.$("#one li");
+  let top = 40;
+  // it can't scroll past 25 while one of its rows is hidden
+  const most = () => (gone.style.display === "none" ? 25 : 100);
+  Object.defineProperty(box, "scrollTop", { get: () => Math.min(top, most()), set: (v) => (top = Math.min(v, most())) });
+  const list = [change(f.locate.describe(gone), { gone: true })];
+  f.layer.apply(list);
+  assert.equal(box.scrollTop, 25);
+  f.layer.apply(list);
+  f.layer.apply([]);
+  assert.equal(box.scrollTop, 40);
+  f.layer.apply(list);
+  box.scrollTop = 10;
+  f.layer.apply([]);
+  assert.equal(box.scrollTop, 10);
+});
+
 test("applying the same list twice writes it once", () => {
   const f = boot(PAGE);
   const list = everyKind(f);
@@ -72,6 +123,20 @@ test("a redraw of the place an element was moved from, or to, leaves no second c
   f.layer.apply([]);
   assert.equal(f.$("#one").innerHTML, "<li>alpha</li><li>beta</li>");
   assert.equal(f.$("#two").innerHTML, "<li>gamma</li>");
+});
+
+test("an element moved out of a box that another move carried into a redrawn part is put back, not dropped", async () => {
+  const f = boot(`<div data-manta-board="A"><ul id="one"><li>alpha</li></ul><div id="main"><div id="two"></div></div></div>`);
+  const box = f.$("#one");
+  const alpha = f.$("#one li");
+  f.layer.apply([
+    change(f.locate.describe(box), place(f, box, f.$("#two"), null, 1), "a"),
+    change(f.locate.describe(alpha), place(f, alpha, f.$("#two"), null, 2), "b"),
+  ]);
+  f.$("#main").innerHTML = `<div id="two"></div>`;
+  await f.frames();
+  f.layer.apply([]);
+  assert.equal(f.$("#one").innerHTML, "<li>alpha</li>");
 });
 
 test("a move whose neighbour is no longer there waits", () => {

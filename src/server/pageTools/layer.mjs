@@ -82,7 +82,9 @@ export function layerKit(window, document, locate) {
   function unmove(w) {
     var el = w.el;
     var redrawn = w.came.parentNode !== w.to;
-    if (w.left.parentNode !== w.from || !w.left.isConnected) {
+    // off the page only because another move of ours, not yet taken back, carried it away: that is no redraw
+    var carried = writes.some(function (o) { return o.kind === "move" && o.el.contains(w.from); });
+    if (w.left.parentNode !== w.from || (!w.left.isConnected && !carried)) {
       // where it came from was drawn again, with its own copy: ours is left over
       if (el.parentNode === w.to && el.isConnected) w.to.removeChild(el);
     } else if (el.parentNode === w.to || redrawn) w.from.insertBefore(el, w.left);
@@ -137,6 +139,30 @@ export function layerKit(window, document, locate) {
     return found.map(function (f) { return { key: f.key, el: f.el }; });
   }
 
+  /**
+   * Moving an element out of a scrolling box, even to put it straight back, moves that box's scroll: what the person was looking at stays put.
+   * A preview that is shorter can force a box up (`short`): it goes back once the preview allows, unless the person has scrolled since.
+   */
+  var short = new window.Map();
+  function keepingScroll(fn) {
+    var want = new window.Map();
+    var list = document.querySelectorAll("*");
+    for (var i = 0; i < list.length; i++) if (list[i].scrollTop || list[i].scrollLeft) want.set(list[i], [list[i].scrollTop, list[i].scrollLeft]);
+    short.forEach(function (s, el) { if (el.scrollTop === s.left[0] && el.scrollLeft === s.left[1]) want.set(el, s.was); });
+    short.clear();
+    try {
+      return fn();
+    } finally {
+      want.forEach(function (to, el) {
+        // assigned even when it still reads the same: the browser's scroll anchoring moves it at the next frame unless a scroll was asked for
+        el.scrollTop = to[0];
+        el.scrollLeft = to[1];
+        var got = [el.scrollTop, el.scrollLeft];
+        if (got[0] !== to[0] || got[1] !== to[1]) short.set(el, { was: to, left: got });
+      });
+    }
+  }
+
   // ---- watching the page
 
   /** The pan and zoom of the canvas is a style on it or on its plane, many times a second: not the page redrawing. */
@@ -165,7 +191,7 @@ export function layerKit(window, document, locate) {
   function fault(reason) {
     dead = true;
     stop();
-    try { takeBack(); } catch (x) { writes = []; }
+    try { keepingScroll(takeBack); } catch (x) { writes = []; }
     if (faulted) faulted(reason);
   }
   /** One pass with the watcher off, so that our own writes are never seen. */
@@ -173,7 +199,7 @@ export function layerKit(window, document, locate) {
     if (dead) return [];
     stop();
     try {
-      var out = pass();
+      var out = keepingScroll(pass);
       watch();
       return out;
     } catch (x) {
@@ -189,6 +215,20 @@ export function layerKit(window, document, locate) {
     if (passes.length > MOST) return fault("redraws");
     run();
   }
+
+  // an element or a place asked about while previews show: answered on the page as delivered, and the previews put back before anything is painted
+  locate.asDelivered(function (fn) {
+    if (!writes.length) return fn();
+    stop();
+    return keepingScroll(function () {
+      try {
+        takeBack();
+        return fn();
+      } finally {
+        run();
+      }
+    });
+  });
 
   return {
     /** `[{ key, target, edits }]`, the whole list. Answers where each one is: `[{ key, el }]`, `el: null` when it waits. */

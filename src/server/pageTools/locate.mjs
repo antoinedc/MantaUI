@@ -42,8 +42,12 @@ export function locateKit(window, document, pins) {
 
   /** The element a stored path stands for, only when it stands for one. */
   function byPath(path) { return path ? one(all(path)) : null; }
+  // Stored paths are of the page as delivered: while previews show, the layer takes them back around each description (`asDelivered`).
+  var onDelivered = function (fn) { return fn(); };
+
   /** `{ path, id? }` of an element, or null when the path does not lead back to it. */
-  function ref(el) {
+  function ref(el) { return onDelivered(function () { return refNow(el); }); }
+  function refNow(el) {
     var d = pins.describe(el, 0, 0, true).anchor;
     if (byPath(d.path) !== el) return null;
     var out = { path: d.path };
@@ -144,7 +148,8 @@ export function locateKit(window, document, pins) {
   }
 
   /** `el` as a `Target` (P1.3), or null when it could not be found again: the edit is then refused. */
-  function describe(el) {
+  function describe(el) { return onDelivered(function () { return describeNow(el); }); }
+  function describeNow(el) {
     var r = el.getBoundingClientRect();
     var a = pins.describe(el, r.left + r.width / 2, r.top + r.height / 2, true).anchor;
     var target = { anchor: a, name: nameOf(el).slice(0, 80), board: boardName(el), shape: shapeOf(el), screen: screenNow(), view: { w: window.innerWidth, h: window.innerHeight } };
@@ -199,6 +204,6 @@ export function locateKit(window, document, pins) {
     return { el: hits[0].el, how: "quote" };
   }
 
-  return { describe: describe, ref: ref, findRef: findRef, sig: sig, nameOf: nameOf, here: here, next: next, screen: screenNow, showing: showing };
+  return { describe: describe, ref: ref, findRef: findRef, sig: sig, nameOf: nameOf, here: here, next: next, screen: screenNow, showing: showing, asDelivered: function (wrap) { onDelivered = wrap; } };
 }
 /* eslint-enable */
