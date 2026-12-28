@@ -86,7 +86,7 @@ type FrameChange = { key: string, n: number, target: Target, edits: Edits | null
 { edit:   { seq: number, key?: string, target: Target, set: EditSet } }   // one finished gesture
 { mark:   { seq: number, target: Target, draw: Draw } }            // one new drawing; moving it later is an `edit` with its key
 { drop:   { key: string } }                                        // Delete on a selected drawing
-{ note:   { key?: string, target: Target, x: number, y: number } } // Comment on a mockup: open the bubble here
+{ note:   { key?: string, target: Target | null, x: number, y: number } } // Comment on a mockup: open the bubble here. null: the whole mockup
 { step:   "undo" | "redo" }                                        // Ctrl/⌘ Z, Shift Z, Y inside the frame
 { fault:  "redraws" }                                              // P2.2: previews are off on this page
 ```
@@ -660,6 +660,8 @@ Each brief is ready to paste. It names this file; if the file is not on `main` y
 > **Constraints.** No history, no saving, no bubble, no list here: they are the app's. Comment sends `{note}` with the place. While a
 > tool other than Use is on, no page handler sees a click, a key or a touch on the canvas, and the switcher above it still
 > works. Letters act only with focus on the canvas or toolbar. Left out stays out (§7.1). No Delete button.
+> With Comment on, a click on empty canvas sends `{note}` with `target: null` (the whole mockup); a click on a part or a
+> board's name works as above.
 > `can: "old"`: Move, Text and Draw are `aria-disabled`, and a press says "This is v3. Open v4 to edit."
 >
 > **Done when.** `tools`, `keyboard`, `phone` and `locked-frame` checks of the example are ported to
@@ -695,7 +697,8 @@ Each brief is ready to paste. It names this file; if the file is not on `main` y
 >   it exists today, and the words never enter the page.
 > - Other pages: the "Add a note" and "Done" button goes (the toolbar's Comment does it); the "Notes N" button stays when there is
 >   something to list; the message box and its Send stay.
-> - A mockup's message box: **as the user decided in P5, decision 1.** Not answered: leave it out, as in the approved example.
+> - No message box on a mockup. A `note` with a null target opens the same comment popover for the whole mockup, is stored with
+>   `target: null`, and goes into the message as whole-page words.
 > - Send: the voice line's function, given all unsent changes; the message of P1.7; the cap at 60,000, checked before sending with
 >   "Too long by N characters".
 > - "Not saved on the box yet. Trying again." while the queue is failing.
@@ -756,11 +759,11 @@ Each brief is ready to paste. It names this file; if the file is not on `main` y
 
 1. **The message box at the foot of a mockup.** Today every page has it. The approved example has none: only the toolbar, the
    list and one Send. Without it, there is no place for words about the mockup as a whole.
+   **Answered by the user on 28 Dec 2026: a, approved.**
    - **a. (Recommended)** As in the example, no box; with the Comment tool, a click on the empty canvas makes a comment on the
      whole mockup. That click is new: today's example does nothing there.
    - b. Keep the box as well, with its own Send: two Send buttons on one screen, and the box covers part of the canvas.
    - c. As in the example, and no whole-mockup comment.
-   - Needed before T6. Without an answer: c, which is what was approved.
 
 To know, no decision needed:
 
@@ -769,7 +772,7 @@ To know, no decision needed:
 - The outcomes appear when someone opens the new version, not before: only a browser can measure a page.
 - Changes are deleted with the page, 90 days after its last version, like the page itself.
 
-Unapproved proposals: only 1a above. No money is spent by any task; Freestyle runs are already approved.
+Unapproved proposals: none. No money is spent by any task; Freestyle runs are already approved.
 
 ---
 
