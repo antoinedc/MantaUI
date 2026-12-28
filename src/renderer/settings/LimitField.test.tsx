@@ -68,6 +68,7 @@ describe("Freestyle's limits", () => {
   it("Enter saves; leaving an unchanged field saves nothing", async () => {
     const set = await open();
     await leave(input("usd"));
+    await type(input("usd"), "6");
     await type(input("usd"), "5");
     await leave(input("usd"));
     expect(set).not.toHaveBeenCalled();
