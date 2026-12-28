@@ -13,7 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
-import { startJob, startQueued, reconcileV2Jobs, retryPendingDeliveries, continueJob, resumeJob, startSweeper, sweepDelegateJobs, deleteJob, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, CAP_ERROR, QUEUE_MAX_WAIT_MS, queuePositionOf } from "./delegate.mjs";
+import { startJob, startQueued, reconcileV2Jobs, retryPendingDeliveries, continueJob, resumeJob, startSweeper, sweepDelegateJobs, deleteJob, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, CAP_ERROR, QUEUE_MAX_WAIT_MS, queuePositionOf, countsTowardCap } from "./delegate.mjs";
+import { takesBoxSlot } from "../shared/jobLimit.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createRequestDelivery } from "./requests/delivery.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
@@ -1884,4 +1885,15 @@ test("the box's limit holds at resume and in the tracker's share", async (t) => 
   const launched = await startJob(chatInput({ queueIfFull: undefined, parentSessionID: "ses_tracker", tracker: { itemId: "itm_9", labelId: "lbl_9", label: "needs review", round: 1, dispatchId: "dsp_99", project: "p" } }), lane.deps);
   assert.deepEqual([launched.ok, launched.error], [false, CAP_ERROR]);
   assert.equal((await startJob(chatInput(), lane.deps)).queued, undefined, "a chat's task has the other places");
+});
+
+test("the job list carries what the app needs to count the box's places as the box does", async () => {
+  const w = world({ running: 4 });
+  w.jobs.push(runningJob(400, { noSlot: true, launchState: "placing" }));
+  const listed = await listJobs({}, { load: w.deps.load, readAllProgress: async () => ({}) });
+  // (as it reaches the app: through JSON)
+  const received = JSON.parse(JSON.stringify(listed));
+  assert.equal(received.length, 5);
+  assert.equal(w.jobs.filter(countsTowardCap).length, 4);
+  assert.equal(received.filter(takesBoxSlot).length, 4);
 });
