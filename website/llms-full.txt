@@ -1573,7 +1573,7 @@ MantaMantaUI
           Manta UI
 
           Agents run onYour VPSYour VPS (same box)
-          ArchitectureTerminal + tmux on the boxServer + clients, real tmux underneath
+          ArchitectureTerminal + tmux on the boxServer + clients
           Keeps running with every client closedYes, that is the point of tmuxYes
           Phone clientTermius app shows terminalThe full app, with a transcript
           Approve a command from your phoneType into the TUIOne tap
@@ -1585,7 +1585,7 @@ MantaMantaUI
           Built-in code editorYour editor over SSHNo, file viewer only
           Agent runtimes supportedAnything that runs in a terminalClaude Code, Codex, Kimi, opencode
           Git worktree per sessionBy handBg jobs, opt-in per session
-          Real tmux underneathYesYes
+          Attach to the agent from a terminalYes, with tmuxNo, use the apps
           Agent scheduling, webhooks, secretsNoYes
           Account requiredTermius sync is account-bound; SSH itself is notNo
           LicenceTermius: proprietary. Claude Code: proprietaryMIT
