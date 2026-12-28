@@ -50,3 +50,31 @@ Status 28 Dec 2026: research started, NOTHING built yet. Page and spec are still
   (2) whether ordinary pages without boards get the toolbar too, in place of "Add a note".
 - Keep: derived previews and snapshot undo, one Send, clean checks on the next version, perfect-freehand, the checks
   folder (rewrite to the new behaviour), `data-feedback` ids on blocks that stay.
+
+## Update 2 (research done, build starting)
+Library entries saved: "Visual editors on live HTML and simple canvases…" (Lovable, v0, Cursor, Onlook fetched; Webflow, Framer,
+Canva, Builder from search excerpts) and the libraries entry (dnd-kit, pragmatic, panzoom, GrapesJS, Craft.js, Puck added).
+Figma pages read by curl confirm: size in a blue label under the selection; double-click or Enter edits text; V = Move.
+H (hand) and P (pen) are NOT confirmed from a page read.
+
+What the research changed:
+- The toolbar inside the preview, bottom centre, with select / text / draw / comment is exactly Lovable's shape: keep it.
+- Text tool: one click on any text edits it (Lovable, and it spares three double-clicks on real nested HTML).
+- On live pages most tools select the element under the pointer and go UP; Figma selects the outer thing and goes IN.
+  We follow Figma (user asked) and add: hover outline + name tag, Ctrl/Cmd-click deepest, Text tool straight to a text.
+- Resize handles on live HTML are rare (v0, Claude Design); most use a panel. We keep handles, and the size label says
+  what the layout really gives.
+- Pending edits + undo + one Send/Apply is common (v0, Lovable): keep.
+- Shortcuts only while the canvas has focus (Lovable keeps them off by default; WCAG 2.1.4).
+
+Libraries: tried dnd-kit/dom and pragmatic-drag-and-drop in a locked frame under 80% scale (harness, not the example).
+dnd-kit reorders and clones in the real DOM mid-drag (breaks derived previews / exact undo), 36 kB gz. pragmatic = native
+drag, no finger start in the simulation, gives only "over which element". Neither computes the gap in a container.
+Verdict so far: keep own code for select / move / resize (reasons above), keep perfect-freehand, try @panzoom/panzoom
+(3.8 kB gz, MIT) in the real example for pan / zoom / pinch and adopt it if it holds.
+
+Build plan: src/v3/ holds the new pieces (markup.html, style.css, script parts) and src/rework.py applies them to template.html.
+Tools: use | move (V) | hand (H) | text (T) | comment (C) | pen/arrow/box (P). S.adding = tool != use.
+Selected element is covered by an overlay box that takes the drag (mouse and finger); dblclick goes in; corners + edges resize.
+Full size = <dialog popover="manual"> (not showModal: Esc must step out one level, a modal's Esc closes it).
+Head: Undo, Redo, "N changes" (popover list), Send, mic (simulated voice popover), full size. No hint lines.
