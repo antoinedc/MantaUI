@@ -407,6 +407,8 @@ function instruction({ name, question, words, previous, again, language, sources
     'If the sources don\'t answer the question, reply {"found": false, "happened": "", "open": "", "sources": []}. Never guess, and never answer a different question.',
     `It is now ${new Date(now).toLocaleDateString("en-US", { weekday: "long" })} ${stamp(now)}.`,
     "The sources are in date order, oldest first. Say where things stand at the end of them: for one piece of work, the latest status wins.",
+    "Say merged, live, sent or approved only of a thing a source says that of. Work that is being built, reviewed or fixed, or that waits for its checks, is not merged: say it is still in progress.",
+    "What he already said yes to no longer waits for him.",
     "When he asks about a period of time, name what was closed, merged or put live in it.",
     '"Nothing new" or "no reply" in a later source is about what was last awaited: it does not undo an earlier event.',
     "State no number, date or time that isn't written in the sources, and no count of your own: name the things.",
