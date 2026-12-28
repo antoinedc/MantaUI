@@ -83,6 +83,7 @@ import {
 } from "./jobProgressView.mjs";
 import { createJobViews } from "./jobViews.mjs";
 import {
+  hasShell,
   jobRules,
   policyKey,
   normalizePolicy,
@@ -908,6 +909,9 @@ export function buildReadOnlyAgentRuleset({ agentDir, home = homedir() } = {}) {
 export function withResearchToolAllows(rules) {
   return withToolAllows(rules, SPECIALIST_TASK_TOOLS);
 }
+
+/** A handed-off task with a shell gets these by default; secretAccess.mjs cuts what they reach to shared and its own project's. */
+export const SECRET_TOOLS = Object.freeze(["secrets_list", "secrets_provide"]);
 
 /** The tools a job that works in its own worktree uses to publish and fetch through Manta (agent-isolation spec FR-015 / FR-016); the job prompt tells it to use them. */
 export const GIT_PUBLISH_TOOLS = Object.freeze(["git_publish", "git_fetch"]);
@@ -4213,6 +4217,9 @@ export function countsTowardCap(job) {
 
 /** Who reports this job's result to its parent. Records from before the field existed: adopted subagents were always opencode's. */
 export { onMachine, offBox };
+
+/** The key of the run a task has on a machine, or is asking one for right now; null without one. */
+export const machineRunKey = (job) => job.place?.key ?? (job.launchState === "placing" ? placed(job).place.key : null);
 
 export function completionOwnerOf(job) {
   return job?.completionOwner ?? (job?.origin === "subagent" ? "opencode" : "manta");
@@ -8540,7 +8547,10 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     // every specialist's task may research (also under a grant list edited on the approval card)
     const withResearch = specialist && !architect && baseChosen ? withResearchToolAllows(baseChosen) : baseChosen;
     // a job in its own worktree publishes and fetches through Manta (also under a grant list edited on the approval card)
-    const basePermission = !architect && !readOnly && input?.isolation === "worktree" && withResearch ? withGitToolAllows(withResearch) : withResearch;
+    const withGit = !architect && !readOnly && input?.isolation === "worktree" && withResearch ? withGitToolAllows(withResearch) : withResearch;
+    // (not a task started with explicit tool grants: those keep what they were granted. `input.secretTools`: a relaunch of a task that had them)
+    const secretTools = specialist && !architect && !readOnly && input?.isolation === "worktree" && (!input?.permission || input?.secretTools === true) && !!withGit && hasShell(withGit);
+    const basePermission = secretTools ? withToolAllows(withGit, SECRET_TOOLS) : withGit;
     // A specialist's autonomy denies are appended ONCE, last, after the base selection (caller ruleset → approval-resolved
     // grants → read-only / worktree default); the base itself is kept so a resume can recompute the final ruleset.
     const agentDir = typeof input?.agentDir === "string" && input.agentDir ? input.agentDir : null;
@@ -8618,6 +8628,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       ...(trackerRefOf(input) ? { tracker: trackerRefOf(input) } : {}),
       sweepAllowanceMs: input?.sweepAllowanceMs ?? null,
       permission: jobPermission,
+      ...(secretTools ? { secretTools: true } : {}),
       ...(limits.rules.length > 0 ? { neverRules: limits.rules } : {}),
       ...(specialist
         ? {

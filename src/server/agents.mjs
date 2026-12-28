@@ -3740,6 +3740,14 @@ export function createAgentsEngine({
     }
   }
 
+  /** The project a task's record is for, as `projectScope` reads it for its session: its slug, or null when it has none or it can't be told. */
+  async function taskProject(job) {
+    const recorded = await storedProjectId(job);
+    if (!recorded) return null;
+    const scope = await recordedScope(recorded);
+    return scope.kind === "project" ? scope.project : null;
+  }
+
   /** Is `project` the project this chat's own folder belongs to (so naming it changes nothing)? Never for a chat inside Manta's folders. */
   async function isChatsOwnProject(directory, project) {
     if (autonomy.isInsideMantaFolders(resolvePath(directory), home)) return false;
@@ -10915,6 +10923,7 @@ export function createAgentsEngine({
     routineScopeRefusal,
     delegateScopeRefusal,
     projectScope,
+    taskProject,
     forgeRulesScope,
     clearChat,
     chats,
