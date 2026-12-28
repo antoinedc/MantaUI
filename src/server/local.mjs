@@ -14,7 +14,7 @@ import { hardenGitArgs } from "./gitHardening.mjs";
 import { armChildDeadline } from "./childDeadline.mjs";
 import { spawn as nodeSpawn } from "node:child_process";
 import { readdir, readFile, stat, realpath, mkdir } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname, basename, isAbsolute, resolve } from "node:path";
 import { statePath, expandTilde } from "../shared/paths.mjs";
@@ -28,6 +28,7 @@ import { runLoginShell } from "./launchers.mjs";
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { dropRetiredLogKeys, migrateCacheTtlChoice, migrateCacheTtlDefault, migrateHandoffModeDefault } from "../shared/configMigration.mjs";
 import { withHandSetLimit } from "./jobLimit.mjs";
+import { limitError } from "../shared/limits.mjs";
 
 // ============================================================
 // Config persistence (real implementation — renderer depends on it)
@@ -162,6 +163,37 @@ export async function readAgentAutonomyStrict(path = CONFIG_PATH) {
   const parsed = JSON.parse(text);
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("config.json is not an object");
   return parsed.agentAutonomy;
+}
+
+/** → "editable", or "unreadable": a config.json that isn't JSON is never written over by a limit. `path`: tests. */
+export function taskLimitState(path = CONFIG_PATH) {
+  try {
+    const config = JSON.parse(readFileSync(path, "utf8"));
+    return config && typeof config === "object" && !Array.isArray(config) ? "editable" : "unreadable";
+  } catch (e) {
+    return e.code === "ENOENT" ? "editable" : "unreadable";
+  }
+}
+
+/**
+ * The box's task limit, as the user sets it in Settings → Servers (`jobLimit.mjs` reads it at each question). → `{ ok: true }`, or
+ * `{ ok: false, code, message }` with a sentence that is safe to show.
+ */
+export async function setTaskLimit(value, { state = taskLimitState, update = configUpdate, log = (line) => console.warn(`[limits] ${line}`) } = {}) {
+  const invalid = limitError("maxRunningJobs", value);
+  if (invalid) return { ok: false, code: "invalid", message: invalid };
+  if (state() === "unreadable") {
+    log("config.json can't be read as JSON: the task limit is not written over it");
+    return { ok: false, code: "failed", message: "Your box’s settings file can’t be read, so nothing was changed. Ask Manta to fix it." };
+  }
+  try {
+    await update({ maxRunningJobs: value });
+  } catch (e) {
+    log(`the task limit can't be saved: ${e?.message ?? e}`);
+    const why = e?.code === "ENOSPC" ? "its disk is full" : "it couldn’t write its settings file";
+    return { ok: false, code: "failed", message: `Your box didn’t save this: ${why}.` };
+  }
+  return { ok: true };
 }
 
 // configUpdate(patch) — merge patch, persist, return full config. Dotted keys

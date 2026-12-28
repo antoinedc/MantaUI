@@ -939,7 +939,7 @@ const workers = await createWorkers({
   ownServers,
 });
 // The app's calls about them. Its address is the one the box really has, Tailscale included: a server, unlike a machine, can use that.
-const serversApi = createServersApi({ ownServers, views: () => workers.servers(), sandboxes: () => workers.sandboxes(), setFreestyleLimit: (key, value) => workers.setFreestyleLimit(key, value), box: () => readBox({ runningTasks: () => delegateEngine.runningJobCount(), places: maxRunningJobs() }), address: () => publicBaseUrl(), publish: () => bus.publish({ kind: "servers.changed" }) });
+const serversApi = createServersApi({ ownServers, views: () => workers.servers(), sandboxes: () => workers.sandboxes(), setFreestyleLimit: (key, value) => workers.setFreestyleLimit(key, value), setTaskLimit: (value) => local.setTaskLimit(value), box: () => readBox({ runningTasks: () => delegateEngine.runningJobCount(), places: maxRunningJobs(), limits: local.taskLimitState }), address: () => publicBaseUrl(), publish: () => bus.publish({ kind: "servers.changed" }) });
 const boxTimeZone = createBoxTimeZone({
   loadStored: async () => (await local.configGet())?.boxTimeZone ?? null,
   saveStored: async (tz) => void (await local.configUpdate({ boxTimeZone: tz })),

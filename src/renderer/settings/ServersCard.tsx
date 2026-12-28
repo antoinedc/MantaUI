@@ -316,7 +316,7 @@ export function ServersCard() {
       )}
       {!older && list && (
         <ul className="wm-card" aria-label="Your servers">
-          <BoxListRow box={list.box} />
+          <BoxListRow box={list.box} onSaved={load} />
           {list.servers.map((s) => (
             <ServerListRow key={s.id} server={s} twin={addedIfTwin(s) !== undefined} removing={removing.has(s.id)} onRemove={() => setAsking(s.id)} />
           ))}

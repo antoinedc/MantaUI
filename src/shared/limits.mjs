@@ -1,7 +1,10 @@
 // The limits the user sets in Settings → Servers, and what a value may be. Read by the server (which enforces it) and by the page
 // (which says so before asking).
 
+import { MIN_MAX_RUNNING_JOBS } from "./jobLimit.mjs";
+
 export const LIMITS = Object.freeze({
+  maxRunningJobs: { min: MIN_MAX_RUNNING_JOBS, max: 100, whole: true },
   maxMachines: { min: 1, max: 100, whole: true },
   dailyUsd: { min: 1, max: 1000, whole: false },
 });

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// The two Freestyle limits on Settings → Servers: saved on leaving the field or Enter, with the outcome shown.
+// The three limits on Settings → Servers: saved on leaving the field or Enter, with the outcome shown.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
@@ -22,14 +22,19 @@ afterEach(() => {
 });
 
 /** A box that keeps what is saved; `answer` replaces its answer. */
-async function open(over: Partial<Sandbox> = {}, answer?: () => Promise<unknown>) {
-  const world = { entry: sandbox(over) };
+async function open(over: Partial<Sandbox> = {}, answer?: () => Promise<unknown>, boxLimits?: "editable" | "unreadable") {
+  const world = { entry: sandbox(over), places: 10 };
+  const list = () => {
+    const l = listOf(world.entry);
+    return { ...l, box: { ...l.box, places: world.places, limits: boxLimits } };
+  };
   const set = vi.fn(async (key: string, value: number) => {
     if (answer) return answer();
-    world.entry = { ...world.entry, ...(key === "dailyUsd" ? { dailyUsd: value } : { maxRunning: value }) };
+    if (key === "maxRunningJobs") world.places = value;
+    else world.entry = { ...world.entry, ...(key === "dailyUsd" ? { dailyUsd: value } : { maxRunning: value }) };
     return { ok: true };
   });
-  installMockApi({ serversList: () => Promise.resolve(listOf(world.entry)), onServersChanged: () => () => {}, serversSetLimit: set });
+  installMockApi({ serversList: () => Promise.resolve(list()), onServersChanged: () => () => {}, serversSetLimit: set });
   h = mount(<ServersCard />);
   await h.flush();
   return set;
@@ -106,5 +111,37 @@ describe("Freestyle's limits", () => {
   it("an older box, or a box with nothing to set, has no fields", async () => {
     await open({ limits: undefined });
     expect(h!.container.querySelector("input")).toBeNull();
+  });
+});
+
+describe("the box's task limit", () => {
+  const field = () => h!.container.querySelector<HTMLInputElement>("#limit-box-tasks");
+
+  it("is set on the box's row and shows at once in its reading", async () => {
+    const set = await open({}, undefined, "editable");
+    await type(field()!, "4");
+    await leave(field()!);
+    expect(set.mock.calls).toEqual([["maxRunningJobs", 4]]);
+    expect(h!.container.querySelector("[data-box-row]")!.textContent).toContain("0 of 4 tasks running");
+    expect(h!.container.querySelector("#limit-box-tasks-status")!.textContent).toBe("Saved");
+  });
+
+  it("takes no value under 3", async () => {
+    const set = await open({}, undefined, "editable");
+    await type(field()!, "2");
+    await leave(field()!);
+    expect(set).not.toHaveBeenCalled();
+    expect(h!.container.querySelector("#limit-box-tasks-status")!.textContent).toBe("Enter a whole number from 3 to 100.");
+  });
+
+  it("an unreadable settings file says so; an older box has no field", async () => {
+    await open({}, undefined, "unreadable");
+    expect(field()).toBeNull();
+    expect(h!.container.querySelector("[data-box-row]")!.textContent).toContain("settings file can’t be read");
+    h!.unmount();
+    document.body.replaceChildren();
+    await open();
+    expect(field()).toBeNull();
+    expect(h!.container.querySelector("[data-box-row]")!.textContent).not.toContain("settings file");
   });
 });

@@ -10,6 +10,7 @@ import { IconButton } from "../IconButton";
 import { Modal } from "../Modal";
 import { getMantaPreload } from "../preloadAccess";
 import { StatePill, type PillTone } from "../work/settingsParts";
+import { LimitField } from "./LimitField";
 import { canRemove, describeBox, describeServer, serverReadings, serverTime } from "./serversView";
 
 /** "Copy command": says "Copied", or that it couldn't and selects the command (`target`) so the user can copy it by hand. */
@@ -169,11 +170,17 @@ export function RowText({ name, note, tone, word, why, readings }: { name: strin
   );
 }
 
-/** The box the user already has: always first, with no control (unpairing is on the Box page). */
-export function BoxListRow({ box }: { box: ServerBox }) {
+/** The box the user already has: always first, with its task limit and nothing to press (unpairing is on the Box page). */
+export function BoxListRow({ box, onSaved }: { box: ServerBox; onSaved: () => Promise<void> }) {
   return (
     <li data-box-row>
       <RowText name={box.name} note="This box" {...describeBox(box)} readings={serverReadings({ ...box, state: "ready" })} />
+      {box.limits === "editable" && (
+        <div className="wm-limits">
+          <LimitField id="limit-box-tasks" name="maxRunningJobs" label="Tasks at once" value={box.places} onSaved={onSaved} />
+        </div>
+      )}
+      {box.limits === "unreadable" && <p className="mt-2 text-meta text-warn">The task limit can’t be changed here: your box’s settings file can’t be read. Ask Manta to fix it.</p>}
     </li>
   );
 }

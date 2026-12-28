@@ -29,7 +29,7 @@ export type SessionLink = {
 };
 
 export type AppConfig = {
-  /** Hand-set in the box's config.json: how many tasks it runs at once (`jobLimit.mjs`). No screen writes it. */
+  /** How many tasks the box runs at once, in its config.json (`jobLimit.mjs`): set in Settings → Servers or by hand. */
   maxRunningJobs?: unknown;
   projects: ProjectMeta[];
   // ----- HTTP/relay transport (M6 onboarding, BET-49) -----

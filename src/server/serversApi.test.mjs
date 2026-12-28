@@ -13,7 +13,7 @@ const view = (over = {}) => ({ id: "s1", hostname: "box-two", addedAt: 5, addId:
 
 const BOX = { name: "this-box", running: 2, places: 10, cpuPct: 25, memUsedPct: 40, diskFreeGb: 12 };
 
-function api({ views = [view()], adding = [], platform = "linux", address = "https://box.example", box = async () => BOX, setFreestyleLimit, ...own } = {}) {
+function api({ views = [view()], adding = [], platform = "linux", address = "https://box.example", box = async () => BOX, setFreestyleLimit, setTaskLimit, ...own } = {}) {
   const published = [];
   const logged = [];
   const world = { views, adding };
@@ -23,6 +23,7 @@ function api({ views = [view()], adding = [], platform = "linux", address = "htt
     address: () => address,
     box,
     setFreestyleLimit,
+    setTaskLimit,
     publish: () => published.push(true),
     platform,
     log: (l) => logged.push(l),
@@ -216,4 +217,14 @@ test("a limit the user sets is passed on; a failure that throws is a safe senten
   const answer = await broken.servers.setLimit({ key: "dailyUsd", value: 12 });
   assert.deepEqual(answer, { ok: false, code: "failed", message: "Manta could not save this limit. Try again." });
   assert.match(broken.logged.join("\n"), /EIO/);
+});
+
+test("the task limit goes to the box's own setting, and the box row says it can be set", async () => {
+  const asked = [];
+  const { servers } = api({ setTaskLimit: async (value) => (asked.push(value), { ok: true }), setFreestyleLimit: async () => assert.fail("not a Freestyle limit") });
+  assert.deepEqual(await servers.setLimit({ key: "maxRunningJobs", value: 7 }), { ok: true });
+  assert.deepEqual(asked, [7]);
+  const box = await readBox({ runningTasks: async () => 1, places: 5, limits: () => "editable", folder: () => tmpdir() });
+  assert.equal(box.limits, "editable");
+  assert.ok(!("limits" in (await readBox({ runningTasks: async () => 1, places: 5, folder: () => tmpdir() }))));
 });

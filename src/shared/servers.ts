@@ -46,6 +46,8 @@ export interface ServerBox {
   /** Tasks running on the box itself, as counted against its limit (not those on servers or Freestyle). */
   running: number;
   places: number;
+  /** Whether `places` can be set on the page; missing: the box is older. */
+  limits?: "editable" | "unreadable";
   /** Load ÷ cores, at most 100. The three readings are `null` when one can't be had or means nothing. */
   cpuPct: number | null;
   memUsedPct: number | null;
