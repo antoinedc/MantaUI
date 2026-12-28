@@ -789,7 +789,7 @@ test("the delivery answer says nothing about controls for a page whose only mark
     const none = "\nControls read from this page: none. The page was delivered as a plain page.\nNot read: none";
     assert.equal(await answer(boards), line);
     // a control mark beside the boards, valid or misspelled, is read and said as before
-    assert.equal(await answer(`<select data-manta-control="theme"><option>light</option><option>dark</option></select>${boards}`), `\nControls read from this page:\n- theme: 2 options, no result named\nNot read: none${line}`);
+    assert.equal(await answer(`<select data-manta-control="theme"><option>light</option><option>dark</option></select>${boards}`), `\nControls read from this page:\n- theme: 2 options, no result named: a change will be reported as "the page changed"\nNot read: none${line}`);
     assert.equal(await answer(`<button data-manta-contro="go">Go</button>${boards}`), none + line);
     assert.equal(await answer(`<button data-manta-boards="x">Go</button>${boards}`), none + line);
     // no boards: as before
