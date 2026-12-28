@@ -10,7 +10,7 @@ import { RequestError, refuse, requireObject, requireString } from "../requests/
 import { createAskStore } from "./store.mjs";
 import { messageText } from "./reader/packet.mjs";
 import { NOW_MAX, TITLE_MAX, lineNoteText, textProblem } from "./text.mjs";
-import { askOfSession, readerChoice, readingOf } from "./work.mjs";
+import { askOfSession, closedPart, partLeft, readerChoice, readingOf } from "./work.mjs";
 
 export const READ_WAIT_MS = 20_000;
 const LIST_MAX = 100;
@@ -121,15 +121,6 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
     }
   }
 
-  const closedPart = (messageId) => `ask:closedPart:${messageId}`;
-  /** Did the reader leave a part of this message that nobody has taken or closed? Taken: the message is on a line the reader didn't put it on. */
-  function partLeft(messageId, decided) {
-    const { opened, joined, unfiled } = readerChoice(decided);
-    const stands = (id) => store.survivor(id)?.id;
-    const readers = new Set([...opened, ...joined].map((x) => stands(x.ask)));
-    return !!unfiled.length && !store.saved(closedPart(messageId)) && store.tiedTo(messageId).every((id) => readers.has(stands(id)));
-  }
-
   /** What is left of the recent readings of these projects: failed ones nobody filed, and parts the reader left unfiled. */
   function leftUnfiled(projects) {
     const out = [];
@@ -143,7 +134,7 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
         continue;
       }
       const decided = JSON.parse(row.decided ?? "null");
-      if (partLeft(row.message_id, decided)) out.push({ ...at, text: readerChoice(decided).unfiled.flatMap((u) => u.sentences).join(" "), part: true });
+      if (partLeft(store, row.message_id, decided)) out.push({ ...at, text: readerChoice(decided).unfiled.flatMap((u) => u.sentences).join(" "), part: true });
     }
     return out.reverse();
   }
@@ -322,7 +313,7 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
     const found = await messagesFor(o, ctx);
     const part = (m) => {
       const { state, decided } = readingOf(store, m.messageId);
-      return state === "done" && partLeft(m.messageId, decided);
+      return state === "done" && partLeft(store, m.messageId, decided);
     };
     for (const m of found) if (!part(m)) refuseRead(m.messageId);
     const commit = () => {

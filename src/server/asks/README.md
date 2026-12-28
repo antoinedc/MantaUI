@@ -61,10 +61,21 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
 - `work.mjs`: the working conversations. One has no window: where no workspace holds its folder, its launches use the main conversation's. It works in the main conversation's folder; where that
   conversation isn't in the ask's project (Manta's own chat), in the project's registered folder, and with none it is refused.
 - `read.mjs`: the list's data.
+- `ties.mjs`: what a main conversation makes names no line. `tieLoose(session)` fills the rows that hold none, when an untied task is
+  announced and at each turn end, from the user messages that reply answers (`message`) and the task results that started it (`result`),
+  counted together. A missing tie is better than a wrong one, so there is none unless exactly one line is certain: none for two lines; none
+  while a message is being read, has neither a filing nor a successful reading, or has a part other than a plain remark that the reader left
+  and nobody has taken or closed; none when a post that started the reply leads to no line (a task with no line, a merge post, any unknown
+  post; the box's quiet notes don't count); none when the reply's start is past what is read; none to a line of another project than the
+  task's, item's or merge's; and a run or item never takes an ended line. An existing tie never changes.
+  `onMerged`, called by `agentMerge.mjs` each time it learns a pull request merged, writes an `ask_link` of kind `merge`
+  (`<repo>#<number>@<sha>`). When the box knows a task for that commit (`commit`), else for its branch (`branch`), the merge is tied
+  through such a task or not at all; only with no known task is it tied as above. With its project unknown it isn't tied. A failure
+  is logged and never affects the merge. A merge made elsewhere while Manta isn't waiting on it is not recorded.
 - `questions.mjs`: an ask's question is one stored card, listed in its main conversation too. `ask_line` `answer` settles it with the
   recommended option (only alone in its call; never a card the box put up).
 - `changes.mjs`: a turn of a working conversation, a task's new status or a card of a line publishes `asks.changed`; it watches the bus. The
-  app also reads the list again after a reconnect.
+  app also reads the list again after a reconnect. It also asks `ties.mjs` to tie.
 - `notes.mjs`: what the user writes in a line's conversation is noted in the main one (`askNote`, no turn). The note is for its agent only:
   clients are given no message and no list of notes for it, since a row there read as the message being in the main conversation too. It
   goes through `work.mjs`'s outbox; messages in a row about one ask replace the still-waiting note with one that holds them all.
