@@ -162,8 +162,11 @@ const heldRun = (hold) => {
   };
 };
 
-test("a change whose read of the tree is answered after another change brought it back is still sent", () => {
-  const looked = gate(); // both changes have seen the conversation as archived
+// Both forced orderings name their reads by the order they are ASKED for (the first change's first), never by which finishes first.
+test("a change whose read of the tree is answered after another change brought it back is still sent", { timeout: 30_000 }, () => {
+  const secondLooked = gate(); // the second change has seen the conversation as archived
+  const firstAskedTree = gate();
+  const secondReadTree = gate();
   const firstSent = gate();
   return world(
     async ({ oc, ask }) => {
@@ -176,12 +179,19 @@ test("a change whose read of the tree is answered after another change brought i
     {
       deps: {
         run: heldRun(async (task, nth, read) => {
+          if (task === "archiveTree" && nth === 1) firstAskedTree.open();
+          // nothing is imported before the second change has read the tree
+          if (task === "archiveImportBody") await secondReadTree.opened;
           const out = await read();
-          if (task === "archiveState") {
-            if (nth === 2) looked.open();
-            await looked.opened;
+          if (task === "archiveState" && nth === 1) await secondLooked.opened;
+          if (task === "archiveState" && nth === 2) {
+            secondLooked.open();
+            await firstAskedTree.opened;
           }
-          if (task === "archiveTree" && nth === 2) await firstSent.opened;
+          if (task === "archiveTree" && nth === 2) {
+            secondReadTree.open();
+            await firstSent.opened;
+          }
           return out;
         }),
       },
@@ -189,7 +199,7 @@ test("a change whose read of the tree is answered after another change brought i
   );
 });
 
-test("a change that finds the conversation live while it is still being brought back waits for the return", () => {
+test("a change that finds the conversation live while it is still being brought back waits for the return", { timeout: 30_000 }, () => {
   const imported = gate();
   const secondLooked = gate();
   return world(
