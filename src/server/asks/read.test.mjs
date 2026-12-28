@@ -130,9 +130,12 @@ test("a store made before these facts opens, and its idle lines are waiting", as
   const dir = mkdtempSync(join(tmpdir(), "asks-old-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "state.sqlite");
+  // a real store, taken back to what it was before these columns
+  const first = createRequestStore({ path });
+  createAskStore({ handle: first.trackerHandle(), now: () => 1 }).create({ project: PROJECT, title: "Old line", session: "ses_main", nowText: "Ready for you to try" });
+  first.close();
   const old = new DatabaseSync(path);
-  old.exec(`CREATE TABLE ask (id TEXT PRIMARY KEY, project_slug TEXT NOT NULL, title TEXT NOT NULL, state TEXT NOT NULL, now_text TEXT, now_at INTEGER, result TEXT, link TEXT, reason TEXT, home_session TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ended_at INTEGER, work_session TEXT, opening TEXT, merged_into TEXT, seen_at INTEGER, opened_message TEXT);
-    INSERT INTO ask(id,project_slug,title,state,now_text,home_session,created_at,updated_at) VALUES ('ask_000000000001','${PROJECT}','Old line','open','Ready for you to try','ses_main',1,1)`);
+  for (const column of ["needs_text", "wait_text", "wait_until", "wait_at", "picks", "picked_at", "gave_up"]) old.exec(`ALTER TABLE ask DROP COLUMN ${column}`);
   old.close();
   const store = createRequestStore({ path });
   t.after(() => store.close());
