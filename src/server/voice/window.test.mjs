@@ -265,6 +265,42 @@ test("a window read that runs out of time is used as far as it got, and said as 
   assert.deepEqual(out.stats.unread, ["window"]);
 });
 
+// 9
+const withLow = { writer: async () => ({ providerID: "p", modelID: "m", variant: "low" }) };
+const answered = (sources) => ({ found: true, happened: "Nora replied.", sources: [sources[0].id] });
+const NORA_ONE = [record("m1", at(12, 8, 16), "Nora replied.")];
+
+test("a call refused with low effort is asked once more without it, and logged", async () => {
+  const r = rig({
+    records: NORA_ONE,
+    over: withLow,
+    reply: (sources, _instruction, model) => {
+      if (model.variant) throw Object.assign(new Error("secret text"), { status: 400 });
+      return answered(sources);
+    },
+  });
+  const out = await r.ask("Has Nora replied?", "Nora replied");
+  assert.equal(out.say, "Nora replied.");
+  assert.deepEqual(r.models.map((m) => m.variant), ["low", undefined]);
+  assert.equal(out.stats.effort, "default");
+  assert.deepEqual(r.warnings, ["[voice] the writer refused low effort (status 400), asking once without it"]);
+});
+
+test("it is asked without it only once, and not at all after an abort or a timeout", async () => {
+  const refused = rig({ records: NORA_ONE, over: withLow, reply: () => { throw Object.assign(new Error("no"), { status: 400 }); } });
+  assert.equal((await refused.ask("Has Nora replied?", "Nora replied")).say, FAILED);
+  assert.equal(refused.models.length, 2);
+  for (const name of ["AbortError", "TimeoutError"]) {
+    const r = rig({ records: NORA_ONE, over: withLow, reply: () => { throw Object.assign(new Error("stop"), { name }); } });
+    assert.equal((await r.ask("Has Nora replied?", "Nora replied")).say, FAILED);
+    assert.equal(r.models.length, 1, name);
+  }
+  const controller = new AbortController();
+  const stopped = rig({ records: NORA_ONE, over: withLow, reply: () => { controller.abort(); throw new Error("stopped"); } });
+  assert.equal((await stopped.ask("Has Nora replied?", "Nora replied", { signal: controller.signal })).aborted, true);
+  assert.equal(stopped.models.length, 1);
+});
+
 // ---- the window reader, over a database like OpenCode's
 
 const assistant = (id, sessionId, when, parts) => ({ id, sessionId, timeCreated: when, v2: { type: "assistant", data: { content: parts } } });

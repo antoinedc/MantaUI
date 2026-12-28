@@ -553,7 +553,16 @@ export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS,
       stats.effort = model.variant ?? "default";
       const prompt = instruction({ name, question, words, previous, again, language, sources: prepared, now: clock.now() });
       stats.promptChars = prompt.length;
-      text = await readers.generate({ instruction: prompt, model, signal });
+      try {
+        text = await readers.generate({ instruction: prompt, model, signal });
+      } catch (e) {
+        // the level may be refused by the sign-in although the model lists it: asked once without it
+        if (!model.variant || signal?.aborted || e?.name === "AbortError" || e?.name === "TimeoutError") throw e;
+        warn(`[voice] the writer refused ${model.variant} effort (${errorCode(e)}), asking once without it`);
+        const { variant: _refused, ...plain } = model;
+        stats.effort = "default";
+        text = await readers.generate({ instruction: prompt, model: plain, signal });
+      }
       stats.replyChars = String(text ?? "").length;
     } catch (e) {
       if (signal?.aborted) return aborted();
