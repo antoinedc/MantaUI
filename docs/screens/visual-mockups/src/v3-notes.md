@@ -78,3 +78,17 @@ Tools: use | move (V) | hand (H) | text (T) | comment (C) | pen/arrow/box (P). S
 Selected element is covered by an overlay box that takes the drag (mouse and finger); dblclick goes in; corners + edges resize.
 Full size = <dialog popover="manual"> (not showModal: Esc must step out one level, a modal's Esc closes it).
 Head: Undo, Redo, "N changes" (popover list), Send, mic (simulated voice popover), full size. No hint lines.
+
+## Update 3 (stopped here: pieces written, NOT yet applied, nothing tested)
+template.html and proposal.html are still v2 (untouched). The v3 pieces are in src/v3/:
+style.css (new rules), markup.html (new example section), js3.js (canvas, pointer, full size), js4a.js (overlay, pick,
+select, resize), js4b.js (drag to move), js4c.js (text in place, Delete, comment bubble), js4d.js (toolbar, keys, changes
+list). `python3 src/v3/rework.py` applies them to template.html ONCE (it asserts the v2 line anchors, replaces the old
+script ranges bottom-up, patches say / endDraw / moveTo / Send / reset, swaps the markup, drops dead CSS, prints leftovers).
+It has never run to the end: expect small fixes. Line numbers in it are "old.js" = template line - 524.
+Next: run rework.py, fix leftovers, `python3 build.py`, act as a Figma user in Chrome, then: shrink the rest of the page,
+add the two blocks ("How other tools do it", "What we could build on"), at most 2 open decisions (which tool is on when a
+mockup opens; whether pages without boards get the toolbar instead of Add a note), rewrite src/checks/*.mjs, update the
+spec, try @panzoom/panzoom in the real example (bundle in /tmp may be gone: npm i @panzoom/panzoom@4.6.2, esbuild),
+delete src/v3 and this file, commit.
+Guides retrieved (modern-web-guidance): toolbar, tooltip, dialog, ime-safe-enter-submit; 2d-panning returned nothing.
