@@ -593,6 +593,7 @@ const DIFFERENCES = {
   "in order only": "UPDATE session_message SET seq = 99 WHERE id = 'msg_1'",
   "in the time of a message only": "UPDATE session_message SET time_created = time_created + 1 WHERE id = 'msg_2'",
   "by a message the live one lacks": "DELETE FROM session_message WHERE id = 'msg_2'",
+  "by its last message, which the live one lacks": "DELETE FROM session_message WHERE id = 'msg_3'",
 };
 const twoMessages = (days) => ({ sessions: [conv("ses_old", days)], messages: [said("msg_1", "ses_old", days), said("msg_2", "ses_old", days), said("msg_3", "ses_old", days)] });
 const copyOld = (fx) => runArchiveWrite("copy", { livePath: fx.dbPath, sessions: [{ id: "ses_old", info: { id: "ses_old" } }] });
@@ -691,3 +692,24 @@ test("a user's delete that failed leaves the mover's own delete unannounced", ()
     assert.equal(removed.length, 3);
     for (const id of removed) assert.equal(history.swallows({ type: "session.deleted", data: { sessionID: id } }), true);
   }));
+
+test("a user's delete that waits for the move: the mover's own delete stays unannounced, so the clean-up runs once", () => {
+  let deletion;
+  const announced = [];
+  return world(
+    async ({ mover, deleted }) => {
+      await mover.runNow();
+      assert.equal((await deletion).status, 204);
+      assert.deepEqual(announced, [true, true, true]);
+      assert.deepEqual(deleted.sort(), ["ses_old", "ses_sub", "ses_subsub"]);
+    },
+    {
+      onRemove: async (id, { history }) => {
+        deletion ??= history.request("http://oc/api/session/ses_old", { method: "DELETE" }, async () => new Response(null, { status: 204 }));
+        await new Promise((r) => setTimeout(r, 100));
+        // OpenCode announces this delete while the user's still waits here
+        announced.push(history.swallows({ type: "session.deleted", data: { sessionID: id } }));
+      },
+    },
+  );
+});
