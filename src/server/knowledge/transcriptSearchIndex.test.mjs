@@ -1209,7 +1209,7 @@ test("#1901 an index file written before evidence_rows upgrades in place: bounde
 /** An index of parts of many shapes: several fields per part (tool parts), ties in rank, two folders. */
 async function rankedFixture(run) {
   const sessions = [{ id: "s1", directory: "/repo-a", timeCreated: NOW, timeUpdated: NOW }, { id: "s2", directory: "/repo-b", timeCreated: NOW, timeUpdated: NOW }];
-  const messages = [{ id: "m1", sessionId: "s1", role: "user" }, { id: "m2", sessionId: "s2", role: "assistant" }];
+  const messages = [{ id: "m1", sessionId: "s1" }, { id: "m2", sessionId: "s2" }];
   const words = ["alpha", "beta", "gamma", "delta"];
   const parts = Array.from({ length: 80 }, (_, i) => {
     const text = `${words[i % 4]} ${words[(i >> 2) % 4]} ${"filler ".repeat(i % 7)}`;
@@ -1226,6 +1226,10 @@ async function rankedFixture(run) {
         db.close();
       }
     };
+    // two different writers, so a role given to the wrong message shows
+    const db = new DatabaseSync(indexPath);
+    db.exec("UPDATE indexed_messages SET role = 'user' WHERE id = 'm1'");
+    db.close();
     await run({ idx, indexPath, meta });
   });
 }
@@ -1245,6 +1249,7 @@ test("ranking by row id gives the same hits, order and snippets as reading the t
       const before = await idx.search({ ...q, provenanceFilter: NO_FILTER });
       assert.ok(before.hits.length > 3, JSON.stringify(q));
       assert.deepEqual({ ...ranked[i], observedAt: null }, { ...before, observedAt: null }, JSON.stringify(q));
+      for (const hit of ranked[i].hits) assert.equal(hit.role, hit.sessionId === "s1" ? "user" : "assistant");
     }
   });
 });
@@ -1272,6 +1277,8 @@ test("the ranking statement looks matches up by row id and part id; the text is 
       assert.match(ranking[1], /SEARCH evidence_rows USING INTEGER PRIMARY KEY \(rowid=\?\)/);
       assert.match(ranking[2], /SEARCH indexed_parts USING .*\(part_id=\?\)/);
       assert.doesNotMatch(rank, /snippet|indexed_evidence\.(field|part_id)/);
+      // who wrote a message is read for the rows kept only, never for every match before the sort
+      assert.doesNotMatch(ranking.join(" | "), /indexed_messages/);
       assert.match(plan(text, "alpha", "[1,2]")[0], /indexed_evidence VIRTUAL TABLE/);
     } finally {
       db.close();

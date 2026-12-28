@@ -184,7 +184,7 @@ const SNIPPET_SQL = `snippet(indexed_evidence, 0, '', '', '…', ${TRANSCRIPT_SE
 // The ranked first page. `indexed_evidence.part_id` is unindexed text inside the FTS table: reading it (or `field`, or a snippet)
 // reads a match's whole row, and doing that for every match before the sort took tens of seconds for common words on a 1 GB index.
 // `mapped` (the evidence_rows backfill is done): rank by row id first, CROSS JOIN fixing that order, then read the text of the rows
-// kept. Before that an older file's rows have no mapping and would vanish, so the text is read while ranking.
+// kept, and who wrote their messages (a join here is looked up for every match too). Before that an older file's rows have no mapping and would vanish, so the text is read while ranking.
 function rankSql(where, mapped) {
   const from = mapped
     ? `indexed_evidence
@@ -194,16 +194,15 @@ function rankSql(where, mapped) {
           JOIN indexed_parts ON indexed_parts.part_id = indexed_evidence.part_id`;
   const text = mapped
     ? "evidence_rows.rid AS rid, evidence_rows.part_id AS part_id, rank AS score"
-    : `indexed_evidence.part_id AS part_id, indexed_evidence.field AS field, ${SNIPPET_SQL}`;
+    : `indexed_evidence.part_id AS part_id, indexed_evidence.field AS field, ${SNIPPET_SQL}, indexed_messages.role AS role`;
   return `
           SELECT ${text},
                  indexed_parts.session_id AS session_id, indexed_parts.message_id AS message_id,
                  indexed_parts.source_time AS source_time,
-                 indexed_messages.role AS role,
                  indexed_sessions.provenance AS mirror_provenance,
                  indexed_sessions.directory AS directory
           FROM ${from}
-          LEFT JOIN indexed_messages ON indexed_messages.id = indexed_parts.message_id
+          ${mapped ? "" : "LEFT JOIN indexed_messages ON indexed_messages.id = indexed_parts.message_id"}
           LEFT JOIN indexed_sessions ON indexed_sessions.id = indexed_parts.session_id
           WHERE ${where.join(" AND ")}
           ORDER BY rank ASC, ${mapped ? "evidence_rows.part_id ASC" : "indexed_evidence.part_id ASC, indexed_evidence.field ASC"}
@@ -212,6 +211,8 @@ function rankSql(where, mapped) {
 
 const ROW_TEXT_SQL = `SELECT indexed_evidence.rowid AS rid, indexed_evidence.field AS field, ${SNIPPET_SQL}
   FROM indexed_evidence WHERE indexed_evidence MATCH ? AND indexed_evidence.rowid IN (SELECT value FROM json_each(?))`;
+
+const ROW_ROLE_SQL = "SELECT id, role FROM indexed_messages WHERE id IN (SELECT value FROM json_each(?))";
 
 const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -224,15 +225,16 @@ function rankedRows(db, where, params, window) {
     const rows = db.prepare(rankSql(where, mapped)).all(...params, window);
     if (!mapped) return rows;
     const text = new Map(db.prepare(ROW_TEXT_SQL).all(params[0], JSON.stringify(rows.map((r) => r.rid))).map((r) => [r.rid, r]));
+    const roles = new Map(db.prepare(ROW_ROLE_SQL).all(JSON.stringify(rows.map((r) => r.message_id))).map((m) => [m.id, m.role]));
     return rows
-      .map((r) => ({ ...r, field: text.get(r.rid).field, snip: text.get(r.rid).snip }))
+      .map((r) => ({ ...r, field: text.get(r.rid).field, snip: text.get(r.rid).snip, role: roles.get(r.message_id) ?? null }))
       .sort((a, b) => a.score - b.score || byText(a.part_id, b.part_id) || byText(a.field, b.field));
   } finally {
     db.exec("RELEASE ranked_search");
   }
 }
 
-/** The two statements of a mapped search, for the query-plan test. */
+/** The ranking and text statements of a mapped search, for the query-plan test. */
 export const _searchSql = () => ({ rank: rankSql(["indexed_evidence MATCH ?"], true), text: ROW_TEXT_SQL });
 // The two evidence deletes, as SQL the tests EXPLAIN: both must resolve to FTS rowid lookups.
 const DELETE_PART_EVIDENCE_SQL = "DELETE FROM indexed_evidence WHERE rowid IN (SELECT rid FROM evidence_rows WHERE part_id = ?)";

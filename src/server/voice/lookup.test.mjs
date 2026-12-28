@@ -127,16 +127,27 @@ test("a source that can't be read, with nothing found, says it couldn't read eve
   assert.deepEqual(out.stats.unread, ["summary"]);
 });
 
-test("gathering stops at 4 s with what it has", async () => {
+test("gathering stops at 7 s with what it has", async () => {
   const r = rig({ summary: () => new Promise(() => {}) });
   const asked = r.ask();
-  await r.clock.advance(3999);
+  await r.clock.advance(6999);
   assert.equal(r.seen.prompts.length, 0);
   await r.clock.advance(1);
   const out = await asked;
   assert.equal(out.say, "Nora replied.");
-  assert.equal(out.stats.gatherMs, 4000);
+  assert.equal(out.stats.gatherMs, 7000);
   assert.deepEqual(out.stats.unread, ["summary"]);
+});
+
+test("a source that answers after 5 s is used, and gathering ends as soon as it has", async () => {
+  const r = rig({ summary: () => new Promise((resolve) => r.clock.setTimeout(() => resolve({ short: "Invoices are late." }), 5000)) });
+  const asked = r.ask();
+  await r.clock.advance(5000);
+  assert.equal(r.seen.prompts.length, 1);
+  assert.match(r.seen.prompts[0], /Invoices are late/);
+  const out = await asked;
+  assert.equal(out.stats.gatherMs, 5000);
+  assert.deepEqual(out.stats.unread, []);
 });
 
 test("an abort while the writer runs drops the answer", async () => {
@@ -222,4 +233,56 @@ test("phone and account numbers are never said; dates, ranges, amounts and task 
   ];
   for (const [text, out] of removed) assert.equal(withoutNumbers(text), out, text);
   for (const text of spoken) assert.equal(withoutNumbers(text), text, text);
+});
+
+test("a list of task or pull request numbers after a word that names them is said", () => {
+  const spoken = [
+    "PRs 2448, 2450 and 2451 are merged", "Les pull requests 2448, 2450 et 2451 sont fusionnées", "PR 2448, 2450, and 2451",
+    "Pull-requests 2448 and 2450", "issues 1042, 1043, 1044", "Tasks 101, 102 and 103 are done", "tickets 12, 14, 15 and 18",
+    "Les tâches 2448, 2450 et 2451.", "issue 2448, 2450 and 2451, then lunch", "Is it pull request 2448 and 2450?",
+  ];
+  for (const text of spoken) assert.equal(withoutNumbers(text), text, text);
+  // [text, what stays when it is removed]: all of these were removed before lists were kept, and still are
+  const removed = [
+    ["Numbers 2448, 2450 and more: 2451, 2452.", "Numbers … and more: …."],
+    ["Call 2448, 2450, 2451", "Call …"],
+    ["task 06, 12, 34, 56, 78", "task …"],
+    ["ticket 415, 555, 2671", "ticket …"],
+    ["ticket 415 555 2671", "ticket …"],
+    ["ticket 415-555-2671", "ticket …"],
+    ["PR 61,234,5678", "PR …"],
+    ["PR 612, 345, 678 901", "PR …"],
+    ["PR 2448, 2450 0611", "PR …"],
+    ["ticket 33, 61, 23, 45, 6789", "ticket …"],
+    ["ticket 6123, 4567 and 06 12 34 56 78", "ticket 6123, 4567 and …"],
+    ["ticket 61234567", "ticket …"],
+    ["PR 612, 345) - 678", "PR …"],
+    ["PR: 2448, 2450, 2451", "PR: …"],
+    ["spr 2448, 2450", "spr …"],
+  ];
+  for (const [text, out] of removed) assert.equal(withoutNumbers(text), out, text);
+});
+
+test('French "compte" as the verb keeps the number; the account still loses it', () => {
+  const spoken = [
+    "Le projet compte 1200 utilisateurs", "Harbor compte 1 200 clients.", "L'équipe compte 4500 abonnés", "La base compte 12500 lignes",
+  ];
+  for (const text of spoken) assert.equal(withoutNumbers(text), text, text);
+  const removed = [
+    ["le compte 1234567", "le compte …"],
+    ["compte n° 1234567", "compte n° …"],
+    ["account number 1234567", "account number …"],
+    ["Compte 1234567 clients", "Compte … clients"],
+    ["Le compte 1234 clients", "Le compte … clients"],
+    ["son ancien compte 1234 clients", "son ancien compte … clients"],
+    ["numéro de compte 1234 clients", "numéro de compte … clients"],
+    ["Nora compte : 1234567 clients", "Nora compte : … clients"],
+    ["Nora compte 123456", "Nora compte …"],
+    ["Nora compte 123456 fermé", "Nora compte … fermé"],
+    ["Nora compte 12-34-56 clients", "Nora compte … clients"],
+    ["les comptes 1234 clients", "les comptes … clients"],
+    ["Le projet compte 12345678 utilisateurs", "Le projet compte … utilisateurs"],
+    ["The account 1234 users share", "The account … users share"],
+  ];
+  for (const [text, out] of removed) assert.equal(withoutNumbers(text), out, text);
 });
