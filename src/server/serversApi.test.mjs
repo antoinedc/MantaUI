@@ -13,7 +13,7 @@ const view = (over = {}) => ({ id: "s1", hostname: "box-two", addedAt: 5, addId:
 
 const BOX = { name: "this-box", running: 2, places: 10, cpuPct: 25, memUsedPct: 40, diskFreeGb: 12 };
 
-function api({ views = [view()], adding = [], platform = "linux", address = "https://box.example", box = async () => BOX, ...own } = {}) {
+function api({ views = [view()], adding = [], platform = "linux", address = "https://box.example", box = async () => BOX, setFreestyleLimit, ...own } = {}) {
   const published = [];
   const logged = [];
   const world = { views, adding };
@@ -22,6 +22,7 @@ function api({ views = [view()], adding = [], platform = "linux", address = "htt
     views: async () => (typeof world.views === "function" ? world.views() : world.views),
     address: () => address,
     box,
+    setFreestyleLimit,
     publish: () => published.push(true),
     platform,
     log: (l) => logged.push(l),
@@ -200,4 +201,19 @@ test("the list carries the sandboxes; one that can't be read leaves the box and 
   const broken = await listed(async () => { throw new Error("BOOM"); });
   assert.deepEqual([broken.sandboxes, broken.servers.length, broken.box], [[], 1, BOX]);
   assert.equal("sandboxes" in (await listed(undefined)), false);
+});
+
+test("a limit the user sets is passed on; a failure that throws is a safe sentence, the cause in the log", async () => {
+  const asked = [];
+  const passed = api({ setFreestyleLimit: async (key, value) => (asked.push([key, value]), { ok: true }) });
+  assert.deepEqual(await passed.servers.setLimit({ key: "dailyUsd", value: 12 }), { ok: true });
+  assert.deepEqual(asked, [["dailyUsd", 12]]);
+  const broken = api({
+    setFreestyleLimit: async () => {
+      throw new Error("/secret/path EIO");
+    },
+  });
+  const answer = await broken.servers.setLimit({ key: "dailyUsd", value: 12 });
+  assert.deepEqual(answer, { ok: false, code: "failed", message: "Manta could not save this limit. Try again." });
+  assert.match(broken.logged.join("\n"), /EIO/);
 });

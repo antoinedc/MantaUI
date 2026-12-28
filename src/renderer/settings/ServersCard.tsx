@@ -323,7 +323,7 @@ export function ServersCard() {
         </ul>
       )}
       {/* (without a list and with an error there is nothing to say about sandboxes) */}
-      {!older && (list || !loadError) && <SandboxSection list={list} />}
+      {!older && (list || !loadError) && <SandboxSection list={list} onSaved={load} />}
 
       {asked && <RemoveDialog open={!!askedNow} server={asked} added={addedIfTwin(asked)} onConfirm={() => void remove(asked)} onCancel={() => setAsking(null)} />}
       <CleanupDialog

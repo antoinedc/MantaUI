@@ -1,0 +1,110 @@
+// @vitest-environment jsdom
+//
+// The two Freestyle limits on Settings → Servers: saved on leaving the field or Enter, with the outcome shown.
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import type { Sandbox, ServersList } from "../../shared/servers";
+import { mount, installMockApi, type Harness } from "../testHarness";
+import { ServersCard } from "./ServersCard";
+
+const sandbox = (over: Partial<Sandbox> = {}): Sandbox => ({
+  id: "freestyle", name: "Freestyle", secret: "MANTA_FREESTYLE_KEY", state: "ready", running: 2, maxRunning: 5, todayUsd: 1, dailyUsd: 5, limits: "editable",
+  each: { cores: 2, memoryGb: 4, hourUsd: 0.13 }, usage: null, unsaved: { count: 0, first: [] }, ...over,
+});
+const listOf = (s: Sandbox): ServersList => ({ canAdd: true, servers: [], adding: [], box: { name: "my-box", running: 0, places: 4, cpuPct: null, memUsedPct: null, diskFreeGb: null }, sandboxes: [s] });
+
+let h: Harness | null = null;
+afterEach(() => {
+  h?.unmount();
+  h = null;
+  document.body.replaceChildren();
+});
+
+/** A box that keeps what is saved; `answer` replaces its answer. */
+async function open(over: Partial<Sandbox> = {}, answer?: () => Promise<unknown>) {
+  const world = { entry: sandbox(over) };
+  const set = vi.fn(async (key: string, value: number) => {
+    if (answer) return answer();
+    world.entry = { ...world.entry, ...(key === "dailyUsd" ? { dailyUsd: value } : { maxRunning: value }) };
+    return { ok: true };
+  });
+  installMockApi({ serversList: () => Promise.resolve(listOf(world.entry)), onServersChanged: () => () => {}, serversSetLimit: set });
+  h = mount(<ServersCard />);
+  await h.flush();
+  return set;
+}
+const input = (id: string) => h!.container.querySelector<HTMLInputElement>(`#limit-freestyle-${id}`)!;
+const status = (id: string) => h!.container.querySelector(`#limit-freestyle-${id}-status`)!.textContent;
+async function type(el: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+async function leave(el: HTMLInputElement) {
+  await act(async () => void el.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+  await h!.flush();
+}
+
+describe("Freestyle's limits", () => {
+  it("shows the box's values and saves each when left, saying Saved and showing the new figure", async () => {
+    const set = await open();
+    expect([input("usd").value, input("machines").value]).toEqual(["5", "5"]);
+    await type(input("usd"), "20");
+    await leave(input("usd"));
+    await type(input("machines"), "12");
+    await leave(input("machines"));
+    expect(set.mock.calls).toEqual([["dailyUsd", 20], ["maxMachines", 12]]);
+    expect([input("usd").value, status("usd"), input("machines").value, status("machines")]).toEqual(["20", "Saved", "12", "Saved"]);
+    expect(h!.container.textContent).toContain("2 of 12 running");
+  });
+
+  it("Enter saves; leaving an unchanged field saves nothing", async () => {
+    const set = await open();
+    await leave(input("usd"));
+    await type(input("usd"), "5");
+    await leave(input("usd"));
+    expect(set).not.toHaveBeenCalled();
+    await type(input("usd"), "7");
+    await act(async () => void input("usd").form!.requestSubmit());
+    await h!.flush();
+    expect(set.mock.calls).toEqual([["dailyUsd", 7]]);
+  });
+
+  it("says what may be entered, and asks the box nothing, for a value out of bounds", async () => {
+    const set = await open();
+    for (const [value, said] of [["0", "a whole number from 1 to 100"], ["101", "a whole number from 1 to 100"], ["2.5", "a whole number from 1 to 100"], ["", "a whole number from 1 to 100"]]) {
+      await type(input("machines"), value);
+      await leave(input("machines"));
+      expect(status("machines")).toBe(`Enter ${said}.`);
+      expect(input("machines").getAttribute("aria-invalid")).toBe("true");
+    }
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it("a save the box refuses shows its reason and keeps what was typed", async () => {
+    await open({}, async () => ({ ok: false, code: "failed", message: "Your box didn’t save this: its disk is full." }));
+    await type(input("usd"), "20");
+    await leave(input("usd"));
+    expect([input("usd").value, status("usd")]).toEqual(["20", "Your box didn’t save this: its disk is full."]);
+  });
+
+  it("a box that doesn't answer is said, never Saved", async () => {
+    await open({}, async () => Promise.reject(new Error("Failed to fetch")));
+    await type(input("usd"), "20");
+    await leave(input("usd"));
+    expect(status("usd")).toBe("The box didn’t answer, so this may not be saved. Try again.");
+  });
+
+  it("an unreadable settings file says so instead of offering the fields", async () => {
+    await open({ limits: "unreadable" });
+    expect(h!.container.querySelector("input")).toBeNull();
+    expect(h!.container.textContent).toContain("settings file can’t be read");
+  });
+
+  it("an older box, or a box with nothing to set, has no fields", async () => {
+    await open({ limits: undefined });
+    expect(h!.container.querySelector("input")).toBeNull();
+  });
+});

@@ -34,9 +34,10 @@ function sizeNow(data) {
 
 /**
  * `settings()`: the machines' settings in force, or null. `keyCopy`: Manta's copy of the saved key. `stateFile`: the machines'.
- * `live()`: the coordinator's `capacity()`. `taskOf(runKey)` → `{ title, project }`.
+ * `live()`: the coordinator's `capacity()`. `taskOf(runKey)` → `{ title, project }`. `limits()`: whether the user can set the two
+ * limits (`freestyleLimits.mjs`'s `state()`).
  */
-export async function readFreestyleSandbox({ settings, settingsFileThere, keyCopy, publicUrl, stateFile, live, taskOf, now = Date.now, waitMs = WAIT_MS, log = (line) => console.warn(`[servers] ${line}`) }) {
+export async function readFreestyleSandbox({ settings, settingsFileThere, keyCopy, publicUrl, stateFile, live, taskOf, limits = () => undefined, now = Date.now, waitMs = WAIT_MS, log = (line) => console.warn(`[servers] ${line}`) }) {
   const entry = {
     id: ID, name: "Freestyle", secret: FREESTYLE_SECRET, state: "unknown",
     running: 0, maxRunning: OWN_ACCOUNT.maxMachines, todayUsd: 0, dailyUsd: OWN_ACCOUNT.dailyUsd,
@@ -46,6 +47,8 @@ export async function readFreestyleSandbox({ settings, settingsFileThere, keyCop
     const s = settings();
     entry.maxRunning = s?.maxMachines ?? entry.maxRunning;
     entry.dailyUsd = s?.dailyUsd ?? entry.dailyUsd;
+    const editable = limits();
+    if (editable) entry.limits = editable;
 
     let data = null;
     try {

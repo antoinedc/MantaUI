@@ -1,0 +1,15 @@
+// The limits the user sets in Settings → Servers, and what a value may be. Read by the server (which enforces it) and by the page
+// (which says so before asking).
+
+export const LIMITS = Object.freeze({
+  maxMachines: { min: 1, max: 100, whole: true },
+  dailyUsd: { min: 1, max: 1000, whole: false },
+});
+
+/** → a sentence saying what may be entered, or null when `value` may be saved. */
+export function limitError(key, value) {
+  if (!Object.hasOwn(LIMITS, key)) return "This setting can’t be changed here.";
+  const { min, max, whole } = LIMITS[key];
+  const ok = typeof value === "number" && Number.isFinite(value) && value >= min && value <= max && (!whole || Number.isInteger(value));
+  return ok ? null : `Enter ${whole ? "a whole number" : "an amount"} from ${min} to ${max}.`;
+}

@@ -3054,6 +3054,7 @@ export function buildHandlers({
     "servers:list": () => (servers ? servers.list() : NO_SERVERS),
     "servers:addCommand": () => (servers ? servers.addCommand() : NO_SERVERS),
     "servers:remove": (input) => (servers ? servers.remove(input) : NO_SERVERS),
+    "servers:setLimit": (input) => (servers ? servers.setLimit(input) : NO_SERVERS),
     "research:sources-list": () => researchCall("list", (r) => r.list()),
     "research:sources-save": (input) => researchCall("save", (r) => r.save(input)),
     "research:sources-test": (input) => researchCall("test", (r) => r.test(input)),

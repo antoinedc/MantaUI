@@ -69,7 +69,6 @@ import { isPrivateServerUrl } from "../shared/transport.mjs";
 import { checkKey } from "../coordinator/machines/freestyle.mjs";
 import { createOwnServers } from "./ownServers.mjs";
 import { createServersApi, readBox } from "./serversApi.mjs";
-import { OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
@@ -940,7 +939,7 @@ const workers = await createWorkers({
   ownServers,
 });
 // The app's calls about them. Its address is the one the box really has, Tailscale included: a server, unlike a machine, can use that.
-const serversApi = createServersApi({ ownServers, views: () => workers.servers(), sandboxes: () => workers.sandboxes(), box: () => readBox({ runningTasks: () => delegateEngine.runningJobCount(), places: maxRunningJobs() }), address: () => publicBaseUrl(), publish: () => bus.publish({ kind: "servers.changed" }) });
+const serversApi = createServersApi({ ownServers, views: () => workers.servers(), sandboxes: () => workers.sandboxes(), setFreestyleLimit: (key, value) => workers.setFreestyleLimit(key, value), box: () => readBox({ runningTasks: () => delegateEngine.runningJobCount(), places: maxRunningJobs() }), address: () => publicBaseUrl(), publish: () => bus.publish({ kind: "servers.changed" }) });
 const boxTimeZone = createBoxTimeZone({
   loadStored: async () => (await local.configGet())?.boxTimeZone ?? null,
   saveStored: async (tz) => void (await local.configUpdate({ boxTimeZone: tz })),
@@ -3339,7 +3338,6 @@ startFolderNotice(
 );
 // The user's own Freestyle key (ownFreestyleKey.mjs): the secret `MANTA_FREESTYLE_KEY` turns task machines on, and Manta says in its
 // own chat what became of it. No key: no file and no timer.
-const WORKERS_FILE = statePath("workers.json");
 const ownFreestyleKey = createOwnFreestyleKey({
   loadSecrets: loadSecretsStrict,
   keyFile: workers.keyCopy,
@@ -3349,7 +3347,7 @@ const ownFreestyleKey = createOwnFreestyleKey({
   publicUrl: machineAddress,
   checkKey,
   records: () => loadDelegateJobsShared(),
-  limitsNote: `\n\nFor later, not for this reply: if the user asks to change the limits (5 machines at once, $5 a day), write ${WORKERS_FILE} as ${JSON.stringify(OWN_ACCOUNT)} with maxMachines or dailyUsd changed, and change nothing else in it.`,
+  limitsNote: `\n\nFor later, not for this reply: if the user asks to change the limits (5 machines at once, $5 a day), tell them to change them in Settings → Servers. Only they can: don't edit a settings file for it.`,
   post: async (text, id) => {
     const sid = (await agentsEngine.leadConversation())?.sessionId;
     if (!sid) return false;

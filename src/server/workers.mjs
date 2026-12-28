@@ -24,6 +24,7 @@ import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { isQuestionForm } from "../shared/opencodeV2.mjs";
 import { readOpencodeConfig } from "./providers.mjs";
 import { readFreestyleSandbox } from "./sandboxes.mjs";
+import { createFreestyleLimits } from "./freestyleLimits.mjs";
 
 const PLUGIN = fileURLToPath(new URL("../coordinator/runs/plugin.mjs", import.meta.url));
 const OWN_PLUGIN = fileURLToPath(new URL("../coordinator/runs/ownPlugin.mjs", import.meta.url));
@@ -96,6 +97,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
   const keyCopy = join(serverOnlyRoot(), "freestyle-key");
   const read = createWorkerSettings({ file: settingsFile, absent: () => (existsSync(keyCopy) ? OWN_ACCOUNT : null), log });
   const enabled = () => read()?.enabled === true;
+  const freestyleLimits = createFreestyleLimits({ file: settingsFile, keyCopy, log: (line) => log(`[workers] ${line}`) });
   // launches that failed to start on a server of the user's own: memory only
   const starts = createStartTracker();
   let listError = "";
@@ -426,6 +428,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
       return [
         await readFreestyleSandbox({
           settings: read,
+          limits: freestyleLimits.state,
           settingsFileThere: () => existsSync(settingsFile),
           keyCopy,
           publicUrl: () => testOverrides.publicUrl ?? publicUrl(),
@@ -443,6 +446,13 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
           log: (line) => log(`[workers] ${line}`),
         }),
       ];
+    },
+    /** One of Freestyle's limits, as the user sets it: saved, and the coordinator told at once. → `freestyleLimits.mjs`'s `set`. */
+    async setFreestyleLimit(key, value) {
+      const res = await freestyleLimits.set(key, value);
+      // (what runs goes on: the limits are only asked when something new starts)
+      if (res.ok && link && withMachines) sendSettings();
+      return res;
     },
     /** Does a task run, or start, on that server? Throws when that can't be known. */
     async serverBusy(serverId) {

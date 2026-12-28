@@ -1,4 +1,4 @@
-// The app's calls about the user's own servers (#486): `servers:list`, `servers:addCommand`, `servers:remove` and the
+// The app's calls about the user's own servers (#486): `servers:list`, `servers:addCommand`, `servers:remove`, `servers:setLimit` and the
 // `servers.changed` hint. Types: `src/shared/servers.ts`.
 import { statfs as fsStatfs } from "node:fs/promises";
 import nodeOs, { homedir } from "node:os";
@@ -72,9 +72,9 @@ export async function readBox({ runningTasks, places, platform = process.platfor
 
 /**
  * `views()`: `workers.servers()`. `box()`: `readBox`. `address()`: where a server would reach this box, "" without one. `publish()`: sends
- * `servers.changed`.
+ * `servers.changed`. `setFreestyleLimit(key, value)`: `workers.setFreestyleLimit`.
  */
-export function createServersApi({ ownServers, views, box, sandboxes, address, publish, platform = process.platform, log = (line) => console.warn(`[servers] ${line}`) }) {
+export function createServersApi({ ownServers, views, box, sandboxes, setFreestyleLimit, address, publish, platform = process.platform, log = (line) => console.warn(`[servers] ${line}`) }) {
   let told;
   let checking = false;
   let again = false;
@@ -138,6 +138,14 @@ export function createServersApi({ ownServers, views, box, sandboxes, address, p
         return await ownServers.remove(id);
       } catch (e) {
         return failed("remove", "Manta could not remove the server. Try again.")(e);
+      }
+    },
+    /** A limit the user set on the page. The app's call only: no tool, and no task on a machine, reaches it. */
+    setLimit: async ({ key, value } = {}) => {
+      try {
+        return await setFreestyleLimit(key, value);
+      } catch (e) {
+        return failed("setLimit", "Manta could not save this limit. Try again.")(e);
       }
     },
     /** Something of a server may have changed: `servers.changed` goes out if the list did. Never throws. */

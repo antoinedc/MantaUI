@@ -1,4 +1,5 @@
-// The user's own servers (#486) as the app reads them: `servers:list`, `servers:addCommand`, `servers:remove` and the
+// The user's own servers (#486) as the app reads them: `servers:list`, `servers:addCommand`, `servers:remove`,
+// `servers:setLimit` and the
 // `servers.changed` hint (docs/reviews/2026-12-26-dev-brief-own-servers-pr3.md, step 0). The box's side is `src/server/ownServers.mjs`.
 
 /** What a server is doing now; the first that applies, in this order. Only `ready` takes a new task. */
@@ -70,6 +71,8 @@ export interface Sandbox {
   since?: number;
   /** `account_full`: when a task is next tried. */
   until?: number;
+  /** Whether `maxRunning` and `dailyUsd` can be set on the page; missing: there is nothing to set, or the box is older. */
+  limits?: "editable" | "unreadable";
   /** As the limit counts them. */
   running: number;
   maxRunning: number;
@@ -102,6 +105,10 @@ export interface ServersAddCommand {
   tailnetOnly: boolean;
 }
 
+export interface ServersSaved {
+  ok: true;
+}
+
 export interface ServersRemoved {
   ok: true;
   /** Set when the box had no contact with the server: it cleans it by hand. */
@@ -111,6 +118,6 @@ export interface ServersRemoved {
 /** A call that failed: `message` is a sentence that is safe to show. */
 export interface ServersError {
   ok: false;
-  code: "no_address" | "not_found" | "reconnecting" | "failed";
+  code: "no_address" | "not_found" | "reconnecting" | "invalid" | "failed";
   message: string;
 }

@@ -507,3 +507,18 @@ test("sandboxes: one Freestyle entry; an unsaved task has its title and project"
   assert.deepEqual(entry.unsaved.first.map((u) => [u.title, u.project]), [["Retry payments", "web-shop"]]);
   assert.equal(seen.starts.length, 1);
 });
+
+test("a limit set on the page is saved, in force at once and told to the coordinator; what runs is left alone", async (t) => {
+  const told = [];
+  const link = { capacity: async () => ({ machines: 3, spentUsd: 0 }), settings: async (s) => void told.push(s), prepare: async () => ({ ready: false }), close: async () => {}, abandon: async () => assert.fail("nothing is stopped"), remove: async () => assert.fail("nothing is stopped") };
+  const { workers, settingsFile } = await world(t, { settings: ON, start: () => link });
+  workers.start();
+  savedKey(t, workers);
+  assert.equal((await workers.sandboxes())[0].limits, "editable");
+  assert.deepEqual(await workers.setFreestyleLimit("maxMachines", 1), { ok: true });
+  assert.deepEqual(JSON.parse(readFileSync(settingsFile, "utf8")), { ...ON, maxMachines: 1 });
+  assert.equal(workers.settings().maxMachines, 1);
+  assert.deepEqual(told, [{ projects: ON.projects, maxMachines: 1, dailyUsd: 30 }]);
+  const [entry] = await workers.sandboxes();
+  assert.equal(entry.maxRunning, 1);
+});

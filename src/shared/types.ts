@@ -1858,6 +1858,7 @@ export const IPC = {
   serversList: "servers:list", // () → ServersList | ServersError
   serversAddCommand: "servers:addCommand", // () → ServersAddCommand | ServersError
   serversRemove: "servers:remove", // ({ id }) → ServersRemoved | ServersError
+  serversSetLimit: "servers:setLimit", // ({ key, value }) → ServersSaved | ServersError
 
   // ---- routines (manta-server owned; docs/superpowers/specs/2026-10-30-routines-design.md §5.1) ----
   routinesSummary: "routines:summary", // () → RoutinesSummary
