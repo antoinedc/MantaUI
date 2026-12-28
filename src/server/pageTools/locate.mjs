@@ -137,9 +137,9 @@ export function locateKit(window, document, pins) {
     if (other) return text && text === a.text && shape ? { el: el, how: how } : none;
     if (text === a.text) return text || shape || same ? { el: el, how: how } : none;
     // A redrawn list keeps the path and the shape and puts another row there, so different words are another element. Only its numbers may have ticked,
-    // and only when nothing else of its shape reads the same once the numbers are out ("Item 1" and "Item 2" do).
+    // and only when nothing else of its shape in its board reads the same once the numbers are out ("Item 1" and "Item 2" do).
     if (digits(text) !== digits(a.text) || !(shape || same)) return none;
-    var twins = all(el.localName).filter(function (e) { return shapeOf(e) === shapeOf(el) && digits(textOf(e)) === digits(text); });
+    var twins = all(el.localName).filter(function (e) { return boardName(e) === target.board && shapeOf(e) === shapeOf(el) && digits(textOf(e)) === digits(text); });
     return twins.length === 1 ? { el: el, how: how } : none;
   }
 

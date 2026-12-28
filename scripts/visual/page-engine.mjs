@@ -112,7 +112,7 @@ const roundTrip = async ([seed, between, noMoveBefore]) => {
   if (noMoveBefore) delete Element.prototype.moveBefore;
   const moveBefore = "moveBefore" in Element.prototype;
   const tick = (by) => {
-    const el = E.locate.findRef(window.__ticked);
+    const el = window.__ticked;
     el.firstChild.data = el.firstChild.data.replace(/\d+/, (n) => String(Number(n) + by));
     return el;
   };
@@ -127,10 +127,12 @@ const roundTrip = async ([seed, between, noMoveBefore]) => {
   const first = [];
   if (between.kind === "tick") {
     for (const el of t.parts()) {
-      if (el.children.length || !/\d/.test(el.textContent)) continue;
+      // (one that reads like no other once the numbers are out: among several that do, a ticked one waits, by design)
+      const masked = (e) => e.localName + e.getAttribute("class") + e.textContent.replace(/\d+/g, "#");
+      if (el.children.length || !/\d/.test(el.textContent) || Array.from(el.closest("[data-manta-board]").querySelectorAll(el.localName)).filter((e) => masked(e) === masked(el)).length > 1) continue;
       const target = E.locate.describe(el);
       if (!target) continue;
-      window.__ticked = E.locate.ref(el);
+      window.__ticked = el;
       t.ticking = el;
       first.push({ el, key: "tick", target, edits: { size: { to: { w: 200 } } } });
       break;
@@ -143,7 +145,7 @@ const roundTrip = async ([seed, between, noMoveBefore]) => {
   const changed = t.differs(base, t.state());
   let kept = null;
   if (between.kind !== "none") await act();
-  if (between.kind === "tick") kept = !!E.locate.findRef(window.__ticked).style.getPropertyPriority("width");
+  if (between.kind === "tick") kept = !!window.__ticked.style.getPropertyPriority("width");
   E.layer.apply([]);
   await t.settle();
   // back to the number the baseline had: nothing of a preview may be left

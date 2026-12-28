@@ -43,6 +43,13 @@ test("here: numbers that ticked are the same element, unless another of its kind
   assert.equal(g.locate.here(second).el, null);
 });
 
+test("here: the same count on another board is not a second one of it", () => {
+  const f = boot(`<div data-manta-board="A"><p>8 of 16</p></div><div data-manta-board="B"><p>8 of 16</p></div>`);
+  const t = f.locate.describe(f.$("p"));
+  f.$("p").textContent = "9 of 16";
+  assert.equal(f.locate.here(t).el, f.$("p"));
+});
+
 const VIEWS = [{ name: "state", values: [["ready", "r"], ["full", "f"]] }];
 const STATES = (s) => `<button data-manta-control="state" data-manta-value="${s}" aria-pressed="true">s</button>
 <div data-manta-board="A"><h2>Title</h2><div data-result="${s === "ready" ? "r" : "f"}" id="region"><button class="pbtn">${s === "ready" ? "Start" : "Try again"}</button><i class="dot"></i></div></div>`;
