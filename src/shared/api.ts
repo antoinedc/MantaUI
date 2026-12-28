@@ -693,6 +693,8 @@ export interface BudgetPlanStatus {
   windows: BudgetWindow[];
   /** Continuous work (capture, curation), box default model. */
   paused: BudgetPaused | null;
+  /** The same for shared knowledge, which has its own share. Missing from an older server. */
+  knowledgePaused?: BudgetPaused | null;
   /** Larger jobs (weekly passes, trials, overnight, backfill). */
   batchPaused?: BudgetPaused | null;
 }

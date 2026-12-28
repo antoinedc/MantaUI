@@ -1041,6 +1041,7 @@ export function createBackgroundBudget({
       const views = [];
       for (const w of windows) views.push(await windowView({ snapshot: snap, w, level: cfg.level, ts }));
       const cont = windows.length ? await planDecision({ snapshot: snap, windows, cls: CLASS.CONTINUOUS, level: cfg.level, runWhenBusy: cfg.runWhenBusy, ts }) : null;
+      const know = windows.length ? await planDecision({ snapshot: snap, windows, cls: CLASS.CONTINUOUS, level: cfg.level, knowledge: true, runWhenBusy: cfg.runWhenBusy, ts }) : null;
       const bat = windows.length ? await planDecision({ snapshot: snap, windows, cls: CLASS.BATCH, level: cfg.level, runWhenBusy: cfg.runWhenBusy, ts }) : null;
       plans.push({
         adapter: snap.provider,
@@ -1059,6 +1060,7 @@ export function createBackgroundBudget({
           spanMs: v.spanMs,
         })),
         paused: cont ? pausedOf(cont, cfg) : null,
+        knowledgePaused: know ? pausedOf(know, cfg) : null,
         batchPaused: bat ? pausedOf(bat, cfg) : null,
       });
     }
@@ -1084,7 +1086,8 @@ export function createBackgroundBudget({
         adaptersSeen.add(adapter);
         const c = paygDecisionFor(CLASS.CONTINUOUS, true);
         const b = paygDecisionFor(CLASS.BATCH, true);
-        plans.push({ adapter, fallback: true, windows: [], paused: pausedOf(c, cfg), batchPaused: pausedOf(b, cfg) });
+        // The dollar cap is shared: knowledge is held by it like the rest.
+        plans.push({ adapter, fallback: true, windows: [], paused: pausedOf(c, cfg), knowledgePaused: pausedOf(c, cfg), batchPaused: pausedOf(b, cfg) });
       }
     }
     paygPausedR = paygDecisionFor(CLASS.CONTINUOUS, false);

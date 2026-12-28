@@ -1071,6 +1071,14 @@ const KNOWLEDGE = ["knowledge-capture", "knowledge-corrections", "knowledge-acti
 const OTHERS = ["topic-sorting", "context-text", "agent-trial"];
 const reasonOf = async (r, workType) => (await r.b.check({ workType, model: OPUS })).reason;
 
+/** Ten minutes later the plan reports `pct` and the ledger saw `total` tokens since the last tick. */
+async function moveAndTick(r, pct, total) {
+  r.world.snaps = [claude([week({ pct })])];
+  r.world.totals = { byProvider: { anthropic: total } };
+  r.clock.t += 600_000;
+  await r.b.tick();
+}
+
 test("the knowledge work types are exactly the listed ones, frozen", () => {
   assert.deepEqual([...KNOWLEDGE_WORK_TYPES], KNOWLEDGE);
   assert.equal(Object.isFrozen(KNOWLEDGE_WORK_TYPES), true);
@@ -1106,10 +1114,7 @@ test("knowledge stops at its own limit (Normal 5 % weekly / 10 % short, Light 2 
 test("knowledge's own tokens reach its limit before and after the tick attributes them", async () => {
   const r = await started();
   await r.b.record({ workType: "knowledge-capture", model: OPUS, usage: { input: 1000 } });
-  r.world.snaps = [claude([week({ pct: 14 })])];
-  r.world.totals = { byProvider: { anthropic: 1000 } };
-  r.clock.t += 600_000;
-  await r.b.tick(); // 4 % of the week, 250 tokens per 1 %
+  await moveAndTick(r, 14, 1000); // 4 % of the week, 250 tokens per 1 %
   assert.equal(await reasonOf(r, "knowledge-capture"), null);
   await r.b.record({ workType: "curator-notes", model: OPUS, usage: { input: 250 } });
   const d = await r.b.check({ workType: "knowledge-capture", model: OPUS });
@@ -1126,10 +1131,7 @@ test("near the end of a week the rule counts what knowledge itself may still use
 test("knowledge use still counts toward the total the other work types are held to", async () => {
   const r = await started();
   await r.b.record({ workType: "knowledge-capture", model: OPUS, usage: { input: 1000 } });
-  r.world.snaps = [claude([week({ pct: 15 })])];
-  r.world.totals = { byProvider: { anthropic: 1000 } };
-  r.clock.t += 600_000;
-  await r.b.tick();
+  await moveAndTick(r, 15, 1000);
   for (const workType of OTHERS) assert.equal(await reasonOf(r, workType), "level-cap", workType);
   assert.equal((await r.b.status()).plans[0].windows[0].bgPct, 5);
 });
@@ -1138,10 +1140,7 @@ test("a stored state without the knowledge fields starts them at 0 and counts fr
   const r = rig({ snaps: [claude([week({ pct: 10 })])], store: seeded({ "claude:weekly": winState({ bgPct: 62, bgTokensSinceTick: 50 }) }) });
   assert.equal(await reasonOf(r, "knowledge-capture"), null);
   await r.b.record({ workType: "knowledge-capture", model: OPUS, usage: { input: 100 } });
-  r.world.snaps = [claude([week({ pct: 12 })])];
-  r.world.totals = { byProvider: { anthropic: 400 } };
-  r.clock.t += 600_000;
-  await r.b.tick();
+  await moveAndTick(r, 12, 400);
   assert.deepEqual([win(r).bgPct, win(r).knowledgePct, win(r).knowledgeTokensSinceTick], [62.75, 0.5, 0]);
 });
 
@@ -1161,11 +1160,9 @@ test("knowledge usage recorded while a plan can't be read is attributed later, a
   const older = { v: 1, windows: { "claude:weekly": winState() }, days: {}, fallbackTokens: { claude: { bg: 100, batch: 0, notInLedger: 0 } } };
   const r = rig({ store: memStore(older), snaps: [] });
   await r.b.record({ workType: "knowledge-capture", model: OPUS, usage: { input: 300 } });
-  r.world.snaps = [claude([week({ pct: 12 })])];
-  r.world.totals = { byProvider: { anthropic: 1000 } };
-  r.clock.t += 600_000;
-  await r.b.tick();
-  assert.deepEqual([win(r).bgPct, win(r).knowledgePct], [0.8, 0.6]);
+  await r.b.record({ workType: "tracker-task", model: OPUS, usage: { input: 100 } });
+  await moveAndTick(r, 12, 1000);
+  assert.deepEqual([win(r).bgPct, win(r).knowledgePct], [1, 0.6], "the tracker's use is in the total only");
 });
 
 test("the plan itself still stops knowledge: used up, busy, on pace to run out", async () => {
@@ -1174,4 +1171,31 @@ test("the plan itself still stops knowledge: used up, busy, on pace to run out",
   assert.equal(await task([claude([week()], { exhausted: true })]), "exhausted");
   assert.equal(await task([claude([week(), five({ pct: 74 })])]), "window-busy");
   assert.equal(await task([claude([week({ pct: 50 })])]), "projected-high");
+});
+
+test("larger knowledge jobs still stop at 60 % of the limit, while capture goes on", async () => {
+  const r = rig({ store: seeded({ "claude:weekly": winState({ bgPct: 3, batchPct: 3, knowledgePct: 3 }) }) });
+  assert.equal(await reasonOf(r, "knowledge-tidy"), "level-cap");
+  assert.equal(await reasonOf(r, "knowledge-capture"), null);
+});
+
+test("status says whether knowledge itself is paused, apart from the other background work", async () => {
+  const at = async (knowledgePct, o = {}) => {
+    const r = rig({ snaps: [claude([week()])], store: seeded({ "claude:weekly": winState({ bgPct: 62, knowledgePct }) }), ...o });
+    const [plan] = (await r.b.status()).plans;
+    return [plan.paused?.reason ?? null, plan.knowledgePaused];
+  };
+  assert.deepEqual(await at(1), ["level-cap", null], "the tracker's use pauses the rest, not knowledge");
+  assert.deepEqual(await at(5), ["level-cap", { reason: "level-cap", windowKey: "claude:weekly", value: 5, resumesAt: T0 + 3 * DAY }]);
+  const [, busy] = await at(1, { snaps: [claude([week(), five({ pct: 74 })])] });
+  assert.equal(busy.reason, "window-busy");
+  const [, used] = await at(1, { snaps: [claude([week({ pct: 100 })])] });
+  assert.equal(used.reason, "exhausted");
+  assert.equal((await at(1, { snaps: [claude([week({ pct: 50 })])], bw: { runWhenBusy: true } }))[1], null);
+});
+
+test("status: a plan whose usage can't be read holds knowledge to the same daily cap as the rest", async () => {
+  const r = rig({ snaps: [], connected: ["anthropic"], bw: { dailyCapUsd: 0 } });
+  const [plan] = (await r.b.status()).plans;
+  assert.equal(plan.knowledgePaused.reason, "usd-cap");
 });
