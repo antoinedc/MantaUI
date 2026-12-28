@@ -1,6 +1,7 @@
 // Where a handed-off task runs. Pure: the job record as it is about to be launched and the facts read for it. `why` is logged, never shown.
 import { realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
+import { SECRETS_DIRNAME } from "../../shared/paths.mjs";
 import { PACK_ROOTS } from "../workers/packs.mjs";
 import { recipeOf } from "./settings.mjs";
 
@@ -12,6 +13,35 @@ const URL_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>()\[\]]*/gi;
 /** A machine has these of its own. */
 const SYSTEM = /^\/(usr|etc|bin|sbin|lib[^/]*|dev|proc|sys|run|var|opt)(\/|$)/;
 const under = (path, root) => path === root || path.startsWith(root + sep);
+
+// The one exception: briefs tell a task to keep out of the secrets folder, and such a sentence asks nothing of this box. It must be
+// plainly that: "do not / never / no" + opening, reading, listing… + (other names) + the folder itself, with nothing in the sentence that
+// could turn it round. Anything else counts as a use.
+const LOOK = String.raw`(?:open|read|list|search|access|touch|look(?:ing)?\s+(?:in|into|inside|at))(?:ing)?`;
+const SHOW = String.raw`(?:print|copy|cat|inspect|view|show)(?:ing)?`;
+const NEXT = String.raw`(?:\s*,\s*|\s+(?:or|and|nor)\s+)`;
+/** Other things in the same list: names in backticks, paths and file names, and the words around them. */
+const LISTED = String.raw`(?:\x60[^\x60\s]*\x60|[^\s,\x60]*[./_][^\s,\x60]*|,|(?:or|and|nor|any|anything|other|the|a|in|inside|under|of|files?|folders?|credentials?|secrets?)(?![\w-]))`;
+const FORBIDDEN = new RegExp(
+  String.raw`\b(?:do not|don['’]t|never|must not|no)\b\**\s+(?:(?:${LOOK}|${SHOW})${NEXT})*${LOOK}(?:${NEXT}(?:${LOOK}|${SHOW}))*(?![\w-])(?:\s*${LISTED})*[\s\x60"'*(]*$`,
+  "i",
+);
+const TURNS = /\b(?:unless|except|but|than|besides|apart|instead|only|directly|yourself|by hand|by reference|until|without|before|after|when|if)\b/i;
+const SENTENCE_END = /\n|[.!?;:](?=\s|$)/g;
+
+/** Is the path found at `at` in `text` in a sentence that only forbids it? */
+function onlyForbidden(text, at, length) {
+  let start = 0;
+  let end = text.length;
+  for (const mark of text.matchAll(SENTENCE_END)) {
+    if (mark.index < at) start = mark.index + 1;
+    else if (mark.index >= at + length - 1) {
+      end = mark.index;
+      break;
+    }
+  }
+  return FORBIDDEN.test(text.slice(start, at)) && !TURNS.test(text.slice(start, end));
+}
 
 /** Where `path` really is, or null when there is nothing. A place that can't be looked into counts as there. */
 function onDisk(path) {
@@ -31,9 +61,13 @@ export function boxOnlyPath(text, { home, project, realpath = onDisk }) {
   const packed = [...PACK_ROOTS, ".local/bin"].map((r) => join(home, r));
   const shared = new Set([real(home), real("/tmp")]);
   const projectDir = real(project);
-  for (const [found] of String(text ?? "").replace(URL_TEXT, " ").matchAll(PATH)) {
+  const words = String(text ?? "").replace(URL_TEXT, " ");
+  const secrets = join(home, SECRETS_DIRNAME);
+  for (const { 0: found, index } of words.matchAll(PATH)) {
     const path = resolve(found.replace(/[.!?*]+$/, "").replace(/^(~|\$HOME)(?=\/|$)/, () => home));
     if (path === "/" || SYSTEM.test(path) || packed.some((r) => under(path, r))) continue;
+    // (the folder only: a file named inside it is a use, or unclear)
+    if (path === secrets && onlyForbidden(words, index, found.length)) continue;
     const there = realpath(path);
     if (there && !shared.has(there) && !under(there, projectDir)) return path;
   }

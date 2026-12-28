@@ -136,6 +136,49 @@ test("boxOnlyPath: what a machine has too, or what is no path of this box", () =
   assert.equal(find(undefined), null);
 });
 
+// A brief that only forbids the secrets folder asks for nothing from it.
+const secretsDisk = new Set([`${HOME}/.manta-secrets`, `${HOME}/.manta-secrets/x`, `${HOME}/.manta-secrets/platform`, `${HOME}/.secrets`]);
+const secretUse = (text) => boxOnlyPath(text, { home: HOME, project: "/srv/app", realpath: (p) => (secretsDisk.has(p) ? p : null) });
+
+test("boxOnlyPath: the secrets folder named inside a prohibition doesn't count", () => {
+  for (const text of [
+    "Do not open, read or list `~/.manta-secrets`, `platform.env` or any other credential file",
+    "No opening, listing or searching ~/.manta-secrets, ~/.manta/auth.json or other credential files",
+    "- **Never** read ~/.manta-secrets/.",
+    "Don’t look in $HOME/.manta-secrets or any other secrets folder.",
+    "You must not list or touch the files in /home/me/.manta-secrets/*.",
+    "Do not open, read or list ~/.manta-secrets. Machines only through ~/.local/bin/fs-run.sh.",
+    "No opening, listing or searching ~/.manta-secrets or other credential files; machines only through ~/.local/bin/fs-run.sh.",
+  ]) assert.equal(secretUse(text), null, text);
+});
+
+test("boxOnlyPath: a brief that needs a secret stays on the box, also when it is unclear", () => {
+  for (const text of [
+    "read the token from ~/.manta-secrets/x",
+    "run it with KEY=$(cat ~/.manta-secrets/x)",
+    "Read the token from ~/.manta-secrets/x, but don't print it.",
+    "Don't print it: the token is in ~/.manta-secrets/x",
+    "Don't print what you find in ~/.manta-secrets",
+    "Never print or commit ~/.manta-secrets/x",
+    // one prohibition and one real use
+    "Do not open, read or list ~/.manta-secrets.\nFor the deploy check use $(cat ~/.manta-secrets/x).",
+    "Do not read .env files, read the key in ~/.manta-secrets instead.",
+    "Do not read .env, the token is in ~/.manta-secrets",
+    "Do not commit anything before you read ~/.manta-secrets",
+    "Do not read ~/.manta-secrets except for the platform file.",
+    "Do not read anything but ~/.manta-secrets",
+    "Never open ~/.manta-secrets directly; pass it by reference.",
+    "Do not forget to read ~/.manta-secrets",
+    "~/.manta-secrets has the login",
+    // a file named inside it: what the task is to do with it is not clear
+    "Do not open ~/.manta-secrets/platform",
+  ]) assert.notEqual(secretUse(text), null, text);
+});
+
+test("boxOnlyPath: another box path counts as before, forbidden or not", () => {
+  assert.equal(secretUse("Do not read ~/.secrets"), `${HOME}/.secrets`);
+});
+
 test("boxOnlyPath with the real disk: an unreadable place counts, a missing one doesn't", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "manta-box-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
