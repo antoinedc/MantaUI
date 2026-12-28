@@ -37,6 +37,7 @@ import { createQueue, NoteRejected, validateNote } from "./queue.mjs";
 import { createBriefings } from "./briefing.mjs";
 import { createPageIndex, createSearch } from "./search.mjs";
 import { createOffBox } from "./offBox.mjs";
+import { WITHHELD_MESSAGE, createNotesTrial } from "./notesTrial.mjs";
 import { createBudget } from "./budget.mjs";
 import { readBackgroundWork } from "../backgroundBudget.mjs";
 import { createChangeLog } from "./changes.mjs";
@@ -132,6 +133,17 @@ export function createKnowledgeEngine(deps = {}) {
     enabledMemo = { at: 0, value: null };
   };
 
+  // the shared-knowledge test (notesTrial.mjs); off unless its file says otherwise
+  const notesTrial = createNotesTrial({
+    db: async () => {
+      await registryOpened();
+      return c?.state.db ?? null;
+    },
+    getSession: deps.getSession,
+    slugOf: (sid) => c?.sessionMap.get(sid)?.slug ?? null,
+    now,
+  });
+
   // ---- derived data: page index + briefings, refreshed after every store commit -----------
   function scheduleDerived() {
     if (!c) return Promise.resolve();
@@ -219,6 +231,7 @@ export function createKnowledgeEngine(deps = {}) {
         heldRules: (slug) => rules.heldBack(slug),
         onApplied: deps.onBriefingApplied,
         scanner,
+        withheld: notesTrial.withheld,
         dir: join(dir, ".briefings"),
         now,
       });
@@ -463,8 +476,13 @@ export function createKnowledgeEngine(deps = {}) {
     return r.accepted ? { accepted: true, id: r.id } : { accepted: false, reason: r.reason };
   }
 
-  const search = async (args) => (await requireOn()).search.search(args);
-  const readPage = async (args) => (await requireOn()).search.page(args);
+  async function searchFor(sessionID) {
+    const { search: found } = await requireOn();
+    if (await notesTrial.withheld(sessionID)) throw new KnowledgeError("not-for-task", WITHHELD_MESSAGE, { status: 403 });
+    return found;
+  }
+  const search = async (args) => (await searchFor(args?.sessionID)).search(args);
+  const readPage = async (args) => (await searchFor(args?.sessionID)).page(args);
   // (a task's first request: the briefing is composed on demand when the refresh hasn't reached its project yet)
   const briefing = async (args) => {
     await registryOpened();
@@ -633,6 +651,7 @@ export function createKnowledgeEngine(deps = {}) {
     briefingReset,
     briefingAssign,
     briefingForget,
+    notesTrial,
     settingsGet,
     settingsSet,
     changes: changesList,

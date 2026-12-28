@@ -1771,8 +1771,20 @@ const delegateEngine = createDelegateEngine({
   bindRun: (job, ctx) => runItemSink?.bindRun(job, ctx),
   seatOf: (sessionId) => seatAssigner.sessionAssignment(sessionId)?.assignment?.seatId ?? null,
   workSweep: (records) => runItemSink?.sweep(records),
-  dropRun: (jobId) => runItemSink?.dropRun(jobId),
+  dropRun: (jobId) => {
+    runItemSink?.dropRun(jobId);
+    void knowledgeEngine.notesTrial.roundDropped(jobId); // never rejects
+  },
+  // the shared-knowledge test (knowledge/notesTrial.mjs): a piece of work whose item already had a run before the test stays out
+  notesTrial: {
+    roundStarted: (job) =>
+      knowledgeEngine.notesTrial.roundStarted(job, {
+        startedBefore: (unit, at) => !!trackerEngine.workSeam.get("SELECT 1 AS x FROM item_run WHERE item_id=? AND created_at<? LIMIT 1", unit, at),
+      }),
+    roundEnded: (job) => knowledgeEngine.notesTrial.roundEnded(job),
+  },
   afterJobEnded: async (job) => {
+    await knowledgeEngine.notesTrial.roundEnded(job);
     bus.publish({ kind: "agentFleet", payload: {} });
     try { runItemSink?.runEnded(job); } catch (e) { console.warn("[work] recording the end of a run failed (the sweep settles it):", e?.message ?? e); }
     withQuestionContext((c) => c.raiseReview(job)); // a task that ended on a decision for the user: its context text is queued (guarded: never throws)

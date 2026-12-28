@@ -62,6 +62,8 @@ import { jobRules, policyKey, normalizePolicy, effectivePolicy, taskPromptSectio
 import { buildResultSynthetic } from "./delegate.mjs";
 import { MAX_ENTRIES_ERROR, projectPatterns, validateEntry } from "./projectActions.mjs";
 import { createJobViews } from "./jobViews.mjs";
+import { createNotesTrial } from "./knowledge/notesTrial.mjs";
+import { memState } from "./knowledge/testHelpers.mjs";
 import { buildRoutineRuleset } from "./routines.mjs";
 import { decisionLines, decisionFromForm, DECISION_HEADER } from "./taskDecision.mjs";
 import { P, runWorld } from "./work/runItemWorld.mjs";
@@ -7782,4 +7784,57 @@ test("an ask's working conversation, with no window and no workspace on its fold
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(w.job(res.job.id).tmuxSession, "shop");
   assert.equal(w.job(res.job.id).parentSessionID, PARENT);
+});
+
+// ---------------------------------------------------------------------------
+// the shared-knowledge test (knowledge/notesTrial.mjs): where the launch records a round
+// ---------------------------------------------------------------------------
+
+/** A world with the test on, and the row each created session already had when it was made. */
+async function trialWorld({ db } = {}) {
+  const w = world();
+  const state = await memState();
+  const file = joinPath(await mkdtemp(joinPath(tmpdir(), "notes-trial-")), "notes-trial.json");
+  await writeFile(file, JSON.stringify({ id: "t1", startsAt: T0 - 1000, endsAt: T0 + 86_400_000 }));
+  w.deps.notesTrial = createNotesTrial({ db: db ?? (() => state.db), now: () => w.state.now, file });
+  const atCreate = [];
+  const create = w.deps.createChildSession;
+  w.deps.createChildSession = async (i) => {
+    atCreate.push(state.db.prepare("SELECT job_id, unit, arm FROM notes_trial WHERE session_id = ?").get(i.id));
+    return create(i);
+  };
+  const rows = () => state.db.prepare("SELECT job_id, unit, arm, session_id FROM notes_trial ORDER BY rowid").all().map((r) => ({ ...r }));
+  return { w, rows, atCreate };
+}
+
+test("notes test: the row exists before the task's session is made, so a fetch racing the launch finds its group", async () => {
+  const { w, atCreate } = await trialWorld();
+  const id = await start(w);
+  assert.equal(atCreate.length, 1);
+  assert.equal(atCreate[0].job_id, id);
+  assert.equal(atCreate[0].unit, id);
+});
+
+test("notes test: a follow-up round and a resume keep the task's unit and group", async () => {
+  const { w, rows, atCreate } = await trialWorld();
+  const id = await start(w);
+  const [first] = rows();
+  await finishV2Job(w.job(id), "done", null, w.deps);
+  w.active.delete(w.job(id).childSessionID);
+  const next = await continueJob(id, { prompt: "next round", sessionID: PARENT }, w.deps);
+  assert.equal(next.ok, true, JSON.stringify(next));
+  assert.deepEqual(rows().map((r) => [r.job_id, r.unit, r.arm]), [[id, id, first.arm], [next.job.id, id, first.arm]]);
+
+  w.job(next.job.id).status = "paused";
+  assert.equal((await resumeJob(next.job.id, w.deps)).ok, true);
+  const resumed = rows()[1];
+  assert.equal(resumed.session_id, w.job(next.job.id).childSessionID);
+  assert.deepEqual([resumed.unit, resumed.arm], [id, first.arm]);
+  assert.equal(atCreate.at(-1).job_id, next.job.id);
+});
+
+test("notes test: a broken test never blocks or fails a launch", async () => {
+  const { w } = await trialWorld({ db: () => Promise.reject(new Error("disk full")) });
+  const id = await start(w);
+  assert.equal(w.job(id).launchState, "running");
 });

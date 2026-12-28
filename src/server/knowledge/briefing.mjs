@@ -78,9 +78,10 @@ export function composeBriefing({ rules = [], held = [], section = "", entries =
  * isActive() (engine enabled && !observeOnly; may be async), projectRules(slug, {repoRules}) → string[]
  * (default: bullets of projects/<slug>/rules.md when repoRules is box-only), heldRules(slug) → string[] (rules added outside
  * Manta: shown as unconfirmed reference notes, never as standing rules), scanner (secretScan.mjs; absent → no off-box briefing),
+ * withheld(sessionID) (notesTrial.mjs: true → the standing rules only),
  * dir, now.
  */
-export function createBriefings({ state, store, registry, sessionMap, settings, estimateTokens, getSession, isActive = () => true, projectRules, heldRules, onApplied, scanner, dir = statePath("knowledge", ".briefings"), now = Date.now } = {}) {
+export function createBriefings({ state, store, registry, sessionMap, settings, estimateTokens, getSession, isActive = () => true, projectRules, heldRules, onApplied, scanner, withheld = async () => false, dir = statePath("knowledge", ".briefings"), now = Date.now } = {}) {
   const db = state.db;
   // Sessions Manta itself pins to a project's briefing although they are excluded kinds (an agent trial's copy of a project): a
   // trial must receive what a real task of that agent in that project receives. In memory only — a trial lasts minutes.
@@ -103,11 +104,12 @@ export function createBriefings({ state, store, registry, sessionMap, settings, 
   }
 
   /** The briefing of project `slug`, made of what `read` and `redact` let through; `common`: may common pages be listed? */
-  async function compose(slug, { common, read = store.read, redact = (t) => t }) {
+  async function compose(slug, { common, read = store.read, redact = (t) => t, rulesOnly = false }) {
     const eff = await settings.effectiveRepoRules(slug);
     const mode = (await settings.effective(slug)).sharing;
     const clean = (lines) => Promise.all(lines.map((l) => redact(l)));
     const rules = await clean(await (projectRules ?? defaultRules)(slug, { repoRules: eff.repoRules }));
+    if (rulesOnly) return redact(composeBriefing({ rules, estimateTokens }));
     const overview = await read(`projects/${slug}/overview.md`);
     const section = overview ? (getSection(overview, "Briefing") ?? "") : "";
     const pages = (await store.listPages()).filter((p) => p.startsWith(`projects/${slug}/runbooks/`) || (common && readsCommons(mode) && p.startsWith("commons/howto/")));
@@ -176,6 +178,9 @@ export function createBriefings({ state, store, registry, sessionMap, settings, 
     return precomputeOffBox(slug, check);
   }
 
+  /** The standing rules alone: what a task in the notes test's group without notes gets (never cached). */
+  const rulesText = async (slug, offBox) => compose(slug, { common: false, rulesOnly: true, ...(offBox ? { redact: checker().redact } : {}) });
+
   async function precomputeAll() {
     for (const p of await registry.list()) await precompute(p.slug).catch((e) => console.warn("[knowledge] briefing precompute failed:", e?.message ?? e));
   }
@@ -208,7 +213,7 @@ export function createBriefings({ state, store, registry, sessionMap, settings, 
     if (!offBox) return (await readSessionText(sessionFile(sid))) || readSessionText(offSessionFile(sid));
     const kept = await readSessionText(offSessionFile(sid));
     if (kept !== "") return checker().redact(kept);
-    const text = await offProject(slug);
+    const text = (await withheld(sid)) ? await rulesText(slug, true) : await offProject(slug);
     await mkdir(dir, { recursive: true });
     await writeFile(offSessionFile(sid), text);
     return text;
@@ -254,7 +259,7 @@ export function createBriefings({ state, store, registry, sessionMap, settings, 
         return NONE();
       }
 
-      const text = offBox ? await offProject(slug) : await forProject(slug);
+      const text = (await withheld(sessionID)) ? await rulesText(slug, offBox) : offBox ? await offProject(slug) : await forProject(slug);
       const file = offBox ? offSessionFile(sessionID) : sessionFile(sessionID);
       if (text === "") return NONE();
       let token = row?.state === "pending" && row.token && (await readSessionText(file)) === text ? row.token : null;
