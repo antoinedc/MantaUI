@@ -22,8 +22,8 @@ export const ASK_SQL = Object.freeze({
   pendingReadings: "SELECT * FROM ask_reading WHERE state='pending' AND at>=? ORDER BY at",
   leftReadings: "SELECT * FROM ask_reading WHERE state IN ('failed','done') AND at>=?",
   tiedTo: "SELECT ask_id FROM ask_message WHERE message_id=? AND ask_id<>''",
-  update: "UPDATE ask SET title=?,state=?,now_text=?,now_at=?,result=?,link=?,reason=?,updated_at=?,ended_at=?,needs_text=?,wait_text=?,wait_until=?,wait_at=? WHERE id=?",
-  clearFacts: "UPDATE ask SET needs_text=NULL,wait_text=NULL,wait_until=NULL,wait_at=NULL WHERE id=?",
+  update: "UPDATE ask SET title=?,state=?,now_text=?,now_at=?,result=?,link=?,reason=?,updated_at=?,ended_at=?,needs_text=?,wait_text=?,wait_until=?,wait_at=?,wait_ref=? WHERE id=?",
+  clearFacts: "UPDATE ask SET needs_text=NULL,wait_text=NULL,wait_until=NULL,wait_at=NULL,wait_ref=NULL WHERE id=?",
   resetPicks: "UPDATE ask SET picks=NULL,picked_at=NULL,gave_up=NULL WHERE id=?",
   picked: "UPDATE ask SET picks=COALESCE(picks,0)+1,picked_at=? WHERE id=?",
   gaveUp: "UPDATE ask SET gave_up=? WHERE id=?",
@@ -140,9 +140,11 @@ export function createAskStore({ handle, now = Date.now }) {
       if (said || patch.now_text != null) next.now_at = at;
       // A new sub-line or a change of state outdates what the line waited for or needed.
       const stated = !!(patch.needs_text || patch.wait_text);
-      if (!stated && (patch.now_text != null || next.state !== before.state)) Object.assign(next, { needs_text: null, wait_text: null, wait_until: null, wait_at: null });
+      if (!stated && (patch.now_text != null || next.state !== before.state)) Object.assign(next, { needs_text: null, wait_text: null, wait_until: null, wait_at: null, wait_ref: null });
+      // a wait said anew keeps no older reference
+      else if (patch.wait_text && patch.wait_ref === undefined) next.wait_ref = null;
       run(ASK_SQL.update, next.title, next.state, next.now_text, next.now_at, next.result, next.link, next.reason, at, next.ended_at,
-        next.needs_text, next.wait_text, next.wait_until, next.wait_at, id);
+        next.needs_text, next.wait_text, next.wait_until, next.wait_at, next.wait_ref, id);
       // Tries start afresh with a stated reason, or when the line is taken up again. A bare sub-line doesn't, or a model could loop itself.
       if (stated || (next.state === "open" && before.state !== "open")) resetPicks(id);
       // A line that reopens has not been seen finished.

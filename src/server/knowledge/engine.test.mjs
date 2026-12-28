@@ -487,6 +487,35 @@ test("after a restart a task's notes are pinned and served once the registry is 
   }
 });
 
+test("after a restart search and read answer once the registry is open: they don't wait for the notes refresh", async () => {
+  let hold = null; // while set, the notes refresh (the briefings of the known projects) waits for it
+  const { engine, repo } = await rig({ over: { projectRules: async () => (await hold?.promise, []) } });
+  await engine.start();
+  const { slug } = await engine.pinForTask({ sessionID: "ses_first", directory: repo, force: true });
+  const path = `projects/${slug}/gotchas.md`;
+  await engine.store.commit({ path, content: "# Gotchas\n\nThe zebra port is taken.\n", message: "a page" });
+  await engine.refreshDerived();
+  await engine.stop();
+  hold = Promise.withResolvers();
+  const restarted = engine.start();
+  try {
+    const answered = await Promise.race([
+      (async () => {
+        const { hits } = await engine.search({ sessionID: "ses_first", query: "zebra", sources: ["wiki"] });
+        const page = await engine.readPage({ sessionID: "ses_first", ref: hits[0]?.ref });
+        return [hits[0]?.ref, page.title];
+      })(),
+      restarted.then(() => "the notes refresh finished first"),
+      new Promise((r) => setTimeout(() => r("waited"), 5000)),
+    ]);
+    assert.deepEqual(answered, [`page:${path}`, "Gotchas"]);
+  } finally {
+    hold.resolve();
+    await restarted;
+    await engine.stop();
+  }
+});
+
 test("checkForTask and pinForTask mark a layer that failed to start as permanent", async () => {
   const { engine, repo } = await rig({ over: { git: { run: async () => { throw new Error("git is broken"); } } } });
   await assert.rejects(engine.checkForTask({ directory: repo }), (e) => e.permanent === true);

@@ -162,8 +162,9 @@ dialog.wm-sheet:has(:is(.wm-pvers, .wm-pshare):popover-open) .wm-pframe { pointe
 .wm-pn-l { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 8px 8px; }
 .wm-pn-sec { display: flex; align-items: center; gap: 6px; margin: 0; padding: 10px 8px 4px; color: var(--tx3); font: 600 11.5px var(--font-sans); letter-spacing: 0.05em; text-transform: uppercase; }
 .wm-pn-ul { margin: 0; padding: 0; list-style: none; }
-.wm-pn-row { display: flex; align-items: flex-start; gap: 4px; }
-.wm-pn-row > .wm-pn-i { flex: 1 1 auto; min-width: 0; }
+.wm-pn-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px; }
+.wm-pn-row > .wm-pn-at { flex-basis: 100%; margin: -6px 0 6px; padding-left: 38px; text-align: left; }
+.wm-pn-row > .wm-pn-i { flex: 1 1 0; min-width: 0; }
 .wm-pn-rm { flex: none; align-self: flex-start; padding: 4px 6px; border-radius: 6px; color: var(--tx3); }
 .wm-pn-row > .wm-pn-rm, .wm-pn-np > .wm-pn-rm { margin-top: 6px; }
 .wm-pn-np > .wm-pn-b { flex: 1 1 auto; }

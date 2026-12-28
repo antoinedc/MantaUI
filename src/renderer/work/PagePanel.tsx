@@ -22,7 +22,7 @@ import { PageFrame, type PageFrameHandle } from "./PageFrame";
 import type { FrameMessage } from "./pagePins";
 import { hasPopover, NoteEditor, NotesButton, popoverOpen } from "./PageNotes";
 import { nextNumber } from "./pageNotesView";
-import { usePagePins } from "./usePagePins";
+import { usePagePins, usePageVoice } from "./usePagePins";
 import { agoText, sharedText, versionLabel } from "./pageView";
 import { ReadState } from "./ReadState";
 import { DelayedLoader } from "./DelayedLoader";
@@ -198,6 +198,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
     stopAdding();
     showList();
   }, [stopAdding, showList]);
+  usePageVoice(pins, { row: data?.row, page, ready: Boolean(page && src && hasPopover()), audioBase: originOf(page?.url), onSent: openNotes });
   // a note the person closed: back to the list it came from, else to the bar's button
   useEffect(() => {
     if (!back) return;
@@ -339,11 +340,12 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
         <NoteEditor
           key={edit.seq}
           edit={edit}
-          number={edit.note?.n ?? nextNumber(pins.spots, pins.notes, edit.anchor.id, pins.retired)}
-          ask={edit.anchor.id !== undefined ? pins.spots.find((s) => s.id === edit.anchor.id)?.ask : undefined}
+          number={edit.note?.n ?? nextNumber(pins.spots, pins.notes, edit.anchor?.id, pins.retired)}
+          ask={edit.anchor?.id !== undefined ? pins.spots.find((s) => s.id === edit.anchor?.id)?.ask : undefined}
           asker={data?.row.agentName || data?.row.agent || "The agent"}
           sessionId={data?.row.sessionId ?? shownId}
           frameRef={frameRef}
+          unsaved={pins.unsaved}
           onSave={pins.saveEdit}
           onClose={pins.closeEdit}
           onDismiss={pins.dismissEdit}

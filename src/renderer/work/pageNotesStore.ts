@@ -11,7 +11,8 @@ export type PageNote = {
   n: number;
   /** The version it was made on (or attached to). */
   version: number;
-  anchor: PinAnchor;
+  /** Where on the page. Null: the whole page (no marker). */
+  anchor: PinAnchor | null;
   /** The words (typed, or the transcript of a voice note). */
   text: string;
   voices: NoteVoice[];
