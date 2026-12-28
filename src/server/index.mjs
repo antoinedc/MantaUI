@@ -70,6 +70,7 @@ import { isPrivateServerUrl } from "../shared/transport.mjs";
 import { checkKey } from "../coordinator/machines/freestyle.mjs";
 import { createOwnServers } from "./ownServers.mjs";
 import { createServersApi, readBox } from "./serversApi.mjs";
+import { createSandboxTime } from "./sandboxTime/api.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
@@ -927,8 +928,16 @@ const workers = await createWorkers({
   onAccountRefused: (why) => void ownFreestyleKey.refused(why),
   ownServers,
 });
+// Where sandbox time goes (sandboxTime/): nothing is read until the page asks. (`openedRegistry` is made below; it is read at a call.)
+const sandboxTime = createSandboxTime({
+  projects: async () => {
+    const registry = await openedRegistry();
+    if (!registry) throw new Error("the project registry isn't ready yet");
+    return registry.list();
+  },
+});
 // The app's calls about them. Its address is the one the box really has, Tailscale included: a server, unlike a machine, can use that.
-const serversApi = createServersApi({ ownServers, views: () => workers.servers(), sandboxes: () => workers.sandboxes(), setFreestyleLimit: (key, value) => workers.setFreestyleLimit(key, value), setTaskLimit: (value) => local.setTaskLimit(value), box: () => readBox({ runningTasks: () => delegateEngine.runningJobCount(), places: maxRunningJobs(), limits: local.taskLimitState }), address: () => publicBaseUrl(), publish: () => bus.publish({ kind: "servers.changed" }) });
+const serversApi = createServersApi({ ownServers, views: () => workers.servers(), sandboxes: () => workers.sandboxes(), setFreestyleLimit: (key, value) => workers.setFreestyleLimit(key, value), setTaskLimit: (value) => local.setTaskLimit(value), sandboxTime, box: () => readBox({ runningTasks: () => delegateEngine.runningJobCount(), places: maxRunningJobs(), limits: local.taskLimitState }), address: () => publicBaseUrl(), publish: () => bus.publish({ kind: "servers.changed" }) });
 const boxTimeZone = createBoxTimeZone({
   loadStored: async () => (await local.configGet())?.boxTimeZone ?? null,
   saveStored: async (tz) => void (await local.configUpdate({ boxTimeZone: tz })),
