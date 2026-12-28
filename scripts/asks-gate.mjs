@@ -57,13 +57,13 @@ const messagesOf = (db) => {
 
 // ---------- the private folder ----------
 
-function privateFolder(dir) {
+export function privateFolder(dir) {
   const path = resolve(dir);
   if (!existsSync(path)) mkdirSync(path, { recursive: true, mode: 0o700 });
   else if (statSync(path).mode & 0o077) throw new Error(`${path} must be readable by its owner only (chmod 700, or name a new folder)`);
   return path;
 }
-function writePrivate(path, text, flag = "w") {
+export function writePrivate(path, text, flag = "w") {
   writeFileSync(path, text, { mode: 0o600, flag });
   chmodSync(path, 0o600);
 }

@@ -76,6 +76,19 @@ const BASE_SCHEMA = [
     CREATE TABLE IF NOT EXISTS session_origin (session_id TEXT PRIMARY KEY, directory TEXT NOT NULL, slug TEXT, canonical_id TEXT);
     `,
   ],
+  [
+    // the shared-knowledge test (notesTrial.mjs): one row per task round
+    "notes-trial-1",
+    `
+    CREATE TABLE IF NOT EXISTS notes_trial (
+      job_id TEXT PRIMARY KEY, trial TEXT NOT NULL, unit TEXT NOT NULL, arm TEXT NOT NULL,
+      session_id TEXT, parent_session_id TEXT, slug TEXT, agent TEXT, place TEXT,
+      started_at INTEGER, ended_at INTEGER, status TEXT, usd REAL, tokens INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS notes_trial_session ON notes_trial(session_id);
+    CREATE INDEX IF NOT EXISTS notes_trial_unit ON notes_trial(unit);
+    `,
+  ],
 ];
 
 /**

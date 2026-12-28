@@ -413,6 +413,30 @@ describe("briefing delivery", () => {
   });
 });
 
+describe("a task's first request and a server that doesn't answer", () => {
+  const real = (fetch) => createBriefing({ fetch, base: () => "http://manta.test", headers: () => ({}), directory: () => "/work/proj" });
+  const answerAfter = (ms) => async (url, init = {}) => {
+    if (init.method !== "GET") return new Response("{}");
+    await sleep(ms);
+    return new Response(JSON.stringify({ text: BRIEF, token: "t" }));
+  };
+
+  test("notes that take 2 seconds are still in the first request", async () => {
+    const system = [IDENTITY];
+    await real(answerAfter(2000)).onContext(ev(system));
+    assert.deepEqual(system.map((x) => x.text), [IDENTITY.text, BRIEF]);
+  });
+
+  test("the request goes out after 3 seconds without them", async () => {
+    const system = [IDENTITY];
+    const t0 = Date.now();
+    await real(answerAfter(4500)).onContext(ev(system));
+    const waited = Date.now() - t0;
+    assert.ok(waited >= 2900 && waited < 4000, `waited ${waited} ms`);
+    assert.deepEqual(system, [IDENTITY]);
+  });
+});
+
 describe("installBriefing / plugin entry wiring", () => {
 
   test("registers ONLY the context and compaction hooks (never title / generate), for every provider", async () => {
@@ -621,6 +645,54 @@ describe("knowledge_search", () => {
     assert.match(await t.execute({ query: "x" }, CTX), /^Search failed: the query was rejected/);
     assert.match(await t.execute({ query: "" }, CTX), /^Invalid query/);
     assert.match(await t.execute({ query: "x".repeat(201) }, CTX), /^Invalid query/);
+  });
+});
+
+describe("a search or read nothing answered", () => {
+  /** `answers`: one per request, the last one repeats; an Error is thrown. */
+  function flaky(...answers) {
+    const sent = [];
+    globalThis.fetch = async () => {
+      sent.push(Date.now());
+      const a = answers[Math.min(sent.length, answers.length) - 1];
+      if (a instanceof Error) throw a;
+      return new Response(JSON.stringify(a.body), { status: a.status ?? 200 });
+    };
+    return sent;
+  }
+  const dropped = () => Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+
+  for (const [name, args, body] of [
+    ["knowledge_search", { query: "x" }, { hits: [], truncated: false }],
+    ["knowledge_read", { ref: "page:x" }, { kind: "page", title: "T", body: "b" }],
+  ]) {
+    test(`${name} is tried once more, a second later`, async () => {
+      const sent = flaky(dropped(), { body });
+      assert.doesNotMatch(await tool(name).execute(args, CTX), /failed/);
+      assert.equal(sent.length, 2);
+      assert.ok(sent[1] - sent[0] >= 950, `${sent[1] - sent[0]} ms`);
+    });
+  }
+
+  test("only once, then the task is told to carry on", async () => {
+    const sent = flaky(dropped());
+    assert.match(await tool("knowledge_search").execute({ query: "x" }, CTX), /not reachable.*Carry on without it/);
+    assert.equal(sent.length, 2);
+  });
+
+  test("an HTTP error and the 20 s timeout are answers: not tried again", async () => {
+    const refused = flaky({ status: 503, body: { error: "unavailable" } });
+    await tool("knowledge_search").execute({ query: "x" }, CTX);
+    assert.equal(refused.length, 1);
+    const slow = flaky(new DOMException("timed out", "TimeoutError"));
+    await tool("knowledge_read").execute({ ref: "page:x" }, CTX);
+    assert.equal(slow.length, 1);
+  });
+
+  test("a note is never sent twice", async () => {
+    const sent = flaky(dropped());
+    await tool("knowledge_note").execute({ kind: "howto", text: "x", refs: ["commit:abcdef1"] }, CTX);
+    assert.equal(sent.length, 1);
   });
 });
 

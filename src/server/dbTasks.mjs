@@ -23,6 +23,7 @@ import { mapProjects, openStoreReader } from "../coordinator/store/readers.mjs";
 import { ARCHIVE_TASKS } from "./historyArchiveTasks.mjs";
 import { statusLineOf } from "./sessionLine.mjs";
 import { mapTimeline } from "../shared/opencodeV2.mjs";
+import { sandboxTimeSteps, sandboxTimeSummary } from "./sandboxTime/task.mjs";
 
 export const WINDOW_TOKEN = "/*RANGE*/";
 const MAXT = 8_640_000_000_000_000; // beyond any epoch ms
@@ -881,4 +882,4 @@ function forkUsesKeptFiles(db, { sessionId }) {
   return forks.some((f) => f.fork_session_id === sessionId || !!names.get(f.id, `/kept/${sessionId}/`));
 }
 
-export const TASKS = { forkUsesKeptFiles, sessionLastLines, ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerSessions, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, projectWindow, topicSessionFacts, topicUnitMessages, topicHistory, ...ARCHIVE_TASKS };
+export const TASKS = { forkUsesKeptFiles, sessionLastLines, ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerSessions, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, projectWindow, topicSessionFacts, topicUnitMessages, topicHistory, sandboxTime: sandboxTimeSummary, sandboxTimeSteps, ...ARCHIVE_TASKS };

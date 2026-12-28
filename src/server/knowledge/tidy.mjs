@@ -579,7 +579,13 @@ export function createDowngradeCleanup(kc) {
     return out.applied > 0;
   }
 
+  /** Does project `slug` no longer feed shared pages? A row of no known project says nothing. */
+  const stoppedSharing = (s, slug) => Boolean(slug) && !feedsShared(effectiveFor(s, slug).sharing);
+
+  // A page's contributor rows of stopped projects stay until its text is gone or rewritten: the off-box check (offBox.mjs) reads them.
   async function sharedPages(dropped, report) {
+    const s = await settings.get();
+    const stopped = (slug) => dropped.has(slug) || stoppedSharing(s, slug);
     for (const p of await store.listPages()) {
       if (!(p.startsWith("commons/") || p.startsWith("user/")) || p === PREFERENCES_PATH || p === "user/global-block.md") continue;
       const src = await store.read(p);
@@ -589,9 +595,11 @@ export function createDowngradeCleanup(kc) {
       const fm = sourcesOf(src);
       const mineRefs = new Set([...rows.filter((r) => dropped.has(r.slug)).map((r) => r.ref), ...fm.filter((r) => dropped.has(attribute(r)))]);
       if (mineRefs.size === 0) continue;
-      const others = [...new Set([...rows.filter((r) => !dropped.has(r.slug)).map((r) => r.ref), ...fm.filter((r) => !dropped.has(attribute(r)))])].filter((r) => !mineRefs.has(r));
+      // (also without what an earlier stop left on the page)
+      const leftOut = new Set([...mineRefs, ...rows.filter((r) => stopped(r.slug)).map((r) => r.ref), ...fm.filter((r) => stopped(attribute(r)))]);
+      const others = [...new Set([...rows.map((r) => r.ref), ...fm])].filter((r) => !leftOut.has(r));
       const area = p.split("/")[0];
-      const slugs = [...dropped];
+      const slugs = [...new Set([...dropped, ...rows.map((r) => r.slug).filter(stopped)])];
       if (others.length === 0) {
         const userSet = await blame.userLines(p);
         const body = parsePage(src).body;
@@ -606,12 +614,11 @@ export function createDowngradeCleanup(kc) {
           continue;
         }
       }
-      const r = await commit([{ path: p, content: updateFrontMatter(src, { sources: fm.filter((x) => !mineRefs.has(x)) }) }], `Dropped sources from ${p}: project stopped sharing`, "References into a project that no longer shares were removed.");
+      const r = await commit([{ path: p, content: updateFrontMatter(src, { sources: fm.filter((x) => !leftOut.has(x)) }) }], `Dropped sources from ${p}: project stopped sharing`, "References into a project that no longer shares were removed.");
       if (r.changed) {
         record(`Removed references to a project that stopped sharing from ${pageTitle(src, p)}`, others.length === 0 ? "The page contains lines you wrote, so it was kept." : "Other projects still back the page.", r.sha, area, null, slugs);
         report.pages++;
       }
-      rules.dropContribs(p, slugs);
       if (others.length > 0) {
         let done = false;
         try {
@@ -619,8 +626,10 @@ export function createDowngradeCleanup(kc) {
         } catch (e) {
           log("[knowledge] downgrade rewrite failed:", e?.message ?? e);
         }
-        if (done) report.rewritten = (report.rewritten ?? 0) + 1;
-        else {
+        if (done) {
+          rules.dropContribs(p, slugs);
+          report.rewritten = (report.rewritten ?? 0) + 1;
+        } else {
           savePending([...listPending().filter((x) => x.path !== p), { path: p, slugs, attempts: 1, next: now() + 15 * 60_000 }]);
           changes.add({ kind: "waiting", summary: `Rewriting ${pageTitle(src, p)} is waiting`, reason: "It mixes what several projects contributed and one stopped sharing, so it needs a rewrite; no model could do it just now. It will be retried.", area, undoable: false });
         }
@@ -645,15 +654,19 @@ export function createDowngradeCleanup(kc) {
       }
       const src = await store.read(item.path);
       if (src === null) continue;
-      const refs = [...new Set([...rules.contribs(item.path).map((r) => r.ref), ...sourcesOf(src)])];
+      const rows = rules.contribs(item.path);
+      const leftOut = new Set(rows.filter((r) => stoppedSharing(s, r.slug)).map((r) => r.ref));
+      const refs = [...new Set([...rows.map((r) => r.ref), ...sourcesOf(src)])].filter((r) => !leftOut.has(r) && !stoppedSharing(s, attribute(r)));
       let done = false;
       try {
         done = await rewriteWithout(item.path, refs, item.slugs ?? []);
       } catch (e) {
         log("[knowledge] downgrade rewrite retry failed:", e?.message ?? e);
       }
-      if (done) n++;
-      else {
+      if (done) {
+        rules.dropContribs(item.path, rows.map((r) => r.slug).filter((slug) => stoppedSharing(s, slug)));
+        n++;
+      } else {
         const attempts = (item.attempts ?? 0) + 1;
         if (attempts >= MAX_REWRITE_ATTEMPTS) {
           changes.add({ kind: "skipped", summary: `Gave up rewriting ${item.path}`, reason: `It still mixes what a project that stopped sharing contributed, and ${attempts} attempts didn't produce a rewrite. Edit or remove the page by hand.`, area: item.path.split("/")[0] });

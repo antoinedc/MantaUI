@@ -65,8 +65,11 @@ export const STATEMENTS = Object.freeze({
   pagesOfRun: "SELECT * FROM artifact INDEXED BY artifact_project WHERE project_slug=? AND created_at>=? AND created_at<=? AND +kind='page' AND (session_id=? OR job_id=?) ORDER BY created_at DESC, id DESC LIMIT ?",
   jobsOfSourceSince: "SELECT job_id FROM artifact WHERE created_at>=? AND source=? AND job_id IS NOT NULL ORDER BY created_at DESC LIMIT ?",
   itemNumbers: "SELECT id, number FROM item WHERE id IN (SELECT value FROM json_each(?))",
-  pruneIds: `SELECT id, kind, payload FROM artifact WHERE created_at<? AND NOT (${READY_SQL}) ORDER BY created_at LIMIT ?`,
+  pruneIds: `SELECT id, kind, payload, version_key FROM artifact WHERE created_at<? AND NOT (${READY_SQL}) ORDER BY created_at LIMIT ?`,
   deleteById: "DELETE FROM artifact WHERE id=?",
+  // a page's kept changes (work/pageChanges.mjs) go with its last version
+  prunePageChanges: "DELETE FROM page_change WHERE lineage=?",
+  prunePageHead: "DELETE FROM page_change_head WHERE lineage=?",
   metaGet: "SELECT value FROM work_meta WHERE key=?",
   metaSet: "INSERT INTO work_meta(key,value,at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, at=excluded.at",
 });
@@ -83,6 +86,9 @@ export function pageSql({ project, kinds = 0, cursor = false, older = false }) {
     kinds ? `+kind IN (${Array(kinds).fill("?").join(",")})` : null, older ? null : "superseded_by IS NULL"].filter(Boolean);
   return `SELECT * FROM artifact WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ?`;
 }
+
+/** A page's name across its versions: a hash of the version key, which also holds the project or task scope. */
+export const lineageOf = (versionKey) => createHash("sha256").update(versionKey).digest("hex").slice(0, 24);
 
 const parse = (s) => { try { return JSON.parse(s); } catch { return {}; } };
 
@@ -425,7 +431,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     return {
       url: typeof payload.pageId === "string" ? pageUrl(payload.pageId) : null,
       // `lineage` names the page across its versions (a hash of the version key, which also holds the project or task scope): the app keeps an unsent note under it, so a new version or another version of the same page keeps it and another page never gets it
-      lineage: createHash("sha256").update(r.version_key).digest("hex").slice(0, 24),
+      lineage: lineageOf(r.version_key),
       version: before + 1, latestId: versions[0]?.id ?? r.id, versions,
       ...changesOf(before + 1, payload.changes),
       feedback: Array.isArray(payload.feedback) ? payload.feedback : [],
@@ -460,7 +466,13 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     const rows = handle.all(STATEMENTS.pruneIds, now() - RETENTION_MS, PRUNE_BATCH);
     const ids = rows.map((r) => r.id);
     for (const r of rows) {
-      handle.run(STATEMENTS.deleteById, r.id);
+      handle.tx(() => {
+        handle.run(STATEMENTS.deleteById, r.id);
+        if (r.kind !== "page" || handle.get(STATEMENTS.versionCount, r.version_key).n > 0) return;
+        const lineage = lineageOf(r.version_key);
+        handle.run(STATEMENTS.prunePageChanges, lineage);
+        handle.run(STATEMENTS.prunePageHead, lineage);
+      });
       try { await removeBody?.(r.id); } catch (e) { warn("[artifacts] couldn't remove a pruned body:", e?.code ?? e?.message ?? e); }
       const pageId = r.kind === "page" ? parse(r.payload).pageId : null;
       if (typeof pageId === "string") try { await removePage?.(pageId); } catch (e) { warn("[artifacts] couldn't remove a pruned page:", e?.code ?? e?.message ?? e); }

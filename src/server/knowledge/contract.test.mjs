@@ -111,6 +111,47 @@ afterEach(() => {
 });
 
 describe("plugin ↔ server (§11.2, §11.3)", { skip }, () => {
+  /** The real route, as the server calls it: `offBox` is its own answer about the caller; `url` is what was asked. */
+  async function get(engine, url, offBox) {
+    const u = new URL(url, "http://manta.test");
+    let out = null;
+    await handleKnowledgeRoute({ engine, req: { method: "GET" }, res: {}, path: u.pathname, url: u, readJsonBody: async () => undefined, respondJson: (_r, status, body) => (out = { status, body }), offBox });
+    return out;
+  }
+
+  test("only the server says a call leaves the box; nothing in the request does", async () => {
+    const secrets = [];
+    const setUp = new Set();
+    const { engine } = await rig({ over: { secretValues: () => secrets, isSandboxProject: (slug) => setUp.has(slug) } });
+    await engine.observeRaw(started("ses_one"));
+    await engine.store.commit({ path: "commons/howto/ship.md", content: "---\ntitle: Ship\n---\nship with made-up-secret-Zq81\n", message: "seed" });
+    await engine.refreshDerived();
+    secrets.push("made-up-secret-Zq81"); // stored after the page was written (the store refuses to write a known one)
+    const url = "/api/knowledge/page?sessionID=ses_one&ref=page%3Acommons%2Fhowto%2Fship.md";
+    // the box itself: as always
+    assert.match((await get(engine, url, false)).body.body, /made-up-secret-Zq81/);
+    assert.match((await get(engine, `${url}&offBox=true`, false)).body.body, /made-up-secret-Zq81/);
+    // a sandbox's call: no contributor is recorded for this page
+    const away = await get(engine, `${url}&offBox=false`, true);
+    assert.equal(away.status, 403);
+    assert.equal(away.body.error, "not-shared");
+    // one contributor, set up for sandboxes: it may leave, without the secret
+    const { slug } = engine.sessionMap.get("ses_one");
+    engine.state.db.prepare("INSERT INTO curator_contrib (path, ref, slug, at) VALUES (?, ?, ?, ?)").run("commons/howto/ship.md", "commit:abcdef1", slug, 1);
+    assert.equal((await get(engine, url, true)).status, 403);
+    setUp.add(slug);
+    assert.equal((await get(engine, url, true)).body.body.trim(), "ship with [REDACTED]");
+  });
+
+  test("an unexpected failure's text stays on the box", async () => {
+    const engine = { search: async () => { throw new Error("made-up detail /home/x/secret"); } };
+    const away = await get(engine, "/api/knowledge/search?sessionID=s&query=q", true);
+    assert.equal(away.status, 503);
+    assert.ok(!JSON.stringify(away.body).includes("made-up detail"));
+    assert.match(away.body.message, /Carry on without it/);
+    assert.equal((await get(engine, "/api/knowledge/search?sessionID=s&query=q", false)).body.error, "made-up detail /home/x/secret");
+  });
+
   test("knowledge_note: accepted, duplicate (200 accepted:false), a rejected note (400 invalid-note), an unmapped session", async () => {
     const { engine } = await rig({ sessions: { ses_unmapped: null } });
     const log = [];

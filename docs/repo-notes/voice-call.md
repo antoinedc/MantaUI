@@ -7,6 +7,12 @@ Spec `docs/superpowers/specs/2026-12-27-voice-mode-v1.md`; code `src/server/voic
 - Off unless box config `voiceMode` is `"on"` (no Settings row). The key is the **shared** secret `META_DEV_API_KEY`, read at each start.
 - A command is one entry in `commands.mjs`. Add an entry, not a branch in `desk.mjs`. Section 4's checks are pure, in `chooser.mjs`.
 - Handlers run in-process through `dispatch`, so voice does what the buttons do.
+- **Notes on a page** (`show_note`, `leave_note`, `send_notes`): the page panel registers them in the window (`usePageVoice`, `setPageHost`) and its notes
+  go to the box as `screen.page`. The box resolves "this": the note left last in this call on that page (until he opens another one), else the open
+  note, else the only draft. A send goes only when the numbers in his words (`chooser.mjs`) agree with the model's; else it asks which. With no
+  number, only plain words ("send it", "envoie cette note") send "this": a note described by what it says is asked about.
+  `did` code `ambiguous` = a note being written isn't added yet. A send is `sendPageNotes`, the composer's own, without the typed text. Note texts
+  lose secrets, e-mails and numbers (`lookup.scrub`, which is `withoutPrivate`) before they are spoken or put in the chooser's request; the note and the message keep them.
 - The turn log is `~/.manta/voice-log/<day>.jsonl` (0600, 14 days). The server log gets event names and codes only, never words.
 - **A question about a project** (`ask_project`, spec `2026-12-27-voice-project-questions.md`): `lookup.mjs` gets named read functions only
   (wired in `index.mjs`), never `rpc` or a sender; one tool-less model call writes the answer and code checks it (cited sources, numbers,
