@@ -3339,7 +3339,7 @@ export function ChatPanel({
     if (!hasPlanCard) return;
     let live = true;
     window.api.configGet().then(
-      (c) => live && setJobLimit(resolveMaxRunningJobs(c.maxRunningJobs).limit),
+      (c) => live && setJobLimit(resolveMaxRunningJobs(c?.maxRunningJobs).limit),
       // (unknown: the button stays usable and the box's own refusal is shown)
       (e: unknown) => console.warn("couldn't read the box's job limit:", e),
     );
