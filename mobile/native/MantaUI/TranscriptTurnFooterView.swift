@@ -13,12 +13,18 @@ import SwiftUI
 // reply text to act on.
 // ===========================================================================
 
+extension EnvironmentValues {
+    /// false in a chat that cannot be forked (a side chat): "Quote in new session" is left out.
+    @Entry var quoteInNewSession = true
+}
+
 struct TranscriptTurnFooterView: View {
     let footer: TranscriptTurnFooter
     let tokens: Tokens
     /// nil on a surface that cannot quote (the subagent drill-in).
     let onQuote: ((String, QuoteDestination) -> Void)?
 
+    @Environment(\.quoteInNewSession) private var quoteInNewSession
     @State private var showHint = false
     @State private var showSelect = false
     /// A quote chosen in the select-text sheet, fired once the sheet is really
@@ -27,7 +33,8 @@ struct TranscriptTurnFooterView: View {
 
     private var menuItems: [TranscriptReplyMenuModel.Item] {
         guard footer.isTurnEnd else { return [] }
-        return TranscriptReplyMenuModel.items(canQuote: onQuote != nil, turnText: footer.turnText)
+        return TranscriptReplyMenuModel.items(canQuote: onQuote != nil, newSession: quoteInNewSession,
+                                              turnText: footer.turnText)
     }
 
     var body: some View {

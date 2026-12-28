@@ -292,7 +292,7 @@ enum ComposerTypeahead {
     /// The actions the composer/store already implement and the overflow sheet.
     /// Abort appears only while a turn is running (that is the only time it is
     /// meaningful).
-    static func slashCommands(running: Bool) -> [SlashCommand] {
+    static func slashCommands(running: Bool, omitting: Set<String> = []) -> [SlashCommand] {
         var commands = [
             SlashCommand(id: "submit", title: "Submit", subtitle: "Send this message", kind: .submit),
             SlashCommand(id: "compact", title: "Compact", subtitle: "Summarise the conversation to free context", kind: .compact),
@@ -303,7 +303,12 @@ enum ComposerTypeahead {
         if running {
             commands.append(SlashCommand(id: "abort", title: "Abort", subtitle: "Stop the running turn", kind: .abort))
         }
-        return commands
+        return commands.filter { !omitting.contains($0.id) }
+    }
+
+    /// The built-ins a chat leaves out because it has no such action (a side chat: no clear, no fork).
+    static func omittedCommands(canClear: Bool, canFork: Bool) -> Set<String> {
+        Set([canClear ? nil : "clear", canFork ? nil : "fork"].compactMap { $0 })
     }
 
     /// The optional goal typed after a leading slash command: `/handoff fix the
@@ -397,7 +402,8 @@ enum ComposerTypeahead {
     /// `remote == nil` means the command list is unknown (still loading or
     /// failed): only the built-ins are recognised and everything else is a
     /// message — the same answer the desktop gives before its list arrives.
-    static func planSlashSend(text: String, running: Bool, remote: [OpencodeCommandInfo]?) -> SlashSendPlan {
+    static func planSlashSend(text: String, running: Bool, remote: [OpencodeCommandInfo]?,
+                              omitting: Set<String> = []) -> SlashSendPlan {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let parts = splitSlashText(trimmed) else { return .prompt }
         let builtin: SlashAction?
@@ -407,7 +413,7 @@ enum ComposerTypeahead {
         case "fork": builtin = .fork
         default: builtin = nil
         }
-        if let builtin {
+        if let builtin, !omitting.contains(parts.name.lowercased()) {
             if running {
                 return .refuse("Stop the agent or wait for it to finish before /\(parts.name.lowercased())")
             }

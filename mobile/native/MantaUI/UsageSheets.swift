@@ -70,7 +70,8 @@ struct ContextSheet: View {
     let bandColor: Color
     let tokens: Tokens
     let onCompact: () -> Void
-    let onClear: () -> Void
+    /// nil hides the row: a side chat cannot be cleared.
+    let onClear: (() -> Void)?
     /// "Hand off" (auto-handoff §10.8): ask for a handoff prompt for this chat.
     /// nil hides the row, so a surface that cannot hand off never shows a
     /// button that does nothing.
@@ -107,7 +108,9 @@ struct ContextSheet: View {
                 if allowsActions {
                     Section {
                         actionRow("Compact session", systemImage: "arrow.triangle.2.circlepath", onTap: { confirmingCompact = true })
-                        actionRow("Clear session", systemImage: "plus.circle", onTap: { confirmingClear = true })
+                        if onClear != nil {
+                            actionRow("Clear session", systemImage: "plus.circle", onTap: { confirmingClear = true })
+                        }
                         if let onHandOff {
                             // Not destructive: it only produces a handoff card, so it
                             // needs no confirm sheet.
@@ -126,7 +129,7 @@ struct ContextSheet: View {
             }
         }
         .confirmActionSheet(isPresented: $confirmingClear, copy: SessionConfirmCopy.clear) {
-            dismiss(); onClear()
+            dismiss(); onClear?()
         }
         .confirmActionSheet(isPresented: $confirmingCompact, copy: SessionConfirmCopy.compact) {
             dismiss(); onCompact()
@@ -221,7 +224,8 @@ struct ContextSheet: View {
     @ViewBuilder
     private var staleLine: some View {
         if let cache, isCold {
-            Text("Idle \(idleText(UsageMeters.idleMs(cache, now: Date()))) — the cache has gone cold. Clearing now saves re-billing \(UsageMeters.formatTokens(cache.staleTokens)) tokens.")
+            Text("Idle \(idleText(UsageMeters.idleMs(cache, now: Date()))) — the cache has gone cold."
+                 + (onClear == nil ? "" : " Clearing now saves re-billing \(UsageMeters.formatTokens(cache.staleTokens)) tokens."))
                 .font(.footnote)
                 .foregroundColor(tokens.warn)
         }

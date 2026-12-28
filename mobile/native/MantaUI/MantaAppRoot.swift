@@ -79,6 +79,9 @@ struct MantaAppRoot: View {
                 // BET-628 capture scene — raises the real ChatOverflowSheet so
                 // the Clear confirmation (native action sheet) is captureable.
                 ChatOverflowCaptureScene()
+            } else if let scene, scene == "side-chat" {
+                // A side chat's header and unavailable states, with invented data.
+                LineCaptureScene()
             } else if let scene, scene == "chat-loading" {
                 // D2 / BET-631 fixture: the transcript-shaped session-loading
                 // skeleton as a deterministic measurement scene (real

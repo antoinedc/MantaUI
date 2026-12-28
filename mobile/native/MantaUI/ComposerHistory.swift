@@ -22,11 +22,26 @@ enum PromptHistoryStore {
         "manta:window:\(tmuxSession):\(windowIndex):history"
     }
 
+    /// A side chat has no window: its history is kept under its ask id.
+    static func key(ask: String) -> String { "manta:ask:\(ask):history" }
+
+    static func read(ask: String, defaults: UserDefaults = .standard) -> [String] {
+        read(key: key(ask: ask), defaults: defaults)
+    }
+
+    static func append(_ text: String, ask: String, defaults: UserDefaults = .standard) {
+        append(text, key: key(ask: ask), defaults: defaults)
+    }
+
     /// nil session or nil index → []. JSON array of strings under key();
     /// missing key / malformed / non-string elements → [] (tolerant).
     static func read(tmuxSession: String?, windowIndex: Int?, defaults: UserDefaults = .standard) -> [String] {
         guard let tmuxSession, let windowIndex else { return [] }
-        guard let raw = defaults.string(forKey: key(tmuxSession: tmuxSession, windowIndex: windowIndex)),
+        return read(key: key(tmuxSession: tmuxSession, windowIndex: windowIndex), defaults: defaults)
+    }
+
+    private static func read(key: String, defaults: UserDefaults) -> [String] {
+        guard let raw = defaults.string(forKey: key),
               let data = raw.data(using: .utf8) else { return [] }
         guard let parsed = try? JSONSerialization.jsonObject(with: data) as? [Any] else { return [] }
         return parsed.compactMap { $0 as? String }
@@ -37,16 +52,20 @@ enum PromptHistoryStore {
     /// consecutive duplicate); cap at historyMax keeping the newest.
     static func append(_ text: String, tmuxSession: String?, windowIndex: Int?, defaults: UserDefaults = .standard) {
         guard let tmuxSession, let windowIndex else { return }
+        append(text, key: key(tmuxSession: tmuxSession, windowIndex: windowIndex), defaults: defaults)
+    }
+
+    private static func append(_ text: String, key: String, defaults: UserDefaults) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        var list = read(tmuxSession: tmuxSession, windowIndex: windowIndex, defaults: defaults)
+        var list = read(key: key, defaults: defaults)
         guard list.last != trimmed else { return }
         list.append(trimmed)
         if list.count > historyMax {
             list = Array(list.suffix(historyMax))
         }
         if let data = try? JSONSerialization.data(withJSONObject: list) {
-            defaults.set(String(data: data, encoding: .utf8), forKey: key(tmuxSession: tmuxSession, windowIndex: windowIndex))
+            defaults.set(String(data: data, encoding: .utf8), forKey: key)
         }
     }
 }
