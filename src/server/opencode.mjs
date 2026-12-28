@@ -1206,7 +1206,7 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
   const sent = await fileInputs(sessionId, attachments, { model: delivery ? undefined : model, signal });
   const body = { text: withAttachedFiles(text, sent.saved) };
   // the model is told a message was spoken inside the message itself: one removed while it waits takes that with it
-  const files = spoken ? [...sent.files, spokenNoteFile(spokenNoteText({ text, recordedAt: spoken.recordedAt }))] : sent.files;
+  const files = spoken ? [...sent.files, spokenNoteFile(spokenNoteText({ text: spoken.said ?? text, recordedAt: spoken.recordedAt }))] : sent.files;
   if (files.length) body.files = files;
   if (mentions?.length) {
     body.agents = mentions.map((m) => ({

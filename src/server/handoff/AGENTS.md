@@ -5,8 +5,14 @@ Notes for `src/server/handoff/`, moved out of the root AGENTS.md with the text u
 **During a switch (`isSwitching`), who keeps the message decides.** A sender that still has it (`admitPrompt` / `admitSynthetic`,
 and `deliver` with `mayRefuse`) is refused before anything is posted or stored: answering "accepted" lost text. Work whose
 producer can't try again, or already accepted into the delivery queue, goes through `admitOwned*` into the journal
-(`state.held`). Known gap: a journal entry OpenCode definitely refuses is still only reported and dropped
-(tests: `engine.switch.test.mjs`).
+(`state.held`). Known gap: a journal entry OpenCode definitely refuses is still only reported and dropped, unless an app
+sent it (tests: `engine.switch.test.mjs`).
+
+**Messages sent during a handoff wait on the box** (`handoff-queue-1`, spec 2026-12-28). `handingOff` (the text is being
+written, or a `clear` start is under way) makes `admit` journal every prompt and result; nothing cancels or restarts the
+handoff for one. The apps' own prompt comes through `admitUserPrompt` (never refused as busy, same `messageID` = one message);
+its refused messages move to `state.returned` and wait for the person (`cancelHeld` / `setHeldDelivery`). Every change to the
+waiting prompts calls `onHeldChanged`, which re-lists the chat's `inbox` frame (tests: `engine.queue.test.mjs`).
 
 <!-- from "## OpenCode V2 cutover / upgrade (`src/server/upgradeV2*.mjs`)" -->
 

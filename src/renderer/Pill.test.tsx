@@ -177,6 +177,17 @@ describe("Pill migration — ContextPill call site (BET-534 two-adopter rule)", 
     expect(pill.className).toContain("text-warn");
   });
 
+  it("the chip border rule: the context pill takes the accent, and the warn colour when the cache is cold", () => {
+    for (const [stale, tone] of [[false, null], [true, "warn"]] as const) {
+      h = renderHeader(stale);
+      const btn = h.container.querySelector("button.manta-ctx-pill")!;
+      expect(btn.classList.contains("wm-tone-chip-host")).toBe(true);
+      expect(btn.getAttribute("data-tone")).toBe(tone);
+      h.unmount();
+      h = null;
+    }
+  });
+
   it("stale ContextPill carries the cold token count inside the pill (BET-968)", () => {
     h = renderHeader(true, 344_000);
     const pill = pillSpan();

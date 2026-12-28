@@ -1,3 +1,4 @@
+import { applyPreamble } from "./handoff/engine.mjs";
 import { handoffMessageRule } from "./handoff/thread.mjs";
 import { mapTimeline } from "../shared/opencodeV2.mjs";
 import { inboxItemFromV2 } from "./streamInterp.mjs";
@@ -779,6 +780,22 @@ test("sendPrompt: what the model is told about a spoken message travels inside t
   const [drawn] = mapTimeline([{ type: "user", id: "msg_1", text: "yes, ship it", files: stored, time: { created: 1 } }], { sessionID: "ses_a" });
   assert.deepEqual(drawn.parts.map((p) => [p.type, p.text]), [["text", "yes, ship it"]]);
   assert.equal(inboxItemFromV2({ type: "user", id: "msg_1", payload: { text: "yes, ship it", files: stored } }).attachmentCount, 0);
+});
+
+test("sendPrompt: a spoken message that carries a handoff's text is still quoted as the words said", async () => {
+  const spoken = { noteId: "n1", recordedAt: 5 };
+  const carried = applyPreamble("prompt", { text: "yes, ship it", spoken }, "HANDOFF TEXT");
+  const calls = await withV2(
+    { "GET /api/session/ses_a": { data: SESSION() }, "POST /api/session/ses_a/prompt": { data: {} } },
+    async () => {
+      await sendPrompt({ sessionId: "ses_a", ...carried, delivery: "steer" });
+    },
+  );
+  const { body } = calls.find((c) => c.path.endsWith("/prompt"));
+  assert.match(body.text, /^HANDOFF TEXT/);
+  const note = Buffer.from(body.files[0].uri.replace("data:text/plain;base64,", ""), "base64").toString();
+  assert.match(note, /“yes, ship it” was spoken/);
+  assert.deepEqual(body.metadata, { spoken });
 });
 
 test("sendPrompt passes a message's metadata on, beside a spoken note's", async () => {

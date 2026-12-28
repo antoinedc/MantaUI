@@ -257,10 +257,41 @@ function workRpc(channel, args) {
 // Event shapes and their order follow src/server/handoff/engine.mjs (start, runStart, commit).
 // With FIXTURE_HANDOFF_RUN=1 the box also lists `handoff-run-1`: it answers the row and the pause in thread:get, and
 // /__control handoff-row-{suggested,waiting,running,failed,none} puts each state at the end of the thread.
+// With FIXTURE_HANDOFF_QUEUE=1 as well it lists `handoff-queue-1`: a prompt sent while the row is running is held,
+// listed in the inbox, and delivered when the handoff ends (or, on failure, to the current session).
 const HANDOFF = process.env.FIXTURE_HANDOFF === "1";
 const HANDOFF_RUN = HANDOFF && process.env.FIXTURE_HANDOFF_RUN === "1";
+const HANDOFF_QUEUE = HANDOFF_RUN && process.env.FIXTURE_HANDOFF_QUEUE === "1";
 const DELETED_PART = "session-handoff-a";
-const thread = { parts: [], messages: {}, marked: {}, records: [], running: null, row: null, prompts: [], seq: 0 };
+const thread = { parts: [], messages: {}, marked: {}, records: [], running: null, row: null, prompts: [], seq: 0, held: [], rev: 0 };
+
+const handingOff = () => HANDOFF_QUEUE && (thread.running !== null || thread.row?.state === "running");
+
+function inboxSnapshot(sessionID) {
+  const items = sessionID === liveSession()
+    ? thread.held.map(({ messageId, text, createdAt, attachmentCount }) =>
+        ({ id: messageId, text, delivery: "steer", createdAt, attachmentCount }))
+    : [];
+  return { epoch: "fixture", rev: thread.rev, items };
+}
+
+function sendInbox(sessionID) {
+  thread.rev += 1;
+  wsSend({ kind: "stream", sub: "inbox", sessionId: sessionID, payload: inboxSnapshot(sessionID) });
+}
+
+/** Deliver what was held, in order, to the session the conversation is now in. */
+function releaseHeld() {
+  if (!thread.held.length) return;
+  const to = liveSession();
+  for (const { text } of thread.held.splice(0)) {
+    thread.prompts.push({ sessionId: to, text });
+    threadMessage(to, "user", text);
+  }
+  sendInbox(to);
+  startTurn(to);
+  answerTurn(to, "Noted.", 500);
+}
 
 function threadMessage(sessionID, role, text) {
   const id = `msg_fixture_${String(++thread.seq).padStart(4, "0")}`;
@@ -327,6 +358,7 @@ function handoffRow(state) {
     ? { id, state, paused: state === "running", ...(record.reason ? { reason: record.reason } : {}) }
     : null;
   handoffEvent(record);
+  if (!handingOff()) releaseHeld();
   return record;
 }
 
@@ -351,6 +383,7 @@ function handOff() {
     Object.assign(record, { state: "committed", updatedAt: Date.now() });
     handoffEvent(record);
     answerTurn(successorId, `Answer ${27 + n}: carrying on.`, 1000);
+    releaseHeld();
   }, 1500);
 }
 
@@ -391,6 +424,8 @@ function handoffRpc(channel, args) {
         parts: thread.parts.filter((id) => id !== thread.running?.successorId).map((sessionId) => ({ sessionId })),
         handoff: thread.running ? { id: thread.running.id, state: "running", paused: HANDOFF_RUN } : thread.row,
       };
+    case "opencode:inbox":
+      return inboxSnapshot(args[0]);
     case "handoff:create":
       // A press with `start` begins writing at once; without it the box only offers a suggestion.
       return { handoff: handoffRow(args[0]?.start ? "running" : "suggested") };
@@ -410,7 +445,12 @@ function handoffRpc(channel, args) {
       return opts.view ? tail.map((m) => (m.info.id === thread.marked[sessionID] ? { ...m, view: { handoff: true } } : m)) : tail;
     }
     case "opencode:prompt": {
-      const { sessionId, text } = args[0] ?? {};
+      const { sessionId, text, messageID, attachments } = args[0] ?? {};
+      if (handingOff()) {
+        thread.held.push({ messageId: messageID, text, createdAt: Date.now(), attachmentCount: attachments?.length ?? 0 });
+        sendInbox(liveSession());
+        return { held: true, messageId: messageID, deliveredTo: liveSession() };
+      }
       thread.prompts.push({ sessionId, text });
       if (!thread.messages[sessionId]) return new Error(`opencode prompt 404: no session ${sessionId}`);
       threadMessage(sessionId, "user", text);
@@ -531,7 +571,7 @@ const server = http.createServer((req, res) => {
 
   if (HANDOFF && pathname === "/api/version") {
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ version: "0.0.0-fixture", capabilities: ["handoff-thread-1", "transcript-view-1", ...(HANDOFF_RUN ? ["handoff-run-1"] : [])] }));
+    res.end(JSON.stringify({ version: "0.0.0-fixture", capabilities: ["handoff-thread-1", "transcript-view-1", ...(HANDOFF_RUN ? ["handoff-run-1"] : []), ...(HANDOFF_QUEUE ? ["handoff-queue-1"] : [])] }));
     return;
   }
 

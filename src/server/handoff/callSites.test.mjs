@@ -96,9 +96,9 @@ test("promptDelivery resolves before anything is queued, and again at drain time
 
 test("the client send and command rpc handlers run the resolver before anything else", () => {
   const rpc = read("rpc.mjs");
-  assert.match(rpc, /const result = handoff && userInput \? await handoff\.admitPrompt\(userInput\) : await oc\.sendPrompt\(userInput\);/);
+  assert.match(rpc, /const result = handoff && userInput \? await handoff\.admitUserPrompt\(userInput\) : await oc\.sendPrompt\(userInput\);/);
   assert.match(rpc, /const \{ appGenerated, \.\.\.clientInput \} = input \?\? \{\};\s*const userInput = input && \{ \.\.\.clientInput, origin: appGenerated === true \? "unknown" : "user" \};/, "the user origin is set server-side, after the client's fields; a client can only lower it");
-  assert.match(rpc, /if \(handoff && input\) input = \{ \.\.\.input, sessionId: handoff\.guardCommand\(input\.sessionId\)\.target \};/);
+  assert.match(rpc, /if \(handoff && input\) input = \{ \.\.\.input, sessionId: handoff\.guardCommand\(input\.sessionId, \{ background: input\.background === true \}\)\.target \};/);
   const cmd = rpc.slice(rpc.indexOf('"opencode:run-command"'));
   assert.ok(cmd.indexOf("handoff.guardCommand(") < cmd.indexOf("runBackgroundCommand(input)"), "the guard precedes the background-run branch");
   assert.ok(cmd.indexOf("handoff.guardCommand(") < cmd.indexOf("oc.runCommand("), "…and the direct run");
