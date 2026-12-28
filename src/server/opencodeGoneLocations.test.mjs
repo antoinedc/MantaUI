@@ -118,8 +118,8 @@ test("other failures are not remembered: a 404 that is not LocationNotFound, a 5
   assert.equal(only(calls, "GET", "/api/session/ses_gone/permission").length, 1);
 });
 
-// What the pending-asks index reads: "this session no longer exists" (a 404 on its own list, or its folder gone) is told apart, by the HTTP status, from "unknown" (5xx, network)
-test("a strict read of one session's list says `sessionGone` for a 404 (session not found, or a gone folder, also from memory) and not for a 5xx, a network error or a box-wide read", async () => {
+// What the pending-asks index reads: "this session no longer exists" (a 404 whose body names it: SessionNotFoundError or LocationNotFoundError) is told apart from "unknown" (a bare 404, 5xx, network)
+test("a strict read of one session's list says `sessionGone` for a 404 that names the session or its folder gone (also from memory) and not for a bare 404, a 5xx, a network error or a box-wide read", async () => {
   const dir = gone();
   const sessionGone = async (read) => {
     try {
@@ -132,7 +132,10 @@ test("a strict read of one session's list says `sessionGone` for a 404 (session 
   await withV2(
     {
       "GET /api/session/ses_nf/permission": () => json({ _tag: "SessionNotFoundError", sessionID: "ses_nf" }, 404),
-      "GET /api/session/ses_nf/form": () => new Response("whatever, only the status is read", { status: 404 }),
+      // opencode answers a route it doesn't know with a bare 404 (empty body): that must never read as "session gone"
+      "GET /api/session/ses_nf/form": () => new Response("", { status: 404 }),
+      "GET /api/session/ses_text/permission": () => new Response("no such thing", { status: 404 }),
+      "GET /api/session/ses_other/permission": () => json({ _tag: "SomethingElseError" }, 404),
       "GET /api/session/ses_gone/permission": notFound(dir),
       "GET /api/session/ses_500/permission": () => new Response("boom", { status: 500 }),
       "GET /api/session/ses_net/permission": () => {
@@ -142,7 +145,9 @@ test("a strict read of one session's list says `sessionGone` for a 404 (session 
     },
     async () => {
       assert.equal(await sessionGone(() => listPermissions("ses_nf", { strict: true })), true, "404 session not found");
-      assert.equal(await sessionGone(() => listQuestions("ses_nf", { strict: true })), true, "the status decides, not the text");
+      assert.equal(await sessionGone(() => listQuestions("ses_nf", { strict: true })), false, "a bare 404 (an unknown route) is not 'gone'");
+      assert.equal(await sessionGone(() => listPermissions("ses_text", { strict: true })), false, "a 404 with a plain-text body is not 'gone'");
+      assert.equal(await sessionGone(() => listPermissions("ses_other", { strict: true })), false, "a 404 with another error tag is not 'gone'");
       assert.equal(await sessionGone(() => listPermissions("ses_gone", { strict: true })), true, "gone folder, first read");
       assert.equal(await sessionGone(() => listPermissions("ses_gone", { strict: true })), true, "gone folder, answered from memory");
       assert.equal(await sessionGone(() => listPermissions("ses_500", { strict: true })), false, "5xx");
