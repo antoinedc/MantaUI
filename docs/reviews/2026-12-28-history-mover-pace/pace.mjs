@@ -265,7 +265,33 @@ if (MODE === "large") {
   const byBig = (n) => old.find((t) => t.big === n), of = (t) => dels().filter((d) => t.m.includes(d.i));
   const done = (t) => new Set(of(t).map((d) => d.i)).size === t.m.length;
   const log1 = (ts) => ts.map((t) => ({ largest: t.big, conversations: t.m.length, messages: t.n, moved: done(t), largestDeleteMs: of(t).filter((d) => d.n === t.big).map((d) => Math.round(d.ms)), slowestDeleteMs: q(of(t).map((d) => d.ms), 1) }));
+  // WARM=1 (VM copy only): the compare right before each delete also reads the conversation's index entries, as the 24 Dec test's read-ahead did
+  if (process.env.WARM === "1") {
+    const f = "/work/src/server/historyArchiveFile.mjs", src = readFileSync(f, "utf8"), at = "    const other = alone ? withOtherData(live, ids) : new Set();\n";
+    if (src.split(at).length !== 2) throw Error("WARM: no such line");
+    writeFileSync(f, src.replace(at, `${at}    if (alone) for (const sid of ids) {
+      const byId = live.prepare("SELECT 1 FROM session_message WHERE id = ?"), byTime = live.prepare("SELECT count(*) FROM session_message WHERE time_created = ?");
+      for (const m of live.prepare("SELECT id, time_created AS t FROM session_message WHERE session_id = ?").all(sid)) { byId.get(m.id); byTime.get(m.t); }
+      live.prepare("SELECT count(type) FROM session_message INDEXED BY session_message_session_type_seq_idx WHERE session_id = ?").get(sid);
+      live.prepare("SELECT count(id) FROM session_message INDEXED BY session_message_session_time_created_id_idx WHERE session_id = ?").get(sid);
+    }\n`));
+    say("changed for this run", "index entries are read ahead too");
+  }
   probeOc();
+  if (process.env.TREES) { // only these, nothing running; then what held each slow delete up
+    const T = process.env.TREES.split(",").map((n) => byBig(+n)).filter(Boolean), t0 = Date.now();
+    allow(T);
+    cold();
+    await server(14);
+    probeManta();
+    await waitFor(() => T.every(done), 30);
+    say("these trees, nothing running", log1(T));
+    await waits("these trees", t0);
+    deletes("these trees", dels());
+    for (const d of dels().filter((d) => d.ms > 500)) say(`  delete of ${d.n} messages, ${Math.round(d.ms)} ms, stuck in`, whyStuck(d.at, d.at + d.ms));
+    say("done", "ok");
+    process.exit(0);
+  }
   // 1. nothing runs: large trees go one after another
   const A = (SMALL ? [3011] : [1014, 1508, 3011, 4588, 5441, 1085, 2022, 22908]).map(byBig).filter(Boolean);
   allow(A);
