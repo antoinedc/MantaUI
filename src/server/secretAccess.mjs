@@ -10,7 +10,7 @@
 // else claims it (every other workspace, workspace folder and project folder, removed projects too). A folder's name alone
 // is never enough. Only such a certain entry is retired when the project saves the same name again.
 //
-// One name, several entries, best first: the conversation's own window's workspace; else the project's registered one; of
+// One name, several entries, best first: the project's registered one; the conversation's own window's workspace; of
 // certain old ones, that of the workspace with a window in the chat's folder, then the latest changed; last, the other
 // entries of the workspace found by folder (`manta-agents` among them). The folder orders certain entries for every
 // caller, so the secrets card shows the one the agent gets.
