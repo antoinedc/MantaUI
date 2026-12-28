@@ -30,7 +30,8 @@ peers/notify. Key facts:
   ignoring case, and is linked to the project, and no other workspace, workspace folder or
   project folder (removed projects too; one with no folder kept makes every name uncertain)
   claims it. A folder's name alone is never enough: such an entry stays stored and listed in
-  Settings. Saving a name again in the project retires only those certain entries.
+  Settings. Saving a name again in the project retires only those certain entries. Among certain ones of one name, the workspace
+  with a window in the chat's folder comes first (for the card too, so it shows what the agent gets), then the latest change.
   Background tasks get the entries of the workspace they run in, plus their project's when
   that workspace is the project's or `manta-agents`, or (no project) it was saved there. `secret_share`
   in a project's chat finds only that project's project secrets.

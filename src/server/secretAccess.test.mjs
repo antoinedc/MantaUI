@@ -398,3 +398,55 @@ test("a name also used by a workspace with no project is not certain", async (t)
   const b = await box(t, { workspaces, secrets: [old("orchard-app", "BY_FOLDER", "f")] });
   assert.deepEqual(await b.keys("ses_side"), []);
 });
+
+// The agent's tools also look for a window in the chat's folder; the secrets card doesn't. They must still pick the same one.
+for (const [order, at] of [["last", 2], ["first", 1]]) {
+  test(`one key under two spellings, the workspace's changed ${order}: a side chat's agent and card agree on its entry`, async (t) => {
+    const b = await box(t, { secrets: [old("orchard", "K", "other-spelling", 3 - at), old("Orchard", "K", "workspaces", at)] });
+    const picked = async (opts) => (await b.access.list({ sessionID: "ses_side", ...opts })).map((m) => m.id);
+    assert.deepEqual(await picked(), ["Orchard:K"]);
+    assert.deepEqual(await picked({ byDirectory: true }), ["Orchard:K"]);
+    assert.equal(await b.value("ses_side", "K", { byDirectory: true }), "workspaces"); // main's value
+  });
+}
+
+test("a manta-agents entry found by folder stays behind the project's own old entry", async (t) => {
+  const workspaces = WORKSPACES.filter((w) => w.tmuxSession === "manta-agents").concat(WORKSPACES.filter((w) => w.tmuxSession !== "manta-agents"));
+  const b = await box(t, { workspaces, secrets: [old("manta-agents", "K", "lead", 9), old("orchard", "K", "projects", 1)] });
+  assert.equal(await b.value("ses_side", "K", { byDirectory: true }), "projects");
+});
+
+// North's old secret is filed under "app". South then opens a workspace of that name: North still claims it.
+for (const [what, over] of [
+  ["closed its workspace", { records: [record(NORTH, "north", "/w/north/app"), record(SOUTH, "south", "/w/south/repo")] }],
+  ["was removed", { records: [record(SOUTH, "south", "/w/south/repo")], removed: [record(NORTH, "north", "/w/north/app")] }],
+  ["was removed and its folders were never kept", { records: [record(SOUTH, "south", "/w/south/repo")], removed: [record(NORTH, "north")] }],
+]) {
+  test(`a project that ${what}: another's workspace of the same name doesn't hand its old secret to side and main chats`, async (t) => {
+    const sessions = { ses_south_side: { directory: "/w/south/repo", slug: SOUTH }, ses_south_main: { directory: "/w/south/repo", slug: SOUTH } };
+    const b = await box(t, {
+      ...over,
+      sessions,
+      folders: { "/w/south/repo": SOUTH },
+      workspaces: [
+        { tmuxSession: "app", startPath: "/w/south/repo", windows: [] },
+        { tmuxSession: "manta-agents", startPath: `${HOME}/.manta`, windows: [win("ses_south_main", "/w/south/repo")] },
+      ],
+      secrets: [old("app", "NORTH_TOKEN", "v")],
+    });
+    for (const sid of Object.keys(sessions)) {
+      for (const byDirectory of [false, true]) {
+        assert.deepEqual(await b.keys(sid, { byDirectory }), [], sid);
+        assert.equal(await b.value(sid, "NORTH_TOKEN", { byDirectory }), null, sid);
+      }
+      assert.match((await b.access.find(b.store.secrets, { key: "NORTH_TOKEN", project: null, sessionID: sid })).error, /No project or conversation secret/);
+    }
+  });
+}
+
+// e.g. a second checkout: the registry knows whose it is, but its path is none of that project's recorded folders
+test("another project's workspace folder of the same name keeps an old entry from being certain", async (t) => {
+  const workspaces = [...WORKSPACES, { tmuxSession: "harbor-copy", startPath: "/w/copies/orchard", windows: [] }];
+  const b = await box(t, { workspaces, folders: { ...FOLDERS, "/w/copies/orchard": HARBOR }, secrets: [old("orchard", "K", "v")] });
+  for (const sid of ["ses_side", "ses_main"]) assert.equal(await b.value(sid, "K"), null, sid);
+});

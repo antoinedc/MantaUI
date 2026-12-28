@@ -10,6 +10,11 @@
 // else claims it (every other workspace, workspace folder and project folder, removed projects too). A folder's name alone
 // is never enough. Only such a certain entry is retired when the project saves the same name again.
 //
+// One name, several entries, best first: the conversation's own window's workspace; else the project's registered one; of
+// certain old ones, that of the workspace with a window in the chat's folder, then the latest changed; last, the other
+// entries of the workspace found by folder (`manta-agents` among them). The folder orders certain entries for every
+// caller, so the secrets card shows the one the agent gets.
+//
 // A background task gets no more than before: the entries of the workspace it runs in, plus the project's own when that
 // workspace is the project's or Manta's, or (a workspace of no project) when the secret was saved in it.
 
@@ -143,26 +148,26 @@ export function createSecretAccess({
   async function accessFor(sessionID, { byDirectory = false } = {}, known = null) {
     const { live, linked } = known ?? (await links());
     if (!sessionID) return { rank: () => null, target: null, workspace: null };
-    let directory;
-    if (byDirectory) {
-      const read = await readSession(sessionID);
-      if (read?.state === "found") directory = read.session?.directory;
-    }
-    const at = resolveWorkspace(live, sessionID, directory);
+    const read = await readSession(sessionID);
+    const directory = read?.state === "found" ? read.session?.directory : undefined;
+    // the folder gives access only with `byDirectory`; `near` only orders what the caller gets anyway
+    const at = resolveWorkspace(live, sessionID, byDirectory ? directory : undefined);
+    const near = resolveWorkspace(live, sessionID, directory)?.project?.tmuxSession ?? null;
     const workspace = at?.project?.tmuxSession ?? null;
     const scope = await projectScope(sessionID);
     const slug = scope.kind === "project" ? scope.project : null;
     const certain = await certainty(linked);
     const background = await isBackground(sessionID);
-    const ownRank = at?.matchedBy === "session" ? 1 : 3;
     const link = linked.find((l) => l.name === workspace)?.slug ?? null;
     /** Does this conversation get its project's `entry`? A task only through the workspace it runs in. */
     const reaches = (s) =>
       !background || (!!workspace && (isAgents(workspace) || (link ? link === slug : !!s.workspaces?.includes(workspace))));
     const rank = (s) => {
       if (s.registered) return slug && s.project === slug && reaches(s) ? 0 : null;
-      if (workspace && s.project === workspace) return ownRank;
-      return slug && !background && certain(s.project, slug) ? 2 : null;
+      const own = !!workspace && s.project === workspace;
+      if (own && at.matchedBy === "session") return 1;
+      if (slug && !background && certain(s.project, slug)) return s.project === near ? 1 : 2;
+      return own ? 3 : null;
     };
     let target = null;
     if (slug) target = { project: slug, registered: true };
