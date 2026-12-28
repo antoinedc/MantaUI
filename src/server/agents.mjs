@@ -41,7 +41,7 @@ import { hasYamlAliases } from "../shared/architectSources.mjs";
 import { SOURCES_IN_SETTINGS } from "../shared/researchSources.mjs";
 import { buildResearchBlock, appendResearchBlock } from "./researchBlock.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
-import { createFileSnapshotCache } from "./fileSnapshot.mjs";
+import { createFileSnapshotCache, deepFreeze } from "./fileSnapshot.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { agentOfDirectory, buildAgentConversations } from "./agentConversations.mjs";
 import { maxRunningJobs } from "./jobLimit.mjs";
@@ -1637,6 +1637,7 @@ export function createAgentsEngine({
   root = statePath("agents"),
   templatesDir = defaultTemplatesDir(),
   fs = fsPromises,
+  readText, // (path) → text: how `scan` reads an agent.md / SKILL.md that changed (a test seam; default: the snapshot cache's own read)
   editConfig,
   reload,
   oc,
@@ -1712,6 +1713,10 @@ export function createAgentsEngine({
 } = {}) {
   const syncLock = createMutex();
   const chatLock = createMutex();
+  // `scan` runs many times a minute over files that almost never change: each is parsed again only when its (mtime, size, inode) moved.
+  // What is shared between scans is frozen whole, so a caller can't change what the next scan answers.
+  const agentMdFiles = createFileSnapshotCache({ parse: parseAgentMd, freeze: deepFreeze, readText });
+  const skillMdFiles = createFileSnapshotCache({ parse: (text) => skillHeaderOf(text, null), freeze: deepFreeze, readText });
   let lastStamp = null;
   let lastRefreshKey = null; // the slugs of the agents the refresh routines were last reconciled for
   // handoff invocations already used (messageID + callID): a replayed tool call is refused. Oldest forgotten first.
@@ -1782,8 +1787,9 @@ export function createAgentsEngine({
       names.map(async (dirName) => {
         const file = join(dir, "skills", dirName, "SKILL.md");
         try {
-          const [text, st] = await Promise.all([fs.readFile(file, "utf-8"), fs.stat(file)]);
-          return { file, mtime: st.mtimeMs, skill: { ...skillHeaderOf(text, dirName), path: file } };
+          const st = await fs.stat(file);
+          const header = skillMdFiles.get(file, null);
+          return header && { file, mtime: st.mtimeMs, skill: { ...header, name: header.name ?? dirName, path: file } };
         } catch {
           return null;
         }
@@ -1831,9 +1837,8 @@ export function createAgentsEngine({
       seats: [],
     };
     const file = join(dir, "agent.md");
-    const [claim, text, mtime] = await Promise.all([
+    const [claim, mtime] = await Promise.all([
       readOptional(fs, join(dir, CLAIM_FILE)),
-      readOptional(fs, file),
       fs.stat(file).then((st) => st.mtimeMs, () => 0),
     ]);
     if (claim != null) {
@@ -1844,8 +1849,8 @@ export function createAgentsEngine({
     }
     const stamp = `${slug}:${mtime}`;
     const row = (entry, extra = "") => ({ entry, stamp: stamp + extra, claim: null });
-    if (text == null) return row({ slug, dir, info: { ...info, error: "agent.md is missing" } });
-    const parsed = parseAgentMd(text);
+    const parsed = agentMdFiles.get(file, null); // after the stat above: the content is never older than the stamp's time
+    if (!parsed) return row({ slug, dir, info: { ...info, error: "agent.md is missing" } });
     if (!parsed.ok) return row({ slug, dir, info: { ...info, error: parsed.error } });
     const publicMeta = parsed.meta;
     // Only the built-in Manta can lead: the lead's slug AND `role: lead`. Anyone else claiming it is an error row.
@@ -8422,6 +8427,8 @@ export function createAgentsEngine({
     const t = now();
     const wait = waitInFull ? null : pageWait();
     const projectOf = projectCache(wait);
+    let scanned = null;
+    const team = () => (scanned ??= scan()); // one scan for the whole read, only if something asks
     // the reads are independent: they go out together (on a busy box each waits its turn, so one after another they add up)
     const [questions, allChanges, fleetDoc, jobs, chatQuestions, chatPermissions] = await Promise.all([
       (async () => {
@@ -8435,7 +8442,7 @@ export function createAgentsEngine({
       readChanges(),
       readFleet(),
       readSpecialistJobs(),
-      openChatQuestions(),
+      openChatQuestions(team),
       openChatPermissions(projectOf),
     ]);
     const changes = allChanges
@@ -8480,7 +8487,7 @@ export function createAgentsEngine({
         changeProjects[c.id] = job ? await projectSlugOfJob(job, projectOf) : null;
       }),
     );
-    const itemWaits = await itemWaitsOf();
+    const itemWaits = await itemWaitsOf(team);
     // each entry that has a context text names its key (additive): the panel asks `needs:context` with it. A form nobody captured has none (no one raised it).
     const withKey = (list, keyOf) => list.map((e) => ({ ...e, contextKey: keyOf(e) }));
     const needs = { questions: withKey(questions, questionKey), changes, reviews: withKey(reviews, (r) => reviewKey(r.jobId)), changeProjects, chatQuestions, chatPermissions, ...(itemWaits ? { itemWaits } : {}), count: questions.length + changes.length + reviews.length + chatQuestions.length + chatPermissions.length + (itemWaits?.length ?? 0) };
@@ -8491,16 +8498,16 @@ export function createAgentsEngine({
    * What the tracker can't decide without the user, in the words the page needs: the agents' and the project's NAMES instead of slugs, and the
    * question of a duty conflict as a sentence. `undefined` when the tracker can't be read (the page then shows nothing of it and counts none).
    */
-  async function itemWaitsOf() {
-    const tracked = await trackerWaitsOf();
+  async function itemWaitsOf(team = scan) {
+    const tracked = await trackerWaitsOf(team);
     if (!failureQuestions) return tracked;
     return [...(tracked ?? []), ...(await failureQuestions.waits())];
   }
-  async function trackerWaitsOf() {
+  async function trackerWaitsOf(team) {
     const tracked = readTrackerView({ only: "waits" });
     if (!tracked) return undefined;
     if (tracked.waits.length === 0) return [];
-    const [names, { entries }] = await Promise.all([projectNames(), scan()]);
+    const [names, { entries }] = await Promise.all([projectNames(), team()]);
     const agentNameOf = (slug) => entries.find((e) => e.slug === slug)?.info.name ?? slug;
     let policy = null;
     try {
@@ -8585,13 +8592,14 @@ export function createAgentsEngine({
    * The open questions asked in an agent's own conversation (the `question` tool: nothing moves until the user answers; agent chat tasks
    * FR-011). Each is read from opencode per conversation; one that can't be read is skipped (logged), never an error.
    */
-  async function openChatQuestions(scanned = null) {
+  async function openChatQuestions(team = scan) {
     const out = [];
     // the questions the box holds from opencode's event stream when it can vouch for them (no opencode request); null: ask opencode, as before
     const held = pendingAsks?.questions?.() ?? null;
     const questionsOf = async (sessionId) => (held ? held.filter((q) => q.sessionID === sessionId) : ((await oc.listQuestions?.(sessionId)) ?? []));
     try {
-      const entries = (scanned ?? (await scan())).entries.filter((e) => !e.info.error && !isArchitect(e));
+      const scanned = await team();
+      const entries = scanned.entries.filter((e) => !e.info.error && !isArchitect(e));
       // every conversation is asked at once; the answers are put back in folder order
       const perAgent = await Promise.all(
         entries.map(async (e) => {
@@ -8619,7 +8627,7 @@ export function createAgentsEngine({
       try {
         // a question whose placeholder reply is still being retried is already a stored question (listed above in needsYou): its pending form isn't a second card
         const awaitingReply = new Set((await taskQuestions?.pendingReplyFormIds?.()) ?? []);
-        const everyone = (scanned ?? (await scan())).entries.filter((e) => !e.info.error);
+        const everyone = scanned.entries.filter((e) => !e.info.error);
         const lead = everyone.find((e) => e.info.role === "lead");
         // the agents' own conversations were read above (the Architect's is never listed): the box-wide read below is for every other session
         const agentChats = new Set((await Promise.all(everyone.map(async (e) => (await readJsonOptional(fs, join(e.dir, CHAT_FILE)))?.sessionId))).filter((x) => typeof x === "string" && x));
