@@ -790,6 +790,7 @@ const handoffEngine = createProductionHandoff({
   contextLimitFor: (providerID, modelID) => contextLimitFor(providerID, modelID) ?? catalogContextLimit(modelID, catalogMatchModel),
   onLinksChanged: () => sessionStatusRef.current?.linksChanged(),
   onReplaced: (sid) => streamInterp.retireAttention(sid),
+  isSideChat: (sid) => !!sideChatsRef?.work.askOfSession(sid), // (side chats are built further down)
   onHeldChanged: (sid) => streamInterp.heldChanged(sid),
   inheritChatOrigin: (pred, succ, directory) => knowledgeEngine.inheritChatOrigin(pred, succ, directory), // a successor keeps its chat's project
   inheritSeat: (pred, succ) => seatAssigner.inherit(pred, succ), // …and its account organisation

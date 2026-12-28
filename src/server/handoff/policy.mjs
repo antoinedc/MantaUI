@@ -58,6 +58,10 @@ export const WINDOW_FRACTION = 0.6;
 /** How long a handoff may pause the composer, from its first pause: two writes of 120 s and 60 s to start. */
 export const PAUSE_MAX_MS = 5 * 60_000;
 export const COOLDOWN_MS = 30 * 60_000;
+/** A new session is handed off inside its cooldown once it grew by this much of the budget since its first step. */
+export const NEW_SESSION_GROWTH_FRACTION = 1 / 2;
+/** A failed attempt is tried again inside its cooldown once the context grew by this much of the budget. */
+export const RETRY_GROWTH_FRACTION = 1 / 6;
 
 /**
  * PURE. A known window → 60% of it, whatever the model is called (it comes from opencode's own model list, else the
@@ -76,16 +80,18 @@ export function handoffBudget({ contextLimit } = {}) {
 /**
  * PURE. Should a turn that just ended start an automatic handoff?
  * `reason` names the first failing condition (it is what the log line reads).
- * @param {{ mode: string, turnSucceeded: boolean, contextTokens: number|null, budget: number|null, now: number, successorCreatedAt?: number|null, cooldownMs?: number }} a
+ * @param {{ mode: string, turnSucceeded: boolean, contextTokens: number|null, budget: number|null, now: number, successorCreatedAt?: number|null, cooldownMs?: number, startTokens?: number|null }} a
+ *   `startTokens`: the context of a new session's first step (null when not read: its cooldown holds).
  * @returns {{ fire: boolean, reason: string }}
  */
-export function decideAutoTrigger({ mode, turnSucceeded, contextTokens, budget, now, successorCreatedAt = null, cooldownMs = COOLDOWN_MS } = {}) {
+export function decideAutoTrigger({ mode, turnSucceeded, contextTokens, budget, now, successorCreatedAt = null, cooldownMs = COOLDOWN_MS, startTokens = null } = {}) {
   if (normalizeMode(mode) === "off") return { fire: false, reason: "mode-off" };
   if (turnSucceeded !== true) return { fire: false, reason: "turn-not-successful" };
   if (typeof budget !== "number" || !(budget > 0)) return { fire: false, reason: "no-budget" };
   if (typeof contextTokens !== "number" || !Number.isFinite(contextTokens)) return { fire: false, reason: "no-measurement" };
   if (!(contextTokens > budget)) return { fire: false, reason: "under-budget" };
-  if (typeof successorCreatedAt === "number" && now - successorCreatedAt < cooldownMs) return { fire: false, reason: "cooldown" };
+  const grown = typeof startTokens === "number" && contextTokens - startTokens >= budget * NEW_SESSION_GROWTH_FRACTION;
+  if (typeof successorCreatedAt === "number" && now - successorCreatedAt < cooldownMs && !grown) return { fire: false, reason: "cooldown" };
   return { fire: true, reason: "over-budget" };
 }
 

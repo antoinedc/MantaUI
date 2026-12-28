@@ -345,6 +345,41 @@ describe("handoff budget note — fail open", () => {
   });
 });
 
+describe("handoff budget note — the working budget is used up", () => {
+  const FIRM = "The working budget is used up: finish the step in hand, call `handoff` with action `handoff` now and end the turn; the work continues in the new session. Otherwise this conversation will be compacted and detail lost.";
+  const said = (h) => {
+    const { ev, appended } = h.run();
+    return appended ? ev.messages.at(-1).content[0].text : null;
+  };
+
+  test("auto: firm from 100%, again at every further 10%, once each", () => {
+    const h = harness({ handoff: hp(180_000) });
+    assert.doesNotMatch(said(h), /used up/);
+    h.state.handoff = hp(200_000);
+    assert.equal(said(h), `Context: 200k of a 200k working budget. ${FIRM}`);
+    h.state.handoff = hp(219_999);
+    assert.equal(said(h), null);
+    for (const used of [220_000, 240_000, 270_000]) {
+      h.state.handoff = hp(used);
+      assert.match(said(h), /used up/, String(used));
+      assert.equal(said(h), null, String(used));
+    }
+    h.state.handoff = hp(90_000); // compacted
+    said(h);
+    h.state.handoff = hp(210_000);
+    assert.match(said(h), /used up/);
+  });
+
+  test("suggest mode and a session that can't hand off keep the gentle note, once", () => {
+    for (const extra of [{ mode: "suggest" }, { canHandoff: false }]) {
+      const h = harness({ handoff: hp(230_000, extra) });
+      assert.match(said(h), /natural stopping point/);
+      h.state.handoff = hp(260_000, extra);
+      assert.equal(said(h), null);
+    }
+  });
+});
+
 // ------------------------------------------------------- wiring in the plugin
 
 describe("optimizer plugin `context` hook wiring", () => {

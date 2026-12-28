@@ -18,7 +18,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { isTaskChild, jobCompletionOwner, SUBAGENT_HANDOFF_MESSAGE } from "./taskChild.mjs";
-import { COOLDOWN_MS, DEFAULT_HANDOFF_MODE, HANDOFF_MODES, PAUSE_MAX_MS, chooseWriter, decideAutoTrigger, entryPlan, estimateRewriteCostUsd, handoffBudget, normalizeMode } from "./policy.mjs";
+import { COOLDOWN_MS, DEFAULT_HANDOFF_MODE, HANDOFF_MODES, PAUSE_MAX_MS, RETRY_GROWTH_FRACTION, chooseWriter, decideAutoTrigger, entryPlan, estimateRewriteCostUsd, handoffBudget, normalizeMode } from "./policy.mjs";
 import { buildCondensedPrompt, buildGeneratePrompt, buildReminder, composeHandoffText, estimateTokens, factGroups, missingHeadings, openCardsText } from "./text.mjs";
 import { condenseBudget, condenseTranscript, inputBudget, lastAssistantCompletedAt } from "./condense.mjs";
 import { continuationUnconsumed, emptyState, mintRecordId, normalizeState, pruneLinks, pruneRecords, pruneRelays, publicEvent, publicRecord, relayUnresolved, rewriteBlockedReason } from "./state.mjs";
@@ -209,6 +209,8 @@ export function createHandoffEngine(deps = {}) {
     onLinksChanged = () => {},
   } = deps;
 
+  // A side chat's working conversation never has a window (through handoffs too: its successor is one).
+  const isSideChat = deps.isSideChat ?? (() => false);
   const isJobSession = deps.isJobSession ?? (async (sid) => (await runningJobOwner(sid)) !== null);
   // A routine run's session carries `manta.routineId`: it is headless and reported on, so it must
   // never hand off into a successor session (routines spec §6.6). The same holds for the knowledge
@@ -1187,6 +1189,20 @@ export function createHandoffEngine(deps = {}) {
     throw Object.assign(new Error(`${modelName(summary)} couldn't write the handoff: ${cause}.`), { settled: true });
   }
 
+  /** An automatic attempt that ends with nothing to show: no card, no cooldown. SYNC; the caller persists. */
+  function discardAttempt(rec) {
+    rec.state = "cancelled";
+    touch(rec); // clients drop the card
+    delete state.records[rec.id];
+    // The finished card this attempt replaced comes back: nothing was written to replace it with.
+    for (const id of rec.internal.superseded ?? []) {
+      const old = state.records[id];
+      if (old?.state !== "cancelled") continue;
+      old.state = "ready";
+      touch(old);
+    }
+  }
+
   /**
    * Fill `rec.text` and move it to `ready` (or `failed`). The agent's own body is
    * used when it carries every template heading (no model call, no attempt);
@@ -1257,16 +1273,7 @@ export function createHandoffEngine(deps = {}) {
     // starts the next turn at once): no failed card and no cooldown, the next turn end over budget tries again.
     const standDown = async () => {
       if (!live()) return false;
-      rec.state = "cancelled";
-      touch(rec); // clients drop the card
-      delete state.records[rec.id];
-      // The finished card this attempt replaced comes back: nothing was written to replace it with.
-      for (const id of j.superseded ?? []) {
-        const old = state.records[id];
-        if (old?.state !== "cancelled") continue;
-        old.state = "ready";
-        touch(old);
-      }
+      discardAttempt(rec);
       log("[handoff] automatic attempt skipped: the conversation is busy");
       await persist();
       if (j.plan?.disposition === "send") onPendingSendCleared(sid);
@@ -1712,49 +1719,71 @@ export function createHandoffEngine(deps = {}) {
 
   async function maybeAuto(sid, success) {
     const resolved = await resolveMode(sid);
-    if (resolved.unattended) return; // the armed trigger never applies to a manta-owned job (§6.3)
     const mode = resolved.mode;
     if (mode === "off") return;
+    const logSkip = (ctx, budget, why) => {
+      if (mode === "auto") log(`[handoff] ${sid} is over budget (${ctx.tokens} of ${budget}) and was not handed off: ${why}`);
+    };
+    const budgetOf = (c) => (c ? handoffBudget({ contextLimit: contextLimitFor(c.providerID, c.modelID) }) : null);
+    if (resolved.unattended) {
+      // the armed trigger never applies to a manta-owned job (§6.3), and nothing is measured for one
+      const seen = stepCtx.get(sid);
+      const limit = budgetOf(seen);
+      if (limit !== null && seen.tokens > limit) logSkip(seen, limit, "it is a background job");
+      return;
+    }
+    // The cheap decision first (budget vs the last measured context): only a session over budget pays for the lookups
+    // below, and only it is worth a log line.
+    let ctx = stepCtx.get(sid) ?? null;
+    // (no step seen, or one that began before this process did and so names no model: the transcript knows)
+    if (!ctx?.modelID) {
+      try {
+        ctx = (await gather.measureContext?.(sid)) ?? ctx;
+      } catch (e) {
+        warn("[handoff] measuring the context failed:", e?.message ?? e);
+      }
+    }
+    const budget = budgetOf(ctx);
+    if (budget === null || !(ctx.tokens > budget)) return;
+    const skip = (why) => logSkip(ctx, budget, why);
     if (mode === "suggest" && isDismissed(sid)) return;
-    if (recordsFor(sid).some((r) => IN_FLIGHT_STATES.includes(r.state))) return;
+    if (recordsFor(sid).some((r) => IN_FLIGHT_STATES.includes(r.state))) return skip("a handoff is already under way");
     // Suggest mode: an unanswered automatic card already says "hand off" — don't
     // pay a full-history generation every turn to say it again. (Auto mode does
     // not wait on it: it supersedes the card and hands off.)
     if (mode === "suggest" && recordsFor(sid).some((r) => r.trigger === "auto" && r.state === "ready")) return;
-    // A failed automatic attempt costs a full-history generation: don't loop on it, also when its card was closed.
+    // A failed automatic attempt costs a full-history generation: don't loop on it, also when its card was closed. In auto
+    // mode a conversation that has grown a good deal since may try again. (A restart is not a failure.)
     const failedAt = (r) => (r.state === "failed" ? r.updatedAt : r.state === "dismissed" ? r.internal.failedAt : undefined);
-    if (recordsFor(sid).some((r) => r.trigger === "auto" && now() - failedAt(r) < cooldownMs)) return;
-    if (opKind(sid)) return; // another maintenance operation owns the session (§6.2)
-    // The cheap decision first (budget vs the last measured context); only a
-    // session that is actually over budget pays for the lookups below.
-    let ctx = stepCtx.get(sid) ?? null;
-    if (!ctx) {
-      try {
-        ctx = (await gather.measureContext?.(sid)) ?? null;
-      } catch {
-        ctx = null;
-      }
+    const grown = (r) => mode === "auto" && ctx.tokens - r.contextTokens >= budget * RETRY_GROWTH_FRACTION;
+    if (recordsFor(sid).some((r) => r.trigger === "auto" && r.reason !== INTERRUPTED && now() - failedAt(r) < cooldownMs && !grown(r))) {
+      return skip("an earlier attempt failed");
     }
+    if (opKind(sid)) return skip("another operation is running on it"); // (§6.2)
     const successor = Object.values(state.records).find((r) => r.successorId === sid && r.internal.successorCreatedAt);
-    const budget = ctx ? handoffBudget({ contextLimit: contextLimitFor(ctx.providerID, ctx.modelID) }) : null;
-    const decision = decideAutoTrigger({
-      mode,
-      turnSucceeded: success,
-      contextTokens: ctx?.tokens ?? null,
-      budget,
-      now: now(),
-      successorCreatedAt: successor?.internal.successorCreatedAt ?? null,
-      cooldownMs,
-    });
-    if (!decision.fire) return;
-    if (await isExcluded(sid)) return;
-    if (await isRoutineSession(sid)) return;
-    if (await isTaskChildSession(sid)) return; // its parent addresses it by this id: a successor would be orphaned
-    if (mode === "auto" && (await isJobSession(sid))) return; // a job's turn end is its completion signal (§6.3)
-    if (mode === "auto" && !(await tmux.findWindow?.(sid))) return; // nothing to take over
+    const facts = { mode, turnSucceeded: success, contextTokens: ctx.tokens, budget, now: now(), successorCreatedAt: successor?.internal.successorCreatedAt ?? null, cooldownMs };
+    const decision = decideAutoTrigger(facts);
+    if (!decision.fire && decision.reason !== "cooldown") return skip("the turn didn't succeed");
+    if (await isExcluded(sid)) return skip("it is excluded");
+    if (await isRoutineSession(sid)) return skip("it is a routine or trial run");
+    if (await isTaskChildSession(sid)) return skip("it is a subagent"); // its parent addresses it by this id: a successor would be orphaned
+    if (mode === "auto" && (await isJobSession(sid))) return skip("it is a background job"); // a job's turn end is its completion signal (§6.3)
+    if (mode === "auto" && !(await tmux.findWindow?.(sid)) && !isSideChat(sid)) return skip("no window"); // nothing to take over
+    if (!decision.fire) {
+      // Only the new session's cooldown is left: it yields to one that has really grown since it began.
+      let startTokens = null;
+      if (mode === "auto") {
+        try {
+          startTokens = (await gather.firstContext?.(sid)) ?? null;
+        } catch (e) {
+          warn("[handoff] reading how large the new session started failed:", e?.message ?? e);
+        }
+      }
+      if (!decideAutoTrigger({ ...facts, startTokens }).fire) return skip("this session was started recently by a handoff");
+    }
     const plan = entryPlan({ mode, trigger: "auto" });
     const rec = newRecord({
-      contextTokens: ctx?.tokens,
+      contextTokens: ctx.tokens,
       fromSessionId: sid,
       kind: plan.kind,
       trigger: "auto",
@@ -1813,6 +1842,10 @@ export function createHandoffEngine(deps = {}) {
       return;
     }
     if (type === "session.next.step.ended") {
+      // a turn is running, whether or not this process saw it begin
+      const turn = turns.get(sid) ?? { busy: false, errored: false };
+      turn.busy = true;
+      turns.set(sid, turn);
       const t = evt.properties.tokens;
       const tokens = (t?.input ?? 0) + (t?.cache?.read ?? 0) + (t?.cache?.write ?? 0);
       if (tokens > 0) stepCtx.set(sid, { tokens, providerID: evt.properties.providerID ?? null, modelID: evt.properties.modelID ?? null, at: now() });
@@ -2679,7 +2712,9 @@ export function createHandoffEngine(deps = {}) {
     const budget = handoffBudget({ contextLimit: contextLimitFor(ctx.providerID, ctx.modelID) });
     if (budget === null) return null;
     const mode = await modeFor(sessionId);
-    return { contextTokens: ctx.tokens, budget, measuredAt: ctx.at, mode: mode === "suggest" && isDismissed(sessionId) ? "off" : mode };
+    // Over budget the plugin insists on a handoff: not to one whose call is refused, or that must never be replaced.
+    const cantHandOff = ctx.tokens >= budget && ((await isTaskChildSession(sessionId)) || (await isRoutineSession(sessionId)));
+    return { contextTokens: ctx.tokens, budget, measuredAt: ctx.at, mode: mode === "suggest" && isDismissed(sessionId) ? "off" : mode, ...(cantHandOff ? { canHandoff: false } : {}) };
   }
 
   // ---- a background result that lands on a retired session ------------------------------------------
@@ -3425,6 +3460,19 @@ export function createHandoffEngine(deps = {}) {
     return maintaining;
   }
 
+  /** A record whose turn ended without this process hearing how: opencode stores it. Anything unclear counts as failed. */
+  const processUnheard = (rec) =>
+    serialize(`turn:${rec.fromSessionId}`, async () => {
+      let succeeded = false;
+      try {
+        const end = await oc.readLastTurnEnd?.(rec.fromSessionId, { signal: AbortSignal.timeout(inboxTimeoutMs) });
+        succeeded = end?.outcome === "succeeded" && end.at >= rec.createdAt;
+      } catch (e) {
+        warn("[handoff] reading how the last turn ended failed:", e?.message ?? e);
+      }
+      if (rec.state === "requested") await processRequested(rec, succeeded);
+    });
+
   /** A turn whose end should have been heard by now: idle at two checks in a row, the press ends as a suggestion. */
   async function settleAwaitedTurns() {
     for (const [id, seen] of awaitedTurns) {
@@ -3437,7 +3485,7 @@ export function createHandoffEngine(deps = {}) {
       else if (!seen.quiet) seen.quiet = true;
       else {
         awaitedTurns.delete(id);
-        await serialize(`turn:${rec.fromSessionId}`, () => (rec.state === "requested" ? processRequested(rec, false) : undefined));
+        await processUnheard(rec);
       }
     }
   }
@@ -3554,6 +3602,11 @@ export function createHandoffEngine(deps = {}) {
         }
         interrupted.push(rec);
         changed = true;
+      } else if (rec.trigger === "auto" && ["requested", "generating"].includes(rec.state) && !["retry", "rewrite"].includes(j.attempt?.kind)) {
+        // an automatic attempt cut by a restart is no failure: the next turn end over budget tries again
+        discardAttempt(rec);
+        if (j.plan?.disposition === "send") onPendingSendCleared(rec.fromSessionId);
+        changed = true;
       } else if (rec.state === "generating") {
         const a = rec.internal.attempt;
         if (a?.kind === "rewrite" && a.prev?.state === "ready") {
@@ -3566,7 +3619,7 @@ export function createHandoffEngine(deps = {}) {
           rec.reason = "The rewrite was interrupted by a restart.";
         } else {
           rec.state = "failed";
-          rec.reason = "interrupted by a restart";
+          rec.reason = INTERRUPTED;
         }
         rec.internal.attempt = undefined;
         rec.internal.forceWriter = undefined;
@@ -3587,9 +3640,9 @@ export function createHandoffEngine(deps = {}) {
           jobs.push(resumeStart(rec.id));
         }
       } else if (rec.state === "requested") {
-        // a press whose turn is still running waits for it; otherwise how it ended isn't known: a card
-        if (rec.internal.press && (await turnRunning(rec.fromSessionId, lookupTimeoutMs))) awaitedTurns.set(rec.id, {});
-        else jobs.push(serialize(`turn:${rec.fromSessionId}`, () => processRequested(rec, false)));
+        // a press or a planned start whose turn is still running waits for it
+        if ((rec.internal.press || rec.internal.plan) && (await turnRunning(rec.fromSessionId, lookupTimeoutMs))) awaitedTurns.set(rec.id, {});
+        else jobs.push(processUnheard(rec));
       }
     }
     // (what is held for a handoff still to be written stays with it)
