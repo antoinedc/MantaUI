@@ -1,12 +1,13 @@
 // The list of asks behind side chats: `asks:list` and `asks:seen` (wire types src/shared/askTypes.ts). Made on every read from the ask record
 // and the box's own facts: no model call, no transcript.
 import { RequestError, refuse } from "../requests/errors.mjs";
-import { NOW_MAX, textProblem } from "./text.mjs";
+import { NOW_MAX, isWaiting, textProblem } from "./text.mjs";
 
 const LIST_MAX = 200;
 const FILED_MAX = 200;
 const OUTCOME_MAX = 200;
 const FOLDER_KEPT_MS = 5 * 60 * 1000;
+const GAVE_UP = "Manta couldn't get this going. Continue it or drop it?";
 const UNFINISHED = new Set(["failed", "stopped", "paused"]);
 
 /** `text` when it can be shown to the user as it is: short, plain, and naming none of `agents`. Else null. */
@@ -41,9 +42,8 @@ const endedAt = (job) => job.finishedAt ?? job.createdAt ?? 0;
  * @param {(sessionID: string) => Promise<{state: string, session?: {directory?: string}}>} deps.readSession
  * @param {() => Iterable<string>} [deps.runningSessions]  the conversations running a turn now
  * @param {(project: string) => object[] | Promise<object[]>} [deps.finishes]  the finish sentences of the last 7 days, passed through
- * @param {(project: string) => object[] | Promise<object[]>} [deps.notes]  the quiet notes of the last 7 days, passed through
  */
-export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSession, readSession, runningSessions = () => [], finishes = () => [], notes = () => [], now = Date.now }) {
+export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSession, readSession, runningSessions = () => [], finishes = () => [], now = Date.now }) {
   const folders = new Map(); // session -> {cwd, at}; the app reads the list on every change
 
   async function folderOf(sessionID) {
@@ -88,8 +88,11 @@ export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSe
     else if (ask.state === "dropped" || (ask.state === "done" && ask.seen_at !== null)) state = "earlier";
     else if (ask.state === "done") state = "done";
     else if (running) state = "running";
+    else if (ask.needs_text) state = "needs";
+    else if (isWaiting(ask, now())) state = "waiting";
     else if (!queued && UNFINISHED.has(last?.status)) state = "stopped";
-    else state = "still";
+    else if (!queued && ask.gave_up) state = "needs";
+    else state = "waiting";
 
     const agents = [...new Set(mine.map((r) => r.job.agentName).filter(Boolean))];
     // The newest sub-line fit to show: the ask's own, or what one of its runs started with.
@@ -102,11 +105,13 @@ export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSe
     if (question) line = plainText(question.text, agents) ?? "Waiting for your answer";
     else if (ask.state === "dropped") line = "Dropped";
     else if (ask.state === "done") line = plainText(ask.result, agents) ?? "Finished";
-    else if (sub) line = sub;
-    else if (running) line = "Working on it";
-    else if (queued) line = "Waiting to start";
-    else if (state === "stopped") line = "It didn't finish";
-    else line = ask.work_session || mine.length ? "Nothing is running" : "Nothing started yet";
+    else if (running) line = sub ?? "Working on it";
+    else if (ask.needs_text) line = plainText(ask.needs_text, agents) ?? "Waiting for you";
+    else if (isWaiting(ask, now())) line = plainText(ask.wait_text, agents) ?? "Waiting";
+    else if (state === "needs") line = GAVE_UP;
+    else if (state === "stopped") line = sub ?? "It didn't finish";
+    else if (queued) line = sub ?? "Waiting to start";
+    else line = "Manta is picking this up"; // nothing says why it doesn't move: the sweep asks (work.mjs)
 
     const messageId = work ? null : (ask.opened_message ?? family.flatMap((a) => store.messagesOf(a.id)).filter((m) => m.how === "opened").sort((x, y) => x.at - y.at)[0]?.message_id);
 
@@ -120,6 +125,7 @@ export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSe
       ...(ask.link ? { link: ask.link } : {}),
       movedAt: Math.max(ask.updated_at, ...mine.map((r) => endedAt(r.job))),
       ...(question ? { question } : {}),
+      ...(state === "waiting" && isWaiting(ask, now()) && ask.wait_until ? { until: ask.wait_until } : {}),
       seen: ask.seen_at !== null,
       open: { sessionId: work ?? liveSession(ask.home_session), ...(messageId ? { messageId } : {}) },
       runs: mine.map((r) => ({ id: r.job.id, line: runLine(r.job, r.said, agents), state: r.job.status })),
@@ -181,7 +187,6 @@ export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSe
         untied: untiedRuns(project, gathered, records),
         filed: store.filed(project, FILED_MAX),
         finishes: await finishes(project),
-        notes: await notes(project),
       };
     },
 

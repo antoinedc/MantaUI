@@ -5,7 +5,8 @@
 // again together; speech that added no words keeps it. A command runs once, with an id made of the call and the request.
 import { DID_MS, FRAME_BYTES, FRAME_MS, HELLO_MS, SEND_NOTES_DID_MS, parseToBox } from "../../shared/voiceWire.mjs";
 import { checkChoice } from "./chooser.mjs";
-import { labelOf } from "./names.mjs";
+import { SAY_MAX } from "./lookup.mjs";
+import { labelOf, projectIn } from "./names.mjs";
 import { textsFor } from "./text.mjs";
 
 export const SILENCE_MS = 60_000;
@@ -15,7 +16,6 @@ const MISSED_PINGS = 2;
 const TICK_MS = 1000;
 const ACK_WAIT_MS = 400;
 const BYE_PLAYED_MS = 4000;
-const SAY_MAX = 300;
 const SHOWN_MAX = 700; // the bar scrolls; what is spoken stays short
 export const realClock = {
   now: () => Date.now(),
@@ -213,6 +213,9 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     const list = { projects: [] };
     try {
       list.projects = await projects();
+      // the slowest read of an answer starts while the command is being chosen
+      const about = projectIn(list.projects, words)?.slug ?? talk.project ?? screen.project;
+      if (about) lookup?.ahead?.(about);
       const choice = await choose({
         words, screen, projects: list.projects, history: [...history], question: carry?.question ?? null, behind: carry?.words || null, lastProject: talk.project,
       });

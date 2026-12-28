@@ -290,6 +290,12 @@ describe("findSlotConflict", () => {
     expect(findSlotConflict(all, { ...d, scope: "project", project: "manta" })?.id).toBe("2");
     expect(findSlotConflict(all, { ...d, scope: "session", sessionID: "ses_a" })?.id).toBe("3");
   });
+  it("goes by the workspaces the box says would replace an entry, whatever name it is shown under", () => {
+    const entry = [meta({ id: "4", key: "A", scope: "project", project: "first", replaceableFrom: ["first", "second"] })];
+    expect(findSlotConflict(entry, { ...d, scope: "project", project: "second" })?.id).toBe("4");
+    const kept = [meta({ id: "5", key: "A", scope: "project", project: "manta", replaceableFrom: [] })];
+    expect(findSlotConflict(kept, { ...d, scope: "project", project: "manta" })).toBeNull();
+  });
   it("ignores other owners and other names", () => {
     expect(findSlotConflict(all, { ...d, scope: "project", project: "ronda" })).toBeNull();
     expect(findSlotConflict(all, { ...d, scope: "session", sessionID: "ses_b" })).toBeNull();

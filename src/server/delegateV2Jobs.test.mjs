@@ -4,6 +4,7 @@
 // a tool boundary, resume as a fresh child, the one N7 result per job through every
 // route to a terminal state, and the races between them. Every opencode / tmux / git
 // call is a fake over one in-memory world; nothing live.
+import { DEFAULT_MAX_RUNNING_JOBS } from "../shared/jobLimit.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
@@ -43,9 +44,7 @@ import {
   withResearchToolAllows,
   withGitToolAllows,
   listJobs,
-  MAX_RUNNING_JOBS,
   CAP_ERROR,
-  TRACKER_MAX_RUNNING,
   _resetLostRuns,
   LOST_RUN_MESSAGE,
 } from "./delegate.mjs";
@@ -67,6 +66,8 @@ import { buildRoutineRuleset } from "./routines.mjs";
 import { decisionLines, decisionFromForm, DECISION_HEADER } from "./taskDecision.mjs";
 import { P, runWorld } from "./work/runItemWorld.mjs";
 
+/** The tracker's share of a box that sets no limit. */
+const TRACKER_SHARE = DEFAULT_MAX_RUNNING_JOBS - 2;
 const T0 = 1_700_000_000_000;
 const PARENT = "ses_parent";
 const REPO = "/repo";
@@ -486,7 +487,7 @@ test("C1 startJob: a forge/inbox style call without an actor is V2 too", async (
 });
 
 test("C1 startJob: the cap and the no-nesting rule refuse before anything is created (no worktree either)", async () => {
-  const running = Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => ({ id: `cap${i}`, name: "x", parentSessionID: "ses_other", childSessionID: `ses_cap${i}`, status: "running", origin: "delegate" }));
+  const running = Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) => ({ id: `cap${i}`, name: "x", parentSessionID: "ses_other", childSessionID: `ses_cap${i}`, status: "running", origin: "delegate" }));
   const w = world({ jobs: running });
   const capRes = await startJob(input(), w.deps);
   assert.equal(capRes.error, CAP_ERROR);
@@ -501,11 +502,11 @@ test("C1 startJob: the cap and the no-nesting rule refuse before anything is cre
 
 test("C1 startJob: concurrent starts never exceed the cap and never leak a worktree", async () => {
   const w = world();
-  const N = MAX_RUNNING_JOBS + 3;
+  const N = DEFAULT_MAX_RUNNING_JOBS + 3;
   const out = await Promise.all(Array.from({ length: N }, (_, i) => startJob(input({ prompt: `job ${i}`, name: `job ${i}` }), w.deps)));
-  assert.equal(out.filter((r) => r.ok).length, MAX_RUNNING_JOBS);
-  assert.equal(out.filter((r) => !r.ok && r.error === CAP_ERROR).length, N - MAX_RUNNING_JOBS);
-  assert.equal(w.calls.addWorktree.length, MAX_RUNNING_JOBS, "refused starts made no worktree");
+  assert.equal(out.filter((r) => r.ok).length, DEFAULT_MAX_RUNNING_JOBS);
+  assert.equal(out.filter((r) => !r.ok && r.error === CAP_ERROR).length, N - DEFAULT_MAX_RUNNING_JOBS);
+  assert.equal(w.calls.addWorktree.length, DEFAULT_MAX_RUNNING_JOBS, "refused starts made no worktree");
 });
 
 test("C1 startJob: a missing V2 dependency fails loudly instead of silently doing nothing", async () => {
@@ -1127,7 +1128,7 @@ test("C1 resume: a job with no workspace of its own, whose chat was replaced, re
 test("C1 resume: the cap refuses a resume (retriable) and the job stays paused", async () => {
   const w = world();
   const id = await pausedJob(w);
-  for (let i = 0; i < MAX_RUNNING_JOBS; i++) w.jobs.push({ id: `r${i}`, status: "running", childSessionID: `ses_r${i}`, parentSessionID: "ses_o" });
+  for (let i = 0; i < DEFAULT_MAX_RUNNING_JOBS; i++) w.jobs.push({ id: `r${i}`, status: "running", childSessionID: `ses_r${i}`, parentSessionID: "ses_o" });
   const res = await resumeJob(id, w.deps);
   assert.equal(res.ok, false);
   assert.equal(res.error, CAP_ERROR);
@@ -1530,7 +1531,7 @@ test("C2 startJob: isolationRequired never falls back to the repository — the 
 });
 
 test("C2 startJob: the cap refuses with the exact CAP_ERROR", async () => {
-  const running = Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => ({ id: `cap${i}`, name: "x", parentSessionID: "ses_other", childSessionID: `ses_cap${i}`, status: "running", origin: "delegate" }));
+  const running = Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) => ({ id: `cap${i}`, name: "x", parentSessionID: "ses_other", childSessionID: `ses_cap${i}`, status: "running", origin: "delegate" }));
   const w = headlessWorld({ jobs: running });
   const res = await startJob(headlessInput(), w.deps);
   assert.equal(res.ok, false);
@@ -1679,8 +1680,8 @@ test("on the real store: queue start, pause at the next step, stop and continue 
     return res;
   };
   const ids = [];
-  for (let i = 0; i < MAX_RUNNING_JOBS; i++) ids.push((await launch(i)).job.id);
-  const queued = await launch(MAX_RUNNING_JOBS);
+  for (let i = 0; i < DEFAULT_MAX_RUNNING_JOBS; i++) ids.push((await launch(i)).job.id);
+  const queued = await launch(DEFAULT_MAX_RUNNING_JOBS);
   assert.equal(queued.queued, true);
 
   // pause at the next step: the slot it frees is the queue's
@@ -2675,7 +2676,7 @@ test("continueJob for the tracker's relaunch: the round takes the launch's ids a
   assert.equal(w.job(id).status, "failed");
   const premint = { jobId: "job_99999999-aaaa", childSessionId: "ses_99999999-bbbb", launchMessageId: "msg_99999999-cccc", completionMessageId: "msg_99999999-dddd" };
   // the tracker's own limit holds for a continued task too
-  const running = Array.from({ length: TRACKER_MAX_RUNNING }, (_, n) => ({ ...w.job(id), id: `job_busy${n}`, childSessionID: `ses_busy${n}`, status: "running" }));
+  const running = Array.from({ length: TRACKER_SHARE }, (_, n) => ({ ...w.job(id), id: `job_busy${n}`, childSessionID: `ses_busy${n}`, status: "running" }));
   w.jobs.push(...running);
   const full = await continueJob(id, { prompt: "go on", sessionID: PARENT, premint, messageID: premint.launchMessageId, tracker: { ...tracker, dispatchId: "dsp_2" } }, w.deps);
   assert.equal(full.error, CAP_ERROR);
@@ -3691,7 +3692,7 @@ test("question: the sweep settles a captured task whose interrupted outcome even
 test("question: the 5-task cap and the stall timer are unaffected — the captured task stops counting at once, and is never judged stalled", async () => {
   const w = withQuestionDeps(specialistWorld());
   const ids = [];
-  for (let i = 0; i < MAX_RUNNING_JOBS; i++) ids.push(await start(w, autonomyInput(w, { isolation: "none", prompt: `Task number ${i}` })));
+  for (let i = 0; i < DEFAULT_MAX_RUNNING_JOBS; i++) ids.push(await start(w, autonomyInput(w, { isolation: "none", prompt: `Task number ${i}` })));
   const full = await startJob(input(autonomyInput(w, { isolation: "none", prompt: "One task too many" })), w.deps);
   assert.deepEqual(full, { ok: false, error: CAP_ERROR }, "at the cap");
   const child = w.job(ids[0]).childSessionID;
@@ -6018,7 +6019,7 @@ test("dedupe: a duplicate on a FULL box is still 'already running', not 'no slot
   const w = world();
   const twin = await startJob(input(dev({ taskBrief: "Send the status and stamp it.", prompt: "NOTES A\n\nChat excerpt one\n\nSend the status and stamp it." })), w.deps);
   assert.equal(twin.ok, true);
-  for (let i = 1; i < MAX_RUNNING_JOBS; i++) assert.equal((await startJob(input({ name: `filler ${i}`, prompt: `Filler work ${i}`, title: `Filler ${i}` }), w.deps)).ok, true);
+  for (let i = 1; i < DEFAULT_MAX_RUNNING_JOBS; i++) assert.equal((await startJob(input({ name: `filler ${i}`, prompt: `Filler work ${i}`, title: `Filler ${i}` }), w.deps)).ok, true);
   const again = await startJob(input(dev({ title: "Another title", taskBrief: "send the STATUS and stamp it", prompt: "NOTES A\n\nA different chat excerpt\n\nsend the STATUS and stamp it" })), w.deps);
   assert.deepEqual([again.ok, again.code, again.jobId], [false, "ALREADY_RUNNING", twin.job.id]);
   const other = await startJob(input({ prompt: "Genuinely new work", title: "New work" }), w.deps);
@@ -7314,7 +7315,7 @@ test("wait: an OpenCode restart while a resumed task waits, with every slot take
   const resumed = [];
   t.w.deps.autoResume = async (job) => resumed.push(job.id);
   Object.assign(t.w.jobs[0], { autoResumedFrom: "round_before", origin: "delegate" }); // the box's own resume of a cut round
-  for (let i = 1; i < MAX_RUNNING_JOBS; i++) t.w.jobs.push({ ...structuredClone(t.w.jobs[0]), id: `full_${i}`, childSessionID: `ses_full_${i}`, launchState: "creating-elsewhere", pauseRequested: false });
+  for (let i = 1; i < DEFAULT_MAX_RUNNING_JOBS; i++) t.w.jobs.push({ ...structuredClone(t.w.jobs[0]), id: `full_${i}`, childSessionID: `ses_full_${i}`, launchState: "creating-elsewhere", pauseRequested: false });
   await t.pass();
   t.w.shells.length = 0; // the restart: the command died, the session keeps its ended turn and runs nothing
   for (const m of [1, 2, 3, 5, 10]) {
@@ -7748,8 +7749,8 @@ test("routine run that waited in the queue: its chat's window was closed meanwhi
     return res;
   };
   const ids = [];
-  for (let i = 0; i < MAX_RUNNING_JOBS; i++) ids.push((await launch(i)).job.id);
-  const queued = await launch(MAX_RUNNING_JOBS, { routine: ROUTINE });
+  for (let i = 0; i < DEFAULT_MAX_RUNNING_JOBS; i++) ids.push((await launch(i)).job.id);
+  const queued = await launch(DEFAULT_MAX_RUNNING_JOBS, { routine: ROUTINE });
   assert.equal(queued.queued, true);
   w.windows.splice(w.windows.findIndex((x) => x.opencodeSessionId === PARENT), 1);
   assert.equal((await engine.stopJob(ids[0])).ok, true); // frees a slot: the queue starts the run

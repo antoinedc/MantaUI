@@ -1,4 +1,4 @@
-// The quiet note in the main conversation (spec 2026-12-26-asks §3.4), over the real wiring (wiring.mjs): the request store is real,
+// The hidden note in the main conversation (spec 2026-12-26-asks §3.4), over the real wiring (wiring.mjs): the request store is real,
 // the conversations and their inboxes are made up.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -98,10 +98,10 @@ function box(t, { lines = [PROJECT] } = {}) {
     const s = session(sid);
     s.records.push(...s.inbox.splice(0));
   };
-  /** The notes a conversation holds, taken or waiting, as the screen's lines. */
+  /** The notes a conversation holds, taken or waiting. */
   w.notes = (sid = "ses_main") => [...session(sid).records, ...session(sid).inbox].filter((r) => r.metadata?.askNote);
-  /** What `asks:list` says of the notes. */
-  w.listed = async () => (await w.side.asksRead.list(PROJECT)).notes.map((x) => [x.ask, x.title, x.count, x.sessionId]);
+  /** What a conversation's screen is given: its transcript as clients read it. Waiting input is not in it. */
+  w.screen = (sid = "ses_main") => mapTimeline(session(sid).records, { sessionID: sid }).map((m) => m.info.id);
   w.lines_ = (sid) => w.notes(sid).map((r) => [r.metadata.askNote.ask, r.metadata.askNote.title, r.metadata.askNote.count]);
   return w;
 }
@@ -112,7 +112,7 @@ const later = (t) => {
   t.mock.method(Date, "now", () => realNow() + 60 * 60 * 1000);
 };
 
-test("writing twice in a line leaves one quiet line in the main conversation and starts no reply there", async (t) => {
+test("writing twice in a line leaves one hidden note in the main conversation and starts no reply there", async (t) => {
   const w = box(t);
   const { ask, sid } = await w.line("Slow calendar");
   const before = w.session("ses_main").records.length;
@@ -269,61 +269,27 @@ test("a message accepted twice is noted once", async (t) => {
   assert.equal(w.notes()[0].metadata.askNote.count, 1);
 });
 
-test("the list shows a note while it still waits, and says it changed", async (t) => {
-  const w = box(t);
-  const { ask, sid } = await w.line("Slow calendar");
-  w.running.add("ses_main");
-  w.events.length = 0;
-  await w.says(sid, "one");
-  assert.deepEqual(w.notes(), []);
-  assert.deepEqual(await w.listed(), [[ask, "Slow calendar", 1, "ses_main"]]);
-  assert.ok(w.events.some((e) => e.kind === "asks.changed" && e.payload.project === PROJECT));
-  await w.says(sid, "two");
-  assert.deepEqual(await w.listed(), [[ask, "Slow calendar", 2, "ses_main"]]);
-});
-
-test("a note replaced by one with a higher count is no longer listed, and the listed id is the posted one", async (t) => {
-  const w = box(t);
-  const { ask, sid } = await w.line("Slow calendar");
-  await w.says(sid, "one");
-  await w.says(sid, "two");
-  assert.deepEqual(await w.listed(), [[ask, "Slow calendar", 2, "ses_main"]]);
-  const [listed] = (await w.side.asksRead.list(PROJECT)).notes;
-  assert.equal(listed.messageId, w.notes()[0].id);
-});
-
-test("one line is listed already when the post of the replacing note fails, or the cancel does", async (t) => {
-  for (const failure of ["post", "cancel"]) {
-    const w = box(t);
-    const { ask, sid } = await w.line("Slow calendar");
-    await w.says(sid, "one");
-    w.fail.add(failure);
-    await w.says(sid, "two");
-    assert.deepEqual(await w.listed(), [[ask, "Slow calendar", 2, "ses_main"]], failure);
-  }
-});
-
-test("a note a turn took while it was being replaced stays listed beside the new one", async (t) => {
-  const w = box(t);
-  const { ask, sid } = await w.line("Slow calendar");
-  await w.says(sid, "one");
-  const list = w.session("ses_main").inbox;
-  Object.defineProperty(w.session("ses_main"), "inbox", {
-    configurable: true,
-    get: () => list,
-    set: () => { w.session("ses_main").records.push(...list.splice(0)); },
-  });
-  await w.says(sid, "two");
-  assert.deepEqual((await w.listed()).map((l) => l[2]), [1, 1]);
-});
-
-test("notes older than 7 days are not listed", async (t) => {
+test("a message written in a side chat shows nothing in the main conversation, before or after a turn takes its note", async (t) => {
   const w = box(t);
   const { sid } = await w.line("Slow calendar");
+  const before = w.screen();
+  await w.says(sid, "mostly the month view");
+  const list = await w.side.asksRead.list(PROJECT);
+  assert.equal(list.notes, undefined, "the list gives the screen nothing to draw while the note waits");
+  w.turn();
+  assert.deepEqual(w.screen(), before, "nor does the transcript once the note is in it");
+  assert.equal(w.notes().length, 1, "the main conversation's agent still has the note");
+  assert.match(w.notes()[0].text, /mostly the month view/);
+});
+
+test("a note whose earlier one could not be cancelled still goes out once, with both messages", async (t) => {
+  const w = box(t);
+  const { ask, sid } = await w.line("Slow calendar");
   await w.says(sid, "one");
-  assert.equal((await w.listed()).length, 1);
-  const realNow = Date.now;
-  t.mock.method(Date, "now", () => realNow() + 8 * 24 * 60 * 60 * 1000);
+  w.fail.add("cancel");
+  await w.says(sid, "two");
+  later(t);
   w.restart();
-  assert.deepEqual(await w.listed(), []);
+  await w.side.work.sweep();
+  assert.deepEqual(w.lines_(), [[ask, "Slow calendar", 2]]);
 });

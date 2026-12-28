@@ -1,4 +1,7 @@
+import { applyPreamble } from "./handoff/engine.mjs";
 import { handoffMessageRule } from "./handoff/thread.mjs";
+import { mapTimeline } from "../shared/opencodeV2.mjs";
+import { inboxItemFromV2 } from "./streamInterp.mjs";
 import { createServer } from "node:http";
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
@@ -758,6 +761,41 @@ test("sendPrompt: a retry after a connection reset that DID reach opencode re-po
   );
   assert.equal(posts, 2);
   assert.deepEqual([...stored], [["msg_client", "hello"]]);
+});
+
+test("sendPrompt: what the model is told about a spoken message travels inside the message, and no screen shows it", async () => {
+  const calls = await withV2(
+    { "GET /api/session/ses_a": { data: SESSION() }, "POST /api/session/ses_a/prompt": { data: {} } },
+    async () => {
+      await sendPrompt({ sessionId: "ses_a", text: "yes, ship it", delivery: "queue", spoken: { noteId: "n1", recordedAt: Date.UTC(2026, 11, 23, 9, 30) } });
+    },
+  );
+  const { files } = calls.find((c) => c.path.endsWith("/prompt")).body;
+  assert.equal(files.length, 1);
+  const data = files[0].uri.replace("data:text/plain;base64,", "");
+  assert.match(Buffer.from(data, "base64").toString(), /yes, ship it.*spoken.*2026-12-23T09:30:00\.000Z/s);
+
+  // as opencode stores it (measured on 2.6.7): the words are all a screen gets
+  const stored = [{ name: files[0].name, mime: "text/plain", data, source: { type: "inline" } }];
+  const [drawn] = mapTimeline([{ type: "user", id: "msg_1", text: "yes, ship it", files: stored, time: { created: 1 } }], { sessionID: "ses_a" });
+  assert.deepEqual(drawn.parts.map((p) => [p.type, p.text]), [["text", "yes, ship it"]]);
+  assert.equal(inboxItemFromV2({ type: "user", id: "msg_1", payload: { text: "yes, ship it", files: stored } }).attachmentCount, 0);
+});
+
+test("sendPrompt: a spoken message that carries a handoff's text is still quoted as the words said", async () => {
+  const spoken = { noteId: "n1", recordedAt: 5 };
+  const carried = applyPreamble("prompt", { text: "yes, ship it", spoken }, "HANDOFF TEXT");
+  const calls = await withV2(
+    { "GET /api/session/ses_a": { data: SESSION() }, "POST /api/session/ses_a/prompt": { data: {} } },
+    async () => {
+      await sendPrompt({ sessionId: "ses_a", ...carried, delivery: "steer" });
+    },
+  );
+  const { body } = calls.find((c) => c.path.endsWith("/prompt"));
+  assert.match(body.text, /^HANDOFF TEXT/);
+  const note = Buffer.from(body.files[0].uri.replace("data:text/plain;base64,", ""), "base64").toString();
+  assert.match(note, /“yes, ship it” was spoken/);
+  assert.deepEqual(body.metadata, { spoken });
 });
 
 test("sendPrompt passes a message's metadata on, beside a spoken note's", async () => {
@@ -2548,6 +2586,24 @@ test("generateTextStrict on an Anthropic model runs through a hidden tool-less s
   assert.deepEqual(create.permissions, [{ action: "*", resource: "*", effect: "deny" }], "tool-less");
   assert.equal(only(calls, "POST", "/api/session/ses_one/generate")[0].body.prompt, "say pong");
   assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), ["POST /api/session", "POST /api/session/ses_one/generate", "DELETE /api/session/ses_one"], "the hidden session is deleted");
+});
+
+test("generateTextStrict passes a chosen variant to the hidden session, and none otherwise", async () => {
+  const calls = await withV2(
+    {
+      "POST /api/session": () => ({ data: SESSION({ id: "ses_v" }) }),
+      "POST /api/session/ses_v/generate": () => ({ data: { text: "pong" } }),
+      "DELETE /api/session/ses_v": null,
+    },
+    async () => {
+      await generateTextStrict({ instruction: "x", model: { providerID: "anthropic", modelID: "claude-haiku-5-5", variant: "low" } });
+      await generateTextStrict({ instruction: "x", model: { providerID: "anthropic", modelID: "claude-haiku-5-5" } });
+    },
+  );
+  assert.deepEqual(only(calls, "POST", "/api/session").map((c) => c.body.model), [
+    { providerID: "anthropic", id: "claude-haiku-5-5", variant: "low" },
+    { providerID: "anthropic", id: "claude-haiku-5-5" },
+  ]);
 });
 
 test("generateTextStrict on an OpenAI model goes through the hidden session too — the Claude plugin hooks openai as well, so no session-less call", async () => {

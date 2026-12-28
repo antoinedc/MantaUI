@@ -1,6 +1,6 @@
 // The one-press handoff run (spec 2026-12-25-handoff-one-conversation.md §3, §4). The box waits for a quiet moment, writes the
-// text and switches. Writing never holds a prompt: whatever is sent meanwhile runs in the current chat and the run writes again
-// once, then gives way.
+// text and switches. Messages sent meanwhile wait (engine.queue.test.mjs); if something else moves the chat on, the run
+// writes again once, then gives way.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Crash, FULL_BODY, settle, standardWorld } from "./testWorld.mjs";
@@ -10,6 +10,8 @@ const records = (w) => Object.values(w.engine._state.records).filter((r) => r.fr
 const row = (w, sid = "ses_p") => w.engine.thread(sid).handoff;
 const press = (w) => w.engine.create({ sessionId: "ses_p", trigger: "button", action: "suggest", start: true });
 const prompt = (w, id) => w.engine.admitPrompt({ sessionId: "ses_p", text: `text ${id}`, messageID: id });
+/** Something the box didn't send ran in the chat (OpenCode's own result, say): the text being written is stale. */
+const moveOn = (w, id) => w.timelines.set("ses_p", [...(w.timelines.get("ses_p") ?? []), { id, type: "assistant" }]);
 const posts = (w, id) => w.posts.filter((p) => p.id === id).map((p) => p.target);
 
 /** Every writing is parked until `finish()`. */
@@ -183,12 +185,12 @@ test("a press never waits for a transcript measurement", async () => {
 
 // ---- messages sent while it writes ---------------------------------------------------
 
-test("a message sent during the writing goes to the old chat at once, and the run writes again when the chat is quiet", async () => {
+test("something that runs during the writing makes the run write again when the chat is quiet", async () => {
   const w = standardWorld();
   const finish = park(w);
   const rec = await press(w);
   await settle();
-  assert.deepEqual(await prompt(w, "msg_a"), { deliveredTo: "ses_p" });
+  moveOn(w, "msg_a");
   w.active.add("ses_p"); // it runs
   await finish();
   assert.equal(w.created.length, 0, "the stale text is not used");
@@ -199,7 +201,6 @@ test("a message sent during the writing goes to the old chat at once, and the ru
   await finish();
   assertHandedOff(w);
   assert.equal(w.generateCalls.length, 2);
-  assert.deepEqual(posts(w, "msg_a"), ["ses_p"]);
 });
 
 test("a turn that came and went during the writing also makes it write again, at once", async () => {
@@ -221,9 +222,9 @@ test("a second collision ends the run with the text as a suggestion", async () =
   const finish = park(w);
   const rec = await press(w);
   await settle();
-  await prompt(w, "msg_a");
+  moveOn(w, "msg_a");
   await finish();
-  await prompt(w, "msg_b");
+  moveOn(w, "msg_b");
   await finish();
   assert.equal(w.created.length, 0);
   assert.deepEqual(row(w), { id: rec.id, state: "suggested", paused: false });
@@ -238,7 +239,7 @@ test("an automatic handoff gets no second try", async () => {
   w.engine.observeEvent({ type: "session.next.step.ended", properties: { sessionID: "ses_p", tokens: { input: 250_000 }, providerID: "anthropic", modelID: "claude-opus-4-8" } });
   w.engine.observeEvent({ type: "session.idle", properties: { sessionID: "ses_p" } });
   await settle(30);
-  await prompt(w, "msg_a");
+  w.active.add("ses_p"); // something else is running when the text is ready
   await finish();
   assert.equal(w.generateCalls.length, 1);
   assert.equal(records(w)[0].state, "cancelled");
@@ -252,9 +253,9 @@ test("starting a card by hand is not held to the writer's starting point", async
   const finish = park(w);
   await press(w);
   await settle();
-  await prompt(w, "msg_a");
+  moveOn(w, "msg_a");
   await finish();
-  await prompt(w, "msg_b");
+  moveOn(w, "msg_b");
   await finish();
   w.timelines.get("ses_p").push({ id: "msg_2", type: "user" });
   const out = await w.engine.start(records(w)[0].id, { how: "clear", disposition: "send" });
@@ -493,7 +494,7 @@ test("after a collision, an idle check that never answers is given up, and the n
   const finish = park(w);
   await press(w);
   await settle();
-  await prompt(w, "msg_a");
+  moveOn(w, "msg_a");
   w.beforeInbox = () => (records(w)[0].internal.collided ? never : undefined);
   await finish();
   await pastTheLimit();

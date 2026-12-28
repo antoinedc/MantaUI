@@ -10,6 +10,7 @@
 //   continuations per successor: {recordId, preamble?, claim?, draft?, draftRevision?, draftConsumed?, send?}
 //   fences        pred session -> {successorId, recordId}
 //   held          target session -> [{id, kind, args, at}] admissions parked by a fence / claim / release
+//   returned      session -> [same shape] app messages OpenCode refused: kept, listed as waiting, never blocking
 //   dismissedSessions  session -> when the user dismissed its handoff suggestions
 //   sessionModes       session -> its own handoff mode (absent = the box default)
 //   repairs            one-time data repairs already done -> the ISO time they completed; `pendingTaskLinks`
@@ -29,7 +30,7 @@ export const RECORD_RETENTION_MAX = 500;
 export const TERMINAL_STATES = Object.freeze(["committed", "failed", "cancelled", "dismissed"]);
 
 export function emptyState() {
-  return { version: 1, records: {}, links: {}, continuations: {}, fences: {}, held: {}, dismissedSessions: {}, sessionModes: {}, repairs: {}, successors: {}, arrivals: {}, relays: {} };
+  return { version: 1, records: {}, links: {}, continuations: {}, fences: {}, held: {}, returned: {}, dismissedSessions: {}, sessionModes: {}, repairs: {}, successors: {}, arrivals: {}, relays: {} };
 }
 
 const isObj = (v) => v && typeof v === "object" && !Array.isArray(v);
@@ -39,8 +40,9 @@ export function normalizeState(raw) {
   const s = emptyState();
   if (!isObj(raw)) return s;
   for (const k of ["records", "links", "continuations", "fences"]) if (isObj(raw[k])) s[k] = raw[k];
-  if (isObj(raw.held)) {
-    for (const [k, v] of Object.entries(raw.held)) if (Array.isArray(v) && v.length > 0) s.held[k] = v;
+  for (const section of ["held", "returned"]) {
+    if (!isObj(raw[section])) continue;
+    for (const [k, v] of Object.entries(raw[section])) if (Array.isArray(v) && v.length > 0) s[section][k] = v;
   }
   if (isObj(raw.dismissedSessions)) {
     for (const [k, v] of Object.entries(raw.dismissedSessions)) if (typeof v === "number" && Number.isFinite(v)) s.dismissedSessions[k] = v;

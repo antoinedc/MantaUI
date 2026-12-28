@@ -108,7 +108,7 @@ export function LineEnd({ runs, line, running }: { runs: readonly AskRun[]; line
       )}
       {words && (
         <div className="asks-closing" data-state={line.state}>
-          {line.state === "still" && <StatusLogo state={STATE_MARK.still} label={STATE_WORDS.still} />}
+          {(line.state === "waiting" || line.state === "needs") && <StatusLogo state={STATE_MARK[line.state]} label={STATE_WORDS[line.state]} />}
           <span>{words}</span>
         </div>
       )}

@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { mapTimeline } from "../../shared/opencodeV2.mjs";
 import { askStores } from "../fixtures/askStores.mjs";
 import { createBus } from "../events.mjs";
+import { startPoller } from "../startPoller.mjs";
 import { createThreadResolver } from "../handoff/thread.mjs";
 import { createAsksEngine, createSessionFacts } from "./engine.mjs";
 import { createAsksRoute } from "./routes.mjs";
@@ -53,7 +54,8 @@ function box(t, { lines = [PROJECT], trial = [] } = {}) {
     thread,
     resolveAdmissionTarget: (sid) => ({ target: sid }),
     admitPrompt: async (args) => void session(args.sessionId).records.push({ id: args.messageID, type: "user", text: args.text, time: { created: ++w.clock } }),
-    admitSynthetic: async (sid, body) => void session(sid).inbox.push({ type: "synthetic", ...body }),
+    // posted to an idle conversation with `resume`, it is promoted at once and starts a reply
+    admitSynthetic: async (sid, body) => void session(sid)[body.resume ? "records" : "inbox"].push({ type: "synthetic", ...body }),
   };
   const config = { asks: { lineProjects: lines, trialProjects: trial } };
   const correlator = { originOf: (id) => w.commands.get(id) ?? null, isUserCommand: (_sid, id) => w.commands.has(id) };
@@ -348,4 +350,100 @@ test("a line started from Manta's own chat works in the project's folder; with n
   const refused = await w.call("ses_own", [{ op: "start", ask: other, brief: "Add receipts." }]).catch((e) => e);
   assert.equal(refused.message ?? refused.error, "That project has no folder on this box, so nothing was started.");
   assert.equal(w.asks.ask(other).work_session, null);
+});
+
+test("the box's own sweep picks up a line nobody explained, in the conversation that leads it", async (t) => {
+  const real = Date.now;
+  let ahead = 0;
+  t.after(() => (Date.now = real));
+  Date.now = () => real() + ahead; // before the box is built: its parts take the clock as they are made
+  const w = box(t);
+  w.says("Sell gift cards");
+  await w.side.reader.settled(["msg_user1"], 1000);
+  ahead = 121 * 60_000;
+  // as index.mjs starts it (the test above pins that line)
+  const poller = startPoller(() => w.side.work.sweep(), { intervalMs: 60_000, label: "asks-sweep-test" });
+  t.after(() => poller.stop());
+  await flush();
+  const sent = w.session("ses_main").records.filter((r) => r.text?.startsWith("From Manta."));
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /Gift cards/);
+});
+
+test("every opencode call the side chats make exists on the box's opencode module", async () => {
+  const oc = await import("../opencode.mjs");
+  const used = [...new Set([...readFileSync(new URL("./wiring.mjs", import.meta.url), "utf8").matchAll(/\boc\.(\w+)\(/g)].map((m) => m[1]))];
+  assert.ok(used.includes("getSessionStatus") && used.includes("readSession"));
+  assert.deepEqual(used.filter((name) => typeof oc[name] !== "function"), []);
+});
+
+test("a new wish written in a side chat gets its own line from there: open, then start", async (t) => {
+  const w = box(t);
+  const line = w.asks.create({ project: PROJECT, title: "Gift cards", session: "ses_main" });
+  w.asks.mark(line.id, { work_session: "ses_side" });
+  const message = w.says("Also add a waiting list", "ses_side");
+  await w.side.reader.settled([message], 1000);
+  await flush();
+  const { results: [lines] } = await w.call("ses_side", [{ op: "lines" }]);
+  assert.deepEqual(lines.messages.map((m) => [m.id, m.reading]), [[message, "none"]]);
+  const { results: [opened] } = await w.call("ses_side", [{ op: "open", title: "Waiting list", messages: [message] }]);
+  const { results: [started] } = await w.call("ses_side", [{ op: "start", ask: opened.ask, brief: "Add a waiting list." }]);
+  assert.equal(started.delivered, true);
+  assert.equal(w.asks.ask(opened.ask).work_session, started.sessionId);
+  assert.equal(w.generated.length, 0);
+});
+
+test("the end of the main conversation's turn ties a task it launched to the line it was answering", async (t) => {
+  const w = box(t);
+  w.says("Sell gift cards");
+  const { results: [{ asks: [{ ask }] }] } = await w.call("ses_main", [{ op: "lines" }]);
+  w.jobs.push({ id: "job_1", status: "running" });
+  await w.engine.link({ kind: "run", ref: "job_1", fromSession: "ses_main", at: ++w.clock });
+  w.bus.publish({ kind: "stream", sub: "turnComplete", sessionId: "ses_main", payload: {} });
+  await flush();
+  assert.equal(w.asks.link("run", "job_1").ask_id, ask);
+});
+
+test("a task announced without a line is tied, and a merge reaches the record", async (t) => {
+  const w = box(t);
+  w.says("Sell gift cards");
+  const { results: [{ asks: [{ ask }] }] } = await w.call("ses_main", [{ op: "lines" }]);
+  w.jobs.push({ id: "job_1", status: "running" });
+  await w.engine.link({ kind: "run", ref: "job_1", fromSession: "ses_main", at: ++w.clock });
+  w.bus.publish({ kind: "delegate.updated", payload: { id: "job_1", status: "running" } });
+  await flush();
+  assert.equal(w.asks.link("run", "job_1").ask_id, ask);
+  const sha = "c".repeat(40);
+  await w.side.onMerged({ project: PROJECT, repo: "acme/shop", number: 7, sha, base: "main", branch: "gift-cards", sessionID: "ses_main", at: ++w.clock });
+  assert.equal(w.asks.link("merge", `acme/shop#7@${sha}`).ask_id, ask);
+});
+
+/** A message the reader files in part: one line opened, and a part of `kind` left over. A task is launched while it is answered. */
+async function leftOver(t, kind) {
+  const w = box(t);
+  w.answer = JSON.stringify({ parts: [part([1], "request", "Sell gift cards", { title: "Gift cards" }), part([2], kind, "How long they last", { owed: false })] });
+  const message = w.says("Sell gift cards. How long do they last?");
+  const { results: [{ asks: [{ ask }] }] } = await w.call("ses_main", [{ op: "lines" }]);
+  w.jobs.push({ id: "job_1", status: "running" });
+  await w.engine.link({ kind: "run", ref: "job_1", fromSession: "ses_main", at: ++w.clock });
+  const turnEnds = async (running) => {
+    w.bus.publish({ kind: "stream", sub: "running", sessionId: "ses_main", payload: { running } });
+    await flush();
+  };
+  await turnEnds(false);
+  return { w, ask, message, turnEnds };
+}
+
+test("a part the reader left unfiled holds the tie until it is closed", async (t) => {
+  const { w, ask, message, turnEnds } = await leftOver(t, "question");
+  assert.equal(w.asks.link("run", "job_1").ask_id, "");
+  await w.call("ses_main", [{ op: "none", messages: [message] }]);
+  await turnEnds(true);
+  await turnEnds(false);
+  assert.equal(w.asks.link("run", "job_1").ask_id, ask);
+});
+
+test("a remark left over doesn't delay the tie", async (t) => {
+  const { w, ask } = await leftOver(t, "remark");
+  assert.equal(w.asks.link("run", "job_1").ask_id, ask);
 });

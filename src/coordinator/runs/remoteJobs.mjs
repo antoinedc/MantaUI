@@ -3,11 +3,14 @@ import { permissionKeyToV2 } from "../../shared/opencodeV2.mjs";
 import { boxOnlyPath, placeOnServer, placeRun, UNSAFE_SERVER } from "./placement.mjs";
 import { rankServers, takesFollowUp, TAKES_NEW } from "./serverState.mjs";
 import { recipeOf } from "./settings.mjs";
+import { ACQUIRE_MS } from "../machines/machines.mjs";
 
 /** The home folder of the worker's user on a machine (scripts/worker/snapshot/provision.sh). */
 const MACHINE_HOME = "/home/manta-worker";
-/** Preparing the task on a loaded box took 6-17 s and its machine 4-8 s more (Dec 2026). */
-const LAUNCH_MS = 45_000;
+/** How long the coordinator has to say something: is a project ready, is there room, which servers. */
+const FACTS_MS = 45_000;
+/** A whole launch: preparing the task (6-17 s on a loaded box, Dec 2026) and then its machine's own wait (`ACQUIRE_MS`, machines.mjs). */
+const LAUNCH_MS = FACTS_MS + ACQUIRE_MS;
 /** A launch that goes to the user's own server: making its workspace there may take 2 minutes (`ownPlugin.mjs`). */
 const SERVER_LAUNCH_MS = 150_000;
 const CEILING_MS = 2 * 3600_000;
@@ -61,6 +64,7 @@ const redact = (message, token) => (token ? String(message).replaceAll(token, "[
  * or failed to).
  */
 export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, realpath, servers = async () => [], started = () => {}, launchMs = LAUNCH_MS, askMs = ASK_MS, wait = sleep, log = console.log }) {
+  const factsMs = Math.min(launchMs, FACTS_MS);
   const branchOf = (job) => job.branch ?? `${job.name}-${runOf(job.place.key).jobId}`;
   /** `plainBrief`: what was asked, on a record whose `prompt` also holds the project notes and the chat around it.
    *  `boxFiles`: files were attached to the task, so no reading of the brief is needed (a name with spaces would be misread). */
@@ -69,7 +73,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
   const placing = new Map();
   /** A list that can't be had is no server: the task goes as it would without one. */
   const seen = () =>
-    within(Promise.resolve().then(servers), launchMs).catch((e) => {
+    within(Promise.resolve().then(servers), factsMs).catch((e) => {
       log(`[workers] the servers can't be asked about: ${e?.message ?? e}`);
       return [];
     });
@@ -288,7 +292,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       const there = { id: view.id, address: view.address };
       const scored = `${view.id} (score ${view.score.toFixed(2)})`;
       try {
-        const [{ ready }, { room }] = await within(Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory, server: there }), link.capacity(slug, there)]), launchMs);
+        const [{ ready }, { room }] = await within(Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory, server: there }), link.capacity(slug, there)]), factsMs);
         const placed = placeOnServer(job, { ...facts, snapshotReady: ready, room });
         if (placed.on === "machine") return { on: "machine", server: there, scored, passed };
         passed.push(`${scored}: ${placed.why}`);
@@ -405,9 +409,9 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       if (listed.on !== "machine") return "no";
       // a launch waits for this answer
       const asked = Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory }), link.capacity(slug)]);
-      const [{ ready }, capacity] = await within(asked, launchMs);
+      const [{ ready }, capacity] = await within(asked, factsMs);
       // "full" holds the whole line: not when only this project's machine is too large for what is left of the day
-      if (!underLimits(capacity, s)) return underLimits(await within(link.capacity(), launchMs), s) ? "no" : "full";
+      if (!underLimits(capacity, s)) return underLimits(await within(link.capacity(), factsMs), s) ? "no" : "full";
       return ready ? "yes" : "no";
     },
 

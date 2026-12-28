@@ -44,7 +44,7 @@ Spec `docs/superpowers/specs/2026-11-27-architect-v2.md` §5; deferred bits in `
   land, its record carries that proposal's research (`researchFrom`). Spec §3.3 / §4.1 / §7.
 
 - **Handoffs have no limits of the lead's own (2026-11-28).** No cap on handoffs per request, no "already changing code for this chat" refusal: every code task has its
-  own worktree and branch, so several run at once, also several of one agent. The only bound is the delegate's box-wide running-jobs cap (`MAX_RUNNING_JOBS`, protects the
+  own worktree and branch, so several run at once, also several of one agent. The only bound is the delegate's box-wide running-jobs limit (`maxRunningJobs()`, protects the
   box's memory). The lead's brief no longer says "give up after two failures": a handoff that failed for a since-fixed reason is sent again, and the lead stops and asks only when the
   same failure repeats with no fix in sight. `agents.handoff` passes no `admit` hook and no `turnKey` (jobs no longer record one); `admit` stays in delegate as a generic hook.
 

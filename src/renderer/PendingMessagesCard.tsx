@@ -10,7 +10,7 @@
 //   - one row per item, oldest first: badge (Now = steer, After this turn =
 //     queue), the text on one line, a quiet note + Wait on Now rows, a primary
 //     Send now on After rows, × on every row. No drag handle, no reordering;
-//   - the stopped footer when the agent is not running and an After item waits.
+//   - the stopped footer when the agent is not running and an After item waits (not during a handoff).
 
 import { memo } from "react";
 import { X } from "lucide-react";
@@ -35,6 +35,7 @@ const ROW_BUTTON =
 export const PendingMessagesCard = memo(function PendingMessagesCard({
   items,
   running,
+  handingOff = false,
   busyIds,
   onSendNow,
   onWait,
@@ -45,6 +46,8 @@ export const PendingMessagesCard = memo(function PendingMessagesCard({
 }: {
   items: ReadonlyArray<PendingCardItem>;
   running: boolean;
+  /** The messages are waiting for a handoff, which sends them itself: they aren't stopped. */
+  handingOff?: boolean;
   /** Rows with an action in flight (cancel or delivery change): all their controls are disabled. */
   busyIds: ReadonlySet<string>;
   onSendNow: (item: OpencodeInboxItem) => void;
@@ -161,7 +164,7 @@ export const PendingMessagesCard = memo(function PendingMessagesCard({
           {gateNote}
         </div>
       )}
-      {showStoppedFooter(items, running) && (
+      {!handingOff && showStoppedFooter(items, running) && (
         <div className="px-3 py-1 border-t border-border-subtle text-micro tracking-normal text-warn" data-testid="inbox-footer">
           {STOPPED_FOOTER_TEXT}
         </div>

@@ -34,8 +34,9 @@ import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { assistantCompletion, classifyModelErrorCode } from "./runOutcome.mjs";
 import { endpointKey } from "../shared/endpointKey.mjs";
 import { splitPromptAttachments } from "./promptAttachments.mjs";
-import { attachedFilesNoteFile, neutraliseNoteMarker, withAttachedFiles } from "../shared/attachedFiles.mjs";
+import { attachedFilesNoteFile, neutraliseNoteMarker, spokenNoteFile, withAttachedFiles } from "../shared/attachedFiles.mjs";
 import { createCommandCorrelator, createOriginStore, mintPromptId, stampCommandOrigins } from "./commandOrigins.mjs";
+import { spokenNoteText } from "./spokenNotes.mjs";
 import { CARD_DISMISSED_REF, USER_COMMAND_REF } from "./chatCommandRules.mjs";
 import { stampPromptOrigins } from "./promptOriginWire.mjs";
 import { endpointAttempts, newAttemptId, quotaFieldFromError } from "./endpointAttempts.mjs";
@@ -479,6 +480,26 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // handles a refusal itself passes `onHttpError`. The SSE pump (`subscribeEvents`)
 // is NOT a client call — the client has no replay or reconnect.
 const { call: ocCall } = createOcClient({ send: (url, init) => ocFetch(url, init), resolveUrl: (pathAndQuery) => apiUrl(pathAndQuery) });
+
+// The archive's mover (historyMover.mjs) talks to this box's OpenCode past the archive seam, which would answer for, or drop, the copy
+// the mover just made.
+const { call: engineCall } = createOcClient({ send: (url, init) => sendToEngine(url, init), resolveUrl: (pathAndQuery) => apiUrl(pathAndQuery) });
+
+/** OpenCode's own record of a conversation, and its delete: no time limit, a delete cut off in the middle leaves subagents behind. */
+export const archiveEngine = {
+  info: (sessionId) => engineCall("getSession", (c, o) => c.session.get({ sessionID: sessionId }, o)),
+  async remove(sessionId) {
+    let gone = false;
+    await engineCall("deleteSession", (c, o) => c.session.remove({ sessionID: sessionId }, o), {
+      ignoreBody: true,
+      onHttpError: (f) => {
+        if (f.status !== 404) throw statusError("deleteSession", f);
+        gone = true;
+      },
+    });
+    if (!gone) sessionDirectoryCache.delete(sessionId);
+  },
+};
 
 // ---------------------------------------------------------------------------
 // Session CRUD
@@ -1196,7 +1217,7 @@ async function fileInputs(sessionId, attachments, { model, signal } = {}) {
  *
  * `topicId` (a person's send into one of a project chat's topics) is recorded by the topic hook BEFORE the post (setTopicSendHook).
  *
- * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, sourceRef?: string, topicId?: string, spoken?: { noteId: string, recordedAt: number }, cardAnswer?: boolean, metadata?: object, signal?: AbortSignal }} opts
+ * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, sourceRef?: string, topicId?: string, spoken?: { noteId: string, recordedAt: number, said?: string }, cardAnswer?: boolean, metadata?: object, signal?: AbortSignal }} opts
  */
 export async function sendPrompt({ sessionId, text, model, agent, attachments, mentions, skills, messageID, delivery, origin, sourceRef, topicId, spoken, cardAnswer, metadata, signal }) {
   // The user-origin id check (see postPrompt) runs alongside the session-controls sync, not after it.
@@ -1204,7 +1225,9 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
   if (!delivery) await syncSessionControls(sessionId, { model, agent, signal });
   const sent = await fileInputs(sessionId, attachments, { model: delivery ? undefined : model, signal });
   const body = { text: withAttachedFiles(text, sent.saved) };
-  if (sent.files.length) body.files = sent.files;
+  // the model is told a message was spoken inside the message itself: one removed while it waits takes that with it
+  const files = spoken ? [...sent.files, spokenNoteFile(spokenNoteText({ text: spoken.said ?? text, recordedAt: spoken.recordedAt }))] : sent.files;
+  if (files.length) body.files = files;
   if (mentions?.length) {
     body.agents = mentions.map((m) => ({
       name: m.name,
@@ -1903,10 +1926,10 @@ export async function deleteSessionRaw(sessionId) {
 // the box" picker any more — the user can see and change which model reads their
 // conversation (src/server/summaryModel.mjs).
 
-/** @param {any} model @returns {{ providerID: string, id: string }|null} */
+/** @param {any} model @returns {{ providerID: string, id: string, variant?: string }|null} */
 function generateModelRef(model) {
   const id = model?.id ?? model?.modelID;
-  return model?.providerID && id ? { providerID: model.providerID, id } : null;
+  return model?.providerID && id ? { providerID: model.providerID, id, ...(model.variant ? { variant: model.variant } : {}) } : null;
 }
 
 /**
@@ -1914,7 +1937,7 @@ function generateModelRef(model) {
  * `err.status` on a refusal) so the caller can tell "the model returned nothing"
  * from "couldn't ask" and say why. 60 s unless the caller's signal is sooner.
  *
- * @param {{ instruction?: string, model?: { providerID: string, id?: string, modelID?: string }|null, signal?: AbortSignal }} [a]
+ * @param {{ instruction?: string, model?: { providerID: string, id?: string, modelID?: string, variant?: string }|null, signal?: AbortSignal }} [a]
  * @returns {Promise<string>}
  */
 export async function generateTextStrict({ instruction, model, signal } = {}) {
@@ -1946,7 +1969,7 @@ const SESSION_SIGNED_PROVIDERS = new Set(["anthropic", "openai"]);
  * it. Marked internal (no job / window adopts it) and recorded as an internal session like every other helper session. THROWS like
  * generateTextStrict (`err.status` on a refusal); the hidden session is deleted either way.
  *
- * @param {{ instruction: string, ref: { providerID: string, id: string }, signal: AbortSignal }} a
+ * @param {{ instruction: string, ref: { providerID: string, id: string, variant?: string }, signal: AbortSignal }} a
  */
 async function generateInHiddenSession({ instruction, ref, signal }) {
   const finishCreation = beginInternalSession();
@@ -1958,7 +1981,7 @@ async function generateInHiddenSession({ instruction, ref, signal }) {
         title: "manta-oneshot",
         metadata: withInternalMarker(),
         permissions: [...DENY_ALL_TOOLS],
-        model: { providerID: ref.providerID, modelID: ref.id },
+        model: { providerID: ref.providerID, modelID: ref.id, variant: ref.variant },
         signal,
       });
       sid = created?.id ?? null;

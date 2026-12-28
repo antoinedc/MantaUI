@@ -1,6 +1,11 @@
 // The list of asks behind side chats (`asks:list`): what each line says and which group it is in. Invented data.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { createRequestStore } from "../requests/store.mjs";
 import { askStores } from "../fixtures/askStores.mjs";
 import { createAsksRead } from "./read.mjs";
 import { createAskStore } from "./store.mjs";
@@ -13,6 +18,7 @@ function box(t, { on = true } = {}) {
   const w = { clock: 1000, jobs: [], cards: {}, moved: {}, folders: {}, busy: [], runsBroken: false, sessionReads: [] };
   w.asks = createAskStore({ handle: store.trackerHandle(), now: () => ++w.clock });
   w.read = createAsksRead({
+    now: () => w.clock,
     store: w.asks,
     lineEnabled: async () => on,
     publish: () => {},
@@ -58,11 +64,11 @@ test("where side chats are off the answer is {enabled:false}, and nothing is rea
   assert.deepEqual(await w.list(), { enabled: false });
 });
 
-test("a line nobody started is still, says so, and opens the main conversation at its message", async (t) => {
+test("a line nobody started is waiting, says Manta is on it, and opens the main conversation at its message", async (t) => {
   const w = box(t);
   const id = w.ask("Gift cards", { message: "msg_1" });
   assert.deepEqual(await w.line(id), {
-    id, title: "Gift cards", state: "still", line: "Nothing started yet", movedAt: 1001, seen: false,
+    id, title: "Gift cards", state: "waiting", line: "Manta is picking this up", movedAt: 1001, seen: false,
     open: { sessionId: "ses_main", messageId: "msg_1", cwd: DIR }, runs: [],
   });
 });
@@ -80,9 +86,65 @@ test("a line runs only while a run of it, or its own conversation, is running", 
   const got = async (id) => [(await w.line(id)).state, (await w.line(id)).line];
   assert.deepEqual(await got(byRun), ["running", "Found the cause, now testing the fix"]);
   assert.deepEqual(await got(byTalk), ["running", "Working on it"]);
-  assert.deepEqual(await got(queued), ["still", "Waiting to start"]);
-  assert.deepEqual(await got(idle), ["still", "Waiting on your colors"]);
+  assert.deepEqual(await got(queued), ["waiting", "Waiting to start"]);
+  assert.deepEqual(await got(idle), ["waiting", "Manta is picking this up"]);
   assert.deepEqual((await w.line(byRun)).open, { sessionId: "ses_work", cwd: DIR });
+});
+
+test("what only the user can do, and what a line waits for, are its group and its second line", async (t) => {
+  const w = box(t);
+  const id = w.ask("Profile text", { now: "Draft is ready" });
+  w.run(id, { status: "failed" });
+  w.asks.update(id, { needs_text: "Paste the text on your profile" });
+  let line = await w.line(id);
+  assert.deepEqual([line.state, line.line, line.question], ["needs", "Paste the text on your profile", undefined]);
+  w.asks.update(id, { needs_text: null, wait_text: "The printer's delivery", wait_until: 500_000, wait_at: w.clock });
+  line = await w.line(id);
+  assert.deepEqual([line.state, line.line, line.until], ["waiting", "The printer's delivery", 500_000]);
+  w.run(id);
+  assert.equal((await w.line(id)).state, "running", "a run beats both");
+  w.question(id, "Blue or green?");
+  assert.equal((await w.line(id)).state, "needs", "a question card beats everything");
+});
+
+test("once the date has passed the wait no longer explains the line", async (t) => {
+  const w = box(t);
+  const id = w.ask("Profile text");
+  w.asks.update(id, { wait_text: "The printer's delivery", wait_until: 500_000, wait_at: w.clock });
+  w.clock = 500_001;
+  const line = await w.line(id);
+  assert.deepEqual([line.state, line.line, line.until], ["waiting", "Manta is picking this up", undefined]);
+});
+
+test("a line Manta couldn't get going needs the user, with a plain question; a failed last run stays \"didn't finish\"", async (t) => {
+  const w = box(t);
+  const id = w.ask("Old idea", { now: "Thinking about it" });
+  w.asks.gaveUp(id);
+  const line = await w.line(id);
+  assert.deepEqual([line.state, line.line], ["needs", "Manta couldn't get this going. Continue it or drop it?"]);
+  w.run(id, { status: "failed" });
+  assert.equal((await w.line(id)).state, "stopped");
+});
+
+test("a store made before these facts opens, and its idle lines are waiting", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "asks-old-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "state.sqlite");
+  // a real store, taken back to what it was before these columns
+  const first = createRequestStore({ path });
+  createAskStore({ handle: first.trackerHandle(), now: () => 1 }).create({ project: PROJECT, title: "Old line", session: "ses_main", nowText: "Ready for you to try" });
+  first.close();
+  const old = new DatabaseSync(path);
+  for (const column of ["needs_text", "wait_text", "wait_until", "wait_at", "picks", "picked_at", "gave_up"]) old.exec(`ALTER TABLE ask DROP COLUMN ${column}`);
+  old.close();
+  const store = createRequestStore({ path });
+  t.after(() => store.close());
+  const read = createAsksRead({
+    store: createAskStore({ handle: store.trackerHandle() }), lineEnabled: async () => true, publish: () => {}, runs: async () => [],
+    card: async () => null, liveSession: (sid) => sid, readSession: async () => ({ state: "found", session: { directory: DIR } }),
+  });
+  const [line] = (await read.list(PROJECT)).asks;
+  assert.deepEqual([line.state, line.line], ["waiting", "Manta is picking this up"]);
 });
 
 test("an open question makes the line need the user, also while work runs; an answered one doesn't", async (t) => {
@@ -115,18 +177,18 @@ test("a line is stopped when its last work didn't finish and nothing else runs",
   assert.equal((await w.line(id)).state, "running");
   w.jobs.at(-1).status = "done";
   w.jobs.at(-1).finishedAt = ++w.clock;
-  assert.equal((await w.line(id)).state, "still");
+  assert.equal((await w.line(id)).state, "waiting");
 });
 
-test("the last good sub-line stays, and a technical one is never shown", async (t) => {
+test("a stopped line keeps its last good sub-line, and a technical one is never shown", async (t) => {
   const w = box(t);
   const id = w.ask("Slow calendar", { work: "ses_work" });
-  w.run(id, { status: "done", said: "Trying it on older phones" });
+  w.run(id, { status: "failed", said: "Trying it on older phones" });
   w.asks.update(id, { now_text: "Editing src/app/calendar.tsx" });
   assert.equal((await w.line(id)).line, "Trying it on older phones");
   const none = w.ask("Reviews", { work: "ses_reviews" });
   w.asks.update(none, { now_text: "branch fix/reviews pushed" });
-  assert.equal((await w.line(none)).line, "Nothing is running");
+  assert.equal((await w.line(none)).line, "Manta is picking this up");
 });
 
 test("a finished line is done until it is seen, then earlier; a dropped one is earlier at once", async (t) => {
@@ -216,7 +278,7 @@ test("only the newest round of a continued run is shown", async (t) => {
   w.run(id, { status: "failed", supersededBy: "job_2" });
   w.run(id, { status: "done" });
   const line = await w.line(id);
-  assert.deepEqual([line.state, line.runs.map((r) => r.id)], ["still", ["job_2"]]);
+  assert.deepEqual([line.state, line.runs.map((r) => r.id)], ["waiting", ["job_2"]]);
 });
 
 test("runs with no ask are counted from the project's conversations, never made a line", async (t) => {

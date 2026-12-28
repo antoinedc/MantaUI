@@ -1,9 +1,23 @@
 // The list of what the user asked for, beside the project's conversation (docs/screens/asks/mockup.html). Under 780 px it is a bar with the counts that opens it.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import type { AskLine } from "../../shared/askTypes";
 import { StatusLogo } from "../work/StatusLogo";
-import { groupAsks, STATE_MARK, stateWords } from "./model";
+import { groupAsks, lineText, STATE_MARK, stateWords } from "./model";
+
+/** A group that stays closed until pressed, with how many lines it holds. */
+function ListFold({ label, children }: { label: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" className="asks-fold" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <ChevronRight size={14} aria-hidden />
+        {label}
+      </button>
+      {open && children}
+    </>
+  );
+}
 
 export function AskList({ asks, openId, onOpen, onSeen }: {
   asks: AskLine[];
@@ -12,7 +26,6 @@ export function AskList({ asks, openId, onOpen, onSeen }: {
   /** A finished line is on screen. */
   onSeen: (id: string) => void;
 }) {
-  const [more, setMore] = useState(false);
   const [show, setShow] = useState(false);
   const pane = useRef<HTMLElement>(null);
   const { groups, earlier } = groupAsks(asks);
@@ -53,10 +66,10 @@ export function AskList({ asks, openId, onOpen, onSeen }: {
     }}>
       <StatusLogo state={STATE_MARK[a.state]} label={stateWords(a)} />
       <span className="asks-title">{a.title}</span>
-      <span className="asks-sub">{a.line}</span>
+      <span className="asks-sub">{lineText(a, Date.now())}</span>
     </button>
   );
-  const counts = groups.map((g) => (
+  const counts = groups.filter((g) => !g.folded).map((g) => (
     <span key={g.state} data-state={g.state}>{`${g.lines.length} ${g.count}`}</span>
   ));
 
@@ -70,21 +83,19 @@ export function AskList({ asks, openId, onOpen, onSeen }: {
       <aside ref={pane} className="asks-pane" data-show={show || undefined} data-asks-region aria-label="What you asked for">
         <div className="asks-head">What you asked for</div>
         <div className="asks-scroll">
-          {groups.map((g) => (
-            <section key={g.state}>
-              <h4>{g.heading}</h4>
-              {g.lines.map(row)}
-            </section>
-          ))}
-          {earlier.length > 0 && (
-            <>
-              <button type="button" className="asks-fold" aria-expanded={more} onClick={() => setMore((m) => !m)}>
-                <ChevronRight size={14} aria-hidden />
-                {`Done earlier · ${earlier.length}`}
-              </button>
-              {more && earlier.map(row)}
-            </>
+          {groups.map((g) =>
+            g.folded ? (
+              <ListFold key={g.state} label={`${g.heading} · ${g.lines.length}`}>
+                {g.lines.map(row)}
+              </ListFold>
+            ) : (
+              <section key={g.state}>
+                <h4>{g.heading}</h4>
+                {g.lines.map(row)}
+              </section>
+            ),
           )}
+          {earlier.length > 0 && <ListFold label={`Done earlier · ${earlier.length}`}>{earlier.map(row)}</ListFold>}
         </div>
       </aside>
     </>

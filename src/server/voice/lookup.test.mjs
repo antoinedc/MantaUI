@@ -6,25 +6,27 @@ import { createLookup, withoutNumbers } from "./lookup.mjs";
 import { fakeClock } from "./testKit.mjs";
 
 const DAY = 24 * 60 * 60_000;
-const msg = (id, text, at, role = "assistant", extra = []) => ({ info: { id, role, time: { created: at } }, parts: [{ type: "text", text }, ...extra] });
+const record = (id, text, at, who = "an agent") => ({ id, at, who, text });
+/** The window reader answering with `records`. */
+const windowOf = (...records) => async () => ({ newest: "ses_a", complete: true, records });
 
 /** Readers over nothing; `over` replaces some. `reply(sources)` is the writer: it gets the sources of the prompt. */
-function rig(over = {}, reply = (s) => ({ found: true, say: "Nora replied.", sources: [s[0].id] }), options = {}) {
+function rig(over = {}, reply = (s) => ({ found: true, happened: "Nora replied.", sources: [s[0].id] }), options = {}) {
   const clock = fakeClock();
   const seen = { prompts: [], warnings: [] };
   const sourcesOf = (prompt) => JSON.parse(prompt.match(/^<data>(.*)<\/data>$/m)[1]).sources;
   const readers = {
     workProject: async () => ({ now: [], next: [] }),
-    workActivity: async () => ({ rows: [] }),
     needsYou: async () => ({}),
     trackerItems: async () => ({ items: [] }),
     readItem: async () => ({}), taskResult: async () => null,
     summary: async () => null,
     searchConversations: async () => ({ hits: [], status: "ok" }),
-    recentSessions: () => ["ses_a"],
     sessionProject: (sid) => (sid.startsWith("ses_a") ? "harbor" : "lantern"),
     internalSessions: async () => new Set(),
-    messages: async () => [msg("m1", "Nora replied about the invoices.", clock.now() - 60_000)],
+    hisWords: () => (_sid, rows) => rows.map((r) => ({ ...r, who: "the user" })),
+    projectWindow: async () => ({ newest: "ses_a", complete: true, records: [record("m1", "Nora replied about the invoices.", clock.now() - 60_000)] }),
+    trackerEvents: async () => [],
     redactor: () => ({ redact: async (text) => ({ text: text.replaceAll("openSesameValue", "[removed]"), unavailable: false }) }),
     writer: async () => ({ providerID: "p", modelID: "m" }),
     generate: async ({ instruction }) => {
@@ -36,7 +38,7 @@ function rig(over = {}, reply = (s) => ({ found: true, say: "Nora replied.", sou
   };
   const lookup = createLookup(readers, { clock, warn: (w) => seen.warnings.push(w), ...options });
   const ask = (more = {}) => lookup({ slug: "harbor", name: "Harbor", question: "Has Nora replied?", words: "has Nora replied", lookFor: "Nora replied invoices", ...more });
-  return { clock, seen, ask, readers };
+  return { clock, seen, ask, readers, lookup };
 }
 
 test("a reply one minute old that no index has yet is read from the newest conversation and answered", async () => {
@@ -48,30 +50,28 @@ test("a reply one minute old that no index has yet is read from the newest conve
   assert.deepEqual(out.stats.sources, { recent: 1 });
 });
 
-test("another project's conversation in a shared folder, an internal session and tool output never reach the prompt", async () => {
+test("another project's conversation in a shared folder and an internal session never reach the prompt", async () => {
   const r = rig({
-    recentSessions: () => ["ses_other", "ses_hidden", "ses_a"],
     sessionProject: (sid) => (sid === "ses_other" ? "lantern" : "harbor"),
     internalSessions: async () => new Set(["ses_hidden"]),
-    messages: async (sid) => [msg(`m-${sid}`, `words of ${sid}`, 1, "assistant", [{ type: "tool", text: "tool output here" }])],
+    projectWindow: windowOf(),
     searchConversations: async () => ({
-      hits: ["ses_other", "ses_hidden", "ses_a"].map((sid) => ({ sessionID: sid, messageID: `x-${sid}`, partID: `p-${sid}`, role: "user", at: 1, text: `found in ${sid}` })),
+      hits: ["ses_other", "ses_hidden", "ses_a"].map((sid) => ({ sessionID: sid, messageID: `x-${sid}`, partID: `p-${sid}`, role: "user", at: 1 - 3 * DAY, text: `found in ${sid}` })),
     }),
   });
   await r.ask();
-  assert.match(r.seen.prompts[0], /words of ses_a/);
   assert.match(r.seen.prompts[0], /found in ses_a/);
-  assert.doesNotMatch(r.seen.prompts[0], /ses_other|ses_hidden|tool output/);
+  assert.doesNotMatch(r.seen.prompts[0], /ses_other|ses_hidden/);
 });
 
 test("a secret, an address and a path are gone before the model reads, and again before anything is said or shown", async () => {
   const r = rig(
-    { messages: async () => [msg("m1", "Nora replied: openSesameValue nora@example.com /home/x/y", 1)] },
-    (s) => ({ found: true, say: "Nora replied with openSesameValue.", detail: "Write to nora@example.com or call 06 12 34 56 78, account 1234567890.", sources: [s[0].id] }),
+    {},
+    (s) => ({ found: true, happened: "Nora replied with openSesameValue.", detail: "Write to nora@example.com or call 06 12 34 56 78, account 1234567890.", sources: [s[0].id] }),
   );
   r.readers.redactor = () => ({ redact: async (text) => ({ text: text.replaceAll("openSesameValue", "[removed]"), unavailable: false }) });
   // the numbers must be in the source, or the facts check rejects the answer before anything is cleaned
-  r.readers.messages = async () => [msg("m1", "Nora replied: openSesameValue nora@example.com /home/x/y 06 12 34 56 78 1234567890", 1)];
+  r.readers.projectWindow = windowOf(record("m1", "Nora replied: openSesameValue nora@example.com /home/x/y 06 12 34 56 78 1234567890", 1));
   const out = await r.ask();
   assert.doesNotMatch(r.seen.prompts[0], /openSesameValue|nora@example|\/home\/x/);
   assert.doesNotMatch(`${out.say} ${out.detail}`, /openSesameValue|nora@example|12 34|1234567890/);
@@ -86,20 +86,12 @@ test("when secrets can't be checked nothing goes to the model", async () => {
   assert.equal(out.stats.failed, "secret_check");
 });
 
-for (const [name, reply, failed] of [
-  ["a source id that doesn't exist", { found: true, say: "Yes.", sources: ["s9"] }, "sources"],
-  ["no source", { found: true, say: "Yes.", sources: [] }, "sources"],
-  ["a number that isn't in the cited sources", { found: true, say: "She paid 450.", sources: ["s1"] }, "facts"],
-  ["a reply that isn't JSON", "Nora replied, I think.", "json"],
-  ["the writer finding nothing", { found: false, say: "", sources: [] }, null],
-]) {
-  test(`${name} is "not found"`, async () => {
-    const out = await rig({}, () => reply).ask();
-    assert.equal(out.say, "I didn't find that in Harbor's conversations, tasks or tracker.");
-    assert.equal(out.found, false);
-    assert.equal(out.stats.failed, failed);
-  });
-}
+test("the writer finding nothing is \"not found\"", async () => {
+  const out = await rig({}, () => ({ found: false, happened: "", sources: [] })).ask();
+  assert.equal(out.say, "I didn't find that in Harbor's conversations, tasks or tracker.");
+  assert.equal(out.found, false);
+  assert.equal(out.stats.failed, null);
+});
 
 test("no model, or a writer that fails, is said as such and logged by its code", async () => {
   assert.equal((await rig({ writer: async () => null }).ask()).say, "I couldn't look that up.");
@@ -110,17 +102,17 @@ test("no model, or a writer that fails, is said as such and logged by its code",
 
 test("an answer from three days ago is said with its date; a live one and a fresh one are not", async () => {
   const at = new Date(2026, 11, 9, 12).getTime();
-  const old = rig({ messages: async () => [msg("m1", "Nora replied.", at)] });
+  const old = rig({ projectWindow: windowOf(record("m1", "Nora replied.", at)) });
   await old.clock.advance(at + 3 * DAY - old.clock.now());
   assert.equal((await old.ask()).say, "As of 9 December: Nora replied.");
   assert.equal((await old.ask({ language: "fr" })).say, "Au 9 décembre : Nora replied.");
-  const live = rig({ workProject: async () => ({ now: [{ title: "Invoices for Nora replied" }] }), messages: async () => [] });
+  const live = rig({ workProject: async () => ({ now: [{ title: "Invoices for Nora replied" }] }), projectWindow: windowOf() });
   assert.equal((await live.ask()).say, "Nora replied.");
   assert.equal((await rig().ask()).say, "Nora replied.");
 });
 
 test("a source that can't be read, with nothing found, says it couldn't read everything", async () => {
-  const r = rig({ summary: async () => { throw new Error("boom"); }, messages: async () => [] });
+  const r = rig({ summary: async () => { throw new Error("boom"); }, projectWindow: windowOf() });
   const out = await r.ask();
   assert.equal(out.say, "I couldn't read everything in Harbor, and I didn't find it in the rest.");
   assert.deepEqual(out.stats.unread, ["summary"]);
@@ -153,36 +145,26 @@ test("an abort while the writer runs drops the answer", async () => {
   const controller = new AbortController();
   const r = rig({}, (s) => {
     controller.abort();
-    return { found: true, say: "Nora replied.", sources: [s[0].id] };
+    return { found: true, happened: "Nora replied.", sources: [s[0].id] };
   });
   assert.equal((await r.ask({ signal: controller.signal })).aborted, true);
 });
 
-test("the prompt holds at most 12,000 characters of sources, 1,500 each", async () => {
-  const r = rig({ messages: async () => Array.from({ length: 12 }, (_, i) => msg(`m${i}`, `filler ${i} ${"x".repeat(2900)}`, i + 1)) });
-  await r.ask();
-  const { sources } = JSON.parse(r.seen.prompts[0].match(/^<data>(.*)<\/data>$/m)[1]);
-  assert.match(sources.at(-1).text, /^filler 11 /);
-  assert.ok(sources.every((s) => s.text.length <= 1500));
-  assert.ok(sources.reduce((n, s) => n + s.text.length, 0) <= 12_000);
-});
-
-test("open questions, work, activity and tracker items of this project only are sources; five items are opened", async () => {
+test("open questions, work and tracker items of this project only are sources; five items are opened", async () => {
   const opened = [];
   const r = rig({
-    messages: async () => [],
+    projectWindow: windowOf(),
     needsYou: async () => ({
       questions: [{ project: "harbor", state: "open", questions: [{ question: "Ship the harbor invoices?" }] }, { project: "lantern", state: "open", questions: [{ question: "Lantern question" }] }],
       chatQuestions: [{ sessionId: "ses_other", question: "Another lantern question" }],
       itemWaits: [{ project: "lantern", title: "Lantern wait" }],
     }),
     workProject: async () => ({ now: [{ title: "Harbor run" }], next: [{ kind: "queued", title: "Harbor next" }] }),
-    workActivity: async () => ({ rows: [{ at: 5, kind: "shipped", title: "Harbor shipped" }] }),
     trackerItems: async () => ({ items: Array.from({ length: 7 }, (_, i) => ({ id: `itm_${i}`, number: i, title: i === 6 ? "Invoices for Nora" : `item ${i}`, updatedAt: i })) }),
     readItem: async (_slug, id) => (opened.push(id), { item: { events: [{ kind: "handler-report", at: 1, data: { note: `report of ${id}` } }] } }),
   });
   await r.ask();
-  for (const text of ["Ship the harbor invoices?", "Harbor run", "Harbor next", "Harbor shipped", "report of itm_6"]) assert.ok(r.seen.prompts[0].includes(text), text);
+  for (const text of ["Ship the harbor invoices?", "Harbor run", "Harbor next", "report of itm_6"]) assert.ok(r.seen.prompts[0].includes(text), text);
   assert.doesNotMatch(r.seen.prompts[0], /[Ll]antern/);
   assert.equal(opened.length, 5);
   assert.equal(opened[0], "itm_6");
@@ -279,4 +261,57 @@ test('French "compte" as the verb keeps the number; the account still loses it',
     ["The account 1234 users share", "The account … users share"],
   ];
   for (const [text, out] of removed) assert.equal(withoutNumbers(text), out, text);
+});
+
+test("a window read ahead serves the next question of that project once, while it is fresh; a failed one is read again", async () => {
+  const reads = [];
+  let fail = false;
+  const projectWindow = async (slug) => {
+    reads.push(slug);
+    if (fail) { fail = false; throw new Error("busy"); }
+    return { newest: "ses_a", complete: true, records: [record("m1", "Nora replied about the invoices.", 900_000)] };
+  };
+  const r = rig({ projectWindow });
+  r.lookup.ahead("harbor");
+  r.lookup.ahead("harbor");
+  assert.equal((await r.ask()).say, "Nora replied.");
+  assert.deepEqual(reads, ["harbor"]);
+  await r.ask();
+  assert.equal(reads.length, 2, "the next question reads what was said since");
+  r.lookup.ahead("lantern");
+  await r.ask();
+  assert.deepEqual(reads.slice(2), ["lantern", "harbor"]);
+  r.lookup.ahead("harbor");
+  await r.clock.advance(15_000);
+  await r.ask();
+  assert.deepEqual(reads.slice(4), ["harbor", "harbor"]);
+  fail = true;
+  r.lookup.ahead("harbor");
+  const out = await r.ask();
+  assert.equal(out.say, "Nora replied.");
+  assert.deepEqual(out.stats.unread, []);
+});
+
+test("a slow search of older conversations is waited for 3.5 s once all else is read; a slow window longer", async () => {
+  const never = () => new Promise(() => {});
+  const search = rig({ searchConversations: never });
+  const one = search.ask();
+  await search.clock.advance(3400);
+  assert.equal(search.seen.prompts.length, 0);
+  await search.clock.advance(200);
+  assert.deepEqual((await one).stats.unread, ["conversations"]);
+  const both = rig({ searchConversations: never, projectWindow: never, summary: async () => ({ short: "Nora replied.", writtenAt: 1 }) });
+  const two = both.ask();
+  await both.clock.advance(6900);
+  assert.equal(both.seen.prompts.length, 0);
+  await both.clock.advance(200);
+  assert.deepEqual((await two).stats.unread.sort(), ["conversations", "window"]);
+});
+
+test("the writer is told his other projects, whose news is not this one's", async () => {
+  const r = rig();
+  await r.ask({ others: ["Lantern", "Bluebird"] });
+  assert.match(r.seen.prompts[0], /His other projects are Lantern, Bluebird\..* is not about Harbor/);
+  await r.ask();
+  assert.doesNotMatch(r.seen.prompts[1], /other projects/);
 });

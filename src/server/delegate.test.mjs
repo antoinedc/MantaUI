@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { DEFAULT_MAX_RUNNING_JOBS } from "../shared/jobLimit.mjs";
 import { jobEvidenceStart } from "./jobRetention.mjs";
 import { taskScratchDir } from "./scratchRetention.mjs";
 import { readFileSync } from "node:fs";
@@ -19,7 +20,6 @@ import {
   stopJob,
   buildPermissionRuleset,
   createApprovalState,
-  MAX_RUNNING_JOBS,
   createDelegateEngine,
   adoptSubagentJob,
   effectiveModelFromMessages,
@@ -116,7 +116,7 @@ function harness(initialJobs = [], fixedNow = 1_700_000_000_000) {
 }
 
 const CAP_ERROR =
-  "too many background jobs running (10). Do not retry — either wait for one to finish, or do this work yourself.";
+  "too many background jobs running. Do not retry — either wait for one to finish, or do this work yourself.";
 
 // BET-1236: the router gated a candidate on description completeness
 // (autoEligibility). The routing-era tests must feed it the routing context
@@ -308,7 +308,7 @@ function runningJob(i) {
 }
 
 test("startJob refuses a sixth concurrent job with the exact cap error", async () => {
-  const h = harness(Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => runningJob(i)));
+  const h = harness(Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) => runningJob(i)));
   const res = await startJob(
     { prompt: "extra work", parentSessionID: "parentX", parentDirectory: "/repo" },
     h.deps,
@@ -316,7 +316,7 @@ test("startJob refuses a sixth concurrent job with the exact cap error", async (
   assert.equal(res.ok, false);
   assert.equal(res.error, CAP_ERROR);
   // nothing persisted
-  assert.equal(h.jobs.length, MAX_RUNNING_JOBS);
+  assert.equal(h.jobs.length, DEFAULT_MAX_RUNNING_JOBS);
   assert.equal(h.delivered.length, 0);
 });
 
@@ -1772,7 +1772,7 @@ test("adoptSubagentJob is idempotent for the same childSessionID", async () => {
 });
 
 test("adoptSubagentJob ignores the running cap and the no-nesting rule", async () => {
-  const atCap = adoptHarness(Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => runningJob(i)));
+  const atCap = adoptHarness(Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) => runningJob(i)));
   const resCap = await adoptSubagentJob(
     { ...ADOPT_INPUT, childSessionID: "ses_capchild" },
     atCap.deps,
@@ -1780,7 +1780,7 @@ test("adoptSubagentJob ignores the running cap and the no-nesting rule", async (
   assert.equal(resCap.ok, true, "adopts even at the running cap");
   assert.equal(
     atCap.jobs.filter((j) => j.status === "running").length,
-    MAX_RUNNING_JOBS + 1,
+    DEFAULT_MAX_RUNNING_JOBS + 1,
   );
 
   // Parent is itself a running job's child → startJob would refuse nesting, but adoption allows it.
@@ -2657,7 +2657,7 @@ test("paused jobs do not count against the running cap (runningJobCount)", async
 });
 
 test("resumeJob at cap: stays paused, returns retriable CAP_ERROR", async () => {
-  const running = Array.from({ length: MAX_RUNNING_JOBS }, (_, i) =>
+  const running = Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) =>
     ({ ...runningObserverJob(), id: `r${i}` }));
   const paused = {
     ...runningObserverJob(), id: "paused1", status: "paused", pausedAt: 1,

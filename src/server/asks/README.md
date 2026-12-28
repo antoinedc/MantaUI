@@ -52,19 +52,39 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
 
 - `reader/` reads each message of the main conversation and opens or joins lines. A slash command is read as typed. A message written inside
   a line is not read: it is recorded as `inside` for that line.
-- `lineTool.mjs`: the `ask_line` tool (`POST /api/asks/line`), the per-reply note (the main conversation: unfiled messages, lines nothing
-  started on, and lines without a conversation that look finished or out of date, 8 at most, the least recently named first, then the longest idle;
-  a working conversation: its own line when it looks so. Such a line has no paused task, and neither a change nor a message of the user's
-  for two hours; the main conversation's note names none of a project while one of its messages is still being read; a line updated after
-  being named stays out for 24 hours; served with today's note by `GET /api/asks/note`), and the launch rule: a handoff, delegate or further round from the main
-  conversation that names an ask is refused (use `ask_line` `start`). A launch from a line's conversation is tied to that line.
+- `lineTool.mjs`: the `ask_line` tool (`POST /api/asks/line`), the per-reply note (the main conversation only: unfiled messages and lines
+  nothing started on; served with today's note by `GET /api/asks/note`), and the launch rule: a handoff, delegate or further round from the
+  main conversation that names an ask is refused (use `ask_line` `start`). A launch from a line's conversation is tied to that line.
+  Besides the operations above it has `{op:"wait", ask, what, until?}` (what the line waits for; `until` a date or date and time at least an
+  hour ahead) and `{op:"needs", ask, what}` (the one action only the user can take). Same callers as `now`. Each replaces the other, and
+  both are cleared when the line ends or reopens, gets a sub-line, or the user writes about it (added or written inside).
 - `work.mjs`: the working conversations. One has no window: where no workspace holds its folder, its launches use the main conversation's. It works in the main conversation's folder; where that
   conversation isn't in the ask's project (Manta's own chat), in the project's registered folder, and with none it is refused.
-- `read.mjs`: the list's data.
+- Picking up a line that stands still (`work.mjs`). `pickUp([{line, reason}])` asks each line's conversation to get it moving: its own, or
+  ONE message per main conversation with all its lines, at most one every two hours, only while it is idle and no message of the project is
+  being read. That message is posted as a task's result is: no app shows it, and what its reply launches is tied to no line (`ties.mjs`).
+  It leaves out a line with work, a question card or a prompt on its way, counts each try in the transaction that queues it, and
+  hands a line whose conversation is gone to the user. The sweep is its safety net: an open line with no `needs` and no wait still due, after
+  two hours without movement, then two hours later; 15 minutes after the second try it shows under Needs you ("Manta couldn't get this
+  going"). A wait without `until` is looked at after 7 days. Tries start again only when the user writes about the line, a run is tied to it
+  or `start` opens its conversation, or `wait`/`needs` is said; never for a sub-line.
+- `read.mjs`: the list's data. State, first that applies: open question card (`needs`); ended (`done`/`earlier`); running; `needs`; a wait
+  still due (`waiting`); last run didn't finish (`stopped`); tries used up (`needs`); else `waiting`.
+- `ties.mjs`: what a main conversation makes names no line. `tieLoose(session)` fills the rows that hold none, when an untied task is
+  announced and at each turn end, from the user messages that reply answers (`message`) and the task results that started it (`result`),
+  counted together. A missing tie is better than a wrong one, so there is none unless exactly one line is certain: none for two lines; none
+  while a message is being read, has neither a filing nor a successful reading, or has a part other than a plain remark that the reader left
+  and nobody has taken or closed; none when a post that started the reply leads to no line (a task with no line, a merge post, any unknown
+  post; the box's quiet notes don't count); none when the reply's start is past what is read; none to a line of another project than the
+  task's, item's or merge's; and a run or item never takes an ended line. An existing tie never changes.
+  `onMerged`, called by `agentMerge.mjs` each time it learns a pull request merged, writes an `ask_link` of kind `merge`
+  (`<repo>#<number>@<sha>`). When the box knows a task for that commit (`commit`), else for its branch (`branch`), the merge is tied
+  through such a task or not at all; only with no known task is it tied as above. With its project unknown it isn't tied. A failure
+  is logged and never affects the merge. A merge made elsewhere while Manta isn't waiting on it is not recorded.
 - `questions.mjs`: an ask's question is one stored card, listed in its main conversation too. `ask_line` `answer` settles it with the
   recommended option (only alone in its call; never a card the box put up).
 - `changes.mjs`: a turn of a working conversation, a task's new status or a card of a line publishes `asks.changed`; it watches the bus. The
-  app also reads the list again after a reconnect.
-- `notes.mjs`: what the user writes in a line's conversation is noted in the main one (`askNote`, one quiet line, no turn). It goes through
-  `work.mjs`'s outbox; messages in a row about one ask replace the still-waiting note with one that counts them. `asks:list` has them
-  (`notes`) from the moment they are saved, so the screen draws the line before a turn takes the note.
+  app also reads the list again after a reconnect. It also asks `ties.mjs` to tie.
+- `notes.mjs`: what the user writes in a line's conversation is noted in the main one (`askNote`, no turn). The note is for its agent only:
+  clients are given no message and no list of notes for it, since a row there read as the message being in the main conversation too. It
+  goes through `work.mjs`'s outbox; messages in a row about one ask replace the still-waiting note with one that holds them all.
