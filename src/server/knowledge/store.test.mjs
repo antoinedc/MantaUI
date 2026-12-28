@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createKnowledgeStore, formatMessage, parseTrailers } from "./store.mjs";
 import { execGitRunner, tmpDir } from "./testHelpers.mjs";
@@ -179,6 +179,87 @@ test("N3: a path kept out of the store because of a secret is read as its COMMIT
   await writeFile(join(dir, rel), "cleaned edit\n");
   assert.equal(await store.read(rel), "cleaned edit\n");
   assert.equal(await store.read("projects/p-0123456789/none.md"), null);
+});
+
+// The N3 guard must not depend on how file times sit against the millisecond clock.
+const secretScan = async (t) => ({ clean: !/sk-live-SECRET/.test(t), unavailable: false, hits: [] });
+const PAGE = "projects/p-0123456789/gotchas.md";
+const shiftClock = (t, ms) => {
+  const real = Date.now.bind(Date);
+  return t.mock.method(Date, "now", () => real() + ms);
+};
+
+test("N3: a secret written right after a read is not served when file times lag the clock", async (t) => {
+  const { dir, store } = await mk({ scan: secretScan });
+  await store.commit({ path: PAGE, content: "committed text\n", message: "add" });
+  // The kernel stamps files with a coarse clock that trails Date.now(): the refresh is dated 40 ms "later" than the file.
+  const clock = shiftClock(t, 40);
+  assert.equal(await store.read(PAGE), "committed text\n");
+  clock.mock.restore();
+  await writeFile(join(dir, PAGE), "committed text\nleaked sk-live-SECRET\n");
+  assert.equal(await store.read(PAGE), "committed text\n");
+});
+
+test("N3: a same-size secret written with the old modification time kept is not served", async (t) => {
+  const { dir, store } = await mk({ scan: secretScan });
+  await store.commit({ path: PAGE, content: "committed text\n", message: "add" });
+  const file = join(dir, PAGE);
+  const past = new Date(Date.now() - 60_000);
+  const writeAsOld = async (text) => {
+    await writeFile(file, text);
+    await utimes(file, past, past); // as `cp -p`, `rsync -t` or `touch -r` leave it
+  };
+  await writeAsOld("hand edit xxxxxxxx\n"); // dirty and clean: its verdict is remembered
+  assert.equal(await store.read(PAGE), "hand edit xxxxxxxx\n");
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(await store.read(PAGE), "hand edit xxxxxxxx\n");
+  await writeAsOld("sk-live-SECRET xxx\n");
+  assert.equal(await store.read(PAGE), "committed text\n", "right away");
+  shiftClock(t, 2000);
+  assert.equal(await store.read(PAGE), "committed text\n", "and after the next full refresh");
+});
+
+test("N3: a verdict on a just-written file is not reused (a second write in the same clock tick looks identical)", async (t) => {
+  let scans = 0;
+  const { dir, store } = await mk({ scan: async (text) => (text === "edit\n" && scans++, secretScan(text)) });
+  await writeFile(join(dir, "note.md"), "edit\n");
+  const { ctimeMs } = await stat(join(dir, "note.md"));
+  t.mock.method(Date, "now", () => Math.ceil(ctimeMs));
+  await store.read("note.md");
+  await store.read("note.md");
+  assert.equal(scans, 2);
+});
+
+test("N3: a read does not rely on a refresh that started before the file changed", async () => {
+  const dir = await tmpDir("knowledge-store-");
+  const inner = execGitRunner(dir);
+  let gate = null;
+  const git = {
+    async run(args, o) {
+      const out = await inner.run(args, o);
+      if (gate && args.includes("status")) {
+        const g = gate;
+        gate = null;
+        g.reached();
+        await g.released;
+      }
+      return out;
+    },
+  };
+  const store = createKnowledgeStore({ dir, git, scan: secretScan });
+  await store.init();
+  await store.commit({ path: PAGE, content: "committed text\n", message: "add" });
+  const { promise: reached, resolve: onReached } = Promise.withResolvers();
+  const { promise: released, resolve: release } = Promise.withResolvers();
+  gate = { reached: onReached, released };
+  const first = store.read(PAGE); // its `git status` has answered "clean", the refresh is not finished
+  await reached;
+  await writeFile(join(dir, PAGE), "committed text\nleaked sk-live-SECRET\n");
+  const second = store.read(PAGE);
+  await new Promise((r) => setTimeout(r, 50));
+  release();
+  assert.equal(await second, "committed text\n");
+  await first;
 });
 
 test("lastCommitsFor answers the same shas as one lastCommitFor per page, in ONE git call", async () => {
