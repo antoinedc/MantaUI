@@ -804,8 +804,9 @@
 :root .wm-time-steps {
   table-layout: fixed;
 }
+/* (wider than the mockup's 62px: a 12-hour clock, "05:07 PM", has to fit) */
 :root .wm-time-steps col:nth-child(1) {
-  width: 62px;
+  width: 72px;
 }
 :root .wm-time-steps col:nth-child(3) {
   width: 38%;
@@ -921,7 +922,7 @@
     width: 46px;
   }
   :root .wm-time-steps col:nth-child(1) {
-    width: 58px;
+    width: 68px;
   }
   :root .wm-time-steps col:nth-child(3) {
     width: 26%;
