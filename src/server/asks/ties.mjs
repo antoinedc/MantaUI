@@ -120,11 +120,12 @@ export function createTies({ store, lineProjects, timeline, publish }) {
    * Manta learned that a pull request merged: a lasting record of it, then its tie. `sessionID` and `at`: the conversation that asked for
    * the merge, and when. Safe to repeat: the pull request and commit are the record's key.
    */
-  async function onMerged({ project, repo, number, sha, branch, sessionID, at }) {
+  async function onMerged({ project, repo, number, sha, base, branch, sessionID, at }) {
     const on = await lineProjects();
     if (project ? !on.includes(project) : !on.length) return;
-    store.putLink({ kind: "merge", ref: `${repo}#${number}@${sha}`, askId: "", fromSession: sessionID, how: "none", wanted: JSON.stringify({ project, branch }), at });
+    store.putLink({ kind: "merge", ref: `${repo}#${number}@${sha}`, askId: "", fromSession: sessionID, how: "none", wanted: JSON.stringify({ project, branch, base }), at });
     await tieLoose(sessionID);
+    return store.link("merge", `${repo}#${number}@${sha}`)?.ask_id || null;
   }
 
   return { tieLoose, onMerged };

@@ -1,5 +1,5 @@
-// An ask's question (spec 2026-12-26-asks §3.5): a card raised in its working conversation, or by a task that one started, is one stored
-// card that the main conversation shows too. Nothing is copied: these are reads over the card's link to its ask.
+// An ask's question (spec 2026-12-26-asks §3.5): a card raised in its working conversation, or by any task of the ask (one the tracker started
+// for an item filed there included), is one stored card that the working and the main conversation both show. Nothing is copied: these are reads over the card's link to its ask.
 import { createAskStore } from "./store.mjs";
 
 /**
@@ -35,26 +35,30 @@ export function createAskQuestions({ handle, lineProjects, thread, mainOf, card 
     return cards;
   }
 
-  /** Card id → the ask's title, for the cards `sessionID` shows as the main conversation of their ask. */
+  const liveWork = (a) => thread(a.work_session).liveSessionId;
+
+  /** Card id → how `sessionID` shows it: under the ask's `title` in its main conversation, as it was asked (null) in its working one. */
   async function shownIn(sessionID) {
     const out = new Map();
     for (const project of await lineProjects()) {
       for (const a of store.recentAsks(project, -1)) {
-        if (!shown(a) || liveMain(a) !== sessionID) continue;
-        for (const id of cardsOf(a.id)) out.set(id, a.title);
+        if (!shown(a)) continue;
+        const own = liveWork(a) === sessionID;
+        if (!own && liveMain(a) !== sessionID) continue;
+        for (const id of cardsOf(a.id)) out.set(id, { title: own ? null : a.title });
       }
     }
     return out;
   }
 
-  /** The main conversation that also shows this card, or null. */
-  async function mainFor(cardId) {
+  /** The conversations that show this card for its ask: the working one and the main one. */
+  async function shownBy(cardId) {
     const on = await lineProjects();
-    if (!on.length) return null;
+    if (!on.length) return [];
     const askId = store.link("card", cardId)?.ask_id;
     const a = askId ? store.survivor(askId) : null;
-    return shown(a) && on.includes(a.project_slug) ? liveMain(a) : null;
+    return shown(a) && on.includes(a.project_slug) ? [liveWork(a), liveMain(a)] : [];
   }
 
-  return { openCards, shownIn, mainFor };
+  return { openCards, shownIn, shownBy };
 }
