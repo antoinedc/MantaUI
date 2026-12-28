@@ -8,14 +8,23 @@ import SwiftUI
 struct HomeSectionTitle: View {
     let text: String
     let tokens: Tokens
+    /// A folding group's heading: whether it is open.
+    var open: Bool? = nil
 
     var body: some View {
-        Text(text)
-            .font(.manta(size: Metrics.type.small, weight: .semibold))
-            .foregroundColor(tokens.tx3)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, Metrics.spacing.sp2)
-            .accessibilityAddTraits(.isHeader)
+        HStack(spacing: Metrics.spacing.sp2) {
+            Text(text)
+            if let open {
+                Image(systemName: "chevron.right")
+                    .rotationEffect(.degrees(open ? 90 : 0))
+                    .accessibilityHidden(true)
+            }
+        }
+        .font(.manta(size: Metrics.type.small, weight: .semibold))
+        .foregroundColor(tokens.tx3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, Metrics.spacing.sp2)
+        .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -78,6 +87,7 @@ struct HomeStatusLogo: View {
 struct HomeRow<Leading: View, Trailing: View>: View {
     let title: String
     var subtitle: String? = nil
+    var subtitleColor: Color? = nil
     let tokens: Tokens
     @ViewBuilder var leading: Leading
     @ViewBuilder var trailing: Trailing
@@ -92,7 +102,7 @@ struct HomeRow<Leading: View, Trailing: View>: View {
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.manta(size: Metrics.type.small))
-                        .foregroundColor(tokens.tx3)
+                        .foregroundColor(subtitleColor ?? tokens.tx3)
                 }
             }
             .multilineTextAlignment(.leading)
@@ -206,15 +216,15 @@ struct HomeNeedsSection: View {
                     .onAppear { model.lineShown() }
                     .onDisappear { model.lineHidden() }
             }
-            if !model.decisions.isEmpty || !model.others.isEmpty {
+            if !model.shownDecisions.isEmpty || !model.others.isEmpty {
                 HomeCard(tokens: tokens) {
-                    ForEach(Array(model.decisions.enumerated()), id: \.element.key) { index, decision in
+                    ForEach(Array(model.shownDecisions.enumerated()), id: \.element.key) { index, decision in
                         if index > 0 { Divider() }
                         DecisionRow(model: model, decision: decision, tokens: tokens,
                                     project: projectName(decision.project), onSayElse: onSayElse)
                     }
                     ForEach(Array(model.others.enumerated()), id: \.element.key) { index, other in
-                        if index > 0 || !model.decisions.isEmpty { Divider() }
+                        if index > 0 || !model.shownDecisions.isEmpty { Divider() }
                         otherRow(other)
                     }
                 }

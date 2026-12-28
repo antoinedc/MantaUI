@@ -131,6 +131,7 @@ let package = Package(
                 "AskModels.swift",
                 "AskWords.swift",
                 "AsksStore.swift",
+                "AskPage.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
@@ -204,6 +205,7 @@ let package = Package(
                 "StepWordsTests.swift",
                 "AskWordsTests.swift",
                 "AsksStoreTests.swift",
+                "AskPageTests.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         )

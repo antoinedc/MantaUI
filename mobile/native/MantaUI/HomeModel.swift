@@ -104,6 +104,8 @@ final class HomeModel {
     @Published private(set) var earlier: WorkEarlier?
     /// The question being answered by typing.
     @Published private(set) var typing: String?
+    /// Questions whose line is listed on the page: no card for them.
+    @Published private(set) var lineQuestions: Set<String> = []
     #else
     private(set) var home: WorkHome?
     private(set) var project: WorkProject?
@@ -118,6 +120,7 @@ final class HomeModel {
     private(set) var queueError: String?
     private(set) var earlier: WorkEarlier?
     private(set) var typing: String?
+    private(set) var lineQuestions: Set<String> = []
     #endif
 
     /// Home's project order, held still while the screen is in front.
@@ -140,12 +143,15 @@ final class HomeModel {
 
     var isLoading: Bool { loadedAt == nil && error == nil && !offline }
 
+    /// The cards this screen draws. `decisions` keeps the hidden ones: what was said for them is still theirs.
+    var shownDecisions: [Decision] { decisions.filter { !AskPage.isLineQuestion($0, lineQuestions) } }
+
     /// Is there anything in the "Needs you" part, waiting or just answered.
-    var hasNeeds: Bool { !decisions.isEmpty || !others.isEmpty || queueError != nil }
+    var hasNeeds: Bool { !shownDecisions.isEmpty || !others.isEmpty || queueError != nil }
 
     /// Every decision on screen is delivered or dismissed: the heading says so.
     var allAnswered: Bool {
-        others.isEmpty && !decisions.isEmpty && decisions.allSatisfy {
+        others.isEmpty && !shownDecisions.isEmpty && shownDecisions.allSatisfy {
             if case .settled = states[$0.key] { return true }
             return false
         }
@@ -244,6 +250,7 @@ final class HomeModel {
         dismissals = [:]
         order = []
         expanded = nil
+        lineQuestions = []
         loadedAt = nil
         offline = false
         error = nil
@@ -383,18 +390,27 @@ final class HomeModel {
 
     /// Listed with something left to press: a done row kept until the screen is left is not.
     func canOpen(_ key: String) -> Bool {
-        guard decisions.contains(where: { $0.key == key }) else { return false }
+        guard shownDecisions.contains(where: { $0.key == key }) else { return false }
         return states[key]?.isDone != true
     }
 
     /// A card that failed comes first: only the open card says why.
     private func nextOpen() -> String? {
-        let open = decisions.filter { canOpen($0.key) }
+        let open = shownDecisions.filter { canOpen($0.key) }
         return (open.first { if case .failed = states[$0.key] { return true } else { return false } } ?? open.first)?.key
     }
 
     func open(_ key: String) {
         expanded = key
+    }
+
+    /// The questions of the page's lines; nil: the page has no list, and every card is back. One stays hidden
+    /// for the visit, so a question answered in its line doesn't come back as a done card.
+    func hideLineQuestions(_ ids: Set<String>?) {
+        let next = ids.map { lineQuestions.union($0) } ?? []
+        guard next != lineQuestions else { return }
+        lineQuestions = next
+        if expanded.map({ !canOpen($0) }) ?? true { expanded = nextOpen() }
     }
 
     /// The answer of a card that failed, to send again.

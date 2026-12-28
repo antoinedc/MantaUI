@@ -95,6 +95,9 @@ struct MantaAppRoot: View {
                 // steps, an expanded output well, a roll-up, a subagent row) —
                 // so the tool-call grouping is measurable with no live box.
                 MantaStepRowsCaptureScene()
+            } else if let scene, scene == "asks-list" {
+                // A project's side chats over invented lines, no box.
+                AskListCaptureScene()
             } else if let scene, scene == "voice-note-stored" {
                 // BET-1050 harness fixture: render the real `VoiceNotePlayerRow`
                 // (the `.stored` waveform) for a finished note, so the stored/
