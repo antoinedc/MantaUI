@@ -140,7 +140,7 @@ test("asks:find answers the line or null, and null on a box with no list", async
   const { asks, handlers } = channels(t, { on: true });
   const a = open(asks, "Gift cards");
   asks.putLink({ kind: "card", ref: "tq_1", askId: a.id, fromSession: "ses_main", how: "asker", at: 1 });
-  assert.deepEqual(await handlers["asks:find"]({ question: "tq_1" }), { project: PROJECT, ask: a.id });
+  assert.deepEqual(await handlers["asks:find"]({ question: "tq_1" }), { project: PROJECT, ask: a.id, title: "Gift cards" });
   assert.equal(await handlers["asks:find"]({ question: "tq_none" }), null);
   const unwired = buildHandlers({ tmux: {}, oc: {}, pty: {}, bus: { publish() {} }, local: {}, push: {} });
   assert.equal(await unwired["asks:find"]({ question: "tq_1" }), null);

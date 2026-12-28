@@ -209,7 +209,7 @@ export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSe
       } else ask = askOfSession(sessionId);
       if (!ask || !(await lineEnabled(ask.project_slug))) return null;
       const messageId = openedAt(ask, withMerged(ask));
-      return { project: ask.project_slug, ask: ask.id, ...(messageId ? { messageId } : {}) };
+      return { project: ask.project_slug, ask: ask.id, title: ask.title, ...(messageId ? { messageId } : {}) };
     },
 
     async seen(askId) {

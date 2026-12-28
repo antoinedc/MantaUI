@@ -90,6 +90,8 @@ export type AskFindInput = { sessionId: string } | { question: string };
 export interface AskFound {
   project: string;
   ask: string;
+  /** That line's title, so a link can name it without reading the list. */
+  title: string;
   /** For something done on the spot: the message of the main conversation to open at. */
   messageId?: string;
 }

@@ -45,7 +45,7 @@ test("a message is read and opens a line, which is started, finished from its co
   assert.deepEqual(await w.side.workSessions(), [work]);
   assert.equal(await w.side.lineTool.roleOf(work), "work");
 
-  assert.deepEqual(await w.side.asksRead.find({ sessionId: work }), { project: PROJECT, ask });
+  assert.deepEqual(await w.side.asksRead.find({ sessionId: work }), { project: PROJECT, ask, title: "Gift cards" });
   await w.call(work, [{ op: "finish", ask, result: "Gift cards are on sale." }]);
   const list = await w.side.asksRead.list(PROJECT);
   assert.deepEqual(list.finishes.map((f) => [f.ask, f.text]), [[ask, "Gift cards are on sale."]]);

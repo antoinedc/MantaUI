@@ -352,8 +352,9 @@ test("find answers the line from the first, a middle and the live conversation o
   chain(w);
   // whichever link of the chain the ask's record names
   for (const work of ["ses_a", "ses_b", "ses_c"]) {
-    const id = w.ask(`Line kept at ${work}`, { work, message: `msg_${work}` });
-    for (const sessionId of ["ses_a", "ses_b", "ses_c"]) assert.deepEqual(await w.read.find({ sessionId }), { project: PROJECT, ask: id });
+    const title = `Line kept at ${work}`;
+    const id = w.ask(title, { work, message: `msg_${work}` });
+    for (const sessionId of ["ses_a", "ses_b", "ses_c"]) assert.deepEqual(await w.read.find({ sessionId }), { project: PROJECT, ask: id, title });
     w.asks.mark(id, { work_session: null });
   }
 });
@@ -364,19 +365,27 @@ test("find answers the line a merged one went into", async (t) => {
   const merged = w.ask("Gift card emails", { work: "ses_emails", message: "msg_2" });
   w.question(merged, "Which name goes on it?");
   w.asks.mark(merged, { merged_into: into });
-  assert.deepEqual(await w.read.find({ sessionId: "ses_emails" }), { project: PROJECT, ask: into });
-  assert.deepEqual(await w.read.find({ question: "tq_1" }), { project: PROJECT, ask: into });
+  assert.deepEqual(await w.read.find({ sessionId: "ses_emails" }), { project: PROJECT, ask: into, title: "Gift cards" });
+  assert.deepEqual(await w.read.find({ question: "tq_1" }), { project: PROJECT, ask: into, title: "Gift cards" });
 });
 
 test("find names the message to open at for a line done on the spot, the same one the list does", async (t) => {
   const w = box(t);
   const id = w.ask("Tide times", { message: "msg_7" });
   w.question(id, "Blue or green?");
-  assert.deepEqual(await w.read.find({ question: "tq_1" }), { project: PROJECT, ask: id, messageId: "msg_7" });
+  assert.deepEqual(await w.read.find({ question: "tq_1" }), { project: PROJECT, ask: id, title: "Tide times", messageId: "msg_7" });
   const unsaved = w.ask("Opening hours");
   w.asks.decide("msg_9", unsaved, "ses_main", "opened");
   w.question(unsaved, "Which days?", { id: "tq_2" });
-  assert.deepEqual(await w.read.find({ question: "tq_2" }), { project: PROJECT, ask: unsaved, messageId: "msg_9" });
+  assert.deepEqual(await w.read.find({ question: "tq_2" }), { project: PROJECT, ask: unsaved, title: "Opening hours", messageId: "msg_9" });
+});
+
+test("find by question names the line by its current title", async (t) => {
+  const w = box(t);
+  const id = w.ask("Gift cards", { work: "ses_work" });
+  w.question(id, "Which name goes on it?");
+  w.asks.update(id, { title: "Gift vouchers" });
+  assert.deepEqual(await w.read.find({ question: "tq_1" }), { project: PROJECT, ask: id, title: "Gift vouchers" });
 });
 
 test("find answers null for a conversation or a question it doesn't know, or that belongs to no line", async (t) => {

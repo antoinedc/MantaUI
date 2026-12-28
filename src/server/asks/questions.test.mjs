@@ -158,7 +158,7 @@ test("a question of a task the working conversation started is the ask's questio
   await w.engine.link({ kind: "run", ref: job.id, fromSession: work });
   const { id } = await w.questions.capture(FORM("ses_child"), job);
   assert.deepEqual(await places(w, work), [[id], [id], [id]]);
-  assert.deepEqual(await w.side.asksRead.find({ question: id }), { project: PROJECT, ask });
+  assert.deepEqual(await w.side.asksRead.find({ question: id }), { project: PROJECT, ask, title: "Gift cards" });
   await answered(w, w.questions.answer(id, [["Sell them in the shop"]]));
   assert.deepEqual(w.sent.map((s) => s.task), ["job1"]);
   assert.deepEqual(await places(w, work), [[], [], []]);
