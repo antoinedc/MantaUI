@@ -68,6 +68,7 @@ export function createProductionHandoff(p) {
     openQuestions: p.openQuestions,
     publish: p.publish,
     contextLimitFor: p.contextLimitFor,
+    loadContextLimits: p.loadContextLimits,
     inheritChatOrigin: p.inheritChatOrigin,
     inheritSeat: p.inheritSeat,
     onReplaced: p.onReplaced,

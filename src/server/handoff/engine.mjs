@@ -1743,7 +1743,11 @@ export function createHandoffEngine(deps = {}) {
         warn("[handoff] measuring the context failed:", e?.message ?? e);
       }
     }
-    const budget = budgetOf(ctx);
+    let budget = budgetOf(ctx);
+    if (ctx && budget === null) {
+      await deps.loadContextLimits?.(); // a fresh process may not have read the model windows yet
+      budget = budgetOf(ctx);
+    }
     if (budget === null || !(ctx.tokens > budget)) return;
     const skip = (why) => logSkip(ctx, budget, why);
     if (mode === "suggest" && isDismissed(sid)) return;

@@ -93,7 +93,8 @@ export function decide(body) {
   return { kind: "text", text: parts.length ? parts.join(" ") : "ok" };
 }
 
-// `decideFn(body)` replaces the built-in script (same return shape as `decide`) for a probe that needs its own model.
+// `decideFn(body)` replaces the built-in script (same return shape as `decide`, plus an optional `inputTokens`: the context
+// size the reply reports) for a probe that needs its own model.
 export async function startMockAnthropic({ delayMs = 0, log = () => {}, decideFn = decide } = {}) {
   const requests = [];
   const state = { delayMs, faults: [], repeatLast: false, faultsUsed: 0 };
@@ -129,7 +130,7 @@ export async function startMockAnthropic({ delayMs = 0, log = () => {}, decideFn
     log(`[mock] request ${requests.length} → ${d.kind === "tool" ? `tool ${d.name}` : `text "${d.text}"`}`);
     const id = `msg_mock${++n}`;
     const out = [];
-    out.push(sse("message_start", { type: "message_start", message: { id, type: "message", role: "assistant", model: body.model ?? "claude-haiku-4-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 25, output_tokens: 1 } } }));
+    out.push(sse("message_start", { type: "message_start", message: { id, type: "message", role: "assistant", model: body.model ?? "claude-haiku-4-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: d.inputTokens ?? 25, output_tokens: 1 } } }));
     if (!body.stream) {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ id, type: "message", role: "assistant", model: body.model, content: d.kind === "text" ? [{ type: "text", text: d.text }] : [], stop_reason: "end_turn", usage: { input_tokens: 25, output_tokens: 5 } }));

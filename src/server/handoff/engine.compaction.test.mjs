@@ -156,6 +156,14 @@ test("a turn that began before the restart counts from its next step, once, also
   }
 });
 
+test("right after a restart the model windows aren't loaded yet: the turn end waits for them", async () => {
+  const w = standardWorld();
+  let limit = null;
+  w.engine = w.build({ contextLimitFor: () => limit, loadContextLimits: async () => void (limit = 400_000) });
+  await turn(w);
+  assert.equal(records(w)[0]?.state, "committed");
+});
+
 // 6 ---- how an unheard turn ended
 const planned = (w, body = FULL_BODY) => w.engine.create({ sessionId: "ses_p", trigger: "agent", action: "handoff", body });
 const succeeded = (w, at = w.clock + 1) => w.turnEnds.set("ses_p", { outcome: "succeeded", at });
