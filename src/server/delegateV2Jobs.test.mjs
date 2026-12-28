@@ -43,6 +43,7 @@ import {
   buildArchitectRuleset,
   withResearchToolAllows,
   withGitToolAllows,
+  SECRET_TOOLS,
   listJobs,
   CAP_ERROR,
   _resetLostRuns,
@@ -2773,7 +2774,9 @@ test("autonomy: a specialist's denies are appended ONCE after the base (no quest
   const w = specialistWorld();
   const id = await start(w, autonomyInput(w));
   const job = w.job(id);
-  const base = buildWorktreeAgentRuleset();
+  // a handed-off task with a shell also gets the secret tools, under the leading catch-all deny
+  const [denyAll, ...granted] = buildWorktreeAgentRuleset();
+  const base = [denyAll, ...SECRET_TOOLS.map((permission) => ({ permission, pattern: "*", action: "allow" })), ...granted];
   const rules = jobRules(BAL, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: job.childSessionID });
   assert.deepEqual(job.basePermission, base);
   // the rules name THIS child's secrets folder (and nobody else's): the child id was minted before its ruleset
@@ -7771,4 +7774,33 @@ test("an ask's working conversation, with no window and no workspace on its fold
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(w.job(res.job.id).tmuxSession, "shop");
   assert.equal(w.job(res.job.id).parentSessionID, PARENT);
+});
+
+// ---- secret tools of handed-off tasks ----
+
+const secretAllows = (job) => job.permission.filter((r) => SECRET_TOOLS.includes(r.permission) && r.action === "allow").map((r) => r.permission);
+const handedOff = (w, extra) => start(w, { agent: "agent-dev", isolation: "worktree", specialist: true, autonomy: { load: async () => MODES.balanced, check: () => null }, ...extra });
+
+test("a handed-off task with a shell is given the secret tools and recorded as such", async () => {
+  const w = world();
+  const job = w.job(await handedOff(w));
+  assert.deepEqual(secretAllows(job), ["secrets_list", "secrets_provide"]);
+  assert.equal(job.secretTools, true);
+});
+
+test("no secret tools without a shell, with explicit tool grants, or for a task that isn't a handed-off one", async () => {
+  const noShell = [{ permission: "*", pattern: "**", action: "deny" }, { permission: "read", pattern: "**", action: "allow" }];
+  for (const extra of [{ permission: noShell, secretTools: true }, { permission: [{ permission: "bash", pattern: "**", action: "allow" }] }, { readOnly: true, isolation: "none" }, { specialist: false }]) {
+    const w = world();
+    const job = w.job(await handedOff(w, extra));
+    assert.deepEqual([secretAllows(job), job.secretTools], [[], undefined], JSON.stringify(extra));
+  }
+});
+
+test("a relaunch of a task that had the secret tools keeps them though it passes its rules along", async () => {
+  const w = world();
+  const first = w.job(await handedOff(w));
+  const again = w.job(await handedOff(w, { permission: first.basePermission, secretTools: true, name: "the next round", prompt: "Now fix the other one" }));
+  assert.equal(again.secretTools, true);
+  assert.deepEqual(secretAllows(again), ["secrets_list", "secrets_provide"]);
 });
