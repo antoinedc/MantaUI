@@ -146,12 +146,14 @@ for (const words of ["No.", "Non.", "Stop.", "Don't send.", "N'envoie pas."]) {
 }
 
 test("the call ending during the hold sends nothing: bye, the window closed, the box stopping", async () => {
-  for (const end of [(c) => c.say("Bye"), (c) => c.call.gone(), (c) => c.call.end("box_stopping"), (c) => c.window({ t: "end" })]) {
+  // [how it ends, whether the window is still there to be told]
+  for (const [end, told] of [[(c) => c.say("Bye"), true], [(c) => c.call.gone(), false], [(c) => c.call.end("box_stopping"), true], [(c) => c.window({ t: "end" }), true]]) {
     const c = await call({ autoSay: true });
     await c.say("The second one.");
     await end(c);
     await c.clock.advance(20_000);
     assert.deepEqual(c.world.sent, []);
+    assert.equal(c.done().at(-1)?.outcome, told ? "not_sent" : undefined);
   }
 });
 
@@ -296,6 +298,14 @@ test("a number that isn't the model's, a description and a no with an answer are
     assert.equal(c.pending().length, 0, words);
     assert.equal(c.spoken().at(-1), "Which one?", words);
   }
+});
+
+test("a description the model takes for the recommendation is asked back", async () => {
+  const c = await call({ choices: { "The one about the logo.": choose("recommended") } });
+  await c.say("The one about the logo.");
+  await c.clock.advance(10_000);
+  assert.deepEqual(c.world.sent, []);
+  assert.equal(c.spoken().at(-1), "Which one?");
 });
 
 test("an answer before any question was shown shows it first and asks which one", async () => {
