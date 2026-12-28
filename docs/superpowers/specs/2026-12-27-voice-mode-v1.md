@@ -244,7 +244,10 @@ telling (`2026-12-26-notify-by-judgment.md`); voice adds no judgment.
 As built (`voice/news.mjs`, hook at the start of push.mjs's send):
 - "Fully said" is the service finishing uncut and the window having played it. Urgent notifications, like permissions and frozen turns,
   are sent at once without waiting, and also said.
-- Waiting news is neither said nor sent once its question is answered or withdrawn, or a newer one with the same tag replaces it.
+- Waiting news is neither said nor sent once its own question is answered or withdrawn. Nothing else takes it back: a newer
+  notification never does, so each one is said or sent by itself.
+- Nothing is said while a question of Manta's is open. News doesn't restart the minute of silence (§9): it only leaves him 15 s to react.
+- At a box restart the call ends first, and what it released has at most 3 s to go out before the connections close.
 - What is said is cleaned like a project answer (`lookup.mjs` `withoutPrivate`), before any translation. When that or the 400-character
   limit removed something, the notification is sent too. In a French call it is translated; a failure sends it unsaid.
 - News never starts a request and is not in what the chooser is told.

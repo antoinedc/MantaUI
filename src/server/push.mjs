@@ -540,7 +540,7 @@ export function cancelAllDeferredMobile() {
 }
 /** Drop the parked delivery of one tag (that question was answered). */
 export function cancelDeferredMobileForTag(tag) {
-  dropNews(tag, "withdrawn");
+  for (const entry of _offered) if (entry.tag === tag) takeBackNews(entry);
   _deferredMobile.delete(tag);
 }
 
@@ -588,40 +588,41 @@ export function startDeferredMobilePoller({ intervalMs = 30_000 } = {}) {
 
 // ---------------------------------------------------------------------------
 // News in a voice call (spec 2026-12-27-voice-mode-v1.md §7): a notification about to go out is offered to the call first, and isn't sent when
-// it was fully heard there. What is answered or replaced while it waits is neither said nor sent.
+// it was fully heard there. Each one is said or sent by itself: only its own question being answered or withdrawn takes a waiting one back.
 // ---------------------------------------------------------------------------
 
-let _newsOffer = null; // (payload, { signal, project }) → null with no live call, else Promise<heard>
-const _offered = new Map(); // tag → { abort, sessionId, ids: Set still open, any, why }
+export const NEWS_SHUTDOWN_MS = 3000;
+
+let _newsOffer = null; // (payload, { signal, project, madeUpTitle }) → null with no live call, else Promise<heard>
+const _offered = new Set(); // { tag, abort, sessionId, ids: Set still open, any, withdrawn }
+const _waitingSends = new Set(); // sends that wait for the call, until they have gone out
 
 /** Inject the voice call's `offer`. */
 export function setNewsOffer(fn) {
   _newsOffer = typeof fn === "function" ? fn : null;
 }
 
-function dropNews(tag, why) {
-  const entry = _offered.get(tag);
-  if (!entry) return;
-  _offered.delete(tag);
-  entry.why = why;
+function takeBackNews(entry) {
+  _offered.delete(entry);
+  entry.withdrawn = true;
   entry.abort.abort();
 }
 
 /** That ask is answered or gone. A ping of several goes only when all of them are. */
 function withdrawNews(id, sessionId = null) {
-  for (const [tag, entry] of _offered) {
+  for (const entry of _offered) {
     if (!entry.ids.has(id) || (sessionId && entry.sessionId && entry.sessionId !== sessionId)) continue;
     entry.ids.delete(id);
-    if (entry.any || entry.ids.size === 0) dropNews(tag, "withdrawn");
+    if (entry.any || entry.ids.size === 0) takeBackNews(entry);
   }
 }
 
 /** Offers the notification to a live call. Null: there is none, or it can't wait for speech (it is still said). */
-function offerNews(payload) {
+function offerNews(payload, { madeUpTitle = false } = {}) {
   const abort = new AbortController();
   let told;
   try {
-    told = _newsOffer?.(payload, { signal: abort.signal, project: () => resolveProject(payload.sessionId) });
+    told = _newsOffer?.(payload, { signal: abort.signal, project: () => resolveProject(payload.sessionId), madeUpTitle });
   } catch (e) {
     console.warn("[push] couldn't offer a notification to the call:", e?.message ?? e);
   }
@@ -631,40 +632,57 @@ function offerNews(payload) {
   const cards = payload.cards ?? [];
   const allCards = group && payload.title === decisionTitle(payload.projectName, cards.length);
   const ids = group ? (allCards ? cards : []) : [payload.card, ...cards, payload.requestId].filter(Boolean);
-  const entry = { abort, sessionId: payload.sessionId ?? null, ids: new Set(ids), any: !group, why: null };
-  _offered.set(payload.tag, entry);
+  const entry = { tag: payload.tag, abort, sessionId: payload.sessionId ?? null, ids: new Set(ids), any: !group, withdrawn: false };
+  _offered.add(entry);
   const done = Promise.resolve(told)
     .catch((e) => {
       console.warn("[push] the call couldn't say a notification:", e?.message ?? e);
       return false;
     })
     .then((heard) => {
-      if (_offered.get(payload.tag) === entry) _offered.delete(payload.tag);
-      return { heard, why: entry.why };
+      _offered.delete(entry);
+      return { heard, withdrawn: entry.withdrawn };
     });
   const atOnce = payload.urgent || payload.source === "frozen" || (group && !allCards);
   return atOnce ? null : done;
 }
 
-/** Fire routed legs: sink if desktop, sendPush now if mobileNow, else park it. */
-async function dispatchNotification(payload, now = Date.now()) {
-  // A re-notify for the same tag supersedes one still waiting to be said, and any parked delivery.
-  dropNews(payload.tag, "replaced");
-  _deferredMobile.delete(payload.tag);
-
-  const offered = offerNews(payload);
-  if (offered) {
-    const { heard, why } = await offered;
-    if (why === "replaced") return { unreached: false };
+/** Sends a notification, after a live call has had its chance to say it. */
+function dispatchNotification(payload, about) {
+  const offered = offerNews(payload, about);
+  if (!offered) return routeAndSend(payload);
+  const send = offered.then(({ heard, withdrawn }) => {
     // (unreached to the box's pings, so that one that only looked answered can ping again)
-    if (why === "withdrawn") return { unreached: true, withdrawn: true };
-    if (heard) {
-      console.log(`[push] not-sent reason=heard-in-call kind=${payload.kind} sid=${payload.sessionId}`);
-      countSent();
-      return { unreached: false };
-    }
-    now = Date.now();
+    if (withdrawn) return { unreached: true, withdrawn: true };
+    if (!heard) return routeAndSend(payload);
+    console.log(`[push] not-sent reason=heard-in-call kind=${payload.kind} sid=${payload.sessionId}`);
+    countSent();
+    return { unreached: false };
+  });
+  _waitingSends.add(send);
+  const gone = () => _waitingSends.delete(send);
+  send.then(gone, gone);
+  return send;
+}
+
+/**
+ * At shutdown, after the call has ended: what it released goes out before `drain` closes the connections, for at most `maxMs`. Nothing
+ * waiting: `drain` runs at once.
+ */
+export async function drainAfterNews(drain, { maxMs = NEWS_SHUTDOWN_MS } = {}) {
+  if (_waitingSends.size) {
+    let timer;
+    const late = new Promise((resolve) => (timer = setTimeout(resolve, maxMs)));
+    await Promise.race([Promise.allSettled([..._waitingSends]), late]);
+    clearTimeout(timer);
   }
+  return drain();
+}
+
+/** Fire routed legs: sink if desktop, sendPush now if mobileNow, else park it. */
+async function routeAndSend(payload, now = Date.now()) {
+  // A re-notify for the same tag supersedes any parked delivery.
+  _deferredMobile.delete(payload.tag);
 
   const route = routeNotification(
     payload,
@@ -806,7 +824,7 @@ export async function fireNotify({ message, title, urgent, sessionID, tag, routi
     ...(typeof routineRunId === "string" && routineRunId ? { routineRunId } : {}),
     ...(source ? { source } : {}),
   };
-  const { unreached } = await dispatchNotification(payload);
+  const { unreached } = await dispatchNotification(payload, { madeUpTitle: !title });
   return { ok: true, ...(unreached ? { unreached } : {}) };
 }
 
@@ -1175,6 +1193,7 @@ export function _resetPushState() {
   cancelAllDeferredMobile();
   _newsOffer = null;
   _offered.clear();
+  _waitingSends.clear();
   _desktopSink = null;
   _onSent = null;
   _sessionProjectsReader = null;

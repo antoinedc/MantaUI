@@ -1209,7 +1209,8 @@ seatAssigner.start();
 // flushes. `httpDrain` is created where the listeners are (below); a signal before that has nothing to drain.
 let httpDrain = null;
 installShutdownFlush({
-  drain: () => httpDrain?.drain(),
+  // (a voice call's waiting notifications go out first: the call's end released them)
+  drain: () => push.drainAfterNews(() => httpDrain?.drain()),
   // Also waits for the store writes already started (jsonStore.mjs), so a background write queued just before the signal lands.
   flush: () => Promise.allSettled([(async () => seatAssigner.flush())(), (async () => backgroundBudget.flushEvidence())(), settleJsonWrites(), workers.close(), windowsTrial.flush()]),
 });

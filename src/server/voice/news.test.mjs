@@ -180,17 +180,91 @@ test("news waits behind the answer to what he just asked, then two items are sai
   assert.equal(sent.length, 0);
 });
 
-test("a newer item with the same tag replaces the one still waiting", async () => {
-  const { call, sent, clock } = await setup();
-  call.on().speechStart();
-  const old = notify("Step one done.", { tag: "t1" });
+for (const [what, one, two] of [
+  ["two notifications of one chat", () => notify("Backup finished.", { sessionID: "ses_1" }), () => notify("Deploy failed.", { sessionID: "ses_1" })],
+  ["two system notices that share a tag", () => notify("Backup finished.", { source: "provider" }), () => notify("Deploy failed.", { source: "forge" })],
+]) {
+  test(`${what}, raised while he speaks: each is said or sent by itself`, async () => {
+    const { call, sent, clock } = await setup();
+    call.on().speechStart();
+    const first = one();
+    await clock.flush();
+    const second = two();
+    await clock.flush();
+    call.on().turnEnd({ turn: 1 });
+    await clock.flush();
+    await Promise.all([first, second]);
+    assert.deepEqual(call.spoken(), ["Backup finished.", "Deploy failed."]);
+    assert.equal(sent.length, 0);
+  });
+}
+
+test("a second notification of a chat doesn't cut off the one being said", async () => {
+  const { call, sent, clock } = await setup({ autoSay: false });
+  const first = notify("Backup finished.", { sessionID: "ses_1" });
   await clock.flush();
-  const fresh = notify("Step two done.", { tag: "t1" });
+  call.on().audio(Buffer.alloc(4));
+  const second = notify("Deploy failed.", { sessionID: "ses_1" });
   await clock.flush();
-  call.on().turnEnd({ turn: 1 });
-  await Promise.all([old, fresh]);
-  assert.deepEqual(call.spoken(), ["Step two done."]);
+  assert.equal(call.calls.service.includes("hush"), false);
+  await finishSaying(call);
+  await finishSaying(call);
+  await Promise.all([first, second]);
+  assert.deepEqual(call.spoken(), ["Backup finished.", "Deploy failed."]);
   assert.equal(sent.length, 0);
+});
+
+test("with nobody answering, news doesn't keep the call open, and what comes after is sent", async () => {
+  const { call, sent, clock } = await setup();
+  const start = clock.now();
+  for (let n = 1; n <= 4; n++) {
+    notify(`Task ${n} finished.`);
+    await clock.advance(50_000);
+  }
+  assert.deepEqual(call.ends().map((e) => e.code), ["silence"]);
+  assert.ok(sent.length >= 2, String(sent.length));
+  assert.equal(sent.length + call.spoken().length, 4);
+  assert.ok(clock.now() - start >= 120_000);
+});
+
+test("news late in the minute leaves him 15 s to react, and no more", async () => {
+  const { call, clock } = await setup();
+  await clock.advance(55_000);
+  await notify("Backup finished.");
+  await clock.advance(14_000);
+  assert.deepEqual(call.ends(), []);
+  await clock.advance(2000);
+  assert.deepEqual(call.ends().map((e) => e.code), ["silence"]);
+});
+
+test("nothing is said between Manta's question and his answer, and the news still arrives once", async () => {
+  const { call, sent, clock } = await setup({
+    choices: { "open it": { kind: "unclear", question: "Which one?" }, "never mind": { kind: "not_for_manta", declined: true } },
+  });
+  await call.say("open it");
+  const out = notify("Can I publish the page?");
+  await clock.advance(10_000);
+  assert.deepEqual(call.spoken(), ["Which one?"]);
+  await clock.advance(20_000);
+  await out;
+  assert.equal(sent.length, 1);
+  await call.say("never mind");
+  await clock.advance(1000);
+  assert.deepEqual(call.spoken(), ["Which one?"]);
+});
+
+test("a chosen title with a slash in it is said; a made-up one isn't", async () => {
+  const { call } = await setup();
+  await notify("The log has the details.", { title: "iOS / Android build failed" });
+  await notify("The copy finished.");
+  assert.deepEqual(call.spoken(), ["iOS / Android build failed: The log has the details.", "The copy finished."]);
+});
+
+test("a made-up chat title is not said", async () => {
+  const { call } = await setup();
+  push.setSessionProjectsReader(async () => [{ tmuxSession: "harbor", windows: [{ name: "fix login", opencodeSessionId: "ses_made_up" }] }]);
+  await notify("The copy finished.", { sessionID: "ses_made_up" });
+  assert.deepEqual(call.spoken(), ["The copy finished."]);
 });
 
 test("a question answered while its notification waits is neither said nor sent", async () => {

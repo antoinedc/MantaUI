@@ -101,7 +101,7 @@ test("a call over the socket: hello sent at once is heard, typed words run a com
 test("news is offered to the live call, and is heard once the window has played it", async () => {
   const readers = { redactor: async () => ({ redact: async (text) => ({ text }) }) };
   const b = await box({ readers, audio: true });
-  const from = () => ({ signal: new AbortController().signal, project: async () => null });
+  const from = () => ({ signal: new AbortController().signal, project: async () => null, madeUpTitle: true });
   const news = { title: "Notification", body: "The copy finished." };
   assert.equal(b.voice.offer(news, from()), null);
   const c = await client(b.url);

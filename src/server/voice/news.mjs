@@ -5,8 +5,8 @@ import { SAY_MAX, withoutPrivate } from "./lookup.mjs";
 
 export const NEWS_MS = 30_000; // from the offer, translation included
 
-/** A title the box made up when it had none, or no project to name: nothing to say. */
-const isDefaultTitle = (title, name) => title === "Notification" || title.includes(" / ") || (!name && title === "Manta needs you");
+/** A title the box made up when it had none (`madeUp`), or had no project to name: nothing to say. */
+const isDefaultTitle = (title, name, madeUp) => madeUp || (!name && title === "Manta needs you");
 
 const carries = (text, name) => new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "iu").test(text);
 
@@ -27,10 +27,10 @@ async function cleaned(redactor, text) {
 }
 
 /** The one sentence of a notification: "<Project>: <text>", the name not twice, the text alone when the project isn't known. */
-async function sentenceOf(payload, { project, redactor, translate, t }) {
+async function sentenceOf(payload, { project, madeUpTitle, redactor, translate, t }) {
   const name = payload.project ? payload.projectName : (await project())?.name ?? null;
   const title = oneLine(payload.title).replaceAll(" · ", ", ");
-  const content = [isDefaultTitle(title, name) ? "" : title, oneLine(payload.body)].filter(Boolean).join(": ");
+  const content = [isDefaultTitle(title, name, madeUpTitle) ? "" : title, oneLine(payload.body)].filter(Boolean).join(": ");
   const safe = await cleaned(await redactor(), content);
   if (!safe.text) throw new Error("nothing to say");
   const said = translate ? await translate(safe.text, name ? [name] : []) : safe.text;
@@ -64,8 +64,8 @@ export function createNews({ quiet, read, t, translate, redactor, clock, log }) 
 
   return {
     wake,
-    /** @param {object} payload  push.mjs's  @param {{ signal: AbortSignal, project: () => Promise<{name: string}|null> }} from */
-    offer(payload, { signal, project }) {
+    /** @param {object} payload  push.mjs's  @param {{ signal: AbortSignal, project: () => Promise<{name: string}|null>, madeUpTitle?: boolean }} from */
+    offer(payload, { signal, project, madeUpTitle }) {
       return new Promise((resolve) => {
         const item = { text: null, shortened: false, stop: null, finish: null };
         let done = false;
@@ -83,7 +83,7 @@ export function createNews({ quiet, read, t, translate, redactor, clock, log }) 
         const timer = clock.setTimeout(() => item.finish(false), NEWS_MS);
         waiting.push(item);
         signal.addEventListener("abort", () => item.finish(false), { once: true });
-        sentenceOf(payload, { project, redactor, translate, t }).then(
+        sentenceOf(payload, { project, madeUpTitle, redactor, translate, t }).then(
           ({ text, shortened }) => {
             Object.assign(item, { text, shortened });
             wake();
