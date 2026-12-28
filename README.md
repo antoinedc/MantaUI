@@ -81,9 +81,9 @@ the desktop app and in the iPhone app.
 - **Notifications that find you.** Desktop while you are at the machine,
   phone push once you walk away. Never both, never for something you are
   already watching.
-- **Real tmux underneath.** Every session is a genuine tmux window. SSH
-  in alongside Manta whenever you want; it is the same box. Close every
-  client and the work continues.
+- **Runs on your box.** Agents run on your server, not inside the app.
+  SSH in alongside Manta whenever you want; it is the same box. Close
+  every client and the work continues.
 - **Parallel worktrees.** Delegate long jobs to background agents, each
   in its own git worktree and branch. They never touch your checkout.
 - **Search every session.** One query across the full history of every
@@ -122,8 +122,8 @@ the desktop app and in the iPhone app.
                               │
                      YOUR LINUX BOX (or Mac)
            manta-server (:8787)  owns tmux, files, config
-             ├── tmux                    your sessions
-             └── opencode-serve (:4096)  chat mode + agent tools
+             ├── tmux                    workspaces and windows
+             └── opencode-serve (:4096)  chats + agent tools
                               │
                               └── HTTPS POST ──▶ gateway.mantaui.com
                                                    hosted push fanout:
@@ -141,15 +141,14 @@ Devices obtain it once via a six-digit, one-time, five-minute pairing
 code minted on the box with `manta pair` (loopback-only, and it needs the box token from `~/.manta/auth.json`; from another machine: `ssh <box> '~/.local/bin/manta pair'`).
 Box identity persists in `~/.manta/auth.json`; never regenerate it.
 
-**Two window types** per tmux window: a raw **terminal** (xterm.js over a
-WebSocket PTY) or a **chat panel** (an opencode session). They coexist
-freely.
+**Every session is a chat** (an opencode session). The apps have no
+terminal view; for a shell, SSH into the box.
 
 ## Technical details
 
 Transport: `/rpc` (JSON over HTTPS) for requests, `/events`
-(Server-Sent Events) for streaming, WebSocket for terminal PTYs. No
-long-poll, no relay hop.
+(Server-Sent Events) for streaming, WebSocket for PTYs (used by Claude
+sign-in and older apps). No long-poll, no relay hop.
 
 State on the box: `~/.manta/` (identity, config, schedules, secrets,
 webhooks, VAPID keys, served pages); `~/.manta-uploads/<session>/<batch>/`
@@ -215,8 +214,8 @@ npm run pair       # mint a pairing code
 ```
 
 Keybindings: ⌘N new project · ⌘T new session · ⌘1..9 jump to nth ·
-⌥⌘↑/⌥⌘↓ prev/next · ⌘, settings · ⌘C/⌘V copy/paste in terminal ·
-⌘F search · ⌘K clear scrollback · Shift+Enter newline in the claude TUI.
+⌥⌘↑/⌥⌘↓ prev/next · ⌘K switch session · ⌘F search conversations ·
+⌘, settings.
 
 See [AGENTS.md](AGENTS.md) for the full architecture, the transport
 contract and the release pipeline.

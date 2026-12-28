@@ -43,8 +43,6 @@ MantaMantaUI
 
       - ✓File upload from photos, files or paste. Pick a screenshot, attach a log, hand it to the agent as a path on the box.
 
-      - ✓Real tmux terminal. Switch from chat to terminal in the same window, attach to the same session the chat talks to.
-
       Notifications
       ## Push that knows which device to use
 
@@ -161,7 +159,7 @@ MantaMantaUI
 
     # Run Claude Code on a server you control
 
-    Manta runs Claude Code on your own VPS, home server or Mac. The agent outlives the laptop because it lives in real tmux on the box, and you reach it from any device with the same session on every one.
+    Manta runs Claude Code on your own VPS, home server or Mac. The agent outlives the laptop because it runs on the box, and you reach it from any device with the same session on every one.
 
       box-fra-1· manta-server · systemd --user
 
@@ -177,9 +175,8 @@ MantaMantaUI
                 │
         YOUR BOX (VPS / Mac)
    manta-server ── owns tmux, files, secrets
-        ├── tmux ── your sessions
-        │       (keep running with 0 clients)
-        └── opencode ── chat + agent tools
+        └── opencode ── chats + agent tools
+                (keep running with 0 clients)
 ```
 
           ### How the box reaches you
@@ -231,7 +228,7 @@ MantaMantaUI
 
       The whole point of running Claude Code on a server is that the work keeps going when you are not there. Manta is built around that. Close every client, lose the network, reboot the laptop. When you come back, the session is exactly where you left it.
 
-      - ✓Real tmux underneath. The server owns tmux and the agent runs in a tmux session. The chat panel talks to tmux. You can SSH in and attach to the same window, any time.
+      - ✓The work stays on the box. The agent runs in a server process, not inside the app. You can SSH into the same box any time, and you continue the chat from the desktop or iPhone app.
 
       - ✓A system service. The server runs as a systemd user unit. Reboots do not kill it. There is nothing to keep alive by hand.
 
@@ -246,7 +243,7 @@ MantaMantaUI
 
       ### Can I run Claude Code on a VPS?
 
-Yes. The installer runs on Debian, Ubuntu and the usual Linux suspects, with Caddy and a Let's Encrypt certificate when you need public ingress. The agent runs in a real tmux session on the box, so it outlives every device that connects to it.
+Yes. The installer runs on Debian, Ubuntu and the usual Linux suspects, with Caddy and a Let's Encrypt certificate when you need public ingress. The agent runs as a service on the box, so it outlives every device that connects to it.
 
       ### Do I have to forward a port?
 
@@ -254,7 +251,7 @@ No. If Tailscale is already running on the box, devices connect over your tailne
 
       ### What happens when I close my laptop?
 
-The agent keeps running, because it lives in a tmux session on the box. The box is a system service. When you pair your phone again, the same session is there with the full history. [The mobile page](/claude-code-mobile) covers what the phone sees when this happens.
+The agent keeps running, because it runs on the box, not on your laptop. The box is a system service. When you pair your phone again, the same session is there with the full history. [The mobile page](/claude-code-mobile) covers what the phone sees when this happens.
 
       ### Does this work without a public DNS record?
 
@@ -342,7 +339,7 @@ MantaMantaUI
       Bring your own subscriptions
 
         Claude CodeCodexopencode
-        Kimi+ any CLI agent
+        Kimi
 
         ### All your subscriptions, remote
 
@@ -420,9 +417,9 @@ MantaMantaUI
 
         Desktop while you are at the machine, phone push once you walk away. Never both, never for something you are watching.
 
-      ### Real tmux underneath
+      ### Runs on your box
 
-        Every session is a genuine tmux window. SSH in alongside Manta whenever you want; it is the same box.
+        Agents run on your server, not inside the app. SSH in alongside Manta whenever you want; it is the same box.
 
       ### Parallel worktrees
 
@@ -481,7 +478,7 @@ About two minutes. Point the desktop app at a server and it installs the runtime
 
       ### Does the agent keep running if I close my laptop?
 
-Yes. Agents live in tmux sessions on the box as system services. Clients are disposable; close them all and the work continues, with full history when you reconnect.
+Yes. Agents run on the box as a system service. Clients are disposable; close them all and the work continues, with full history when you reconnect.
 
       ### What kind of server do I need?
 
@@ -591,7 +588,7 @@ MantaMantaUI
     Manta is MIT licensed and self-hosted. No account, no vendor, no hosted control plane. The box sends no telemetry. You can read every line of the server, the desktop client and the install script before you pipe it into bash. We would rather you did.
 
       antoinedc / MantaUI
-      Open-source, self-hosted Claude Code and opencode client. Agents run in real tmux on your own Linux box or Mac, and you drive them from the desktop app or the native iPhone app over HTTPS.
+      Open-source, self-hosted Claude Code and opencode client. Agents run on your own Linux box or Mac, and you drive them from the desktop app or the native iPhone app over HTTPS.
 
         MIT licenceTypeScriptNode on the boxElectron desktopReact renderer
 
@@ -910,7 +907,7 @@ MantaMantaUI
 
     Manta UI is three surfaces:
 
-      - The desktop app (Electron, macOS and Windows) and the phone client (native iPhone app) are thin clients — chat, terminal, and file browser over HTTPS.
+      - The desktop app (Electron, macOS and Windows) and the phone client (native iPhone app) are thin clients — chat and file browser over HTTPS.
 
       - The server runs on your own Linux box. It owns your `tmux` sessions, your `opencode` chat sessions, your file uploads, your schedules, your secrets, your webhooks, and your notifications. Everything lives under `~/.manta/` on that box.
 
@@ -1189,10 +1186,10 @@ MantaMantaUI
           Permissions modelExplicit permission cards, yolo opt-inAgents run without sandboxing
           SandboxingCommands ask firstWorkspace isolation is development isolation, not a security boundary
           Diff review / inline annotationNoYes, with inline comments back to the agent
-          Built-in code editorTerminal + chat onlyMac-native, polished
-          Agent runtimes supportedClaude Code, Codex, Kimi, opencode, plus any CLI agent2 (Claude Code)
+          Built-in code editorNo, file viewer onlyMac-native, polished
+          Agent runtimes supportedClaude Code, Codex, Kimi, opencode2 (Claude Code)
           Git worktree per sessionBg jobs, opt-in per sessionYes
-          Real tmux underneathYes, you can SSH inNo
+          Real tmux underneathYes, under the hoodNo
           Agent scheduling, webhooks, secretsYesNo
           Linear / GitHub integration depthBasicDeep
           CONDUCTOR_PORT style dev port routingNoYes
@@ -1287,7 +1284,7 @@ Per Conductor's own docs: not available for Windows or Linux yet. conductor.buil
 
       ### Does Conductor's "Cloud" beta do what Manta does?
 
-It tries to, with restrictions. Conductor Cloud is in beta, requires the Pro tier, supports GitHub only, and caps you at 10 workspaces. Manta runs on your own box, is free, supports any agent runtime that ships a CLI, and has no workspace cap.
+It tries to, with restrictions. Conductor Cloud is in beta, requires the Pro tier, supports GitHub only, and caps you at 10 workspaces. Manta runs on your own box, is free, supports Claude Code, Codex, Kimi and opencode, and has no workspace cap.
 
       ### Is Conductor more secure than Manta?
 
@@ -1369,7 +1366,7 @@ MantaMantaUI
 
         - Pick MantaIf your agent should keep running after you close the laptop, your phone should be able to approve a command, and you want one self-hosted box rather than a desktop app you have to keep open.
 
-        - OverlapBoth give you an agent chat panel, isolated worktrees for background jobs, and a real terminal. The trade-off is where the work lives.
+        - OverlapBoth give you an agent chat panel and isolated worktrees for background jobs. The trade-off is where the work lives.
 
       Side by side
       ## What is the same, and what differs
@@ -1389,11 +1386,11 @@ MantaMantaUI
           Permissions modelExplicit permission cards, yolo opt-in`--dangerously-skip-permissions` pre-filled by default
           SandboxingCommands ask first; trust-a-session for speedPermission-bypass flag ships pre-checked
           Diff review / inline annotationNoYes
-          Built-in code editorTerminal + chat onlyMonaco with Design Mode
-          Agent runtimes supportedClaude Code, Codex, Kimi, opencode, plus any CLI agent34
+          Built-in code editorNo, file viewer onlyMonaco with Design Mode
+          Agent runtimes supportedClaude Code, Codex, Kimi, opencode34
           Desktop OS coveragemacOS and Windows desktop, iPhone app (box runs on Linux or macOS)macOS, Windows, Linux
           Git worktree per sessionBg jobs, opt-in per sessionYes
-          Real tmux underneathYes, you can SSH inNo
+          Real tmux underneathYes, under the hoodNo
           Agent scheduling, webhooks, secretsYesNo
           Account requiredNoFor mobile pairing
           LicenceMITMIT
@@ -1408,9 +1405,9 @@ MantaMantaUI
 
       Stated plainly. If any of these is what you need, Orca is the right answer.
 
-      - ›Agent runtime count. Orca ships 34. Manta ships Claude Code, Codex, Kimi and opencode natively (plus any CLI agent in terminal mode). If you want Cursor, Codex, Aider and the rest of the field on the same desktop, Orca is the answer.
+      - ›Agent runtime count. Orca ships 34. Manta ships Claude Code, Codex, Kimi and opencode natively. If you want Cursor, Codex, Aider and the rest of the field on the same desktop, Orca is the answer.
 
-      - ›Built-in editor. Monaco with Design Mode lets you edit, preview and let the agent touch the same file. Manta gives you a terminal and a chat panel; your editor stays your editor.
+      - ›Built-in editor. Monaco with Design Mode lets you edit, preview and let the agent touch the same file. Manta gives you a chat panel and a file viewer; your editor stays your editor.
 
       - ›Diff review and inline annotation. Orca's PR/merge tail and inline comments back to the agent are the strongest part of the product. Manta has none of it.
 
@@ -1475,11 +1472,11 @@ MantaMantaUI
 
       ### Is Manta a fork of Orca?
 
-No. They are separate products with separate codebases. Both are MIT, both run Claude Code in a terminal, and the similarity ends there. Orca is desktop-first and ships 34 agent runtimes; Manta is box-first and ships a handful of CLI runtimes.
+No. They are separate products with separate codebases. Both are MIT, both work with Claude Code, and the similarity ends there. Orca is desktop-first and ships 34 agent runtimes; Manta is box-first and ships a handful of agent runtimes.
 
       ### Does Manta run on any of Orca's agent runtimes?
 
-No. Manta runs Claude Code, Codex, Kimi and opencode in real tmux sessions on your box. Orca's runtime count comes from packaging many agent CLIs into the desktop app; Manta does not do that today and would not benefit from the same approach because it does not own the editor.
+No. Manta runs Claude Code, Codex, Kimi and opencode on your box. Orca's runtime count comes from packaging many agent CLIs into the desktop app; Manta does not do that today and would not benefit from the same approach because it does not own the editor.
 
       ### Can Manta and Orca share a machine?
 
@@ -1565,7 +1562,7 @@ MantaMantaUI
 
         - Add MantaFor the parts SSH does not cover. A readable transcript on a phone instead of a terminal UI on a phone keyboard, one-tap approvals instead of typing into a TUI, a push the moment the agent blocks, dictation, file upload, and tools the agent can use to act between turns.
 
-        - OverlapBoth share the box, the tmux session and the SSH transport. Manta adds a UI layer and a server process. Termius stays.
+        - OverlapBoth run on the same box. Manta adds a UI layer and a server process, reached over HTTPS rather than SSH. Termius stays.
 
       Side by side
       ## What is the same, and what differs
@@ -1576,7 +1573,7 @@ MantaMantaUI
           Manta UI
 
           Agents run onYour VPSYour VPS (same box)
-          ArchitectureTerminal + tmux on the boxServer + clients, real tmux underneath
+          ArchitectureTerminal + tmux on the boxServer + clients
           Keeps running with every client closedYes, that is the point of tmuxYes
           Phone clientTermius app shows terminalThe full app, with a transcript
           Approve a command from your phoneType into the TUIOne tap
@@ -1585,10 +1582,10 @@ MantaMantaUI
           Platforms (the box)Anywhere SSH runsLinux or macOS
           Permissions modelApprove at the terminalPermission cards in the chat panel
           Diff review / inline annotationYour normal git hostNo
-          Built-in code editorYour editor over SSHTerminal + chat only
-          Agent runtimes supportedAnything that runs in a terminalClaude Code, Codex, Kimi, opencode, plus any CLI agent
+          Built-in code editorYour editor over SSHNo, file viewer only
+          Agent runtimes supportedAnything that runs in a terminalClaude Code, Codex, Kimi, opencode
           Git worktree per sessionBy handBg jobs, opt-in per session
-          Real tmux underneathYesYes
+          Attach to the agent from a terminalYes, with tmuxNo, use the apps
           Agent scheduling, webhooks, secretsNoYes
           Account requiredTermius sync is account-bound; SSH itself is notNo
           LicenceTermius: proprietary. Claude Code: proprietaryMIT
@@ -1630,7 +1627,7 @@ MantaMantaUI
       Architecture
       ## The same box, one extra process
 
-      Manta installs a server on the same box. SSH still works. tmux still works. The agent still lives in tmux.
+      Manta installs a server on the same box. SSH still works. tmux still works. Manta's chats run in its own server process, not in your tmux sessions.
 
         ### Termius + SSH: terminal + tmux
 
@@ -1647,12 +1644,13 @@ MantaMantaUI
   a terminal window.
 ```
 
-        ### Manta: server + clients, tmux still underneath
+        ### Manta: server + clients, next to tmux
 
 ```
    Your VPS          ← owns the work
      ├── manta-server ── chat, schedules, secrets
-     ├── tmux ── agent sessions (same)
+     ├── opencode ── Manta's agents
+     ├── tmux ── your own sessions
      └── sshd ── still there
 
         │      │
@@ -1668,7 +1666,7 @@ MantaMantaUI
 
       Yes. This is the page's whole point.
 
-    Manta installs on the same box and does not take SSH away. The same tmux session that Termius attaches to is the one Manta's chat panel talks to. SSH still works, tmux still works, Termius still works. The chat panel and the phone client are the parts that change. Most setups we expect are exactly that: Termius for terminal-heavy work, Manta for chat and phone.
+    Manta installs on the same box and does not take SSH away. SSH still works, tmux still works, Termius still works. Manta's chats are not terminal sessions, so you continue them in the desktop or iPhone app. The chat panel and the phone client are the parts that change. Most setups we expect are exactly that: Termius for terminal-heavy work, Manta for chat and phone.
 
       FAQ
       ## What people ask before they add Manta
@@ -1677,7 +1675,7 @@ MantaMantaUI
 
       ### Does Manta replace SSH?
 
-No. SSH still works on the same box. You can ssh into the box, attach to the same tmux session Manta is steering, and continue from the terminal.
+No. SSH still works on the same box, alongside Manta. Manta chats are not terminal sessions: attaching to tmux does not show them, so you continue a chat in the desktop or iPhone app.
 
       ### Do I need to give up Termius?
 
@@ -1685,7 +1683,7 @@ No. Termius keeps connecting to the same box. The chat panel and the phone clien
 
       ### Does Manta work alongside Claude Code?
 
-Yes. Manta runs Claude Code in a tmux session on the box. The same session can be attached from Termius or steered from Manta's chat panel. The model provider stays the same.
+Yes. Claude Code in your own terminal keeps working over SSH on the same box. Manta's chats are separate from it and are continued in the desktop or iPhone app, not from Termius. The model provider stays the same.
 
       ### Will Manta's installer break my existing SSH setup?
 
