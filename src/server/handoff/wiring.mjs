@@ -88,7 +88,7 @@ export function createProductionHandoff(p) {
       // the STRICT read (404 = missing; any failure = unknown) — what "is this id already there?" decisions use
       readMessage: (sid, mid) => oc.readMessageStrict(sid, mid),
       listActive: () => oc.listActiveSessionIds(),
-      readLastTurnEnd: (sid, opts) => oc.readLastTurnEnd(sid, opts),
+      readFirstTurnEndSince: (sid, since, opts) => oc.readFirstTurnEndSince(sid, since, opts),
       interrupt: (sid) => oc.abortSession(sid),
     },
     tmux: {

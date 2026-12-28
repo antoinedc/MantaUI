@@ -166,13 +166,13 @@ test("right after a restart the model windows aren't loaded yet: the turn end wa
 
 // 6 ---- how an unheard turn ended
 const planned = (w, body = FULL_BODY) => w.engine.create({ sessionId: "ses_p", trigger: "agent", action: "handoff", body });
-const succeeded = (w, at = w.clock + 1) => w.turnEnds.set("ses_p", { outcome: "succeeded", at });
+const succeeded = (w, at = w.clock + 1) => w.idles.set("ses_p", { outcome: "succeeded", at });
 
 for (const [label, arrange, handedOff] of [
   ["it succeeded", (w) => succeeded(w), true],
-  ["it failed", (w) => w.turnEnds.set("ses_p", { outcome: "failed", at: w.clock + 1 }), false],
+  ["it failed", (w) => w.idles.set("ses_p", { outcome: "failed", at: w.clock + 1 }), false],
   ["the success is an earlier turn's", (w) => succeeded(w, 1), false],
-  ["opencode can't say", (w) => w.turnEnds.set("ses_p", new Error("unreadable")), false],
+  ["opencode can't say", (w) => w.idles.set("ses_p", new Error("unreadable")), false],
 ]) {
   const check = (w) => {
     if (handedOff) assert.equal(records(w)[0].state, "committed");
@@ -225,7 +225,7 @@ test("policyFor tells the plugin a subagent can't hand off, looking it up only w
   step(w, "ses_child", 240_000);
   assert.equal((await w.engine.policyFor("ses_child")).canHandoff, false);
   step(w, "ses_p", 250_000);
-  assert.equal((await w.engine.policyFor("ses_p")).canHandoff, undefined);
+  assert.equal((await w.engine.policyFor("ses_p")).canHandoff, true);
 });
 
 // 8 ---- one log line
@@ -239,4 +239,78 @@ test("an over-budget turn that isn't handed off says why once; an under-budget o
   const s = standardWorld({ mode: "suggest" });
   await turn(s, "ses_p", { failed: true });
   assert.equal(notHandedOff(s).length, 0);
+});
+
+// review 1 ---- the firm note never drives a loop
+const policyOf = async (w, sid, ctx) => (step(w, sid, ctx), w.engine.policyFor(sid));
+
+test("over budget, a new session that hasn't grown is told to hold; one that has grown, or after 30 minutes, is not", async () => {
+  const { w, succ } = await successor(230_000);
+  const held = await policyOf(w, succ, 265_000);
+  assert.deepEqual([held.canHandoff, held.hold], [false, true]);
+  await w.engine.policyFor(succ);
+  assert.equal(w.firstReads, 1, "the transcript is read once, not at every poll");
+  assert.equal((await policyOf(w, succ, 350_000)).canHandoff, true);
+  w.clock += COOLDOWN_MS + 1;
+  const later = await policyOf(w, succ, 265_000);
+  assert.deepEqual([later.canHandoff, later.hold], [true, undefined]);
+});
+
+test("the new session's first step is read for the policy only over budget, inside the 30 minutes, in auto mode", async () => {
+  const { w, succ } = await successor(60_000);
+  await policyOf(w, succ, 100_000);
+  await policyOf(w, "ses_p", 250_000); // made by no handoff
+  await w.engine.setMode(succ, "suggest");
+  await policyOf(w, succ, 250_000);
+  assert.equal(w.firstReads, 0);
+  await w.engine.setMode(succ, "auto");
+  assert.equal((await w.engine.policyFor(succ)).canHandoff, true, "grown by half the budget: it gets the note");
+});
+
+test("asked for by the agent itself, a held session's handoff is not refused", async () => {
+  const { w, succ } = await successor(230_000);
+  step(w, succ, 265_000);
+  await w.engine.create({ sessionId: succ, trigger: "agent", action: "handoff", body: FULL_BODY });
+  emit(w, succ, "session.idle");
+  await settle(40);
+  assert.equal(records(w, succ)[0]?.state, "committed");
+});
+
+// review 2 ---- only the requesting turn's own end decides
+const interruptedThenSucceeded = (w) => w.idles.set("ses_p", [{ outcome: "interrupted", at: w.clock + 1 }, { outcome: "succeeded", at: w.clock + 2 }]);
+for (const running of [false, true]) {
+  for (const path of ["at boot", "in the sweep"]) {
+    test(`the requesting turn was stopped and a later one succeeded (${path}, later turn still running: ${running}): no handoff starts`, async () => {
+      const w = standardWorld();
+      await planned(w);
+      interruptedThenSucceeded(w);
+      if (running) w.active.add("ses_p");
+      if (path === "at boot") await restart(w);
+      else {
+        await w.engine.maintain();
+        await w.engine.maintain();
+      }
+      await settle(40);
+      w.active.delete("ses_p");
+      emit(w, "ses_p", "session.status", { status: { type: "busy" } });
+      emit(w, "ses_p", "session.idle");
+      await settle(40);
+      assert.equal(w.created.length, 0);
+      assert.notEqual(records(w)[0]?.state, "committed");
+      assert.ok(w.cleared.includes("ses_p"), "a job waiting on it settles");
+    });
+  }
+}
+
+test("the requesting turn succeeded and another is running at boot: it still hands off", async () => {
+  const w = standardWorld();
+  await planned(w);
+  succeeded(w);
+  w.active.add("ses_p");
+  await restart(w);
+  w.active.delete("ses_p");
+  emit(w, "ses_p", "session.status", { status: { type: "busy" } });
+  emit(w, "ses_p", "session.idle");
+  await settle(40);
+  assert.equal(records(w).filter((r) => r.state === "committed").length, 1);
 });

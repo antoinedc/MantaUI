@@ -18,7 +18,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { isTaskChild, jobCompletionOwner, SUBAGENT_HANDOFF_MESSAGE } from "./taskChild.mjs";
-import { COOLDOWN_MS, DEFAULT_HANDOFF_MODE, HANDOFF_MODES, PAUSE_MAX_MS, RETRY_GROWTH_FRACTION, chooseWriter, decideAutoTrigger, entryPlan, estimateRewriteCostUsd, handoffBudget, normalizeMode } from "./policy.mjs";
+import { COOLDOWN_MS, DEFAULT_HANDOFF_MODE, HANDOFF_MODES, PAUSE_MAX_MS, RETRY_GROWTH_FRACTION, chooseWriter, decideAutoTrigger, entryPlan, estimateRewriteCostUsd, handoffBudget, heldByNewSessionCooldown, normalizeMode } from "./policy.mjs";
 import { buildCondensedPrompt, buildGeneratePrompt, buildReminder, composeHandoffText, estimateTokens, factGroups, missingHeadings, openCardsText } from "./text.mjs";
 import { condenseBudget, condenseTranscript, inputBudget, lastAssistantCompletedAt } from "./condense.mjs";
 import { continuationUnconsumed, emptyState, mintRecordId, normalizeState, pruneLinks, pruneRecords, pruneRelays, publicEvent, publicRecord, relayUnresolved, rewriteBlockedReason } from "./state.mjs";
@@ -305,6 +305,7 @@ export function createHandoffEngine(deps = {}) {
   const awaitedTurns = new Map(); // record id -> {quiet}: its chat's running turn may end without this process hearing of it
   const writing = new Map(); // session -> id of the handoff being written for it: what arrives meanwhile is held
   const stepCtx = new Map(); // session -> { tokens, providerID, modelID, at }
+  const startCtx = new Map(); // session -> the context of its first step (read at most once; only a new session's is asked)
   const turns = new Map(); // session -> { busy, errored }
   const chains = new Map();
   const waiters = new Map(); // held item id -> { resolve, reject } (a direct admission waiting on its own claim)
@@ -1717,6 +1718,21 @@ export function createHandoffEngine(deps = {}) {
     }
   }
 
+  /** When a handoff created `sid`, else null. */
+  const successorCreatedAt = (sid) => Object.values(state.records).find((r) => r.successorId === sid && r.internal.successorCreatedAt)?.internal.successorCreatedAt ?? null;
+
+  async function firstStepContext(sid) {
+    if (startCtx.has(sid)) return startCtx.get(sid);
+    try {
+      const tokens = (await gather.firstContext?.(sid)) ?? null;
+      if (tokens !== null) startCtx.set(sid, tokens);
+      return tokens;
+    } catch (e) {
+      warn("[handoff] reading how large the new session started failed:", e?.message ?? e);
+      return null;
+    }
+  }
+
   async function maybeAuto(sid, success) {
     const resolved = await resolveMode(sid);
     const mode = resolved.mode;
@@ -1764,8 +1780,7 @@ export function createHandoffEngine(deps = {}) {
       return skip("an earlier attempt failed");
     }
     if (opKind(sid)) return skip("another operation is running on it"); // (§6.2)
-    const successor = Object.values(state.records).find((r) => r.successorId === sid && r.internal.successorCreatedAt);
-    const facts = { mode, turnSucceeded: success, contextTokens: ctx.tokens, budget, now: now(), successorCreatedAt: successor?.internal.successorCreatedAt ?? null, cooldownMs };
+    const facts = { mode, turnSucceeded: success, contextTokens: ctx.tokens, budget, now: now(), successorCreatedAt: successorCreatedAt(sid), cooldownMs };
     const decision = decideAutoTrigger(facts);
     if (!decision.fire && decision.reason !== "cooldown") return skip("the turn didn't succeed");
     if (await isExcluded(sid)) return skip("it is excluded");
@@ -1775,14 +1790,7 @@ export function createHandoffEngine(deps = {}) {
     if (mode === "auto" && !(await tmux.findWindow?.(sid)) && !isSideChat(sid)) return skip("no window"); // nothing to take over
     if (!decision.fire) {
       // Only the new session's cooldown is left: it yields to one that has really grown since it began.
-      let startTokens = null;
-      if (mode === "auto") {
-        try {
-          startTokens = (await gather.firstContext?.(sid)) ?? null;
-        } catch (e) {
-          warn("[handoff] reading how large the new session started failed:", e?.message ?? e);
-        }
-      }
+      const startTokens = mode === "auto" ? await firstStepContext(sid) : null;
       if (!decideAutoTrigger({ ...facts, startTokens }).fire) return skip("this session was started recently by a handoff");
     }
     const plan = entryPlan({ mode, trigger: "auto" });
@@ -1811,7 +1819,8 @@ export function createHandoffEngine(deps = {}) {
   function onTurnEnd(sid, { success }) {
     return serialize(`turn:${sid}`, async () => {
       const pending = recordsFor(sid).filter((r) => r.state === "requested");
-      for (const r of pending) await processRequested(r, success);
+      // (a turn heard now may not be the one that asked: that one's end may have gone unheard)
+      for (const r of pending) await processRequested(r, success && !endedBadly(await requestingEnd(r)));
       if (pending.length === 0) await maybeAuto(sid, success);
     });
   }
@@ -1824,6 +1833,7 @@ export function createHandoffEngine(deps = {}) {
     if (typeof sid !== "string" || !sid) return;
     if (type === "session.deleted") {
       stepCtx.delete(sid);
+      startCtx.delete(sid);
       turns.delete(sid);
       // Only a deletion that changes something is written: every session of every kind passes through here, and most
       // (hidden one-shots, titles, routine runs) are none of the engine's business.
@@ -2716,9 +2726,16 @@ export function createHandoffEngine(deps = {}) {
     const budget = handoffBudget({ contextLimit: contextLimitFor(ctx.providerID, ctx.modelID) });
     if (budget === null) return null;
     const mode = await modeFor(sessionId);
-    // Over budget the plugin insists on a handoff: not to one whose call is refused, or that must never be replaced.
-    const cantHandOff = ctx.tokens >= budget && ((await isTaskChildSession(sessionId)) || (await isRoutineSession(sessionId)));
-    return { contextTokens: ctx.tokens, budget, measuredAt: ctx.at, mode: mode === "suggest" && isDismissed(sessionId) ? "off" : mode, ...(cantHandOff ? { canHandoff: false } : {}) };
+    const out = { contextTokens: ctx.tokens, budget, measuredAt: ctx.at, mode: mode === "suggest" && isDismissed(sessionId) ? "off" : mode };
+    if (ctx.tokens < budget) return out;
+    // Over budget the plugin insists on a handoff only on `canHandoff`: not to a session whose call is refused or that must
+    // never be replaced. `hold`: a new session still in its cooldown is told nothing, or obeying would loop unattended.
+    if ((await isTaskChildSession(sessionId)) || (await isRoutineSession(sessionId))) return { ...out, canHandoff: false };
+    const since = { contextTokens: ctx.tokens, budget, now: now(), successorCreatedAt: successorCreatedAt(sessionId), cooldownMs };
+    if (mode === "auto" && heldByNewSessionCooldown(since) && heldByNewSessionCooldown({ ...since, startTokens: await firstStepContext(sessionId) })) {
+      return { ...out, canHandoff: false, hold: true };
+    }
+    return { ...out, canHandoff: true };
   }
 
   // ---- a background result that lands on a retired session ------------------------------------------
@@ -3464,17 +3481,25 @@ export function createHandoffEngine(deps = {}) {
     return maintaining;
   }
 
-  /** A record whose turn ended without this process hearing how: opencode stores it. Anything unclear counts as failed. */
-  const processUnheard = (rec) =>
+  /**
+   * How the turn that asked for `rec` ended, from opencode's history: the FIRST turn end since the record was made (a later
+   * turn's says nothing about it). `{ outcome: null }`: it hasn't ended. null: it can't be told.
+   */
+  async function requestingEnd(rec) {
+    try {
+      return (await oc.readFirstTurnEndSince?.(rec.fromSessionId, rec.createdAt, { signal: AbortSignal.timeout(inboxTimeoutMs) })) ?? null;
+    } catch (e) {
+      warn("[handoff] reading how the turn ended failed:", e?.message ?? e);
+      return null;
+    }
+  }
+  /** It ended, and not well: stopped or failed. */
+  const endedBadly = (end) => Boolean(end?.outcome) && end.outcome !== "succeeded";
+
+  /** A record whose turn's end this process didn't hear. Anything unclear counts as not successful. */
+  const processUnheard = (rec, end) =>
     serialize(`turn:${rec.fromSessionId}`, async () => {
-      let succeeded = false;
-      try {
-        const end = await oc.readLastTurnEnd?.(rec.fromSessionId, { signal: AbortSignal.timeout(inboxTimeoutMs) });
-        succeeded = end?.outcome === "succeeded" && end.at >= rec.createdAt;
-      } catch (e) {
-        warn("[handoff] reading how the last turn ended failed:", e?.message ?? e);
-      }
-      if (rec.state === "requested") await processRequested(rec, succeeded);
+      if (rec.state === "requested") await processRequested(rec, end?.outcome === "succeeded");
     });
 
   /** A turn whose end should have been heard by now: idle at two checks in a row, the press ends as a suggestion. */
@@ -3485,12 +3510,20 @@ export function createHandoffEngine(deps = {}) {
         awaitedTurns.delete(id);
         continue;
       }
-      if ((await quietState(rec.fromSessionId)) !== "quiet") seen.quiet = false;
-      else if (!seen.quiet) seen.quiet = true;
-      else {
-        awaitedTurns.delete(id);
-        await processUnheard(rec);
+      const end = await requestingEnd(rec);
+      // a stopped or failed turn is settled at once, whatever is running now
+      if (!endedBadly(end)) {
+        if ((await quietState(rec.fromSessionId)) !== "quiet") {
+          seen.quiet = false;
+          continue;
+        }
+        if (!seen.quiet) {
+          seen.quiet = true;
+          continue;
+        }
       }
+      awaitedTurns.delete(id);
+      await processUnheard(rec, end);
     }
   }
 
@@ -3644,9 +3677,10 @@ export function createHandoffEngine(deps = {}) {
           jobs.push(resumeStart(rec.id));
         }
       } else if (rec.state === "requested") {
-        // a press or a planned start whose turn is still running waits for it
-        if ((rec.internal.press || rec.internal.plan) && (await turnRunning(rec.fromSessionId, lookupTimeoutMs))) awaitedTurns.set(rec.id, {});
-        else jobs.push(processUnheard(rec));
+        // a press or a planned start whose OWN turn is still running waits for it; how an ended one went is stored
+        const end = await requestingEnd(rec);
+        if (end && !end.outcome && (rec.internal.press || rec.internal.plan) && (await turnRunning(rec.fromSessionId, lookupTimeoutMs))) awaitedTurns.set(rec.id, {});
+        else jobs.push(processUnheard(rec, end));
       }
     }
     // (what is held for a handoff still to be written stays with it)

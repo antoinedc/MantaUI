@@ -75,6 +75,18 @@ export function handoffBudget({ contextLimit } = {}) {
   return win === null ? null : Math.floor(win * WINDOW_FRACTION);
 }
 
+// ---- a new session's cooldown ----------------------------------------------
+
+/**
+ * PURE. Is a session made by a handoff still too new to be replaced? Within the cooldown it is, unless it has grown by half
+ * the budget since its first step (`startTokens`; null when not read: it holds).
+ * @param {{ contextTokens: number, budget: number, now: number, successorCreatedAt?: number|null, cooldownMs?: number, startTokens?: number|null }} a
+ */
+export function heldByNewSessionCooldown({ contextTokens, budget, now, successorCreatedAt = null, cooldownMs = COOLDOWN_MS, startTokens = null }) {
+  if (typeof successorCreatedAt !== "number" || now - successorCreatedAt >= cooldownMs) return false;
+  return !(typeof startTokens === "number" && contextTokens - startTokens >= budget * NEW_SESSION_GROWTH_FRACTION);
+}
+
 // ---- §4.2 automatic trigger --------------------------------------------------
 
 /**
@@ -90,8 +102,7 @@ export function decideAutoTrigger({ mode, turnSucceeded, contextTokens, budget, 
   if (typeof budget !== "number" || !(budget > 0)) return { fire: false, reason: "no-budget" };
   if (typeof contextTokens !== "number" || !Number.isFinite(contextTokens)) return { fire: false, reason: "no-measurement" };
   if (!(contextTokens > budget)) return { fire: false, reason: "under-budget" };
-  const grown = typeof startTokens === "number" && contextTokens - startTokens >= budget * NEW_SESSION_GROWTH_FRACTION;
-  if (typeof successorCreatedAt === "number" && now - successorCreatedAt < cooldownMs && !grown) return { fire: false, reason: "cooldown" };
+  if (heldByNewSessionCooldown({ contextTokens, budget, now, successorCreatedAt, cooldownMs, startTokens })) return { fire: false, reason: "cooldown" };
   return { fire: true, reason: "over-budget" };
 }
 

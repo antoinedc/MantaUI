@@ -96,7 +96,7 @@ export function createWorld({ mode = "auto" } = {}) {
     sessions: new Map(),
     messages: new Map(), // sid -> Map(id -> {id, text, args})
     inbox: new Map(),
-    turnEnds: new Map(), // sid -> what readLastTurnEnd answers (an Error: the read fails)
+    idles: new Map(), // sid -> the turn end(s) {outcome, at} in its history (an Error: the read fails)
     active: new Set(),
     windows: [],
     posts: [], // every sendPrompt/postSynthetic call, accepted or not
@@ -234,10 +234,10 @@ export function createWorld({ mode = "auto" } = {}) {
     },
     getMessage: async (sid, mid) => msgs(sid).get(mid) ?? null,
     listActive: async () => [...w.active],
-    readLastTurnEnd: async (sid) => {
-      const end = w.turnEnds.get(sid);
-      if (end instanceof Error) throw end;
-      return end ?? null;
+    readFirstTurnEndSince: async (sid, since) => {
+      const ends = w.idles.get(sid);
+      if (ends instanceof Error) throw ends;
+      return { outcome: [ends ?? []].flat().find((e) => e.at >= since)?.outcome ?? null };
     },
     interrupt: async (id) => {
       w.interrupted.push(id);
