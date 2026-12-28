@@ -160,6 +160,8 @@ enum AskLookup: Equatable, Sendable {
 struct AskPlace: Decodable, Equatable, Sendable {
     var project: String
     var ask: String
+    /// The line's title. A box that doesn't send it is still understood.
+    var title: String? = nil
     /// Set for a line done on the spot, which opens the main conversation there.
     var messageId: String? = nil
 }

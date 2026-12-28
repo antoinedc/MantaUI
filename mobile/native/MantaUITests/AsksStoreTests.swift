@@ -261,4 +261,48 @@ final class AsksStoreTests: XCTestCase {
         XCTAssertEqual(next.groups.groups, [])
         XCTAssertEqual(next.groups.earlier.map(\.id), ["first", "second"])
     }
+
+    // MARK: - The first answer, and a line opened before it
+
+    func testAnsweredOnlyOnceTheBoxHasAnswered() async {
+        for (supported, answer) in [(true, Self.list([])), (true, .disabled), (false, .disabled)] {
+            let box = FakeBox()
+            box.supported = supported
+            box.answer = .success(answer)
+            let store = store(box)
+            XCTAssertFalse(store.answered)
+            await store.load()
+            XCTAssertTrue(store.answered)
+        }
+        let box = FakeBox()
+        box.answer = .failure(MantaError.transport("no route"))
+        let store = store(box)
+        await store.load()
+        XCTAssertFalse(store.answered)
+        XCTAssertTrue(store.offline)
+    }
+
+    func testSeenWaitsForTheListAndIsSentAgainAfterANewFinish() async {
+        let box = FakeBox()
+        box.answer = .success(Self.list([line("a", .done)]))
+        let store = store(box)
+        await store.seen("a")
+        XCTAssertEqual(box.calls, [])
+        await store.load()
+        await store.seen("a")
+        box.answer = .success(Self.list([line("a", .running)]))
+        await store.load()
+        await store.seen("a")
+        box.answer = .success(Self.list([line("a", .done)]))
+        await store.load()
+        await store.seen("a")
+        XCTAssertEqual(box.calls.filter { $0.hasPrefix("seen") }, ["seen a", "seen a"])
+    }
+
+    func testAPlaceReadsWithAndWithoutATitle() throws {
+        let json = #"{"project":"harbor","ask":"ask_a","title":"Berths"}"#
+        XCTAssertEqual(try JSONDecoder().decode(AskPlace.self, from: Data(json.utf8)).title, "Berths")
+        let bare = #"{"project":"harbor","ask":"ask_a"}"#
+        XCTAssertNil(try JSONDecoder().decode(AskPlace.self, from: Data(bare.utf8)).title)
+    }
 }

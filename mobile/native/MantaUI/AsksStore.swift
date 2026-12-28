@@ -66,6 +66,8 @@ final class AsksStore {
     #if canImport(Combine)
     /// What the box last answered. nil: nothing read yet, or an older box.
     @Published private(set) var list: AsksList?
+    /// The box has answered once: with a list, "off", or as an older box. A failed read is no answer.
+    @Published private(set) var answered = false
     @Published private(set) var readAt: Date?
     @Published private(set) var offline = false
     @Published private(set) var error: String?
@@ -73,6 +75,7 @@ final class AsksStore {
     @Published private(set) var seenError: String?
     #else
     private(set) var list: AsksList?
+    private(set) var answered = false
     private(set) var readAt: Date?
     private(set) var offline = false
     private(set) var error: String?
@@ -146,9 +149,17 @@ final class AsksStore {
         switch result {
         case .success(let read):
             if case .enabled(let content)? = read {
-                for line in content.asks where line.state == .done { shownDone.insert(line.id) }
+                for line in content.asks {
+                    switch line.state {
+                    case .done: shownDone.insert(line.id)
+                    case .earlier: break
+                    // Open again: its next finish is to be marked seen too.
+                    case .running, .needs, .stopped, .waiting: seenSent.remove(line.id)
+                    }
+                }
             }
             if list != read { list = read }
+            answered = true
             readAt = read == nil ? nil : now()
             offline = false
             error = nil
@@ -162,6 +173,7 @@ final class AsksStore {
 
     private func clear() {
         list = nil
+        answered = false
         readAt = nil
         offline = false
         error = nil
