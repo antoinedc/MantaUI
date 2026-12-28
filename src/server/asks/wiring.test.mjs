@@ -350,6 +350,22 @@ test("a line started from Manta's own chat works in the project's folder; with n
   assert.equal(w.asks.ask(other).work_session, null);
 });
 
+test("a new wish written in a side chat gets its own line from there: open, then start", async (t) => {
+  const w = box(t);
+  const line = w.asks.create({ project: PROJECT, title: "Gift cards", session: "ses_main" });
+  w.asks.mark(line.id, { work_session: "ses_side" });
+  const message = w.says("Also add a waiting list", "ses_side");
+  await w.side.reader.settled([message], 1000);
+  await flush();
+  const { results: [lines] } = await w.call("ses_side", [{ op: "lines" }]);
+  assert.deepEqual(lines.messages.map((m) => [m.id, m.reading]), [[message, "none"]]);
+  const { results: [opened] } = await w.call("ses_side", [{ op: "open", title: "Waiting list", messages: [message] }]);
+  const { results: [started] } = await w.call("ses_side", [{ op: "start", ask: opened.ask, brief: "Add a waiting list." }]);
+  assert.equal(started.delivered, true);
+  assert.equal(w.asks.ask(opened.ask).work_session, started.sessionId);
+  assert.equal(w.generated.length, 0);
+});
+
 test("the end of the main conversation's turn ties a task it launched to the line it was answering", async (t) => {
   const w = box(t);
   w.says("Sell gift cards");

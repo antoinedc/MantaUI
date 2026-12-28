@@ -181,6 +181,7 @@ export const COMMANDS = [
         name: p.name,
         names: namesOf(ctx.projects.find((one) => one.slug === p.slug) ?? p),
         question: again ? last.question : args.question,
+        others: ctx.projects.filter((one) => one.slug !== p.slug).map((one) => one.name),
         words: ctx.words, // as he said them: an objection says what to look at
         lookFor: [...new Set(`${args.look_for} ${same?.lookFor ?? ""}`.split(/\s+/).filter(Boolean))].join(" "),
         previous: same?.answer ? { question: same.question, answer: same.answer } : null,

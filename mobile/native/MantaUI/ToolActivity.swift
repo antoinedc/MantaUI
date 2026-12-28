@@ -253,31 +253,6 @@ enum ToolActivity {
     }
 }
 
-// MARK: - Working line wording (spec §1.4)
-
-extension TranscriptRunSummary {
-    /// The emphasised part of the working line: the running tool's label while a tool is executing, otherwise the turn's
-    /// rotating verb. Always ends in "…". The label is the box's (`live`).
-    func workingLineHeadline(verb: String) -> String {
-        "\(live?.label ?? verb)…"
-    }
-
-    /// The faint text after the headline:
-    ///  - a tool is running → "· N tools · elapsed" (the count only past one call)
-    ///  - between tools     → "· <run summary> · elapsed"
-    /// `elapsed` is nil when the turn's start is unknown. "" when there is nothing to say.
-    func workingLineMeta(elapsed: String?) -> String {
-        var parts: [String] = []
-        if live != nil {
-            if calls > 1 { parts.append("\(calls) tools") }
-        } else {
-            parts.append(label)
-        }
-        if let elapsed { parts.append(elapsed) }
-        return parts.isEmpty ? "" : "· " + parts.joined(separator: " · ")
-    }
-}
-
 // MARK: - Runs and layout
 
 /// A run (or, with reasoning shown, one SEGMENT of a run): consecutive tool calls and file-save patches, possibly spanning

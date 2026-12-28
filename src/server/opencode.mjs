@@ -480,6 +480,26 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // is NOT a client call — the client has no replay or reconnect.
 const { call: ocCall } = createOcClient({ send: (url, init) => ocFetch(url, init), resolveUrl: (pathAndQuery) => apiUrl(pathAndQuery) });
 
+// The archive's mover (historyMover.mjs) talks to this box's OpenCode past the archive seam, which would answer for, or drop, the copy
+// the mover just made.
+const { call: engineCall } = createOcClient({ send: (url, init) => sendToEngine(url, init), resolveUrl: (pathAndQuery) => apiUrl(pathAndQuery) });
+
+/** OpenCode's own record of a conversation, and its delete: no time limit, a delete cut off in the middle leaves subagents behind. */
+export const archiveEngine = {
+  info: (sessionId) => engineCall("getSession", (c, o) => c.session.get({ sessionID: sessionId }, o)),
+  async remove(sessionId) {
+    let gone = false;
+    await engineCall("deleteSession", (c, o) => c.session.remove({ sessionID: sessionId }, o), {
+      ignoreBody: true,
+      onHttpError: (f) => {
+        if (f.status !== 404) throw statusError("deleteSession", f);
+        gone = true;
+      },
+    });
+    if (!gone) sessionDirectoryCache.delete(sessionId);
+  },
+};
+
 // ---------------------------------------------------------------------------
 // Session CRUD
 // ---------------------------------------------------------------------------
