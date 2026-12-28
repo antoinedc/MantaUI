@@ -1,4 +1,4 @@
-// The box's own task limit: `maxRunningJobs` in its config.json, set by hand. The ONE place it is read, and read at each question, so a
+// The box's own task limit: `maxRunningJobs` in its config.json, set in Settings → Servers or by hand. The ONE place it is read, and read at each question, so a
 // change applies without a restart. What a valid value is: shared/jobLimit.mjs.
 import { readFileSync } from "node:fs";
 import { statePath } from "../shared/paths.mjs";

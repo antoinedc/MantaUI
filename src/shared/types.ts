@@ -29,7 +29,7 @@ export type SessionLink = {
 };
 
 export type AppConfig = {
-  /** Hand-set in the box's config.json: how many tasks it runs at once (`jobLimit.mjs`). No screen writes it. */
+  /** How many tasks the box runs at once, in its config.json (`jobLimit.mjs`): set in Settings → Servers or by hand. */
   maxRunningJobs?: unknown;
   projects: ProjectMeta[];
   // ----- HTTP/relay transport (M6 onboarding, BET-49) -----
@@ -1858,6 +1858,7 @@ export const IPC = {
   serversList: "servers:list", // () → ServersList | ServersError
   serversAddCommand: "servers:addCommand", // () → ServersAddCommand | ServersError
   serversRemove: "servers:remove", // ({ id }) → ServersRemoved | ServersError
+  serversSetLimit: "servers:setLimit", // ({ key, value }) → ServersSaved | ServersError
 
   // ---- routines (manta-server owned; docs/superpowers/specs/2026-10-30-routines-design.md §5.1) ----
   routinesSummary: "routines:summary", // () → RoutinesSummary

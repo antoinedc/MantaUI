@@ -120,12 +120,16 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
     }
   }
 
-  /** What is left of the recent readings of these projects: failed ones nobody filed, and parts the reader left unfiled. */
-  function leftUnfiled(projects) {
+  /**
+   * What is left of the recent readings of this conversation's own messages: failed ones nobody filed, and parts the reader left unfiled.
+   * Another conversation's can't be filed from here: Manta's own chat sees every project, and each project's names its own.
+   */
+  function leftUnfiled({ sessionID, projects }) {
+    const mine = parts(sessionID);
     const out = [];
     for (const row of store.leftReadings(now() - NOTE_SINCE_MS)) {
       if (out.length >= NOTE_MAX) break;
-      if (!projects.includes(row.project_slug)) continue;
+      if (!projects.includes(row.project_slug) || !mine.includes(row.session_id)) continue;
       const at = { sessionId: row.session_id, id: row.message_id };
       const tied = store.tiedTo(row.message_id);
       if (row.state === "failed") {
@@ -145,7 +149,7 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
   async function noteFor(sessionID) {
     const caller = await callerOf(sessionID);
     if (caller?.role !== "main") return "";
-    const unfiled = await Promise.all(leftUnfiled(caller.projects).map(async (m) => (m.part ? m : { ...m, text: await wordsOf(m.sessionId, m.id) })));
+    const unfiled = await Promise.all(leftUnfiled(caller).map(async (m) => (m.part ? m : { ...m, text: await wordsOf(m.sessionId, m.id) })));
     const idle = caller.projects
       .flatMap((p) => store.openAsks(p, -1))
       .filter((a) => !a.work_session && !a.now_text && !isExplained(a, now()) && !store.linksOfAsk(a.id).some((l) => l.kind === "run"))
