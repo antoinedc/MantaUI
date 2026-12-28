@@ -1,0 +1,50 @@
+08:13:18 mode {"MODE":"pace","RIOPS":"1000","SMALL":0,"MINUTES":50,"opencode":"opencode v2.6.7","node":"v26.15.1"}
+08:13:26 id shape {"opencode":["ses_d4449f4f5f","msg_2bbb60e2b0"],"ours":["ses_2bbb626078","msg_2bbb626078"]}
+08:15:17 history {"conversations":26642,"messages":1161694,"gb":15.17,"buildSec":111}
+08:15:26 disk 4k random read ms p50 0.04 p90 0.14 p99 0.43
+08:15:34 memory Mem:              15           7           8           0           0           8
+08:15:34 may move {"trees":14159,"conversations":19159,"messages":776464,"textGB":9.3,"treesWithALargeOne":34}
+08:15:34 corrected on the VM the project chats are read from topicsEngine.live.live
+08:15:35 disk cap {"name":"ocpace","max":"254:0 rbps=max wbps=max riops=1000 wiops=max"}
+08:15:37 OpenCode's start, ms 2725
+08:15:37 sample that may move {"trees":0,"conversations":0,"messages":0,"textGB":0}
+08:15:38 disk cap {"name":"mspace","max":"254:0 rbps=max wbps=max riops=1000 wiops=max"}
+08:15:41 server up {"boxHour":14,"TZ":"Etc/GMT-6"}
+08:17:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":38.5}
+08:19:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":38.2}
+08:20:36 waits: 8 chats, before the first pass {"min":4.5,"opencode":{"count":9710,"p50":1.2,"p95":7.8,"p99":21.8,"max":1206.2,"over250ms":7,"over1s":2,"over250msDuringADelete":0},"manta":{"count":9934,"p50":0.9,"p95":1.7,"p99":19.8,"max":1161.4},"chatStep":{"count":424,"p50":72,"p95":189,"p99":895,"max":1103}}
+08:20:36   longest waits outside a delete [["08:17:25",1206],["08:17:14",1039],["08:17:15",898],["08:16:40",879],["08:16:25",543]]
+08:20:36   OpenCode was stuck in [["2.0 s","R "],["0.8 s","D folio_wait_bit_common < folio_wait_bit < folio_wait_writeback < wait_on_page_writeback < __filemap_fdatawait_range < file_write_and_wait_range < ext4_sync_file < vfs_fsync_range < __x64_sys_fsync"],["0.1 s","S futex_wait_queue < futex_wait < do_futex < __x64_sys_futex < x64_sys_call < do_syscall_64 < entry_SYSCALL_64_after_hwframe"],["0.1 s","R srso_alias_return_thunk"]]
+08:21:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.9}
+08:23:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.6}
+08:25:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.6}
+08:27:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+08:29:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+08:31:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+08:33:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+08:35:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+08:37:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+08:39:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+08:41:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+08:43:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+08:45:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+08:47:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+08:49:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+08:51:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+08:53:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+08:55:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+08:57:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+08:59:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+09:01:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+09:03:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+09:05:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+09:07:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+09:09:37 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":29,"freeGB":37.5}
+09:10:36 deletes: unmodified mover, daytime, 8 chats {"all":{"count":0,"p50":0,"p95":0,"p99":0,"max":0},"over1s":0,"over2s":0,"notOk":0,"byMessages":{"0 to 99":{"count":0,"p50":0,"p95":0,"p99":0,"max":0},"100 to 499":{"count":0,"p50":0,"p95":0,"p99":0,"max":0},"500 to 1000":{"count":0,"p50":0,"p95":0,"p99":0,"max":0},"over 1000":{"count":0,"p50":0,"p95":0,"p99":0,"max":0}},"slowest":[]}
+09:10:36 waits: 8 chats, mover at work {"min":50,"opencode":{"count":105779,"p50":1,"p95":12.4,"p99":57.7,"max":947.8,"over250ms":4,"over1s":0,"over250msDuringADelete":0},"manta":{"count":115484,"p50":0.8,"p95":1.2,"p99":1.6,"max":336.3},"chatStep":{"count":4690,"p50":102,"p95":170,"p99":241,"max":1865}}
+09:10:36   longest waits outside a delete [["08:41:40",948],["08:41:39",531],["08:41:41",438],["08:42:20",341]]
+09:10:36   OpenCode was stuck in [["0.7 s","D jbd2_log_wait_commit < jbd2_complete_transaction < ext4_fc_commit < ext4_sync_file < vfs_fsync_range < __x64_sys_fsync < x64_sys_call < do_syscall_64 < entry_SYSCALL_64_after_hwframe"],["0.4 s","D do_get_write_access < jbd2_journal_get_write_access < __ext4_journal_get_write_access < ext4_reserve_inode_write < __ext4_mark_inode_dirty < ext4_dirty_inode < __mark_inode_dirty < generic_update_time < file_modified_flags"],["0.2 s","D folio_wait_bit_common < folio_wait_bit < folio_wait_writeback < wait_on_page_writeback < __filemap_fdatawait_range < file_write_and_wait_range < ext4_sync_file < vfs_fsync_range < __x64_sys_fsync"],["0.1 s","R srso_alias_return_thunk"],["0.1 s","R policy_node"],["0.1 s","R "]]
+09:10:36 passes {"endedEarly":0,"skipped":0,"failed":0,"changedWhileMoving":0,"startDeletesSeconds":[]}
+09:10:36 rate {"deletes":0,"minutes":50,"perHour":0,"largeMovedWhileChatsRan":0}
+09:10:36 disk: pace {"conversations":0,"movedTextGB":0,"packedTextGB":0,"archiveFileGB":0,"historyFileGB":[15.17,15.198],"peakHistoryWalGB":0.029,"peakArchiveWalGB":0,"freeUsedAtEndGB":0.102,"freeUsedAtPeakGB":0.296}
+09:10:36 done ok

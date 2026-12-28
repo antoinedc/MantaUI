@@ -1,0 +1,56 @@
+07:55:44 mode {"MODE":"bulk","RIOPS":"1000","SMALL":0,"MINUTES":65,"opencode":"opencode v2.6.7","node":"v26.15.1"}
+07:55:52 id shape {"opencode":["ses_d445a0afbf","msg_2bba5f91f0"],"ours":["ses_2bba6110f8","msg_2bba6110f8"]}
+07:58:25 history {"conversations":26642,"messages":1161694,"gb":15.13,"buildSec":153}
+07:58:35 disk 4k random read ms p50 0.12 p90 0.22 p99 0.54
+07:58:44 memory Mem:              15           6           9           0           0           9
+07:58:44 may move {"trees":14159,"conversations":19159,"messages":776464,"textGB":9.26,"treesWithALargeOne":34}
+07:58:44 disk cap {"name":"search","max":"254:0 rbps=max wbps=max riops=1000 wiops=max"}
+08:00:53 search before {"part":"all","rows":{"n":1161697,"hits":0},"ms":127975}
+08:01:04 search before {"part":"chats","supported":true,"truncated":true,"degraded":false,"ms":8097}
+08:01:04 corrected on the VM the project chats are read from topicsEngine.live.live
+08:01:05 OpenCode's start, ms 1557
+08:01:06 changed for this run {"PASS_INTERVAL_MS":1000,"PAUSE_MS":0,"MAX_DELETES_PER_PASS":1000}
+08:01:08 server up {"boxHour":14,"TZ":"Etc/GMT-6"}
+08:01:51 mover [history-archive] couldn't move ses_029e7316f066gKEJZnaaeoMmC0: windows: spawn tmux: the spawn helper was lost before the process started (read ECONNRESET)
+08:01:57 mover [history-archive] pass ended: a delete took 1652 ms
+08:03:06 so far {"conversations":540,"deletes":542,"slowestMs":1650.1,"archiveMB":155,"historyWalMB":6,"freeGB":38.4}
+08:04:14 mover [history-archive] pass ended: a delete took 3576 ms
+08:04:22 mover [history-archive] pass ended: a delete took 1077 ms
+08:04:55 mover [history-archive] pass ended: a delete took 1069 ms
+08:05:06 so far {"conversations":1121,"deletes":1123,"slowestMs":3575.3,"archiveMB":467,"historyWalMB":13,"freeGB":37.8}
+08:05:16 mover [history-archive] pass ended: a delete took 3599 ms
+08:06:21 mover [history-archive] pass ended: a delete took 1108 ms
+08:07:06 so far {"conversations":1572,"deletes":1573,"slowestMs":3597.7,"archiveMB":607,"historyWalMB":13,"freeGB":37.5}
+08:09:06 so far {"conversations":2467,"deletes":2470,"slowestMs":3597.7,"archiveMB":750,"historyWalMB":13,"freeGB":37}
+08:11:06 so far {"conversations":3354,"deletes":3357,"slowestMs":3597.7,"archiveMB":834,"historyWalMB":13,"freeGB":36.7}
+08:11:47 mover [history-archive] pass ended: a delete took 2343 ms
+08:13:06 so far {"conversations":3986,"deletes":3986,"slowestMs":3597.7,"archiveMB":1116,"historyWalMB":13,"freeGB":36.5}
+08:15:06 so far {"conversations":4875,"deletes":4877,"slowestMs":3597.7,"archiveMB":1599,"historyWalMB":23,"freeGB":35.9}
+08:17:06 so far {"conversations":5615,"deletes":5634,"slowestMs":3597.7,"archiveMB":2223,"historyWalMB":23,"freeGB":35.1}
+08:19:06 so far {"conversations":6259,"deletes":6259,"slowestMs":3597.7,"archiveMB":2792,"historyWalMB":23,"freeGB":34.5}
+08:21:06 so far {"conversations":6861,"deletes":6864,"slowestMs":3597.7,"archiveMB":3293,"historyWalMB":23,"freeGB":34}
+08:23:06 so far {"conversations":7840,"deletes":7843,"slowestMs":3597.7,"archiveMB":3412,"historyWalMB":23,"freeGB":33.9}
+08:25:06 so far {"conversations":8776,"deletes":8778,"slowestMs":3597.7,"archiveMB":3434,"historyWalMB":23,"freeGB":33.9}
+08:27:06 so far {"conversations":9645,"deletes":9646,"slowestMs":3597.7,"archiveMB":3470,"historyWalMB":23,"freeGB":33.8}
+08:29:06 so far {"conversations":10482,"deletes":10484,"slowestMs":3597.7,"archiveMB":3650,"historyWalMB":23,"freeGB":33.6}
+08:31:06 so far {"conversations":11308,"deletes":11309,"slowestMs":3597.7,"archiveMB":3736,"historyWalMB":23,"freeGB":33.6}
+08:33:06 so far {"conversations":11970,"deletes":11971,"slowestMs":3597.7,"archiveMB":3780,"historyWalMB":23,"freeGB":33.5}
+08:35:06 so far {"conversations":12828,"deletes":12828,"slowestMs":3597.7,"archiveMB":3820,"historyWalMB":23,"freeGB":33.5}
+08:37:06 so far {"conversations":13634,"deletes":13637,"slowestMs":3597.7,"archiveMB":3869,"historyWalMB":23,"freeGB":33.4}
+08:39:06 so far {"conversations":14422,"deletes":14425,"slowestMs":3597.7,"archiveMB":3919,"historyWalMB":23,"freeGB":33.4}
+08:41:06 so far {"conversations":15201,"deletes":15204,"slowestMs":3597.7,"archiveMB":3944,"historyWalMB":23,"freeGB":33.3}
+08:43:06 so far {"conversations":15939,"deletes":15942,"slowestMs":3597.7,"archiveMB":3968,"historyWalMB":23,"freeGB":33.3}
+08:45:06 so far {"conversations":16669,"deletes":16671,"slowestMs":3597.7,"archiveMB":3999,"historyWalMB":23,"freeGB":33.3}
+08:47:06 so far {"conversations":17404,"deletes":17405,"slowestMs":3597.7,"archiveMB":4153,"historyWalMB":23,"freeGB":33.1}
+08:48:03 mover [history-archive] pass ended: a delete took 1540 ms
+08:49:06 so far {"conversations":17506,"deletes":17640,"slowestMs":3597.7,"archiveMB":4939,"historyWalMB":93,"freeGB":32.1}
+08:49:08 mover [history-archive] pass ended: a delete took 1273 ms
+08:51:06 so far {"conversations":18284,"deletes":18285,"slowestMs":3597.7,"archiveMB":5460,"historyWalMB":93,"freeGB":31.6}
+08:53:06 so far {"conversations":19149,"deletes":19150,"slowestMs":3597.7,"archiveMB":5854,"historyWalMB":93,"freeGB":31.2}
+08:53:07 backlog cleared {"all":true,"moved":19159,"of":19159,"min":52}
+08:53:10 deletes: no cap, no pauses {"all":{"count":19162,"p50":6,"p95":27.7,"p99":89.3,"max":3597.7},"over1s":10,"over2s":3,"notOk":0,"byMessages":{"0 to 99":{"count":17589,"p50":5.8,"p95":14.4,"p99":37.2,"max":3575.3},"100 to 499":{"count":1351,"p50":17.4,"p95":72.2,"p99":119,"max":1650.1},"500 to 1000":{"count":161,"p50":85.2,"p95":169.3,"p99":244.4,"max":444.3},"over 1000":{"count":61,"p50":155.3,"p95":1271.4,"p99":3597.7,"max":3597.7}},"slowest":[[1065,3597.7],[11,3575.3],[37,2340.2],[132,1650.1],[9036,1539.4],[12156,1525.9],[22908,1271.4],[185,1107.1]]}
+08:53:10 passes {"endedEarly":9,"skipped":0,"failed":1,"changedWhileMoving":0,"startDeletesSeconds":[["08:01:13",4891,834],["08:15:42",12515,1884],["08:47:49",100,13],["08:48:54",1656,253]]}
+08:53:10 disk: whole backlog {"conversations":19162,"movedTextGB":8.658,"packedTextGB":4.659,"archiveFileGB":5.854,"historyFileGB":[15.129,15.129],"peakHistoryWalGB":0.093,"peakArchiveWalGB":0.479,"freeUsedAtEndGB":6.448,"freeUsedAtPeakGB":6.451}
+08:53:10 disk: whole backlog, OpenCode stopped {"conversations":19162,"movedTextGB":8.658,"packedTextGB":4.659,"archiveFileGB":5.854,"historyFileGB":[15.129,15.129],"peakHistoryWalGB":0.093,"peakArchiveWalGB":0.479,"freeUsedAtEndGB":6.355,"freeUsedAtPeakGB":6.451}
+08:53:12 complete? {"missing":0,"inBoth":1,"wrongMessageCount":1,"movedTooEarly":4,"freeInsideHistoryFileGB":10.07}
+08:53:12 disk cap {"name":"search","max":"254:0 rbps=max wbps=max riops=1000 wiops=max"}

@@ -1,0 +1,67 @@
+07:55:43 mode {"MODE":"pace","RIOPS":"1000","SMALL":0,"MINUTES":85,"opencode":"opencode v2.6.7","node":"v26.15.1"}
+07:55:52 id shape {"opencode":["ses_d445a0cacf","msg_2bba5fa600"],"ours":["ses_2bba612358","msg_2bba612358"]}
+07:58:32 history {"conversations":26642,"messages":1161694,"gb":15.06,"buildSec":159}
+07:58:40 disk 4k random read ms p50 0.10 p90 0.17 p99 0.53
+07:58:48 memory Mem:              15           8           7           0           0           7
+07:58:48 may move {"trees":14159,"conversations":19159,"messages":776464,"textGB":9.28,"treesWithALargeOne":34}
+07:58:48 corrected on the VM the project chats are read from topicsEngine.live.live
+07:58:49 disk cap {"name":"ocpace","max":"254:0 rbps=max wbps=max riops=1000 wiops=max"}
+07:58:51 OpenCode's start, ms 2537
+07:58:51 sample that may move {"trees":1834,"conversations":2206,"messages":54837,"textGB":0.64}
+07:58:52 disk cap {"name":"mspace","max":"254:0 rbps=max wbps=max riops=1000 wiops=max"}
+07:58:54 server up {"boxHour":14,"TZ":"Etc/GMT-7"}
+08:00:51 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":46,"freeGB":38.5}
+08:02:51 so far {"conversations":0,"deletes":0,"slowestMs":0,"archiveMB":0,"historyWalMB":46,"freeGB":38.3}
+08:03:49 waits: 8 chats, before the first pass {"min":4.5,"opencode":{"count":8874,"p50":1.6,"p95":13.8,"p99":43.8,"max":4316.8,"over250ms":14,"over1s":7,"over250msDuringADelete":0},"manta":{"count":9358,"p50":1.3,"p95":2.7,"p99":14.1,"max":5010.9},"chatStep":{"count":407,"p50":85,"p95":1397,"p99":4931,"max":5099}}
+08:03:49   longest waits outside a delete [["08:01:47",4317],["08:01:58",1789],["08:01:56",1612],["08:02:00",1468],["08:00:12",1457]]
+08:04:51 so far {"conversations":9,"deletes":9,"slowestMs":306.1,"archiveMB":0,"historyWalMB":46,"freeGB":38.1}
+08:05:01 mover [history-archive] pass ended: a delete took 1090 ms
+08:06:51 so far {"conversations":13,"deletes":13,"slowestMs":1088.9,"archiveMB":0,"historyWalMB":46,"freeGB":37.9}
+08:08:51 so far {"conversations":13,"deletes":13,"slowestMs":1088.9,"archiveMB":0,"historyWalMB":46,"freeGB":37.6}
+08:10:51 so far {"conversations":64,"deletes":66,"slowestMs":1088.9,"archiveMB":20,"historyWalMB":46,"freeGB":37.6}
+08:12:51 so far {"conversations":113,"deletes":113,"slowestMs":1088.9,"archiveMB":29,"historyWalMB":46,"freeGB":37.6}
+08:14:51 so far {"conversations":139,"deletes":139,"slowestMs":1088.9,"archiveMB":35,"historyWalMB":46,"freeGB":37.6}
+08:16:51 so far {"conversations":194,"deletes":195,"slowestMs":1088.9,"archiveMB":47,"historyWalMB":46,"freeGB":37.6}
+08:18:51 so far {"conversations":213,"deletes":213,"slowestMs":1088.9,"archiveMB":49,"historyWalMB":46,"freeGB":37.6}
+08:20:51 so far {"conversations":267,"deletes":267,"slowestMs":1088.9,"archiveMB":52,"historyWalMB":46,"freeGB":37.6}
+08:22:51 so far {"conversations":313,"deletes":313,"slowestMs":1088.9,"archiveMB":53,"historyWalMB":46,"freeGB":37.6}
+08:24:51 so far {"conversations":339,"deletes":339,"slowestMs":1088.9,"archiveMB":55,"historyWalMB":46,"freeGB":37.6}
+08:26:51 so far {"conversations":395,"deletes":395,"slowestMs":1088.9,"archiveMB":57,"historyWalMB":46,"freeGB":37.6}
+08:28:51 so far {"conversations":413,"deletes":413,"slowestMs":1088.9,"archiveMB":66,"historyWalMB":46,"freeGB":37.6}
+08:30:51 so far {"conversations":465,"deletes":465,"slowestMs":1088.9,"archiveMB":85,"historyWalMB":46,"freeGB":37.5}
+08:32:51 so far {"conversations":513,"deletes":513,"slowestMs":1088.9,"archiveMB":93,"historyWalMB":46,"freeGB":37.5}
+08:34:51 so far {"conversations":538,"deletes":538,"slowestMs":1088.9,"archiveMB":105,"historyWalMB":46,"freeGB":37.5}
+08:36:51 so far {"conversations":584,"deletes":588,"slowestMs":1088.9,"archiveMB":149,"historyWalMB":46,"freeGB":37.5}
+08:38:51 so far {"conversations":614,"deletes":614,"slowestMs":1088.9,"archiveMB":159,"historyWalMB":46,"freeGB":37.5}
+08:39:36 mover [history-archive] pass ended: a delete took 1487 ms
+08:40:51 so far {"conversations":629,"deletes":629,"slowestMs":1486.7,"archiveMB":188,"historyWalMB":46,"freeGB":37.4}
+08:42:51 so far {"conversations":629,"deletes":629,"slowestMs":1486.7,"archiveMB":188,"historyWalMB":46,"freeGB":37.4}
+08:44:51 so far {"conversations":654,"deletes":654,"slowestMs":1486.7,"archiveMB":198,"historyWalMB":46,"freeGB":37.4}
+08:46:51 so far {"conversations":710,"deletes":710,"slowestMs":1486.7,"archiveMB":202,"historyWalMB":46,"freeGB":37.4}
+08:48:51 so far {"conversations":729,"deletes":729,"slowestMs":1486.7,"archiveMB":202,"historyWalMB":46,"freeGB":37.4}
+08:50:51 so far {"conversations":783,"deletes":783,"slowestMs":1486.7,"archiveMB":205,"historyWalMB":46,"freeGB":37.4}
+08:52:51 so far {"conversations":829,"deletes":829,"slowestMs":1486.7,"archiveMB":205,"historyWalMB":46,"freeGB":37.4}
+08:54:51 so far {"conversations":855,"deletes":855,"slowestMs":1486.7,"archiveMB":207,"historyWalMB":46,"freeGB":37.4}
+08:56:51 so far {"conversations":911,"deletes":911,"slowestMs":1486.7,"archiveMB":208,"historyWalMB":46,"freeGB":37.4}
+08:58:51 so far {"conversations":929,"deletes":929,"slowestMs":1486.7,"archiveMB":209,"historyWalMB":46,"freeGB":37.4}
+09:00:51 so far {"conversations":982,"deletes":982,"slowestMs":1486.7,"archiveMB":210,"historyWalMB":46,"freeGB":36.9}
+09:02:51 so far {"conversations":1029,"deletes":1029,"slowestMs":1486.7,"archiveMB":211,"historyWalMB":46,"freeGB":36.9}
+09:04:51 so far {"conversations":1055,"deletes":1056,"slowestMs":1486.7,"archiveMB":212,"historyWalMB":46,"freeGB":36.9}
+09:06:51 so far {"conversations":1109,"deletes":1109,"slowestMs":1486.7,"archiveMB":231,"historyWalMB":46,"freeGB":36.9}
+09:08:51 so far {"conversations":1129,"deletes":1129,"slowestMs":1486.7,"archiveMB":231,"historyWalMB":46,"freeGB":36.9}
+09:10:51 so far {"conversations":1183,"deletes":1183,"slowestMs":1486.7,"archiveMB":233,"historyWalMB":46,"freeGB":36.9}
+09:12:51 so far {"conversations":1229,"deletes":1229,"slowestMs":1486.7,"archiveMB":235,"historyWalMB":46,"freeGB":36.9}
+09:14:51 so far {"conversations":1255,"deletes":1255,"slowestMs":1486.7,"archiveMB":237,"historyWalMB":46,"freeGB":36.9}
+09:16:51 so far {"conversations":1311,"deletes":1311,"slowestMs":1486.7,"archiveMB":240,"historyWalMB":46,"freeGB":36.9}
+09:18:51 so far {"conversations":1329,"deletes":1329,"slowestMs":1486.7,"archiveMB":240,"historyWalMB":46,"freeGB":36.9}
+09:20:51 so far {"conversations":1381,"deletes":1381,"slowestMs":1486.7,"archiveMB":262,"historyWalMB":46,"freeGB":36.8}
+09:22:51 so far {"conversations":1429,"deletes":1429,"slowestMs":1486.7,"archiveMB":264,"historyWalMB":46,"freeGB":36.8}
+09:24:51 so far {"conversations":1455,"deletes":1455,"slowestMs":1486.7,"archiveMB":264,"historyWalMB":46,"freeGB":36.8}
+09:26:51 so far {"conversations":1510,"deletes":1510,"slowestMs":1486.7,"archiveMB":268,"historyWalMB":46,"freeGB":36.8}
+09:28:50 deletes: unmodified mover, daytime, 8 chats {"all":{"count":1533,"p50":9.1,"p95":75.7,"p99":346.4,"max":1486.7},"over1s":2,"over2s":0,"notOk":0,"byMessages":{"0 to 99":{"count":1454,"p50":8.8,"p95":59,"p99":133.6,"max":1088.9},"100 to 499":{"count":66,"p50":52.9,"p95":328.9,"p99":683.8,"max":683.8},"500 to 1000":{"count":13,"p50":480.4,"p95":1486.7,"p99":1486.7,"max":1486.7},"over 1000":{"count":0,"p50":0,"p95":0,"p99":0,"max":0}},"slowest":[[932,1486.7],[39,1088.9],[562,989.8],[697,687.8],[339,683.8],[658,592.9],[725,584],[696,581.5]]}
+09:28:50 waits: 8 chats, mover at work {"min":85,"opencode":{"count":171799,"p50":1.1,"p95":24.9,"p99":67.7,"max":4947.1,"over250ms":38,"over1s":7,"over250msDuringADelete":21},"manta":{"count":194055,"p50":0.9,"p95":1.7,"p99":4,"max":4207.1},"chatStep":{"count":7883,"p50":132,"p95":333,"p99":588,"max":5039}}
+09:28:50   longest waits outside a delete [["08:05:13",4947],["08:05:27",3527],["08:04:36",3150],["08:11:40",1142],["08:04:28",975]]
+09:28:50 passes {"endedEarly":2,"skipped":0,"failed":0,"changedWhileMoving":0,"startDeletesSeconds":[["08:04:18",13,43],["08:08:55",100,219],["08:13:55",100,216],["08:18:55",100,214],["08:23:55",100,217],["08:28:55",100,220],["08:33:55",101,233],["08:38:55",15,41],["08:43:55",100,216],["08:48:55",100,214],["08:53:55",100,214],["08:58:57",100,214],["09:03:55",100,217],["09:08:55",100,215],["09:13:55",100,215],["09:18:55",100,220],["09:23:55",104,230]]}
+09:28:50 rate {"deletes":1533,"minutes":85,"perHour":1082,"largeMovedWhileChatsRan":0}
+09:28:50 disk: pace {"conversations":1533,"movedTextGB":0.419,"packedTextGB":0.223,"archiveFileGB":0.289,"historyFileGB":[15.063,15.066],"peakHistoryWalGB":0.046,"peakArchiveWalGB":0.021,"freeUsedAtEndGB":0.917,"freeUsedAtPeakGB":1.078}
+09:28:50 done ok

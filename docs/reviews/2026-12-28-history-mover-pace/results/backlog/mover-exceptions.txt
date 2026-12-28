@@ -1,0 +1,10 @@
+08:01:51 [history-archive] couldn't move ses_029e7316f066gKEJZnaaeoMmC0: windows: spawn tmux: the spawn helper was lost before the process started (read ECONNRESET)
+08:01:57 [history-archive] pass ended: a delete took 1652 ms
+08:04:14 [history-archive] pass ended: a delete took 3576 ms
+08:04:22 [history-archive] pass ended: a delete took 1077 ms
+08:04:55 [history-archive] pass ended: a delete took 1069 ms
+08:05:16 [history-archive] pass ended: a delete took 3599 ms
+08:06:21 [history-archive] pass ended: a delete took 1108 ms
+08:11:47 [history-archive] pass ended: a delete took 2343 ms
+08:48:03 [history-archive] pass ended: a delete took 1540 ms
+08:49:08 [history-archive] pass ended: a delete took 1273 ms

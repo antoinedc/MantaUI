@@ -1,0 +1,16 @@
+09:13:00 mode {"MODE":"search","RIOPS":"1000","SMALL":0,"MINUTES":90,"opencode":"opencode v2.6.7","node":"v26.15.1"}
+09:13:10 id shape {"opencode":["ses_d44134bc2f","msg_2bbecbca10"],"ours":["ses_2bbecd4fc8","msg_2bbecd4fc8"]}
+09:15:46 history {"conversations":26642,"messages":1161694,"gb":15.11,"buildSec":156}
+09:15:56 disk 4k random read ms p50 0.06 p90 0.08 p99 0.15
+09:16:05 memory Mem:              15           6           8           0           0           8
+09:16:05 may move {"trees":14159,"conversations":19159,"messages":776464,"textGB":9.25,"treesWithALargeOne":34}
+09:22:59 archived for the search {"conversations":19159,"archiveGB":5.84,"min":7}
+09:23:03 disk cap {"name":"search","max":"254:0 rbps=max wbps=max riops=1000 wiops=max"}
+09:23:05 memory free before, MB 12291
+09:25:00 search after, windows {"code":0,"signal":null,"peakMemoryGB":0.26,"out":"{\"part\":\"windows\",\"rows\":1161697,\"ms\":114670}"}
+09:25:02 memory free before, MB 12282
+09:25:12 search after, chats {"code":0,"signal":null,"peakMemoryGB":0.14,"out":"{\"part\":\"chats\",\"supported\":true,\"truncated\":true,\"degraded\":false,\"ms\":8202}"}
+09:25:12 memory free before, MB 12159
+09:27:35 search after, all {"code":null,"signal":"SIGABRT","peakMemoryGB":9.15,"out":""}
+09:27:36 kernel 
+09:27:36 done ok
