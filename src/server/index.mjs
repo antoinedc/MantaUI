@@ -70,6 +70,7 @@ import { isPrivateServerUrl } from "../shared/transport.mjs";
 import { checkKey } from "../coordinator/machines/freestyle.mjs";
 import { createOwnServers } from "./ownServers.mjs";
 import { createServersApi, readBox } from "./serversApi.mjs";
+import { createSandboxTime } from "./sandboxTime/api.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
@@ -174,7 +175,7 @@ import { createKnowledgeParts } from "./knowledge/wiring.mjs";
 import { createShellCommandReader as createKnowledgeShellReader } from "./knowledge/readers.mjs";
 import { runDbTask as knowledgeRunDbTask } from "./dbOffload.mjs";
 import { createListPrices as createKnowledgeListPrices } from "./knowledge/pricing.mjs";
-import { createMessageReader as createKnowledgeMessageReader } from "./knowledge/search.mjs";
+import { createMessageReader as createKnowledgeMessageReader, createSingleMessageReader as createKnowledgeSingleMessageReader } from "./knowledge/search.mjs";
 import { createPromptOrigins } from "./promptOrigins.mjs";
 import { createRoutineRunPersonReader } from "./routineRunPerson.mjs";
 import { createTopicsLeadRoutes } from "./topics/leadRoutes.mjs"; // topics lead (phase 3c)
@@ -928,8 +929,16 @@ const workers = await createWorkers({
   onAccountRefused: (why) => void ownFreestyleKey.refused(why),
   ownServers,
 });
+// Where sandbox time goes (sandboxTime/): nothing is read until the page asks. (`openedRegistry` is made below; it is read at a call.)
+const sandboxTime = createSandboxTime({
+  projects: async () => {
+    const registry = await openedRegistry();
+    if (!registry) throw new Error("the project registry isn't ready yet");
+    return registry.list();
+  },
+});
 // The app's calls about them. Its address is the one the box really has, Tailscale included: a server, unlike a machine, can use that.
-const serversApi = createServersApi({ ownServers, views: () => workers.servers(), sandboxes: () => workers.sandboxes(), setFreestyleLimit: (key, value) => workers.setFreestyleLimit(key, value), setTaskLimit: (value) => local.setTaskLimit(value), box: () => readBox({ runningTasks: () => delegateEngine.runningJobCount(), places: maxRunningJobs(), limits: local.taskLimitState }), address: () => publicBaseUrl(), publish: () => bus.publish({ kind: "servers.changed" }) });
+const serversApi = createServersApi({ ownServers, views: () => workers.servers(), sandboxes: () => workers.sandboxes(), setFreestyleLimit: (key, value) => workers.setFreestyleLimit(key, value), setTaskLimit: (value) => local.setTaskLimit(value), sandboxTime, box: () => readBox({ runningTasks: () => delegateEngine.runningJobCount(), places: maxRunningJobs(), limits: local.taskLimitState }), address: () => publicBaseUrl(), publish: () => bus.publish({ kind: "servers.changed" }) });
 const boxTimeZone = createBoxTimeZone({
   loadStored: async () => (await local.configGet())?.boxTimeZone ?? null,
   saveStored: async (tz) => void (await local.configUpdate({ boxTimeZone: tz })),
@@ -2645,6 +2654,7 @@ const knowledgeRunner = createKnowledgeRunner({
 });
 const knowledgePathsOnBox = knowledgePaths();
 const knowledgeEngine = createKnowledgeEngine({
+  isSandboxProject: (slug) => workers.setUpForSandboxes(slug), // what may leave the box for a task on a sandbox machine
   // Manta's own folders belong to no project (a folder outside any repository is otherwise a project of its own); `dir` is a real path
   isBoxFolder: (dir) => [homedir(), realpathSync(homedir())].some((h) => isInsideMantaFolders(dir, h)),
   // the knowledge briefing a task actually received (its size) goes to the context report of whichever task owns the session
@@ -2693,6 +2703,7 @@ const knowledgeEngine = createKnowledgeEngine({
   // A child session of a Manta-owned background job carries its own directory: it never inherits its parent's project.
   isManagedSession: createKnowledgeIsManagedSession({ loadJobs: loadDelegateJobsShared, completionOwnerOf: delegateCompletionOwnerOf }),
   readMessages: createKnowledgeMessageReader({ listMessages: forwardKnowledgeListMessages(oc) }),
+  readMessage: createKnowledgeSingleMessageReader({ getMessage: oc.getMessage }),
   searchTranscripts: knowledgeTranscripts.searchTranscripts,
   promptOrigins,
   isUserAuthoredRef: createKnowledgeIsUserAuthoredRef(promptOrigins, {
@@ -5609,7 +5620,7 @@ const handleRequest = async (req, res) => {
   // GET /api/knowledge/briefing | POST /api/knowledge/briefing/ack | POST /api/knowledge/briefing/reset.
   // Consumer is the model (class-2 errors); the desktop card uses the `knowledge:*` rpc channels. Spec §11.2.
   if (path.startsWith("/api/knowledge/")) {
-    await handleKnowledgeRoute({ engine: knowledgeEngine, req, res, path, url, readJsonBody, respondJson });
+    await handleKnowledgeRoute({ engine: knowledgeEngine, req, res, path, url, readJsonBody, respondJson, offBox: workers.authorizes(req) });
     return;
   }
 

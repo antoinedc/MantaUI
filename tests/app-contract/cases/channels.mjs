@@ -56,11 +56,11 @@ export const cases = [
   {
     id: "channels-servers",
     area: "settings",
-    title: "the user's own servers: the list, an add command, removing one that isn't there (no server joins) and a limit out of bounds",
-    surfaces: ["rpc:servers:list", "rpc:servers:addCommand", "rpc:servers:remove", "rpc:servers:setLimit"],
+    title: "the user's own servers: the list, an add command, removing one that isn't there (no server joins), a limit out of bounds, the sandbox time report and the steps of a task that isn't there",
+    surfaces: ["rpc:servers:list", "rpc:servers:addCommand", "rpc:servers:remove", "rpc:servers:setLimit", "rpc:servers:time", "rpc:servers:timeSteps"],
     async run(ctx) {
       await fixture(ctx);
-      await sweep(ctx, [["servers:list"], ["servers:addCommand", [], { mode: "status" }], ["servers:remove", [{ id: "no-such-server" }], { exact: true }], ["servers:setLimit", [{ key: "maxMachines", value: 0 }], { exact: true }]]);
+      await sweep(ctx, [["servers:list"], ["servers:addCommand", [], { mode: "status" }], ["servers:remove", [{ id: "no-such-server" }], { exact: true }], ["servers:setLimit", [{ key: "maxMachines", value: 0 }], { exact: true }], ["servers:time", [], { mode: "schema" }], ["servers:timeSteps", [{ id: "no-such-task" }], { exact: true }]]);
     },
   },
   {

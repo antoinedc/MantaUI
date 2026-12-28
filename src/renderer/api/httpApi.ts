@@ -1303,6 +1303,8 @@ export const httpApi: Api = {
   serversAddCommand: () => rpc(IPC.serversAddCommand),
   serversRemove: (id) => rpc(IPC.serversRemove, { id }),
   serversSetLimit: (key, value) => rpc(IPC.serversSetLimit, { key, value }),
+  serversTime: () => rpc(IPC.serversTime),
+  serversTimeSteps: (id) => rpc(IPC.serversTimeSteps, { id }),
   onServersChanged: (cb) => on("servers.changed", () => cb()),
 
 

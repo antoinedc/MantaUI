@@ -19,7 +19,7 @@ import type {
   SendToChatResult,
 } from "./routines.js";
 import type { AsksChangedHint, AsksList } from "./askTypes.js";
-import type { ServersAddCommand, ServersError, ServersList, ServersRemoved, ServersSaved } from "./servers.js";
+import type { SandboxTime, ServersAddCommand, ServersError, ServersList, ServersRemoved, ServersSaved, TimeSteps } from "./servers.js";
 import type { LimitKey } from "./limits.mjs";
 import type {
   AccountsRowStates,
@@ -694,6 +694,8 @@ export interface BudgetPlanStatus {
   windows: BudgetWindow[];
   /** Continuous work (capture, curation), box default model. */
   paused: BudgetPaused | null;
+  /** The same for shared knowledge, which has its own share. Missing from an older server. */
+  knowledgePaused?: BudgetPaused | null;
   /** Larger jobs (weekly passes, trials, overnight, backfill). */
   batchPaused?: BudgetPaused | null;
 }
@@ -1361,6 +1363,9 @@ export interface Api {
   serversRemove(id: string): Promise<ServersRemoved | ServersError>;
   /** Saves one limit the user set on the page. */
   serversSetLimit(key: LimitKey, value: number): Promise<ServersSaved | ServersError>;
+  /** Where sandbox time goes, and one task step by step (`src/server/sandboxTime/`). */
+  serversTime(): Promise<SandboxTime | ServersError>;
+  serversTimeSteps(id: string): Promise<TimeSteps | ServersError>;
   /** The box published `{kind:"servers.changed"}`: read the list again. */
   onServersChanged(cb: () => void): () => void;
 
