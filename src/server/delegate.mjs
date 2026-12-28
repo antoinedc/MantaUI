@@ -129,7 +129,7 @@ const STORE_PATH = statePath("delegate-jobs.json");
 
 // Single-writer serialization for the jobs store (BET-770 P2-1/2-2/2-3). Every
 // read-modify-write mutation of the jobs array runs inside `jobsLock`, shared by
-// ALL writers: startJob (+ the the box's job limit check), adoptSubagentJob,
+// ALL writers: startJob (+ the job limit check), adoptSubagentJob,
 // finishV2Job, stopJob, deleteJob, the activity poller, and the sweeper. Without
 // this, a stale activity-poller write could resurrect a terminal job to
 // `running`, a just-completed job could be flipped to "timed out", and two
