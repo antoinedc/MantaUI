@@ -15,7 +15,7 @@ const health = (over = {}) => ({
 });
 
 test("all well is the spec's one line", () => {
-  assert.equal(resultLine(health()), "Machine: 2 CPU, 4 GB memory, 32 GB disk. Highest reading: memory 2.1 GB, processor 88%, disk 9 GB. No memory kills.");
+  assert.equal(resultLine(health()), "Machine: 2 CPU, 4 GB memory, 32 GB disk. Highest reading (one every 5 s, short peaks are missed): memory 2.1 GB, processor 88%, disk 9 GB. No memory kills.");
 });
 
 test("kills say the count and what ran", () => {
@@ -23,6 +23,8 @@ test("kills say the count and what ran", () => {
   assert.match(resultLine(h, { commands: ["npm test"] }), / 2 processes killed for lack of memory, while running: npm test$/);
   assert.match(resultLine(h, { commands: ["npm test", "make"] }), / while these ran: npm test; make$/);
   assert.match(resultLine(h), / 2 processes killed for lack of memory\.$/);
+  assert.match(resultLine(h, { commands: ["sleep 30"], others: true }), / while running: sleep 30 \(background or helper commands may have been running too\)$/);
+  assert.match(runningLine(h, { commands: ["sleep 30"], others: true, ageMs: 0 }), /sleep 30 \(background or helper/);
 });
 
 test("unknown is said as unknown, never as zero or none", () => {
@@ -35,17 +37,17 @@ test("a silent machine's line has its age; no reading, the box and a running tas
   assert.equal(resultLine(null), NO_READINGS);
   assert.equal(NO_READINGS, "Machine: no readings.");
   assert.equal(BOX_LINE, "Machine: the box. Use per task isn't measured there.");
-  assert.match(runningLine(health(), { ageMs: 12_000 }), /^Machine \(read 12 s ago\): .* Now: memory 1 GB, processor 10%, disk 8 GB\. Highest reading: /);
+  assert.match(runningLine(health(), { ageMs: 12_000 }), /^Machine \(read 12 s ago\): .* Now: memory 1 GB, processor 10%, disk 8 GB\. Highest reading \(one every 5 s, short peaks are missed\): /);
   assert.match(resultLine(health({ shared: true })), /disk \(the whole server's\)\./);
 });
 
 test("a machine's own words are held to the contract and stay under 1 KB", () => {
   assert.equal(cleanHealth({ v: 2 }), null);
   const id = "x".repeat(500);
-  const c = cleanHealth({ ...health(), extra: "y".repeat(9999), now: { memoryBytes: "lots", cpuPercent: -1 }, kills: { count: 1, calls: Array(50).fill({ callIds: [id, id, id, id], at: 1 }) } });
+  const c = cleanHealth({ ...health(), extra: "y".repeat(9999), now: { memoryBytes: "lots", cpuPercent: -1 }, kills: { count: 1, calls: Array(50).fill({ callIds: Array(12).fill(id), at: 1 }) } });
   assert.deepEqual(c.now, { memoryBytes: null, cpuPercent: null, diskBytes: null });
   assert.equal(c.kills.calls.length, 5);
-  assert.equal(c.kills.calls[0].callIds.length, 3);
+  assert.equal(c.kills.calls[0].callIds.length, 10);
   assert.equal(c.extra, undefined);
   assert.ok(JSON.stringify({ ...c, kills: { count: c.kills.count, calls: [] } }).length < 1024);
 });

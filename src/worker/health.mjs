@@ -76,7 +76,8 @@ export function addReading(kept, r, callIds, at) {
   // unreadable now: kills already counted still happened, but "none" can no longer be said
   const count = r.kills === null || start === null ? before || null : r.kills - start;
   const killed = count !== null && count > before;
-  const calls = killed && callIds.length ? [...(kept?.calls ?? []), { callIds: callIds.slice(0, 3), at }].slice(-5) : (kept?.calls ?? []);
+  // (a kill with no command seen is recorded too: the server then doesn't pin it on an earlier one)
+  const calls = killed ? [...(kept?.calls ?? []), { callIds: callIds.slice(0, 10), at }].slice(-5) : (kept?.calls ?? []);
   const peak = Object.fromEntries(Object.entries(r.now).map(([k, v]) => [k, higher(kept?.peak?.[k] ?? null, v)]));
   return {
     kept: { start, last: r.kills ?? kept?.last, count: count ?? before, peak, calls },

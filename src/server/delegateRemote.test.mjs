@@ -1,5 +1,6 @@
 // A handed-off task on a machine (M1-F-split.md, "Seam 2"): `deps.remote` is a fake of the coordinator's side.
 import { DEFAULT_MAX_RUNNING_JOBS } from "../shared/jobLimit.mjs";
+import { createSecretScanner } from "./knowledge/secretScan.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -2493,7 +2494,7 @@ const machineHealth = (over = {}) => ({
   kills: { count: 0, calls: [] },
   ...over,
 });
-const ALL_WELL = "Machine: 2 CPU, 4 GB memory, 32 GB disk. Highest reading: memory 2 GB, processor 88%, disk 9 GB. No memory kills.";
+const ALL_WELL = "Machine: 2 CPU, 4 GB memory, 32 GB disk. Highest reading (one every 5 s, short peaks are missed): memory 2 GB, processor 88%, disk 9 GB. No memory kills.";
 const machineLines = (text) => text.split("\n").filter((l) => l.startsWith("Machine"));
 
 test("a done, a failed and a stopped task each carry the machine's line once, also read again after a restart", async () => {
@@ -2519,6 +2520,86 @@ test("a kill names the first line of the command it happened under, and nothing 
   assert.ok(line.split("while running: ")[1].length <= 80);
   assert.ok(!JSON.stringify([texts(w), w.job(job.id).machine]).includes("MARKER"));
   assert.ok(JSON.stringify(w.job(job.id).machine).length < 1024);
+});
+
+// made-up keys
+const LEAKS = [
+  ["curl -u me:FAKEpass0123456 https://x.test", "FAKEpass0123456"],
+  ["curl -H 'X-Api-Key: FAKEkey0123456789' https://x.test", "FAKEkey0123456789"],
+  ["mysql -h db -pFAKEpass0123456 shop", "FAKEpass0123456"],
+  [`echo ghp_${"a1B2".repeat(9)} | gh auth login`, `ghp_${"a1B2".repeat(9)}`],
+  [`run sk-ant-api03-${"a1B2_".repeat(19)}AA now`, `sk-ant-api03-${"a1B2_".repeat(19)}AA`],
+  ["deploy --with FAKE-stored-value-77", "FAKE-stored-value-77"],
+];
+const realScan = () => {
+  const scanner = createSecretScanner({ secretValues: () => ["FAKE-stored-value-77"] });
+  return async (text) => (await scanner.redact(text)).text;
+};
+const shellPart = (callID, command, state = {}) => ({ type: "tool", callID, state: { status: "completed", input: { command }, ...state } });
+const oneKill = (...callIds) => machineHealth({ kills: { count: 1, calls: [{ callIds, at: 1 }] } });
+
+/** A task whose machine reports a kill under `ids`, its conversation holding `parts`: → the machine's line and everything kept or sent. */
+async function killed(parts, ids, deps = {}) {
+  const w = world();
+  const job = await start(w);
+  Object.assign(w.deps, { listMessages: async () => [{ info: { role: "assistant" }, parts }] }, deps);
+  w.engine = w.newEngine();
+  await report(w, job, { machine: oneKill(...ids) });
+  return { line: machineLines(texts(w)[0])[0], all: JSON.stringify([texts(w), w.job(job.id).machine]) };
+}
+const KILLED = "1 process killed for lack of memory";
+const OTHERS = "(background or helper commands may have been running too)";
+
+test("no secret of a killed command's line reaches the message or the record", async () => {
+  for (const [command, secret] of LEAKS) {
+    const { line, all } = await killed([shellPart("c1", command)], ["c1"], { redactText: realScan() });
+    assert.ok(!all.includes(secret), `${command} → ${line}`);
+    assert.ok(line.includes("[REDACTED]"), line);
+  }
+});
+
+test("the whole command is scanned before it is cut", async () => {
+  const { all } = await killed([shellPart("c1", `echo ${"x".repeat(65)} FAKE-stored-value-77`)], ["c1"], { redactText: realScan() });
+  assert.ok(!all.includes("FAKE-st"), all);
+});
+
+test("with no secret scanner, or one that fails, the kill is counted and no command is shown", async () => {
+  for (const redactText of [undefined, async () => null, async () => Promise.reject(new Error("no"))]) {
+    const { line, all } = await killed([shellPart("c1", "npm test")], ["c1"], { redactText });
+    assert.ok(line.endsWith(`${KILLED}.`), line);
+    assert.ok(!all.includes("npm test"));
+  }
+});
+
+test("a background command in the round: the line says others may have been running", async () => {
+  for (const state of [{ input: { command: "npm test", background: true } }, { input: { command: "npm test" }, metadata: { status: "running" } }]) {
+    const { line } = await killed([shellPart("c1", "npm test", state), shellPart("c2", "sleep 30")], ["c2"]);
+    assert.ok(line.endsWith(`${KILLED}, while running: sleep 30 ${OTHERS}`), line);
+  }
+});
+
+test("a helper's command isn't found in the conversation: the line says others may have been running", async () => {
+  const { line } = await killed([shellPart("c2", "sleep 30")], ["helper_call", "c2"]);
+  assert.ok(line.endsWith(`${KILLED}, while running: sleep 30 ${OTHERS}`), line);
+  // nothing known: the count alone
+  assert.ok((await killed([], ["helper_call"])).line.endsWith(`${KILLED}.`));
+});
+
+test("four commands between two readings are all named", async () => {
+  const parts = [1, 2, 3, 4].map((n) => shellPart(`c${n}`, `step ${n}`));
+  const { line } = await killed(parts, ["c1", "c2", "c3", "c4"]);
+  assert.ok(line.endsWith(`${KILLED}, while these ran: step 1; step 2; step 3; step 4`), line);
+});
+
+test("a later kill with no command seen is not blamed on the earlier one without saying so", async () => {
+  const { line } = await killed([shellPart("c1", "sleep 30")], ["c1"], {});
+  assert.ok(line.endsWith("while running: sleep 30"), line);
+  const w = world();
+  const job = await start(w);
+  w.deps.listMessages = async () => [{ info: { role: "assistant" }, parts: [shellPart("c1", "sleep 30")] }];
+  w.engine = w.newEngine();
+  await report(w, job, { machine: machineHealth({ kills: { count: 2, calls: [{ callIds: ["c1"], at: 1 }, { callIds: [], at: 2 }] } }) });
+  assert.ok(machineLines(texts(w)[0])[0].endsWith(`while running: sleep 30 ${OTHERS}`), texts(w)[0]);
 });
 
 test("a machine lost mid-task leaves its last figures with their age; a high reading wakes nobody", async () => {

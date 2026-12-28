@@ -234,8 +234,9 @@ The lead chat that started a task sees what its machine had and used. Facts only
 | Memory kills | `oom_kill` in `/proc/vmstat` | `oom_kill` in the cgroup's `memory.events` |
 
 **Memory kills.** The kernel's counter is the proof: a rise since the round began is the number of processes killed. Exit code 137 or the word "Killed" is never used alone: a plain `kill -9` looks the same.
-The counter names no command. If one shell command was running when it rose, that is the command; if several, all are listed as "while these ran"; if none, only the count is given. Counter unreadable: "memory kills unknown", never "none".
-The highest values are the highest **readings**: a spike shorter than 5 seconds can be missed, so the wording is "highest reading".
+The counter names no command. If one shell command was running when it rose, that is the command; if several, all are listed (10 at most) as "while these ran"; if none is known, only the count is given. Counter unreadable: "memory kills unknown", never "none".
+Where more may have been running than is named, the list ends with "(background or helper commands may have been running too)": a command id the task's conversation doesn't hold (a helper's), a kill with no command seen, or a background command started in this round.
+The highest values are the highest **readings**: a spike shorter than 5 seconds can be missed, and the line says so. The kernel's peak counter is not used: it includes the file cache.
 
 **Contract**
 ```ts
@@ -251,24 +252,26 @@ interface MachineHealth {
 }
 // kept with the task: { ...MachineHealth, receivedAt: number }   box clock; ages are counted from it
 ```
-`null` = unknown, always; `0` = measured and zero. A figure that fails once keeps its earlier peak. No command text travels: the server looks it up by call id in the stored conversation, first line, 80 characters at most.
+`null` = unknown, always; `0` = measured and zero. A figure that fails once keeps its earlier peak. No command text travels: the server looks it up by call id in the stored conversation. The whole command goes through the box's secret scanner, then its first line is cut to 80 characters. With no scanner, or one that can't run, the count is given without the command.
 
 **On its way and kept.** One small message on the existing link, `machine.health`: at the first reading, then every 60 seconds, and at once after a kill. It is not journaled; each one holds the whole truth so far, so a lost one costs nothing.
 The final one goes inside the round's result. A box that doesn't know the message is sent none. The worker keeps peaks and the counter's start in its profile, so its own restart loses nothing.
-The server keeps **only the latest** in the task's record, per round, under 1 KB. No history. It is written at most once a minute, with the progress write that exists.
+The server keeps **only the latest** in the task's record, per round, about 1.5 KB at most. No history. Readings are saved separately from progress: about once a minute, and at once after a kill (accepted).
 
 **What the lead reads**, in the result of every ended, failed or stopped task, written by the server (`buildCompletionText`):
 
 | Case | Line |
 |---|---|
-| All well | `Machine: 2 CPU, 4 GB memory, 32 GB disk. Highest reading: memory 2.1 GB, processor 88%, disk 9 GB. No memory kills.` |
+| All well | `Machine: 2 CPU, 4 GB memory, 32 GB disk. Highest reading (one every 5 s, short peaks are missed): memory 2.1 GB, processor 88%, disk 9 GB. No memory kills.` |
 | Kills | `… 2 processes killed for lack of memory, while running: npm test` |
+| Kills, others may have run | `…, while running: sleep 30 (background or helper commands may have been running too)` |
+| Kills, no command known or no scanner | `… 2 processes killed for lack of memory.` |
 | Some unknown | `… processor unknown … Memory kills unknown.` |
 | Machine lost or silent | `Machine (last heard 3 min before the end): …` |
 | Never heard, or an older worker | `Machine: no readings.` |
 | Task on the box | `Machine: the box. Use per task isn't measured there.` |
 
-**While it runs:** `delegate_list` adds the same facts to a running task, with current figures and the age of the reading. It is the tool the lead already uses for its tasks.
+**While it runs:** `delegate_list` adds the same facts to a running task, with current figures and the age of the reading: `Machine (read 12 s ago): 2 CPU, 4 GB memory, 32 GB disk. Now: memory 1 GB, processor 10%, disk 8 GB. Highest reading (one every 5 s, short peaks are missed): memory 2.1 GB, processor 88%, disk 9 GB. No memory kills.` It is the tool the lead already uses for its tasks.
 
 **Tasks on the box.** All of them run under one service, so neither memory, processor nor kills can be told apart by task. Whole-box figures are never shown as a task's.
 

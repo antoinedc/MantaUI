@@ -16,7 +16,7 @@ export function cleanHealth(h) {
     shared: h.shared === true,
     now: use(h.now),
     peak: use(h.peak),
-    kills: { count: num(h.kills?.count), calls: calls.map((c) => ({ callIds: (Array.isArray(c?.callIds) ? c.callIds : []).filter((i) => typeof i === "string").slice(0, 3).map((i) => i.slice(0, 80)), at: num(c?.at) })) },
+    kills: { count: num(h.kills?.count), calls: calls.map((c) => ({ callIds: (Array.isArray(c?.callIds) ? c.callIds : []).filter((i) => typeof i === "string").slice(0, 10).map((i) => i.slice(0, 80)), at: num(c?.at) })) },
   };
 }
 
@@ -25,29 +25,32 @@ const size = (b) => (b === null ? "unknown" : `${Number((b / GIB).toFixed(1))} G
 const percent = (p) => (p === null ? "unknown" : `${Math.round(p)}%`);
 const figures = (u) => `memory ${size(u.memoryBytes)}, processor ${percent(u.cpuPercent)}, disk ${size(u.diskBytes)}`;
 
-/** `commands`: the first line of each command a kill happened under, as the server looked them up. */
-function killText(count, commands) {
+/** `commands`: the first line of each command a kill happened under, as the server looked them up. `others`: they may not be all that ran. */
+function killText(count, commands, others) {
   if (count === null) return "Memory kills unknown.";
   if (count === 0) return "No memory kills.";
   const said = `${count} process${count === 1 ? "" : "es"} killed for lack of memory`;
   if (!commands?.length) return `${said}.`;
-  return `${said}, ${commands.length === 1 ? "while running" : "while these ran"}: ${commands.join("; ")}`;
+  const more = others ? " (background or helper commands may have been running too)" : "";
+  return `${said}, ${commands.length === 1 ? "while running" : "while these ran"}: ${commands.join("; ")}${more}`;
 }
 
 const body = (h) => `${h.size.cpus ?? "unknown"} CPU, ${size(h.size.memoryBytes)} memory, ${size(h.size.diskBytes)} disk${h.shared ? " (the whole server's)" : ""}.`;
+
+const HIGHEST = "Highest reading (one every 5 s, short peaks are missed)";
 
 export const BOX_LINE = "Machine: the box. Use per task isn't measured there.";
 export const NO_READINGS = "Machine: no readings.";
 
 /** The line in a task's result. `silentMs`: how long before the end the machine was last heard, when it sent no final figures. */
-export function resultLine(h, { commands, silentMs = null } = {}) {
+export function resultLine(h, { commands, others, silentMs = null } = {}) {
   if (!h) return NO_READINGS;
   const heard = silentMs === null ? "" : ` (last heard ${Math.max(0, Math.round(silentMs / 60_000))} min before the end)`;
-  return `Machine${heard}: ${body(h)} Highest reading: ${figures(h.peak)}. ${killText(h.kills.count, commands)}`;
+  return `Machine${heard}: ${body(h)} ${HIGHEST}: ${figures(h.peak)}. ${killText(h.kills.count, commands, others)}`;
 }
 
 /** The line of a running task: current figures and how old they are. */
-export function runningLine(h, { commands, ageMs }) {
+export function runningLine(h, { commands, others, ageMs }) {
   if (!h) return NO_READINGS;
-  return `Machine (read ${Math.max(0, Math.round(ageMs / 1000))} s ago): ${body(h)} Now: ${figures(h.now)}. Highest reading: ${figures(h.peak)}. ${killText(h.kills.count, commands)}`;
+  return `Machine (read ${Math.max(0, Math.round(ageMs / 1000))} s ago): ${body(h)} Now: ${figures(h.now)}. ${HIGHEST}: ${figures(h.peak)}. ${killText(h.kills.count, commands, others)}`;
 }

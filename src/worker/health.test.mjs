@@ -76,6 +76,12 @@ test("kills are the rise since the round began, with what ran; peaks outlive a f
   assert.equal(feed([[reading(7)], [reading(8)]]).killed, true);
 });
 
+test("up to ten commands are named; a kill with none seen is recorded as such", () => {
+  const ids = Array.from({ length: 12 }, (_, i) => `c${i}`);
+  assert.deepEqual(feed([[reading(0)], [reading(1), ids]]).health.kills.calls[0].callIds, ids.slice(0, 10));
+  assert.deepEqual(feed([[reading(0)], [reading(1), ["c1"]], [reading(2)]]).health.kills.calls.map((c) => c.callIds), [["c1"], []]);
+});
+
 test("an unreadable counter is unknown, never none; counted kills stay; a counter that started over adds up", () => {
   assert.equal(feed([[reading(null)]]).health.kills.count, null);
   assert.equal(feed([[reading(0)], [reading(null)]]).health.kills.count, null);

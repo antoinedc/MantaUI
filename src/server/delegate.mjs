@@ -650,7 +650,7 @@ function failedItemLine(job) {
 
 function liveMachineLine(job) {
   const m = job.machine?.key === job.place.key ? job.machine : null;
-  return runningLine(m, { commands: m?.commands, ageMs: Date.now() - (m?.receivedAt ?? 0) });
+  return runningLine(m, { commands: m?.commands, others: m?.others, ageMs: Date.now() - (m?.receivedAt ?? 0) });
 }
 
 // What the task's machine had and used (src/shared/machineHealth.mjs), written here so it doesn't depend on the task's model.
@@ -659,33 +659,49 @@ function resultMachineLine(job) {
   if (!offBox(job)) return BOX_LINE;
   const m = job.machine?.key === job.place.key ? job.machine : null;
   const silentMs = m && !m.final ? (job.finishedAt ?? m.receivedAt) - m.receivedAt : null;
-  return resultLine(m, { commands: m?.commands, silentMs });
+  return resultLine(m, { commands: m?.commands, others: m?.others, silentMs });
 }
 
-/** A machine's reading as the task's record keeps it: the latest only, with the commands a kill ran under (first line, 80 characters). */
+// A command still running after its call returned: started in the background, or moved there.
+const wentToBackground = (state) => state?.input?.background === true || (state?.status === "completed" && state?.metadata?.status === "running");
+
+/**
+ * The commands the kills of `health` happened under, as the machine's line shows them: the whole command goes through the secret scanner, then
+ * its first line is cut to 80 characters; one the scanner couldn't check is left out. `others`: more may have been running than is named (a
+ * kill with an id the conversation doesn't hold, as a helper's, or with none; or a background command in this round).
+ */
+async function killCommands(job, calls, deps) {
+  const wanted = new Set(calls.flatMap((c) => c.callIds));
+  if (!wanted.size) return { commands: [], others: false };
+  let messages = [];
+  try {
+    messages = (await deps.listMessages(job.childSessionID)) ?? [];
+  } catch (e) {
+    console.warn(`[delegate] ${job.id}: the commands of a memory kill can't be read: ${e?.message ?? e}`); // the count still stands
+  }
+  const partsOf = (message) => message.parts ?? message.content ?? [];
+  const found = messages
+    .flatMap(partsOf)
+    .map((part) => ({ id: part?.callID ?? part?.id, command: part?.state?.input?.command }))
+    .filter((x) => wanted.has(x.id) && typeof x.command === "string");
+  const shown = (await scanCommands(found, deps)).filter((x) => x.command !== COMMAND_WITHHELD);
+  const start = messages.findIndex((m) => m.info?.id === job.launch?.messageId); // (not found: the whole conversation)
+  const background = messages.slice(Math.max(0, start)).flatMap(partsOf).some((part) => wentToBackground(part?.state));
+  return {
+    commands: [...new Set(shown.map((x) => firstLine(redactCommandSecrets(x.command), 80)))].slice(-10),
+    others: background || calls.some((c) => !c.callIds.length) || new Set(shown.map((x) => x.id)).size < wanted.size,
+  };
+}
+
+/** A machine's reading as the task's record keeps it: the latest only, with the commands a kill ran under. */
 async function machineRecord(job, health, final, deps) {
   const clean = cleanHealth(health);
   if (!clean) return null;
-  const wanted = new Set(clean.kills.calls.flatMap((c) => c.callIds));
   // (a minute on, with no further kill, the commands are the ones already found)
-  const known = job.machine?.key === job.place.key && job.machine.kills.count === clean.kills.count ? job.machine.commands : undefined;
-  const commands = [...(known ?? [])];
-  if (wanted.size && !known) {
-    let messages = [];
-    try {
-      messages = (await deps.listMessages(job.childSessionID)) ?? [];
-    } catch (e) {
-      console.warn(`[delegate] ${job.id}: the commands of a memory kill can't be read: ${e?.message ?? e}`); // the count still stands
-    }
-    for (const message of messages) {
-      for (const part of message.parts ?? message.content ?? []) {
-        const command = part?.state?.input?.command;
-        if (wanted.has(part?.callID ?? part?.id) && typeof command === "string") commands.push(firstLine(redactCommandSecrets(command), 80));
-      }
-    }
-  }
-  // (the ids have served: the record stays under 1 KB)
-  return { ...clean, kills: { count: clean.kills.count, calls: [] }, key: job.place.key, receivedAt: (deps.now ?? (() => Date.now()))(), ...(commands.length ? { commands: [...new Set(commands)].slice(-3) } : {}), ...(final ? { final: true } : {}) };
+  const known = job.machine?.key === job.place.key && job.machine.kills.count === clean.kills.count && job.machine.commands ? job.machine : null;
+  const { commands, others } = known ?? (await killCommands(job, clean.kills.calls, deps));
+  // (the ids have served: the record stays small)
+  return { ...clean, kills: { count: clean.kills.count, calls: [] }, key: job.place.key, receivedAt: (deps.now ?? (() => Date.now()))(), ...(commands.length ? { commands, ...(others ? { others: true } : {}) } : {}), ...(final ? { final: true } : {}) };
 }
 
 async function remoteHealth(key, health, deps) {

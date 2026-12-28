@@ -40,8 +40,6 @@ const NAMED = String.raw`(?=[\w.-]*${WORDS})[\w.-]+`;
 const NAMED_VALUE = new RegExp(String.raw`((?<![\w.-])${NAMED}(?:\\*["'])?[ \t]*(?:=>|[:=]{1,3})[ \t]*(?:(?:bearer|basic|token)[ \t]+)?)(?!\[REDACTED\])(?:${VALUE})`, "gi");
 // "Authorization": "Basic …" and "auth": "…" as JSON writes them
 const JSON_AUTH = /(\\*["'](?:proxy-)?(?:authorization|auth)\\*["']\s*:\s*\\*["'](?:(?:basic|bearer|token)\s+)?)(?!\[REDACTED\]|(?:basic|bearer|token)\s)[^"'\\\s]+/gi;
-// curl -u / --user / -U user:password
-const CURL_USER = new RegExp(String.raw`((?<!\S)(?:-[A-Za-z]*?[uU]|--(?:proxy-)?user)(?:=|[ \t]+)?)(${VALUE})`, "g");
 // the user part of a URL with no password after it (`https://token@host`), and the password of one with no user (`redis://:pw@host`)
 const URL_USER = /(:\/\/:?)[^\s/:@?#"'`<>]+(?=@)/g;
 const SSHPASS = new RegExp(String.raw`(\bsshpass[ \t]+-p[ \t]*)(?:${VALUE})`, "g");
@@ -94,7 +92,6 @@ const cutSpans = (text) => cutBlocks(cutKeys(text));
 
 const scrub = (text) => {
   let out = redactCommandSecrets(text);
-  if (/\bcurl\b/.test(out)) out = out.replace(CURL_USER, (all, flag, value) => (value.includes(":") && !/^\W*(\+|\d+:\d+\W*$)/.test(value) ? `${flag}${REDACTED}` : all));
   for (const re of [URL_USER, SSHPASS, DOCKER_LOGIN, NAMED_VALUE, JSON_AUTH]) out = out.replace(re, `$1${REDACTED}`);
   return out;
 };
