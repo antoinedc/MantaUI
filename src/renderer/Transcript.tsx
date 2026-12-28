@@ -81,7 +81,6 @@ import {
   widgetsToDraw,
 } from "./chatUtils";
 import { LineLink } from "./asks/LineLink";
-import { QuietLine } from "./asks/QuietLine";
 import { LineEnd, LineRun, PassedOn, ShowInConversation } from "./asks/LineChat";
 import type { AskLine } from "../shared/askTypes";
 import { filedByRow, runsByRow, withStandIns, withoutResultPills, type MainAsks } from "./asks/model";
@@ -672,11 +671,10 @@ function TranscriptBody({
     () => (earlier.length === 0 ? liveMessages : parts.flatMap((p) => p.messages)),
     [earlier, parts, liveMessages],
   );
-  // Finish sentences and quiet notes whose message isn't loaded yet. Drawn and jumped to like messages; laid out apart, so a running reply's
+  // Finish sentences whose message isn't loaded yet. Drawn and jumped to like messages; laid out apart, so a running reply's
   // last tool run stays in the working line.
   const finishes = asks?.finishes;
-  const notes = asks?.notes;
-  const { shown, standIns } = useMemo(() => withStandIns(joined, sessionId, finishes, notes), [joined, sessionId, finishes, notes]);
+  const { shown, standIns } = useMemo(() => withStandIns(joined, sessionId, finishes), [joined, sessionId, finishes]);
 
   // Entry motion (transcript-motion). A message that arrives while the user is
   // watching animates in; a transcript they merely LOADED does not. The whole
@@ -691,7 +689,7 @@ function TranscriptBody({
   motionStateRef.current ??= createEntryMotionState();
   const entryMotion = updateEntryMotion(
     motionStateRef.current,
-    (standIns.length === 0 ? messages : withStandIns(messages, sessionId, finishes, notes).shown).map((m) => ({ id: m.info.id, role: m.info.role })),
+    (standIns.length === 0 ? messages : withStandIns(messages, sessionId, finishes).shown).map((m) => ({ id: m.info.id, role: m.info.role })),
     isActive,
   );
 
@@ -1155,8 +1153,6 @@ function TranscriptBody({
                 const block = bgPlan.blocks.get(m.info.id);
                 const row = insideLine && m.info.role === "user" && m.info.askManta ? (
                   <PassedOn messageId={m.info.id} text={concatUserMessageText(m)} />
-                ) : asks && m.info.askNote ? (
-                  <QuietLine messageId={m.info.id} note={m.info.askNote} line={askById.get(m.info.askNote.ask)} onOpen={asks.open} />
                 ) : m.info.role === "user" && m.view?.handoff ? (
                   <HandoffRow messageId={m.info.id} text={concatUserMessageText(m)} at={m.info.time?.created} onPress={detach} />
                 ) : block ? (
