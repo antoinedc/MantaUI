@@ -741,6 +741,10 @@ export function createHandoffEngine(deps = {}) {
     const found = findWaiting(id);
     if (!found || posting(found)) return null;
     const row = heldItems(found.target).find((i) => i.id === id);
+    // a spoken message's waiting note quotes it: it goes too
+    const noteId = found.item.args?.spoken?.noteId;
+    const note = noteId ? found.list.find((i) => i.kind === "synthetic" && i.args?.metadata?.noteId === noteId) : null;
+    if (note && !posting({ ...found, item: note })) found.list.splice(found.list.indexOf(note), 1);
     removeWaiting(found);
     const w = waiters.get(id);
     if (w) {
@@ -914,7 +918,8 @@ export function createHandoffEngine(deps = {}) {
   function guardCommand(sessionId, { background = false } = {}) {
     const { target } = resolveAdmissionTarget(sessionId);
     const busy = background ? holdActive(target) && !(writing.has(target) && !state.fences[target] && !releasing.has(target)) : holdActive(target) || handingOff(target);
-    if (busy) throw new HandoffError("busy", "A handoff is starting — try again in a moment.");
+    // (`rpcStatus`: the app shows the sentence, not the code)
+    if (busy) throw Object.assign(new HandoffError("busy", "A handoff is starting — try again in a moment."), { rpcStatus: ERROR_STATUS.busy });
     return { target };
   }
 

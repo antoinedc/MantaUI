@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
-import { buildHandlers } from "./rpc.mjs";
+import { buildHandlers, handleRpcRequest } from "./rpc.mjs";
 import { createPromptDelivery } from "./promptDelivery.mjs";
 import { createScheduler } from "./schedule.mjs";
 import { createSpokenNotes } from "./spokenNotes.mjs";
@@ -274,4 +274,39 @@ test("a slash command during a handoff is refused with the existing message; a b
     }
   });
   await finish();
+});
+
+/** One `/rpc` call as an app makes it: the status and body it gets back. */
+async function overHttp(handlers, channel, ...args) {
+  const listeners = {};
+  const req = { headers: {}, on: (ev, fn) => ((listeners[ev] = fn), req) };
+  const res = { status: null, body: null, writeHead(status) { this.status = status; }, end(body) { this.body = body; } };
+  handleRpcRequest(handlers, channel, req, res);
+  listeners.data(JSON.stringify({ args }));
+  await listeners.end();
+  return { status: res.status, body: JSON.parse(res.body) };
+}
+
+test("over HTTP a slash command refused during a handoff tells the user why", async (t) => {
+  const { finish, handlers } = await queueRig(t);
+  const res = await overHttp(handlers, "opencode:run-command", { sessionId: "ses_p", command: "init" });
+  assert.deepEqual(res, { status: 409, body: { error: "A handoff is starting — try again in a moment.", code: "busy" } });
+  await finish();
+});
+
+test("a removed spoken message takes its note with it; the other waiting notes still reach the agent", async (t) => {
+  const { w, finish, handlers } = await queueRig(t);
+  const speak = (n, text) => prompt(handlers, { messageID: `msg_${n}`, text, spoken: { noteId: `note-${n}`, recordedAt: 1_700_000_000_000 } });
+  await speak("x", "removed with the cross");
+  await speak("kept", "keep this one");
+  await speak("e", "taken back to edit");
+  await handlers["opencode:inbox-cancel"]({ sessionId: "ses_p", id: "msg_x" });
+  await handlers["opencode:inbox-cancel"]({ sessionId: "ses_p", id: "msg_e", restore: true });
+  await finish();
+  const sent = w.accepted(record(w).successorId).slice(1); // after the handoff message
+  assert.equal(sent.length, 2);
+  assert.match(sent[0].text, /keep this one/);
+  assert.match(sent[0].text, /was spoken, not typed/);
+  assert.equal(sent[1].id, "msg_kept");
+  assert.doesNotMatch(JSON.stringify(w.posts), /removed with the cross|taken back to edit/);
 });

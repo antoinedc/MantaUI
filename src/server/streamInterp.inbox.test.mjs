@@ -23,6 +23,21 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+/** An inbox action with no evidence settles as `unknown`, and only when the 3 s window closes. */
+async function assertUnknownAfter3s(action, advance) {
+  let done = null;
+  const p = action.then((r) => (done = r));
+  await tick();
+  await tick();
+  assert.equal(done, null, "still waiting for the 3 s window");
+  advance(2999);
+  await tick();
+  assert.equal(done, null);
+  advance(1);
+  await p;
+  assert.deepEqual(done, { outcome: "unknown" });
+}
+
 function make({ listInbox, epoch = "epoch-1", heldItems } = {}) {
   const events = [];
   const calls = [];
@@ -288,17 +303,7 @@ test("cancel → `delivered` when the message already exists (the DELETE was a 2
 
 test("cancel → `unknown` after 3 s with no evidence (absence in the list proves nothing)", async () => {
   const { interp, advance } = make({ listInbox: async () => [rawItem("msg_1")] });
-  let done = null;
-  const p = interp.cancelInbox(SID, "msg_1", { deleteItem: async () => {}, getMessage: async () => null }).then((r) => (done = r));
-  await tick();
-  await tick();
-  assert.equal(done, null, "still waiting for the 3 s window");
-  advance(2999);
-  await tick();
-  assert.equal(done, null);
-  advance(1);
-  await p;
-  assert.deepEqual(done, { outcome: "unknown" });
+  await assertUnknownAfter3s(interp.cancelInbox(SID, "msg_1", { deleteItem: async () => {}, getMessage: async () => null }), advance);
 });
 
 test("cancel: a failing DELETE rejects (no fake outcome) and a throwing getMessage is not proof of anything", async () => {
@@ -377,17 +382,7 @@ test("N1 → `delivered` when the message already exists (the PATCH was refused:
 
 test("N1 → `unknown` after 3 s with no evidence (injected timer)", async () => {
   const { interp, advance } = make({ listInbox: async () => [rawItem("msg_1", "x", "queue")] });
-  let done = null;
-  const p = setDeliv(interp, "msg_1", "steer").then((r) => (done = r));
-  await tick();
-  await tick();
-  assert.equal(done, null, "still waiting for the 3 s window");
-  advance(2999);
-  await tick();
-  assert.equal(done, null);
-  advance(1);
-  await p;
-  assert.deepEqual(done, { outcome: "unknown" });
+  await assertUnknownAfter3s(setDeliv(interp, "msg_1", "steer"), advance);
 });
 
 test("N1: a refused PATCH (4xx) is never `changed` and does not wait; no message → `unknown` at once", async () => {

@@ -11,6 +11,16 @@ const ids = (w, sid) => w.engine.heldItems(sid).map((i) => i.id);
 const press = (w) => w.engine.create({ sessionId: "ses_p", trigger: "button", start: true });
 const attachment = { remotePath: "/tmp/a.png", mime: "image/png" };
 
+/** Restart the box; the resumed handoff takes msg_a and msg_b to the new session, after its own message. */
+async function assertQueueFollowsRestart(w) {
+  w.engine = w.build();
+  await w.engine.recover();
+  await settle(40);
+  const [rec] = records(w);
+  assert.equal(rec.state, "committed");
+  assert.deepEqual(w.acceptedIds(rec.successorId), [rec.messageId, "msg_a", "msg_b"]);
+}
+
 /** A handoff parked inside the model call. */
 async function writingWorld(over) {
   const w = standardWorld();
@@ -97,12 +107,7 @@ test("a restart while the text is written: the resumed handoff takes the queue t
   await send(w, "msg_a");
   await send(w, "msg_b");
   w.generateText = FULL_BODY;
-  w.engine = w.build();
-  await w.engine.recover();
-  await settle(40);
-  const [rec] = records(w);
-  assert.equal(rec.state, "committed");
-  assert.deepEqual(w.acceptedIds(rec.successorId), [rec.messageId, "msg_a", "msg_b"]);
+  await assertQueueFollowsRestart(w);
   assert.deepEqual(w.acceptedIds("ses_p"), []);
 });
 
@@ -121,12 +126,7 @@ test("a restart while switching: the queue follows the resumed handoff to the ne
   const { w } = await switchingWorld();
   await send(w, "msg_a");
   await send(w, "msg_b");
-  w.engine = w.build();
-  await w.engine.recover();
-  await settle(40);
-  const [rec] = records(w);
-  assert.equal(rec.state, "committed");
-  assert.deepEqual(w.acceptedIds(rec.successorId), [rec.messageId, "msg_a", "msg_b"]);
+  await assertQueueFollowsRestart(w);
 });
 
 test("a message sent while switching waits, and runs after the handoff message", async () => {
