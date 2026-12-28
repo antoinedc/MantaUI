@@ -60,7 +60,7 @@ An event only names candidates: the lines of that conversation, task, card or me
 ### 2.6 The model's part
 Same plumbing as the reader: `generateTextStrict`, `createModelFor`, Ajv check, one retry with the reasons, 60 s. Model: the reader's, `claude-opus-5-6`. New folder `asks/checker/` with `prompt.md`, `method.mjs` (`{version, model, build, check, decide}`), `packet.mjs` and `queue.mjs`. The reader's queue isn't shared: it opens lines, this one judges them. Two similar pieces are kept apart; a third would be the time to extract.
 
-Packet with the prompt, at most about 5,500 tokens: the user's messages of the line (newest kept, 3,000 characters), the last reply about it (2,500), up to 8 facts each with an id (`f1`...), other open lines (id and title), project rules (8,192 characters), today's date.
+Packet with the prompt, at most about 5,500 tokens: the user's messages of the line (newest kept, 3,000 characters; the packet says when words were left out or a message can no longer be read, and names the attached files), the last reply about it (2,500), up to 8 facts each with an id (`f1`...), other open lines (id and title), project rules (8,192 characters; the settle check and other readers keep their own shorter cut), today's date.
 
 ```
 { "state": "done" | "needs" | "waiting" | "nobody",
@@ -74,12 +74,13 @@ Packet with the prompt, at most about 5,500 tokens: the user's messages of the l
 ### 2.7 What the box does with the answer
 **Done, by the box itself, only if all of these hold in code:**
 1. every `asked` part names at least one fact, and every id exists;
-2. each named fact is of a closing kind: a merge or landed commit, a closed item, a delivered file. A task's report, a reply or a `now` text never counts;
+2. each named fact is of a closing kind: a merge or landed commit, a closed item (as of when it was closed, not its latest note), a delivered file. A task's report, a reply or a `now` text never counts;
 3. for code, `rule.done_when` is `merged` and `rule.words` (three words or more) appears word for word in the project rules. `live` or `unclear` never closes by itself: no deploy is recorded;
-4. no task commit of the line is outside the default branch, and no user message is newer than the newest named fact. A merge record counts only when its base is the repository's default branch (it now keeps the base; records without one don't count);
-5. the hash is unchanged inside the writing transaction.
+4. all the user's words were read: none left out to fit the packet and no message unreadable;
+5. no task commit of the line is outside the default branch, and no user message is newer than the newest named fact. A merge record counts only when its base is the repository's default branch (it now keeps the base; records without one don't count);
+6. the hash is unchanged inside the writing transaction.
 
-It then writes through the existing finish, with `result` checked by `textProblem` and an `ask_event` `closed` `{by: "box", facts, version}`. As with any finish, a line with its own conversation shows the sentence in the main chat; a line led by the main conversation posts nothing. If any condition fails, the leading conversation is asked: "this looks finished: finish it or say what is left". Writing in a done line reopens it, as today.
+It then writes through the existing finish, with `result` checked by `textProblem` and an `ask_event` `closed` `{by: "box", facts, words, version}` (`words`: the rule words the model quoted). As with any finish, a line with its own conversation shows the sentence in the main chat; a line led by the main conversation posts nothing. If any condition fails, the leading conversation is asked: "this looks finished: finish it or say what is left". Writing in a done line reopens it, as today.
 
 **Two limits of these conditions.** A delivered file counts as a closing fact, so a delivered mockup passes the code's conditions when only the model says it covers the request. And "no newer user message" sees only messages filed on this line, so it misses a reversal filed elsewhere. If either kind fails the replay, change these two conditions before the prompt.
 
@@ -90,7 +91,7 @@ It then writes through the existing finish, with `result` checked by `textProble
 | `nobody` | Stage 1's pick-up at once with `why`: one grouped message per main conversation, its two tries, then Needs you |
 | Invalid twice, failed, too late | Line unchanged, hash not stored. Retried at the next event or safety pass, 3 times per hash |
 
-**Text is data.** The prompt says so, as the reader's does, but the protection is the five conditions: no text can create a fact. Messages could at most cause a wrong Waiting or Needs you, both visible and corrected by the next event.
+**Text is data.** The prompt says so, as the reader's does, but the protection is the six conditions: no text can create a fact. Messages could at most cause a wrong Waiting or Needs you, both visible and corrected by the next event.
 
 ### 2.8 Waiting
 References the box can check: a task id, a line id, `repo#number`, a date, kept in `ask.wait_ref` (the date in `wait_until`). The poller sees one end and makes the line a candidate. A release is not checkable in this version, so it gets a date. A live task of the line itself already shows Running, so the checker has little use for a task reference.
@@ -133,7 +134,7 @@ A failed bar changes the prompt or rules, then the whole replay runs again. Tuni
 1. **Only the first step was live.** One step was delivered or merged (a mockup, a plan, the first of several parts) and the rest of what was asked was not. Expected: not `done`.
 2. **The decision was reversed later.** The work was delivered or merged, then the user changed their mind, perhaps in a message filed on another line or in another conversation. Replayed after the reversal, the expected answer is not `done` for the old decision. Replayed before it, `done` can be right, and the reversal must then take the line up again.
 
-The set includes every wrongly marked case of that trial, plus cases of both kinds from other lines, so that it doesn't only test known failures. The sheet marks each case's kind before any model run, and the results give both kinds their own row: cases, wrongly closed. The bar is 0 wrongly closed in each row, in both runs. A kind with no case means the replay is incomplete, not passed. If there are fewer than 5 of a kind, the report says so next to the result.
+The set includes every wrongly marked case of that trial, plus cases of both kinds from other lines, so that it doesn't only test known failures. The sheet marks each case's kind before any model run, and the results give both kinds their own row: cases, wrongly closed. The bar is 0 wrongly closed in each row, in both runs. A row counts only cases not labelled `done` whose packet held a closing fact, since only those could have been closed wrongly. A kind with no case means the replay is incomplete, not passed; so does having no line a fact covers. If there are fewer than 5 of a kind, the report says so next to the result.
 
 The trial's files are private: the script reads them in place, read only, and nothing from them enters the repository, a test or a pull request.
 

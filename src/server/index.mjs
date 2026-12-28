@@ -255,6 +255,7 @@ import { createRequestsRoute } from "./requests/routes.mjs";
 import { createAsksEngine, createSessionFacts } from "./asks/engine.mjs";
 import { createAskStore } from "./asks/store.mjs";
 import { createAsksRoute } from "./asks/routes.mjs";
+import { RULES_MAX as CHECKER_RULES_MAX } from "./asks/checker/packet.mjs";
 import { createSideChats } from "./asks/wiring.mjs";
 import { strictCard } from "./asks/questions.mjs";
 import { createHiddenEventFilter } from "./hiddenAsk.mjs";
@@ -3543,7 +3544,7 @@ const sideChats = createSideChats({
   // read strictly: an unreadable question store must fail the list, not look like "no question"
   promptOrigins, correlator: commandCorrelator, card: strictCard(taskQuestions), answerRecommended: (id, messageID) => taskQuestions.answerRecommended(id, messageID), runningSessions: () => sessionStatus.runningSessionIds(),
   publish: BUS_PUBLISH_DEPS.publish, subscribe: (listener) => bus.subscribe(listener), readJsonBody: (req) => readJsonBody(req), respondJson,
-  landed: agentsEngine.trackerHost.landed, rules: (project) => projectRulesFor(project), // (built below; asked long after boot)
+  landed: agentsEngine.trackerHost.landed, rules: (project) => checkerRulesFor(project), // (built below; asked long after boot)
 });
 sideChatsRef = sideChats;
 oc.setAskReader(sideChats.reader);
@@ -3630,13 +3631,16 @@ process.once("exit", () => topicsEngine.stop());
 const trackerHost = agentsEngine.trackerHost;
 const trackerAsk = makeTrackerAsk(knowledgeRunner);
 // the project's written rules for agents, as the settle check reads them (spec 2026-12-15 §5.3 line 6): see projectRules.mjs
-const projectRulesFor = createProjectRules({
+const rulesSources = {
   folderOf: (project) => trackerHost.folderOf(project), // throws when the project's folder can't be established: its rules are then unknown, not absent
   readBrief: async (project) => {
     if (!knowledgeEngine.store) throw new Error("the knowledge store isn't available, so Manta's brief for the project can't be read"); // (a missing page is "no brief"; no store is unknown)
     return readProjectBriefing(project);
   },
-});
+};
+const projectRulesFor = createProjectRules(rulesSources);
+// the line checker reads further in: a delivery rule often sits past the settle check's cut
+const checkerRulesFor = createProjectRules({ ...rulesSources, max: CHECKER_RULES_MAX });
 // the per-project version of the work-modes reads: every writer names the projects it touched; `work.changed {projects, version}` goes out coalesced (src/server/work/versions.mjs)
 const workVersions = createWorkVersions({ publish: BUS_PUBLISH_DEPS.publish });
 const trackerEngine = createTrackerEngine({

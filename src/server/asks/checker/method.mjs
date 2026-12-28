@@ -83,7 +83,7 @@ function check(text, packet) {
 }
 
 /**
- * The conditions under which the box itself closes a line, as far as the facts and the answer say (the fifth, that nothing changed
+ * The conditions under which the box itself closes a line, as far as the facts and the answer say (the last, that nothing changed
  * meanwhile, is the writing's). Answers why not, or an empty list.
  */
 export function closeProblems(answer, packet, facts) {
@@ -92,6 +92,7 @@ export function closeProblems(answer, packet, facts) {
   const named = answer.asked.flatMap((a) => a.facts).map((id) => byId.get(id));
   if (!answer.asked.length || answer.asked.some((a) => !a.facts.length) || named.some((f) => !f)) bad.push("a part has no fact");
   if (named.some((f) => f && !f.closing)) bad.push("a named fact can't close a line");
+  if (packet.cut || packet.unreadable) bad.push("the user's words were only partly read");
   const code = facts.merges.length > 0 || facts.tasks.some((t) => t.commit);
   if (code) {
     const words = answer.rule.words.trim();
@@ -109,7 +110,8 @@ function decide(text, packet, facts) {
   if (answer.state === "done") {
     const problems = closeProblems(answer, packet, facts);
     if (problems.length) return { do: "ask", reason: LOOKS_FINISHED, problems };
-    return { do: "done", result: answer.result.trim(), facts: [...new Set(answer.asked.flatMap((a) => a.facts))].map((id) => packet.facts.find((f) => f.id === id).text) };
+    const named = [...new Set(answer.asked.flatMap((a) => a.facts))].map((id) => packet.facts.find((f) => f.id === id).text);
+    return { do: "done", result: answer.result.trim(), facts: named, words: answer.rule.words.trim() };
   }
   if (answer.state === "needs") return { do: "needs", action: answer.action.trim() };
   if (answer.state === "waiting") {

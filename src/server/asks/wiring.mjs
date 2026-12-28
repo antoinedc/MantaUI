@@ -2,20 +2,18 @@
 // the list's data, over the box's own services. It is a module of its own so a test can run the real wiring over a made-up box
 // (wiring.test.mjs). Nothing here does anything until `asks.lineProjects` names a project.
 import { DatabaseSync } from "node:sqlite";
-import { splitAttachedFiles } from "../../shared/attachedFiles.mjs";
 import { createUserStarted } from "../chatCommandRules.mjs";
 import { statePath } from "../../shared/paths.mjs";
 import { TOOL_SCOPE, withAsksScope } from "../toolScopes.mjs";
 import { createListChanges } from "./changes.mjs";
 import { CHECKER_ON } from "./checker/index.mjs";
-import { createFacts, replyText } from "./checker/packet.mjs";
+import { createFacts, replyText, wordsOf } from "./checker/packet.mjs";
 import { createChecker } from "./checker/queue.mjs";
 import { createSessionFacts } from "./engine.mjs";
 import { createLineRoute, createLineTool } from "./lineTool.mjs";
 import { createAskQuestions } from "./questions.mjs";
 import { createAskNotes } from "./notes.mjs";
 import { createAsksRead } from "./read.mjs";
-import { messageText } from "./reader/packet.mjs";
 import { createModelFor, createReader } from "./reader/queue.mjs";
 import { createAskStore } from "./store.mjs";
 import { createTies } from "./ties.mjs";
@@ -120,7 +118,7 @@ export function createSideChats({
     readMessage: async (sid, id) => {
       for (const s of thread(sid).parts.map((p) => p.sessionId).reverse()) {
         const m = await oc.getMessage(s, id);
-        if (m) return splitAttachedFiles(messageText(m)).text;
+        if (m) return wordsOf(m);
       }
       return null;
     },

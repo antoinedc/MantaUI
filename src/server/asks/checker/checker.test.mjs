@@ -3,7 +3,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { box, PROJECT } from "../../fixtures/sideChatsBox.mjs";
 import { CHECKER_ON } from "./index.mjs";
+import { createFacts, RULES_MAX } from "./packet.mjs";
 import { CALLS_A_DAY } from "./queue.mjs";
+import { createProjectRules } from "../../projectRules.mjs";
 
 const HOUR = 60 * 60 * 1000;
 const SHA = "a".repeat(40);
@@ -374,4 +376,158 @@ test("an action that only says to try what was delivered is refused", async (t) 
   await w.tick();
   assert.equal(w.asked().length, 2);
   assert.equal(w.row(line).needs_text, null);
+});
+
+/** The packet's text of the first call: the material, without the prompt. */
+const material = (w) => w.asked()[0].instruction.split("\n# THE LINE\n")[1];
+/** A line with a merged change whose words are `first` and, when given, a later message `second`. */
+async function mergedWith(t, first, second) {
+  const w = checked(t);
+  await w.tick();
+  const line = w.line("Gift cards", first);
+  if (second) w.asks.decide(w.says(second, "ses_main", { tell: false }), line, "ses_main", "added");
+  w.task(line, { commit: SHA });
+  w.answer = done();
+  await w.merge();
+  await w.tick();
+  return { w, line };
+}
+
+test("words cut from a long message are said to be cut, and the line is not closed", async (t) => {
+  const { w, line } = await mergedWith(t, `Sell gift cards. ${"Some background about the shop. ".repeat(100)}Also send a receipt email.`);
+  assert.doesNotMatch(material(w), /receipt email/);
+  assert.match(material(w), /words were left out/);
+  assertAsked(w, line);
+});
+
+test("an earlier message pushed out by a long later one is said to be left out, and the line is not closed", async (t) => {
+  const { w, line } = await mergedWith(t, "Sell gift cards and also send a receipt email.", `Notes: ${"x y z ".repeat(600)}`);
+  assert.match(material(w), /words were left out/);
+  assertAsked(w, line);
+});
+
+test("a message that can no longer be read keeps the line open", async (t) => {
+  const w = checked(t);
+  await w.tick();
+  const line = w.line();
+  w.asks.decide("msg_gone", line, "ses_main", "added");
+  w.task(line, { commit: SHA });
+  w.answer = done();
+  await w.merge();
+  await w.tick();
+  assert.match(material(w), /can no longer be read/);
+  assertAsked(w, line);
+});
+
+test("attached files are named in the packet", async (t) => {
+  const w = checked(t);
+  await w.tick();
+  const line = w.line();
+  w.session("ses_main").records.at(-1).files = [{ name: "price-list.pdf", mime: "application/pdf", source: { type: "uri", uri: "file:///tmp/price-list.pdf" } }];
+  w.task(line, { commit: SHA });
+  w.answer = done();
+  await w.merge();
+  await w.tick();
+  assert.match(material(w), /attached file: price-list\.pdf/);
+  assert.equal(w.row(line).state, "done");
+});
+
+/** A work item closed `ago` ms ago and tied to the line. */
+function closedItem(w, line, ago = 1000) {
+  const at = Date.now() - ago;
+  w.handle.run(
+    "INSERT INTO item(id,project_slug,number,title,why,filer_kind,filer_id,state_category,suggested,dedupe_key,created_at,updated_at) VALUES ('itm_1',?,1,'Gift cards','x','you','you','done','{}','k',?,?)",
+    PROJECT, at, at,
+  );
+  w.handle.run("INSERT INTO item_event(item_id,kind,actor,data,at,project_slug) VALUES ('itm_1','state-set','{}',?,?,?)", JSON.stringify({ state: "done" }), at, PROJECT);
+  w.tie("item", "itm_1", line);
+}
+
+test("a note on a closed item doesn't make it newer than what the user wrote after it closed", async (t) => {
+  const w = checked(t);
+  const line = w.line();
+  closedItem(w, line);
+  await new Promise((r) => setTimeout(r, 20));
+  w.asks.decide(w.says("Also in blue please", "ses_main", { tell: false }), line, "ses_main", "added");
+  w.handle.run("UPDATE item SET updated_at=? WHERE id='itm_1'", Date.now() + 50);
+  w.answer = done(/work item/);
+  await w.tick();
+  assertAsked(w, line);
+});
+
+test("a closed item with nothing written since closes the line", async (t) => {
+  const w = checked(t);
+  const line = w.line();
+  await new Promise((r) => setTimeout(r, 20));
+  closedItem(w, line, 0);
+  w.answer = done(/work item/);
+  await w.tick();
+  assert.equal(w.row(line).state, "done");
+});
+
+test("a rule about 5,000 characters into the project's instructions reaches the packet", async (t) => {
+  const rulesFor = createProjectRules({
+    folderOf: async () => "/repo", readBrief: async () => "", max: RULES_MAX,
+    readFile: async () => `${"Some long description of the code.\n".repeat(145)}${RULE}\n`,
+  });
+  const { w, line } = await merged(t);
+  w.rules = await rulesFor(PROJECT);
+  await w.tick();
+  assert.equal(w.row(line).state, "done");
+  assert.equal(w.closings(line)[0].words, WORDS);
+});
+
+test("a merge into another branch than the default closes nothing", async (t) => {
+  const w = checked(t);
+  await w.tick();
+  const line = w.line();
+  w.task(line, { commit: SHA });
+  w.answer = done(/pull request/);
+  await w.side.onMerged({ project: PROJECT, repo: "acme/shop", number: 7, sha: SHA, base: "next", branch: "gift-cards", sessionID: "ses_main", at: Date.now() + 1 });
+  await w.tick();
+  assert.equal(w.asked().length, 1);
+  assertAsked(w, line);
+});
+
+for (const [name, set, clear] of [
+  ["running", (w) => w.busy.push("ses_main"), (w) => w.busy.splice(0)],
+  ["holding a queued message", (w) => w.session("ses_main").inbox.push({ id: "msg_queued" }), (w) => w.session("ses_main").inbox.splice(0)],
+]) {
+  test(`no call while the leading conversation is ${name}`, async (t) => {
+    const w = checked(t);
+    w.line();
+    w.answer = nobody("other");
+    set(w);
+    await w.tick();
+    assert.equal(w.asked().length, 0);
+    clear(w);
+    await w.tick();
+    assert.equal(w.asked().length, 1);
+  });
+}
+
+test("a line whose last task failed gets no call", async (t) => {
+  const w = checked(t);
+  const line = w.line();
+  w.task(line);
+  w.task(line, { status: "failed" });
+  w.answer = nobody("other");
+  await w.tick();
+  assert.equal(w.asked().length, 0);
+});
+
+test("a question that is over without an answer doesn't read as open at a past moment", async (t) => {
+  const w = checked(t);
+  const line = w.line();
+  w.tie("card", "q1", line);
+  const at = Date.now() + HOUR;
+  const { factsOf } = createFacts({ handle: w.handle, store: w.asks, runs: async () => [], card: async (id) => w.cards[id], landed: async () => false, folderOf: async () => null });
+  const stateAt = async (card) => {
+    w.cards.q1 = card;
+    return (await factsOf(line, { at })).facts.cards[0].state;
+  };
+  assert.equal(await stateAt({ state: "dismissed", answeredAt: null }), "dismissed");
+  assert.equal(await stateAt({ state: "lapsed", answeredAt: null, lapsedAt: at - 1 }), "lapsed");
+  assert.equal(await stateAt({ state: "lapsed", answeredAt: null, lapsedAt: at + 1 }), "open");
+  assert.equal(await stateAt({ state: "open", answeredAt: null }), "open");
 });

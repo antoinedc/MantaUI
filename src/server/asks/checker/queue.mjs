@@ -73,7 +73,7 @@ export function createChecker({
 
   async function packetOf(a, facts) {
     const words = [];
-    for (const m of facts.messages) words.push((await readMessage(m.sessionId, m.id)) ?? "(this message can no longer be read)");
+    for (const m of facts.messages) words.push(await readMessage(m.sessionId, m.id));
     const others = (await openLines()).filter((x) => x.project_slug === a.project_slug && x.id !== a.id).map((x) => ({ ask: x.id, title: x.title }));
     return buildPacket({
       facts, words, others,
@@ -126,7 +126,7 @@ export function createChecker({
       if (stamp(a.id) !== before) return false;
       if (done) {
         done.commit();
-        store.event(a.id, "closed", { by: "box", facts: verdict.facts, version: method.version });
+        store.event(a.id, "closed", { by: "box", facts: verdict.facts, words: verdict.words, version: method.version });
         keep(key(a.id), { ...record, hash });
         return true;
       }

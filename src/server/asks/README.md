@@ -99,8 +99,8 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
     box a day, retries included. A failed check leaves the line unchanged; 3 tries per hash.
   - `method.mjs` `closeProblems`: the box closes a line only when every asked part has a closing fact (a merge into the default branch, a
     change found in it, a closed item, a delivered file), for code the project's rules say in quoted words that merged is done, no change is
-    outside the default branch, the user wrote nothing newer, and (checked while writing) nothing changed during the call. It writes through
-    `finish` and keeps an `ask_event` `closed`. Else the line's conversation is asked through `pickUp`, and offered again until it is taken.
+    outside the default branch, the user's words were all read (none cut or unreadable), the user wrote nothing newer, and (checked while writing) nothing changed during the call. It writes through
+    `finish` and keeps an `ask_event` `closed` with the quoted rule words. Else the line's conversation is asked through `pickUp`, and offered again until it is taken.
   - A wait said by the checker may hold a reference (`ask.wait_ref`: `task:`, `line:`, `merge:`); the reference ending, or the date, makes
     the line a candidate.
   - `scripts/asks-check-replay.mjs` replays it over lines the box holds, before it is turned on.

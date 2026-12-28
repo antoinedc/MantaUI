@@ -15,7 +15,7 @@ const oneLine = JSON.stringify({ parts: [part([1], "request", "Sell gift cards",
 
 export function box(t, { lines = [PROJECT], trial = [], wiring = () => ({}) } = {}) {
   const { store, origins } = askStores(t, "asks-wired-");
-  const w = { clock: Date.now(), sessions: {}, events: [], generated: [], classified: [], warnings: [], cards: {}, jobs: [], folders: [DIR], running: [], commands: new Map(), answer: oneLine };
+  const w = { clock: Date.now(), sessions: {}, events: [], generated: [], classified: [], warnings: [], cards: {}, jobs: [], folders: [DIR], running: [], busy: [], commands: new Map(), answer: oneLine };
   const session = (id) => (w.sessions[id] ??= { id, records: [], calls: [], inbox: [], time: { updated: w.clock } });
   const thread = (sid) => createThreadResolver({ records: {}, links: {} })(sid);
   const classifySession = async (sid) => {
@@ -35,7 +35,7 @@ export function box(t, { lines = [PROJECT], trial = [], wiring = () => ({}) } = 
     listInbox: async (sid) => session(sid).inbox,
     readSession: async (sid) => (w.sessions[sid] ? { state: "found", session: { directory: w.sessions[sid].folder ?? DIR, time: w.sessions[sid].time } } : { state: "missing" }),
     createSession: async (args) => void Object.assign(session(args.id), { created: args }),
-    getSessionStatus: async () => "idle",
+    getSessionStatus: async (sid) => (w.busy.includes(sid) ? "busy" : "idle"),
     generateTextStrict: async (a) => {
       w.generated.push(a);
       return typeof w.answer === "function" ? w.answer(a) : w.answer;

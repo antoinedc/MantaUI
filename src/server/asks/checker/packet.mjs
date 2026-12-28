@@ -2,7 +2,8 @@
 // packet the model reads. `factsOf` calls no model and writes nothing.
 import { createHash } from "node:crypto";
 import { canonical } from "../../requests/delivery.mjs";
-import { assistantEvents, isUserMessage } from "../reader/packet.mjs";
+import { splitAttachedFiles } from "../../../shared/attachedFiles.mjs";
+import { assistantEvents, isUserMessage, messageAttachments, messageText } from "../reader/packet.mjs";
 import { isWaiting } from "../text.mjs";
 
 const MESSAGES_MAX = 3000;
@@ -13,6 +14,7 @@ const OTHERS_MAX = 40;
 const LIVE = new Set(["queued", "running", "paused"]);
 const RUN_SQL = "SELECT job_id,title,status,result_text,code_version,directory,created_at,ended_at FROM item_run WHERE job_id=?";
 const ITEM_SQL = "SELECT title,state_category,updated_at FROM item WHERE id=?";
+const ITEM_STATE_SQL = "SELECT data,at FROM item_event WHERE item_id=? AND kind='state-set' AND at<=? ORDER BY seq DESC LIMIT 1";
 const MERGE_SQL = "SELECT 1 AS x FROM ask_link WHERE kind='merge' AND ref>=? AND ref<? LIMIT 1";
 
 export const lineFamily = (store, id) => [id, ...store.mergedInto(id).flatMap((a) => lineFamily(store, a.id))];
@@ -97,15 +99,20 @@ export function createFacts({ handle, store, runs, card, landed, folderOf, deliv
     for (const l of links.filter((x) => x.kind === "card")) {
       const q = await card(l.ref);
       if (!q) continue;
-      const answered = !at || (q.answeredAt ?? Infinity) <= at;
-      cards.push({ ref: l.ref, question: q.questions?.[0]?.question ?? "", state: answered ? q.state : "open", at: (answered && q.answeredAt) || l.at });
+      // answered, or over without an answer (dismissed, lapsed, withdrawn): one with neither time was not open at any moment
+      const over = q.answeredAt ?? q.lapsedAt ?? null;
+      const open = q.state === "open" || (at !== null && over > at);
+      cards.push({ ref: l.ref, question: q.questions?.[0]?.question ?? "", state: open ? "open" : q.state, at: (!open && over) || l.at });
     }
 
     const items = links.filter((x) => x.kind === "item").flatMap((l) => {
       const i = handle.get(ITEM_SQL, l.ref);
       if (!i) return [];
-      const closed = i.state_category === "done" && i.updated_at <= until;
-      return [{ ref: l.ref, title: i.title, state: closed ? "done" : i.state_category === "done" ? "open" : i.state_category, at: i.updated_at }];
+      // a closed item's time is when it was closed: a later note moves `updated_at`
+      const set = handle.get(ITEM_STATE_SQL, l.ref, at ?? Number.MAX_SAFE_INTEGER);
+      const closed = !!set && JSON.parse(set.data).state === "done" && (!!at || i.state_category === "done");
+      const state = closed ? "done" : i.state_category === "done" ? "open" : i.state_category;
+      return [{ ref: l.ref, title: i.title, state, at: closed ? set.at : i.updated_at }];
     });
     const deliveries = links.filter((x) => x.kind === "delivery").map((l) => ({ ref: l.ref, name: deliveryOf(l.ref), at: l.at }));
 
@@ -155,26 +162,36 @@ export async function replyText(listMessages, sessionID, messageID) {
   return events.map((e) => (e.kind === "reply" ? e.text : `(${e.kind}: ${e.text})`)).join("\n");
 }
 
-/** The newest texts that fit, oldest first. */
+/** A user's message as the checker reads it: what was typed, and the names of the files attached to it. */
+export const wordsOf = (message) => ({ text: splitAttachedFiles(messageText(message)).text, files: messageAttachments(message).map((f) => f.name) });
+
+/** The newest texts that fit, oldest first, and whether any words were left out to fit them. */
 function newest(texts, max) {
-  const out = [];
+  const messages = [];
   let left = max;
+  let cut = false;
   for (const t of [...texts].reverse()) {
-    if (left <= 0) break;
-    out.unshift(t.slice(0, left));
+    cut ||= t.length > Math.max(left, 0);
+    if (left <= 0) continue;
+    messages.unshift(t.slice(0, left));
     left -= t.length;
   }
-  return out;
+  return { messages, cut };
 }
 
 /**
- * @param {{facts: object, words: string[], reply: string, others: {ask: string, title: string}[], rules: string, today: string}} input
- *   `words`: the user's messages of the line, oldest first
+ * @param {{facts: object, words: ({text: string, files: string[]}|null)[], reply: string, others: {ask: string, title: string}[], rules: string, today: string}} input
+ *   `words`: the user's messages of the line, oldest first, null where one can't be read
  */
 export function buildPacket({ facts, words, reply, others, rules, today }) {
+  const read = words.filter(Boolean);
+  const { messages, cut } = newest(read.map((w) => w.text), MESSAGES_MAX);
   return {
     title: facts.title, opening: facts.opening, now: facts.now, needs: facts.needs, wait: facts.wait,
-    messages: newest(words, MESSAGES_MAX),
+    messages,
+    cut,
+    unreadable: words.length - read.length,
+    files: read.flatMap((w) => w.files),
     reply: reply.slice(-REPLY_MAX),
     facts: namedFacts(facts),
     merges: facts.merges.map((m) => m.ref.split("@")[0]),
@@ -189,7 +206,12 @@ export function renderPacket(p) {
   const or = (list) => (list.length ? list.join("\n") : "(none)");
   return [
     `# THE LINE\n${p.title}${p.opening ? `\nopened with: ${p.opening}` : ""}${p.now ? `\nnow: ${p.now}` : ""}${p.needs ? `\nneeded from the user: ${p.needs}` : ""}${p.wait ? `\nwaiting for: ${p.wait.text}${p.wait.over ? " (that is over or due)" : ""}` : ""}`,
-    `# THE USER'S MESSAGES ABOUT IT, oldest first\n${or(p.messages.map((m) => `<message>\n${m}\n</message>`))}`,
+    `# THE USER'S MESSAGES ABOUT IT, oldest first\n${or([
+      ...p.messages.map((m) => `<message>\n${m}\n</message>`),
+      ...(p.cut ? ["(some of the user's words were left out: too long)"] : []),
+      ...(p.unreadable ? [`(messages of this line that can no longer be read: ${p.unreadable})`] : []),
+      ...p.files.map((name) => `attached file: ${name}`),
+    ])}`,
     `# THE LAST REPLY ABOUT IT\n${p.reply || "(none)"}`,
     `# FACTS\n${or(p.facts.map((f) => `${f.id} | ${f.text}`))}`,
     `# ITS TASKS (for waits_for)\n${or(p.tasks.map((t) => `${t.ref} | ${t.title} | ${t.status}`))}`,
