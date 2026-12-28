@@ -10,6 +10,9 @@ export const VALUES_MAX = 64;
 export const ACTIONS_MAX = 32;
 export const LABEL_MAX = 80;
 const DROPPED_MAX = 20;
+// what one label read may visit: without these, a page whose controls sit inside one another is re-read once per control
+const TEXT_NODES_MAX = 500;
+const TEXT_CHARS_MAX = 2000;
 const NAME = /^[a-z][a-z0-9-]{0,39}$/;
 const NAMES = "^[a-z][a-z0-9-]{0,39}$";
 
@@ -52,11 +55,15 @@ const quoted = (s) => JSON.stringify(clean(s).slice(0, 40));
 const attrsOf = (node) => new Map((node.attrs ?? []).map((a) => [a.name, a.value]));
 const textOf = (node) => {
   let out = "";
-  const stack = [node];
-  while (stack.length) {
-    const n = stack.pop();
-    if (n.nodeName === "#text") out += n.value;
-    else if (n.childNodes && n.tagName !== "script" && n.tagName !== "style") for (let i = n.childNodes.length - 1; i >= 0; i--) stack.push(n.childNodes[i]);
+  let visits = 0;
+  const open = [{ nodes: [node], at: 0 }];
+  while (open.length && visits < TEXT_NODES_MAX && out.length < TEXT_CHARS_MAX) {
+    const level = open[open.length - 1];
+    const n = level.nodes[level.at++];
+    if (!n) { open.pop(); continue; }
+    visits++;
+    if (n.nodeName === "#text") out += n.value.slice(0, TEXT_CHARS_MAX);
+    else if (n.childNodes && n.tagName !== "script" && n.tagName !== "style") open.push({ nodes: n.childNodes, at: 0 });
   }
   return out;
 };
@@ -74,7 +81,7 @@ function elements(document) {
 
 /** The label a `<label>` around a radio gives it. */
 const wrappingLabel = (node) => {
-  for (let p = node.parentNode; p; p = p.parentNode) if (p.tagName === "label") return textOf(p);
+  for (let p = node.parentNode, up = 0; p && up < TEXT_NODES_MAX; p = p.parentNode, up++) if (p.tagName === "label") return textOf(p);
   return "";
 };
 
@@ -104,7 +111,7 @@ export function readPageViews(html) {
     if (!validateBlock(block)) {
       const err = validateBlock.errors[0];
       const extra = err.params?.additionalProperty !== undefined ? ` ${quoted(err.params.additionalProperty)}` : "";
-      return plain(`the manta-views block is not valid: ${clean(err.instancePath || "/").slice(0, 120)} ${err.message}${extra}`);
+      return plain(`the manta-views block is not valid: ${quoted(err.instancePath || "/")} ${err.message}${extra}`);
     }
   }
 
@@ -115,13 +122,14 @@ export function readPageViews(html) {
     choices.set(n, (c = { name: n, label: "", values: new Map() }));
     return c;
   };
+  // `label` is a function: it is only worked out for a value that is kept
   const addValue = (c, raw, label, shows) => {
     const value = clean(raw);
     if (!value || value.length > LABEL_MAX) return drop(`${c.name}: a value that is empty or longer than ${LABEL_MAX} characters`);
     let v = c.values.get(value);
     if (!v) {
       if (c.values.size >= VALUES_MAX) return drop(`${c.name}: more than ${VALUES_MAX} values`);
-      c.values.set(value, (v = { value, label: labelOf(label) || value }));
+      c.values.set(value, (v = { value, label: labelOf(label()) || value }));
     }
     if (shows !== undefined && !v.shows) {
       if (NAME.test(shows)) v.shows = shows;
@@ -144,8 +152,8 @@ export function readPageViews(html) {
         const o = stack.pop();
         if (o.tagName !== "option") { if (o.childNodes) stack.push(...[...o.childNodes].reverse()); continue; }
         const a = attrsOf(o);
-        const words = clean(textOf(o));
-        addValue(c, a.get("value") ?? words, a.get("data-manta-label") ?? a.get("aria-label") ?? a.get("label") ?? words, a.get("data-manta-shows"));
+        const words = () => clean(textOf(o));
+        addValue(c, a.get("value") ?? words(), () => a.get("data-manta-label") ?? a.get("aria-label") ?? a.get("label") ?? words(), a.get("data-manta-shows"));
       }
       continue;
     }
@@ -154,7 +162,7 @@ export function readPageViews(html) {
     const pressable = el.tagName === "button" || radio || (el.tagName === "input" && type === "button") || ["button", "radio", "tab"].includes(attrs.get("role"));
     if (!pressable || el.tagName === "a") { drop(`${control}: a <${el.tagName}> is not a select, button or radio`); continue; }
     const value = attrs.get("data-manta-value");
-    const words = attrs.get("data-manta-label") ?? attrs.get("aria-label") ?? (clean(textOf(el)) || (radio ? wrappingLabel(el) : attrs.get("value")));
+    const words = () => attrs.get("data-manta-label") ?? attrs.get("aria-label") ?? (clean(textOf(el)) || (radio ? wrappingLabel(el) : attrs.get("value")));
     if (value !== undefined) {
       const c = choice(control);
       if (c) addValue(c, value, words, attrs.get("data-manta-shows"));
@@ -165,7 +173,7 @@ export function readPageViews(html) {
     if (actions.size >= ACTIONS_MAX) { drop(`action ${quoted(control)}: at most ${ACTIONS_MAX} actions`); continue; }
     const shows = attrs.get("data-manta-shows");
     if (shows !== undefined && !NAME.test(shows)) drop(`${control}: result name ${quoted(shows)} is not [a-z][a-z0-9-]`);
-    actions.set(control, { name: control, label: labelOf(words), ...(shows !== undefined && NAME.test(shows) ? { shows } : {}) });
+    actions.set(control, { name: control, label: labelOf(words()), ...(shows !== undefined && NAME.test(shows) ? { shows } : {}) });
   }
 
   const fromBlock = new Set();
@@ -175,7 +183,7 @@ export function readPageViews(html) {
     fromBlock.add(n);
     c.label ||= labelOf(spec.label);
     for (const [value, v] of Object.entries(spec.values)) {
-      addValue(c, value, v.label, v.shows);
+      addValue(c, value, () => v.label, v.shows);
       const kept = c.values.get(clean(value));
       // the block's words fill in for a control that only had its value
       if (kept && v.label && kept.label === kept.value) kept.label = labelOf(v.label) || kept.value;
@@ -206,7 +214,7 @@ export function readPageViews(html) {
     return `- ${c.name}: ${c.values.length} option${c.values.length === 1 ? "" : "s"}${source(c.name)}, ${results}`;
   });
   for (const a of views.actions) {
-    const needs = Object.entries(a.when ?? {}).map(([k, v]) => `${k} = ${clean(v).slice(0, 40)}`).join(", ");
+    const needs = Object.entries(a.when ?? {}).map(([k, v]) => `${k} = ${quoted(v)}`).join(", ");
     lines.push(`- ${a.name} (action)${source(a.name)}: ${needs ? `needs ${needs}; ` : ""}${a.shows ? `result ${a.shows}` : "no result named"}`);
   }
   const more = dropped.size > DROPPED_MAX ? `; and ${dropped.size - DROPPED_MAX} more` : "";
