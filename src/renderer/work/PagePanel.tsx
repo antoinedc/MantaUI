@@ -327,6 +327,11 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
                 ) : null}
               </div>
             )}
+            {boards.unanswered && (
+              <p className="wm-phint" role="alert">
+                The page didn’t answer, so full size didn’t change.
+              </p>
+            )}
             <div className="wm-pcard" hidden={inCall}>
               <div className="wm-pblur" aria-hidden="true" />
               <PageComposer

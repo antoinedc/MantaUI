@@ -7,7 +7,6 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { act } from "react";
 import type { ArtifactGet } from "../../shared/workTypes";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
-import { useStore } from "../store";
 import { applyTheme } from "../theme";
 import { resetExpandedPanels } from "./expandPanel";
 import { closeArtifactPage } from "./pagePanelStore";
@@ -30,7 +29,6 @@ describe("mockup boards in the page panel", () => {
 
   beforeEach(() => {
     resetStore();
-    useStore.setState({ appToasts: [] });
     resetExpandedPanels();
     said = [];
   });
@@ -62,7 +60,8 @@ describe("mockup boards in the page panel", () => {
   const tools = () => said.filter((m) => m.mantaTools).map((m) => m.mantaTools);
   const fullButton = () => dialog().querySelector<HTMLButtonElement>(".wm-pfull");
   const press = presser(flush);
-  const toasts = () => useStore.getState().appToasts.map((t) => t.message);
+  // what the panel says when a press wasn't confirmed: in the panel, because a toast is held while this modal is open
+  const alerts = () => [...dialog().querySelectorAll('[role="alert"]')].map((e) => e.textContent);
   const wait = (ms: number) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
 
   it("says nothing until the page has loaded, then sends the whole message with the tools off and the composer's height", async () => {
@@ -89,7 +88,7 @@ describe("mockup boards in the page panel", () => {
     await wait(FULL_ANSWER_MS + 50);
     expect(fullButton()).toBeNull();
     expect(dialog().querySelector(".wm-pnotes-btn")).not.toBeNull();
-    expect(toasts()).toEqual([]);
+    expect(alerts()).toEqual([]);
   });
 
   it.each([
@@ -131,7 +130,7 @@ describe("mockup boards in the page panel", () => {
     await fromFrame(canvas({ full: false }));
     expect(fullButton()!.getAttribute("aria-pressed")).toBe("false");
     await wait(FULL_ANSWER_MS + 50);
-    expect(toasts()).toEqual([]);
+    expect(alerts()).toEqual([]);
   });
 
   it("says so when the page doesn't confirm a press", async () => {
@@ -140,8 +139,10 @@ describe("mockup boards in the page panel", () => {
     await press(fullButton());
     await fromFrame(canvas({ boards: 4 })); // still not full
     await wait(FULL_ANSWER_MS + 50);
-    expect(toasts()).toEqual(["The page didn’t answer, so full size didn’t change."]);
+    expect(alerts()).toEqual(["The page didn’t answer, so full size didn’t change."]);
     expect(fullButton()!.getAttribute("aria-pressed")).toBe("false");
+    await fromFrame(canvas({ full: true })); // late
+    expect(alerts()).toEqual([]);
   });
 
   it("does not send a press again with the next change", async () => {
@@ -163,6 +164,6 @@ describe("mockup boards in the page panel", () => {
     expect(frame().src).toBe(URLS[2]);
     expect(fullButton()).toBeNull();
     await wait(FULL_ANSWER_MS + 50);
-    expect(toasts()).toEqual([]);
+    expect(alerts()).toEqual([]);
   });
 });

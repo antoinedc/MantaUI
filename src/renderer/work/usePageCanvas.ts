@@ -2,7 +2,6 @@
 // An old box's page never answers, so there is no canvas and the panel is as it was.
 
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import { useStore } from "../store";
 import { useResolvedTheme } from "../theme";
 import type { PageFrameHandle } from "./PageFrame";
 import { FULL_ANSWER_MS, toolsMessage, type FrameCanvas } from "./pageTools";
@@ -11,6 +10,9 @@ export function usePageCanvas({ frameRef, loaded, src, latest, foot }: { frameRe
   const dark = useResolvedTheme() === "dark";
   const [heard, setHeard] = useState<{ src: string; canvas: FrameCanvas } | null>(null);
   const canvas = heard && heard.src === src ? heard.canvas : null;
+  // a press the page didn't confirm; a late confirmation takes the sentence away
+  const [failed, setFailed] = useState<{ src: string; full: boolean } | null>(null);
+  const unanswered = failed !== null && failed.src === src && canvas?.full !== failed.full;
   const seq = useRef(0);
   const waiting = useRef<{ full: boolean; timer: ReturnType<typeof setTimeout> } | null>(null);
   const stopWaiting = useCallback(() => {
@@ -35,7 +37,8 @@ export function usePageCanvas({ frameRef, loaded, src, latest, foot }: { frameRe
   );
 
   const toggleFull = () => {
-    if (!canvas || latest === null) return;
+    if (!canvas || !src || latest === null) return;
+    setFailed(null);
     const full = !canvas.full;
     frameRef.current?.post(toolsMessage({ latest, dark, foot, act: { seq: ++seq.current, kind: full ? "full" : "unfull" } }));
     stopWaiting();
@@ -43,10 +46,11 @@ export function usePageCanvas({ frameRef, loaded, src, latest, foot }: { frameRe
       full,
       timer: setTimeout(() => {
         waiting.current = null;
-        useStore.getState().pushAppToast({ tone: "error", message: "The page didn’t answer, so full size didn’t change." });
+        // said in the panel, not as a toast: the panel is a modal, and a toast is held until it closes
+        setFailed({ src, full });
       }, FULL_ANSWER_MS),
     };
   };
 
-  return { canvas, onCanvas, toggleFull };
+  return { canvas, onCanvas, toggleFull, unanswered };
 }
