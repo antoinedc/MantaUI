@@ -5,6 +5,8 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSecretAccess } from "./secretAccess.mjs";
+import { matchKinds } from "./autonomy.mjs";
+import { SECRETS_DIRNAME } from "../shared/paths.mjs";
 import { deleteSecret, shareSecret, updateSecret } from "./secrets.mjs";
 
 const HOME = "/home/someone";
@@ -655,4 +657,13 @@ test("the copies of tasks that no longer run are swept, and only those", async (
   await assert.rejects(readFile(gone), { code: "ENOENT" });
   assert.equal(await readFile(kept, "utf8"), "orchard-value");
   assert.equal(await readFile(own, "utf8"), "c");
+});
+
+test("a task's command rules open the file it is given for a project's secret, and no other task's", async (t) => {
+  const b = await box(t, { secrets: MIXED(), tasks: TASKS });
+  const { path } = await b.access.provide({ key: "TOKEN", sessionID: "ses_task" });
+  const given = `${HOME}/${SECRETS_DIRNAME}/${path.slice(b.dir.length + 1)}`; // where it is on the box and on a machine
+  const flagged = (command, sessionID) => matchKinds({ tool: "shell", state: { input: { command } } }, { home: HOME, sessionID }).map((k) => k.kind);
+  assert.deepEqual(flagged(`git push https://x:$(cat ${given})@example.com/r`, "ses_task"), []);
+  assert.deepEqual(flagged(`git push https://x:$(cat ${given})@example.com/r`, "ses_lead_task"), ["protected"]);
 });
