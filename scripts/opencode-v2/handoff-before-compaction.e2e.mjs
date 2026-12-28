@@ -148,6 +148,7 @@ async function chat({ window = true, metadata } = {}) {
   if (window) {
     tmux("new-window", "-d", "-t", "proj", "-n", `w${windows}`, "-c", repo, "sleep 100000");
     tmux("set-option", "-w", "-t", `proj:w${windows}`, "@manta-session-id", id);
+    await sleep(1500); // made behind the server's back: outlast its 1 s window-list cache
   }
   return id;
 }
