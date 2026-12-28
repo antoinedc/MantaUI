@@ -7,7 +7,6 @@ import { fakeClock } from "./testKit.mjs";
 
 const DAY = 24 * 60 * 60_000;
 const msg = (id, text, at, role = "assistant", extra = []) => ({ info: { id, role, time: { created: at } }, parts: [{ type: "text", text }, ...extra] });
-const part = (text) => [{ kind: "text", text }];
 
 /** Readers over nothing; `over` replaces some. `reply(sources)` is the writer: it gets the sources of the prompt. */
 function rig(over = {}, reply = (s) => ({ found: true, say: "Nora replied.", sources: [s[0].id] }), options = {}) {
@@ -19,10 +18,9 @@ function rig(over = {}, reply = (s) => ({ found: true, say: "Nora replied.", sou
     workActivity: async () => ({ rows: [] }),
     needsYou: async () => ({}),
     trackerItems: async () => ({ items: [] }),
-    workItem: async () => ({}),
+    readItem: async () => ({}), taskResult: async () => null,
     summary: async () => null,
     searchConversations: async () => ({ hits: [], status: "ok" }),
-    around: async () => ({ status: "ok", messages: [] }),
     recentSessions: () => ["ses_a"],
     sessionProject: (sid) => (sid.startsWith("ses_a") ? "harbor" : "lantern"),
     internalSessions: async () => new Set(),
@@ -56,12 +54,13 @@ test("another project's conversation in a shared folder, an internal session and
     sessionProject: (sid) => (sid === "ses_other" ? "lantern" : "harbor"),
     internalSessions: async () => new Set(["ses_hidden"]),
     messages: async (sid) => [msg(`m-${sid}`, `words of ${sid}`, 1, "assistant", [{ type: "tool", text: "tool output here" }])],
-    searchConversations: async () => ({ hits: [{ sessionID: "ses_other", messageID: "x" }, { sessionID: "ses_a", messageID: "y" }] }),
-    around: async (sid, id) => ({ status: "ok", messages: [{ id, role: "user", timeCreated: 1, parts: [...part(`around ${sid}`), { kind: "tool", text: "indexed tool output" }] }] }),
+    searchConversations: async () => ({
+      hits: ["ses_other", "ses_hidden", "ses_a"].map((sid) => ({ sessionID: sid, messageID: `x-${sid}`, partID: `p-${sid}`, role: "user", at: 1, text: `found in ${sid}` })),
+    }),
   });
   await r.ask();
   assert.match(r.seen.prompts[0], /words of ses_a/);
-  assert.match(r.seen.prompts[0], /around ses_a/);
+  assert.match(r.seen.prompts[0], /found in ses_a/);
   assert.doesNotMatch(r.seen.prompts[0], /ses_other|ses_hidden|tool output/);
 });
 
@@ -159,18 +158,13 @@ test("an abort while the writer runs drops the answer", async () => {
   assert.equal((await r.ask({ signal: controller.signal })).aborted, true);
 });
 
-test("the prompt holds at most 24,000 characters of sources, the closest matches first, newest first among equals", async () => {
-  const r = rig({
-    messages: async () => [
-      ...Array.from({ length: 12 }, (_, i) => msg(`m${i}`, `filler ${i} ${"x".repeat(2900)}`, i + 1)),
-      msg("hit", "Nora replied about invoices", 0),
-    ],
-  });
+test("the prompt holds at most 12,000 characters of sources, 1,500 each", async () => {
+  const r = rig({ messages: async () => Array.from({ length: 12 }, (_, i) => msg(`m${i}`, `filler ${i} ${"x".repeat(2900)}`, i + 1)) });
   await r.ask();
   const { sources } = JSON.parse(r.seen.prompts[0].match(/^<data>(.*)<\/data>$/m)[1]);
-  assert.equal(sources[0].text, "Nora replied about invoices");
-  assert.match(sources[1].text, /^filler 11 /);
-  assert.ok(sources.reduce((n, s) => n + s.text.length, 0) <= 24_000);
+  assert.match(sources.at(-1).text, /^filler 11 /);
+  assert.ok(sources.every((s) => s.text.length <= 1500));
+  assert.ok(sources.reduce((n, s) => n + s.text.length, 0) <= 12_000);
 });
 
 test("open questions, work, activity and tracker items of this project only are sources; five items are opened", async () => {
@@ -185,7 +179,7 @@ test("open questions, work, activity and tracker items of this project only are 
     workProject: async () => ({ now: [{ title: "Harbor run" }], next: [{ kind: "queued", title: "Harbor next" }] }),
     workActivity: async () => ({ rows: [{ at: 5, kind: "shipped", title: "Harbor shipped" }] }),
     trackerItems: async () => ({ items: Array.from({ length: 7 }, (_, i) => ({ id: `itm_${i}`, number: i, title: i === 6 ? "Invoices for Nora" : `item ${i}`, updatedAt: i })) }),
-    workItem: async (_slug, id) => (opened.push(id), { history: [{ kind: "report", text: `report of ${id}` }] }),
+    readItem: async (_slug, id) => (opened.push(id), { item: { events: [{ kind: "handler-report", at: 1, data: { note: `report of ${id}` } }] } }),
   });
   await r.ask();
   for (const text of ["Ship the harbor invoices?", "Harbor run", "Harbor next", "Harbor shipped", "report of itm_6"]) assert.ok(r.seen.prompts[0].includes(text), text);

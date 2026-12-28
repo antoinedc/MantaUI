@@ -447,6 +447,17 @@ function sessionsInDirectories(db, { dirs = [], topLevelOnly = false } = {}) {
 }
 
 /**
+ * The most recently updated top-level sessions among `ids`, without those in `exclude`: one primary-key read per id.
+ * @returns {{ ids: string[] }}
+ */
+function newestSessions(db, { ids = [], exclude = [], limit = 4 }) {
+  const rows = db
+    .prepare("SELECT id FROM session_v2 WHERE id IN (SELECT value FROM json_each(?)) AND id NOT IN (SELECT value FROM json_each(?)) AND parent_id IS NULL ORDER BY time_updated DESC, id DESC LIMIT ?")
+    .all(JSON.stringify(ids), JSON.stringify(exclude), Math.max(1, intOr(limit, 4)));
+  return { ids: rows.map((r) => r.id) };
+}
+
+/**
  * Facts about sessions for the topic planner (consolidated work, phase 2): one primary-key read, one `LIMIT 1` emptiness seek and the metadata
  * marker per id (`parent`, folder, title, times, routine / internal marks), and — when `scanHomes` — the ids of every top-level session whose folder
  * ends in `/home` (an agent's or Manta's own home; the caller decides which). Also the whole table's size, so the report can say how many sessions it
@@ -804,4 +815,4 @@ function forkUsesKeptFiles(db, { sessionId }) {
   return forks.some((f) => f.fork_session_id === sessionId || !!names.get(f.id, `/kept/${sessionId}/`));
 }
 
-export const TASKS = { forkUsesKeptFiles, sessionLastLines, ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerSessions, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory, ...ARCHIVE_TASKS };
+export const TASKS = { forkUsesKeptFiles, sessionLastLines, ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerSessions, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, newestSessions, topicSessionFacts, topicUnitMessages, topicHistory, ...ARCHIVE_TASKS };

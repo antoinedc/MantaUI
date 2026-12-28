@@ -13,7 +13,7 @@
 // told was said instead of it).
 
 import { needsCountsOf } from "../work/needsCounts.mjs";
-import { projectByName } from "./names.mjs";
+import { namesOf, projectByName } from "./names.mjs";
 import { whichOf } from "./text.mjs";
 
 /** A question whose answer isn't there by then is dropped. */
@@ -176,6 +176,7 @@ export const COMMANDS = [
       const asked = {
         slug: p.slug,
         name: p.name,
+        names: namesOf(ctx.projects.find((one) => one.slug === p.slug) ?? p),
         question: last?.question ?? args.question,
         words: last?.words ?? ctx.words,
         lookFor: last?.lookFor || args.look_for,

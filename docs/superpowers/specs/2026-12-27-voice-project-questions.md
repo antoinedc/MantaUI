@@ -22,18 +22,18 @@ Cause (CONFIRMED, code and call log): only `project_status` takes a question abo
 |---|---|---|
 | Now, next, recent activity | `work:project`, `work:activity` | 50 rows |
 | Open questions | `agents:needs-you`, this project only | 10 |
-| Tracker, all states | tracker engine `read`, then `work:item` | 100 titles ranked by `lookFor`, 5 opened |
+| Tracker, all states | tracker engine `read`, the list then each opened task | 100 titles ranked by the question's names, else by `lookFor`; 5 opened, each with its last run's result (status, date, 300 characters) and its last five notes |
 | Summary | project summaries, with `writtenAt` | 1 |
-| Older conversations | `knowledgeTranscripts.searchTranscripts` (any term, limit 50), then `contextAround` | 6 places, 1 message before, 3 after |
-| Newest conversations | `sessionLastActivityAt` + `sessionMap`, then `listMessages({limit: 20, slim: true})` | 4 conversations |
+| Older conversations | `knowledgeTranscripts.searchTranscripts` (any term, limit 50, message text only) | each hit's stored text (8 KiB at most), checked and masked, then cut to 1,500 characters before ranking |
+| Newest conversations | db task over the project's `sessionMap` sessions (top-level, newest update first), then `listMessages({limit: 20, slim: true})` | 4 conversations |
 
 - The newest conversations are read directly because the index lags: its newest entry was 13 min old on the loaded box.
 - Every hit is kept only if `sessionMap` gives this project's slug (folders can be shared). Internal sessions are excluded. Text parts only, never tool output.
 - Never call `agents:open-project-chat` (it can create a chat), `work:looked` or `createMessageReader` (reads whole conversations).
-- Gathering stops at 7 s with what it has, and ends as soon as every source is read. Prompt data at most 24,000 characters, newest first among equal matches.
+- Gathering stops at 7 s with what it has, and ends as soon as every source is read. Prompt data at most 12,000 characters, 1,500 per source. Kept first: the sources holding a name of the question (a capitalised word also in `lookFor`, not the project's own), by names held then newest; with no name, by search words then newest. Sent oldest first; sources that begin with the same 400 characters count once.
 - Each source is redacted (`createSecretScanner().redact`, then `maskIdentifiers`) **before** the model. Scanner unavailable: no answer.
 - Writer: `summaryModel.resolveCheapWriter(newest conversation)` and `oc.generateTextStrict` (hidden, no tools). Sources sit in a data block, `<` escaped, each with an id, a date in the box's time zone and who spoke.
-- Reply: JSON `{ found, say, detail, sources }`, in the call's language. The newest source wins a contradiction.
+- Reply: JSON `{ found, say, detail, sources }`, in the call's language. Sources are in date order and the answer says where things stand at the end; "nothing new" later does not undo an earlier event; no count of its own; `detail` at most 200 characters, only what `say` leaves out.
 
 **Checks in code**, any failure = "not found":
 1. At least one cited source, and every id exists.

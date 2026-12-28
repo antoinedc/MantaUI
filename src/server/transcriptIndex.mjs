@@ -15,7 +15,8 @@
 // call starts a fresh one — one pathological query cannot wedge later ones.
 //
 // `searchTranscripts` is the adapter the knowledge engine takes
-// (`{query, directories, anyTerms, limit}` → `{hits: [{sessionID, messageID, partID, snippet, at}], truncated}`);
+// (`{query, directories, anyTerms, limit}` → `{hits: [{sessionID, messageID, partID, snippet, at}], truncated}`;
+// with `withText`, message text only, each hit also holding `text` and `role`);
 // any failure degrades to an empty, truncated answer — a search never throws into a tool call.
 
 import { Worker } from "node:worker_threads";
@@ -54,7 +55,11 @@ function defaultWorkerFactory({ path, maxBytes }) {
 /** The engine's hit shape from the index's (camel-Id) envelope hits. */
 export function toEngineHits(envelope) {
   const hits = Array.isArray(envelope?.hits) ? envelope.hits : [];
-  return hits.map((h) => ({ sessionID: h.sessionId, messageID: h.messageId, partID: h.partId, snippet: h.snippet ?? "", at: h.at ?? h.timeUpdated ?? null }));
+  return hits.map((h) => ({
+    sessionID: h.sessionId, messageID: h.messageId, partID: h.partId, snippet: h.snippet ?? "", at: h.at ?? h.timeUpdated ?? null,
+    // a search that asked for message text (`withText`)
+    ...(typeof h.text === "string" ? { text: h.text, role: h.role ?? null } : {}),
+  }));
 }
 
 /**
@@ -137,10 +142,10 @@ export function createTranscriptIndex(deps = {}) {
   const internalIds = async () => [...(await provenance())];
 
   /** The engine adapter. Never throws; degrades to `{hits: [], truncated: true}`. */
-  async function searchTranscripts({ query, directories, anyTerms = true, limit } = {}) {
+  async function searchTranscripts({ query, directories, anyTerms = true, limit, withText } = {}) {
     try {
       const ids = await internalIds();
-      const env = await call("search", "search", { query, directories, anyTerms, limit, internalIds: ids }, cfg.searchTimeoutMs);
+      const env = await call("search", "search", { query, directories, anyTerms, limit, ...(withText ? { withText } : {}), internalIds: ids }, cfg.searchTimeoutMs);
       if (env?.status !== "ok") {
         // Not built yet / busy / unavailable: an honest empty answer, never a fabricated "nothing happened".
         return { hits: [], truncated: true, status: env?.status ?? "index_error" };

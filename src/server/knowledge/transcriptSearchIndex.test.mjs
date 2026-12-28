@@ -1285,3 +1285,40 @@ test("the ranking statement looks matches up by row id and part id; the text is 
     }
   });
 });
+
+test("withText: only message text rows come back, each with its stored text whole and who wrote it; without it nothing changes", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable");
+  const long = `harbor ${"settled ".repeat(600)}end`;
+  const seed = {
+    sessions: [{ id: "s1", directory: "/h" }],
+    messages: [{ id: "m1", sessionId: "s1", data: { role: "assistant" } }],
+    parts: [
+      { id: "pt", messageId: "m1", sessionId: "s1", timeCreated: NOW, data: { type: "text", text: long } },
+      { id: "pl", messageId: "m1", sessionId: "s1", timeCreated: NOW, data: { type: "tool", tool: "bash", state: { input: { command: "harbor" }, output: "harbor" } } },
+    ],
+  };
+  await withIndexSource(seed, async (_fixture, idx) => {
+    await idx.sync();
+    const usual = await idx.search({ query: "harbor" });
+    assert.deepEqual(usual.hits.map((h) => h.field).sort(), ["input", "output", "text"]);
+    assert.ok(usual.hits.every((h) => !("text" in h)));
+    const whole = await idx.search({ query: "harbor", withText: true });
+    assert.deepEqual(whole.hits.map((h) => [h.field, h.role, h.text]), [["text", "assistant", long]]);
+    assert.equal(whole.hits[0].snippet, usual.hits.find((h) => h.field === "text").snippet);
+  }, { provenanceFilter: NO_FILTER });
+});
+
+test("withText: the response holds 50 whole texts of the largest stored size, however much escaping they need", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable");
+  const seed = {
+    sessions: [{ id: "s1" }],
+    messages: [{ id: "m1", sessionId: "s1", data: { role: "assistant" } }],
+    parts: linearParts("p", 50, (i) => `harbor ${i} ${"\u0001".repeat(9000)}`),
+  };
+  await withIndexSource(seed, async (_fixture, idx) => {
+    await idx.sync();
+    const out = await idx.search({ query: "harbor", withText: true, limit: 50 });
+    assert.equal(out.hits.length, 50);
+    assert.ok(out.hits.every((h) => Buffer.byteLength(h.text) === 8 * 1024));
+  }, { provenanceFilter: NO_FILTER });
+});

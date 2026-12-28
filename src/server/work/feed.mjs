@@ -330,6 +330,21 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     return typeof messageId === "string" ? { requestId: q.id, sessionId: q.session, messageId } : null;
   }
 
+  /** The task's newest ended run: when and how it ended and what it said, whole (a check for secrets has to come before any cut). */
+  function endOf(runs, events) {
+    const run = runs.filter((r) => r.ended_at != null).sort((a, b) => b.ended_at - a.ended_at)[0];
+    if (!run) return null;
+    const report = events.find((e) => e.kind === "handler-report" && e.at >= (run.started_at ?? run.created_at));
+    return { run, report, text: run.result_text ?? report?.data.note ?? run.end_reason ?? null };
+  }
+  const itemEventsOf = (itemId) => handle.all(SQL.itemEvents, itemId, HISTORY_MAX * 2).map((e) => ({ ...e, actor: parse(e.actor), data: parse(e.data) }));
+
+  function taskResult(input) {
+    const row = itemRowOf(input && typeof input === "object" ? input : {});
+    const end = endOf(handle.all(SQL.itemRuns, row.id, ITEM_RUNS_MAX), itemEventsOf(row.id));
+    return end ? { status: statusOf(end.run.status), at: end.run.ended_at, text: end.text } : null;
+  }
+
   async function buildItem(row) {
     const runs = handle.all(SQL.itemRuns, row.id, ITEM_RUNS_MAX);
     const held = row.held ? parse(row.held) : null;
@@ -338,7 +353,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     const closed = row.state_category === "done" || row.state_category === "dropped";
     const pill = closed ? "done" : held && holdIsForUser(held) ? "needs-you" : running ? "running" : runs.some((r) => r.status === "queued") || waiting ? "waiting" : "next";
 
-    const events = handle.all(SQL.itemEvents, row.id, HISTORY_MAX * 2).map((e) => ({ ...e, actor: parse(e.actor), data: parse(e.data) }));
+    const events = itemEventsOf(row.id);
     const history = [];
     for (const r of runs) {
       const who = { agent: r.agent, agentName: r.agent_name, model: r.model, auto: autoOf(r) };
@@ -360,11 +375,10 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     history.sort((a, b) => b.at - a.at);
 
     const liveRuns = runs.filter((r) => r.status === "running").map((r) => ({ ...r, item_id: row.id, number: row.number, item_title: row.title, run_title: r.title, session_id: r.session_id }));
-    const ended = runs.filter((r) => r.ended_at != null).sort((a, b) => b.ended_at - a.ended_at)[0] ?? null;
+    const end = endOf(runs, events);
     let result = null;
-    if (ended) {
-      const report = events.find((e) => e.kind === "handler-report" && e.at >= (ended.started_at ?? ended.created_at));
-      const text = ended.result_text ?? report?.data.note ?? ended.end_reason ?? null;
+    if (end) {
+      const { run: ended, report, text } = end;
       // a failure that has no report of its own: the run's end reason, raw, for the client to put in plain words (`workWords.failureReason`)
       const reason = !report?.data.note && ended.status === "failed" && ended.end_reason ? { endReason: oneLine(ended.end_reason, TEXT_MAX), durationMs: durationOf(ended.started_at, ended.ended_at) } : {};
       result = compact({ status: statusOf(ended.status), at: ended.ended_at, text: text ? oneLine(text, RESULT_TEXT_MAX) : null, ...reason });
@@ -393,5 +407,5 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     return base.now ? { ...base, now: withLines([base.now])[0] } : base;
   }
 
-  return { project, activity, item };
+  return { project, activity, item, taskResult };
 }

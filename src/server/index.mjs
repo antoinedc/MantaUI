@@ -318,8 +318,7 @@ import { createRefusals } from "./work/recovery/refusals.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
 import { createNeedsCounts, needsCountsOf } from "./work/needsCounts.mjs";
 import { createSpokenNotes } from "./spokenNotes.mjs";
-import { contextAround } from "./boxReadContext.mjs";
-import { createVoice } from "./voice/wiring.mjs";
+import { createVoice, newestSessionsOf } from "./voice/wiring.mjs";
 import { MAX_PAYLOAD_BYTES as VOICE_MAX_PAYLOAD } from "../shared/voiceWire.mjs";
 import { createReadMemos, inPeopleLane } from "./work/needsMemo.mjs";
 import { createProjectNames, createStatusReads } from "./work/statusReads.mjs";
@@ -4114,11 +4113,15 @@ const voice = createVoice({
     workActivity: (slug) => workFeed.activity({ project: slug, limit: 50 }),
     needsYou: () => needsYouMemo.get(),
     trackerItems: (slug, cursor) => trackerEngine.read({ kind: "you", id: "user", project: slug }, { project: slug, state: ["open", "active", "done", "dropped"], cursor }),
-    workItem: (slug, id) => workFeed.item({ project: slug, item: id }),
+    readItem: (slug, id) => trackerEngine.read({ kind: "you", id: "user", project: slug }, { project: slug, item: id }),
+    taskResult: (slug, id) => workFeed.taskResult({ project: slug, item: id }),
     summary: async (slug) => (await projectSummariesWriter?.viewAll())?.[slug] ?? null,
-    searchConversations: (slug, query) => knowledgeTranscripts.searchTranscripts({ query, directories: knowledgeEngine.sessionMap.directoriesFor([slug]), anyTerms: true, limit: 50 }),
-    around: (sessionId, messageId) => contextAround({ sessionId, messageId, before: 1, after: 3 }),
-    recentSessions: () => [...sessionLastActivityAt].sort((a, b) => b[1] - a[1]).map(([sid]) => sid),
+    searchConversations: (slug, query) => knowledgeTranscripts.searchTranscripts({ query, directories: knowledgeEngine.sessionMap.directoriesFor([slug]), anyTerms: true, limit: 50, withText: true }),
+    recentSessions: newestSessionsOf({
+      sessionsFor: (slug) => knowledgeEngine.sessionMap.sessionsFor(slug),
+      internalSessions: () => internalSessionIds(),
+      runDbTask: knowledgeRunDbTask,
+    }),
     sessionProject: (sid) => knowledgeEngine.sessionMap.get(sid)?.slug ?? null,
     internalSessions: () => internalSessionIds(),
     messages: (sid) => oc.listMessages(sid, { limit: 20, slim: true }),

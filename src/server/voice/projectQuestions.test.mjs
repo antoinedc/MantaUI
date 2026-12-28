@@ -21,14 +21,15 @@ function replay({ harbor, lantern, choices, language, ...more }) {
     prompts.push(instruction);
     const { sources, answerHeSaidWasNotWhatHeAsked: wrong } = JSON.parse(instruction.match(/^<data>(.*)<\/data>$/m)[1]);
     const words = instruction.match(/HIS QUESTION: (.*)/)[1].toLowerCase().match(/invoices|refunds|nora|omar/g) ?? [];
-    const hits = sources.filter((s) => words.some((w) => s.text.toLowerCase().includes(w)));
+    // sources come oldest first: the newest is looked at first
+    const hits = sources.filter((s) => words.some((w) => s.text.toLowerCase().includes(w))).reverse();
     const hit = wrong ? hits.find((s) => !wrong.includes(s.text)) ?? hits[0] : hits[0];
     return JSON.stringify(hit ? { found: true, say: `${wrong ? "Looked again: " : ""}${instruction.includes("in French") ? "En bref : " : ""}${hit.text}`, detail: "More on screen.", sources: [hit.id] } : { found: false, say: "", sources: [] });
   };
   const slugs = { [`ses_${harbor}`]: harbor, [`ses_${lantern}`]: lantern };
   const lookup = createLookup({
-    workProject: async () => ({}), workActivity: async () => ({}), needsYou: async () => ({}), trackerItems: async () => ({}), workItem: async () => ({}),
-    summary: async () => null, searchConversations: async () => ({}), around: async () => ({ status: "ok", messages: [] }),
+    workProject: async () => ({}), workActivity: async () => ({}), needsYou: async () => ({}), trackerItems: async () => ({}), readItem: async () => ({}), taskResult: async () => null,
+    summary: async () => null, searchConversations: async () => ({}),
     recentSessions: () => Object.keys(slugs), sessionProject: (sid) => slugs[sid], internalSessions: async () => new Set(),
     messages: async (sid) => store[slugs[sid]].map((text, i) => ({ info: { id: `${sid}-${i}`, role: "assistant", time: { created: AT - i } }, parts: [{ type: "text", text }] })),
     redactor: () => ({ redact: async (text) => ({ text, unavailable: false }) }),
@@ -221,4 +222,13 @@ test("the end of the call aborts the lookup", async () => {
   c.call.text(JSON.stringify({ t: "end" }));
   await c.clock.flush();
   assert.equal(s.signals[0].aborted, true);
+});
+
+test("an unclear turn is logged with why, and no other turn", async () => {
+  const c = replay({ harbor: "harbor", lantern: "lantern", projects: PROJECTS, choices: { q: question, hm: { kind: "unclear", question: "What should I do?", why: "no_call" } } });
+  await start(c, screenOf(null));
+  await say(c, "q");
+  await say(c, "hm");
+  const turns = c.calls.log.filter((e) => e.event === "turn");
+  assert.deepEqual(turns.map((e) => e.why), [undefined, "no_call"]);
 });

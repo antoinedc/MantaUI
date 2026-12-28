@@ -58,20 +58,22 @@ test("the yes rule drops only a don't about telling or sending, and keeps one th
 test("a reply is one command or one of the three results", () => {
   assert.deepEqual(readChoice({ output: [call("open_project", { project: "Harbor" })] }, COMMANDS), { kind: "command", name: "open_project", args: { project: "Harbor" } });
   assert.deepEqual(readChoice({ output: [call("no_such_command", { wanted: "clear notes" })] }, COMMANDS), { kind: "no_such_command", wanted: "clear notes" });
-  assert.deepEqual(readChoice({ output: [call("unclear", { question: "Which note?" })] }, COMMANDS), { kind: "unclear", question: "Which note?" });
+  assert.deepEqual(readChoice({ output: [call("unclear", { question: "Which note?" })] }, COMMANDS), { kind: "unclear", question: "Which note?", why: "asked" });
   assert.deepEqual(readChoice({ output: [call("not_for_manta")] }, COMMANDS), { kind: "not_for_manta" });
 });
 
 test("no function, an unknown name, a command not offered or invalid input is a question", () => {
-  const ask = { kind: "unclear", question: "What should I do?" };
-  for (const output of [[], [{ type: "message" }], [call("clear_notes")], [call("send_notes", { which: "all" })], [call("tell_project", { project: "Harbor" })], [{ type: "function_call", name: "open_home", arguments: "{" }], [call("open_project", { project: 7 })]]) {
-    assert.deepEqual(readChoice({ output }, COMMANDS), ask, JSON.stringify(output));
+  for (const [why, output] of [
+    ["no_call", []], ["no_call", [{ type: "message" }]], ["unknown", [call("clear_notes")]], ["unknown", [call("send_notes", { which: "all" })]],
+    ["bad_input", [call("tell_project", { project: "Harbor" })]], ["bad_input", [{ type: "function_call", name: "open_home", arguments: "{" }]], ["bad_input", [call("open_project", { project: 7 })]],
+  ]) {
+    assert.deepEqual(readChoice({ output }, COMMANDS), { kind: "unclear", question: "What should I do?", why }, JSON.stringify(output));
   }
 });
 
 test("wanted and question longer than the limit are replaced", () => {
   assert.deepEqual(readChoice({ output: [call("no_such_command", { wanted: "clear every single note on the whole page now" })] }, COMMANDS), { kind: "no_such_command", wanted: null });
-  assert.deepEqual(readChoice({ output: [call("unclear", { question: "a ".repeat(16) })] }, COMMANDS), { kind: "unclear", question: "What should I do?" });
+  assert.deepEqual(readChoice({ output: [call("unclear", { question: "a ".repeat(16) })] }, COMMANDS), { kind: "unclear", question: "What should I do?", why: "too_long" });
 });
 
 test("the project must be exactly one of the real names", () => {
