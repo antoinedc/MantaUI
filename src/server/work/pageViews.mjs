@@ -133,7 +133,9 @@ const wrappingLabel = (node) => {
  */
 export function readPageViews(html, document = parsedOnce(html)) {
   const text = Buffer.isBuffer(html) ? html.toString("utf8") : String(html);
-  if (!/data-manta-|manta-views/i.test(text)) return { views: null, report: null };
+  // on a page with boards, their marks aren't an attempt to declare controls: only another mark is
+  const declares = /data-manta-board(?![a-z0-9-])/i.test(text) ? /data-manta-(?!(?:board|canvas)(?![a-z0-9-]))|manta-views/i : /data-manta-|manta-views/i;
+  if (!declares.test(text)) return { views: null, report: null };
 
   const choices = new Map();
   const actions = new Map();

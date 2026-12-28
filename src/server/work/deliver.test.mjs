@@ -9,6 +9,7 @@ import { createRunLookup } from "./runLookup.mjs";
 import { createArtifactRecorder } from "./artifactRecorder.mjs";
 import { createDeliver, parseDeliverArgs, normaliseTitle, TEXT_MAX_BYTES, REPORT_MAX_BYTES } from "./deliver.mjs";
 import { readPageBoards } from "./pageViews.mjs";
+import { loadManta } from "../../../scripts/opencode-v2/manta-plugin-kit.mjs";
 import { createPageStore, PAGE_MAX_BYTES } from "./pageStore.mjs";
 import { readConfinedFile } from "./confinedFile.mjs";
 import { createArtifactToolRoutes } from "../requests/artifactToolRoutes.mjs";
@@ -765,4 +766,35 @@ test("delivering a page with boards: the answer carries the line, a page without
     const plain = await r.call(page({ title: "Plain" }), { ids: { ...IDS, callID: "call_plain" } });
     assert.equal("boards" in plain.body, false);
   } finally { r.close(); }
+});
+
+// The answer as the model reads it: what the box says, put together by the `deliver` tool.
+test("the delivery answer says nothing about controls for a page whose only marks are its boards", async () => {
+  const { tree, imp } = await loadManta("b0a2".repeat(8));
+  const r = rig();
+  try {
+    const { createTools } = await imp("tools/deliver.mjs");
+    let n = 0;
+    const answer = async (extra) => {
+      const title = `Mock ${++n}`;
+      writeFileSync(join(r.work, "mock.html"), PAGE_HTML(extra));
+      const { body } = await r.call(page({ title }), { ids: { ...IDS, callID: `call_${n}` } });
+      const said = await createTools(async () => body).deliver.execute({ kind: "page", title, path: "mock.html" }, IDS);
+      const head = `Delivered "${title}" (${body.id}). It is in the person's Ready list and the project's Artifacts. Mention it in one sentence.`;
+      assert.ok(said.startsWith(head), said);
+      return said.slice(head.length);
+    };
+    const boards = rowed(board("A") + board("B"));
+    const line = '\nBoards: "A", "B" on a canvas.';
+    const none = "\nControls read from this page: none. The page was delivered as a plain page.\nNot read: none";
+    assert.equal(await answer(boards), line);
+    // a control mark beside the boards, valid or misspelled, is read and said as before
+    assert.equal(await answer(`<select data-manta-control="theme"><option>light</option><option>dark</option></select>${boards}`), `\nControls read from this page:\n- theme: 2 options, no result named\nNot read: none${line}`);
+    assert.equal(await answer(`<button data-manta-contro="go">Go</button>${boards}`), none + line);
+    assert.equal(await answer(`<button data-manta-boards="x">Go</button>${boards}`), none + line);
+    // no boards: as before
+    assert.equal(await answer(""), "");
+    assert.equal(await answer(`<button data-manta-contro="go">Go</button>`), none);
+    assert.equal(await answer("<div data-manta-canvas></div>"), none);
+  } finally { r.close(); tree.cleanup(); }
 });
