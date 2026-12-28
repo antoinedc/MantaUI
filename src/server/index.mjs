@@ -3541,11 +3541,12 @@ const sideChats = createSideChats({
   // read strictly: an unreadable question store must fail the list, not look like "no question"
   promptOrigins, correlator: commandCorrelator, card: strictCard(taskQuestions), answerRecommended: (id, messageID) => taskQuestions.answerRecommended(id, messageID), runningSessions: () => sessionStatus.runningSessionIds(),
   publish: BUS_PUBLISH_DEPS.publish, subscribe: (listener) => bus.subscribe(listener), readJsonBody: (req) => readJsonBody(req), respondJson,
+  landed: agentsEngine.trackerHost.landed, rules: (project) => projectRulesFor(project), // (built below; asked long after boot)
 });
 sideChatsRef = sideChats;
 oc.setAskReader(sideChats.reader);
 void sideChats.reader.start(); // (catches and logs its own failures)
-startPoller(() => sideChats.work.sweep(), { intervalMs: 60_000, label: "asks-sweep", skip: backoffWhileOcQueued("asks-sweep") });
+startPoller(() => sideChats.work.sweep().then(() => sideChats.checker.tick()), { intervalMs: 60_000, label: "asks-sweep", skip: backoffWhileOcQueued("asks-sweep") });
 // Consolidated work, phase 2: the topic planner. It reads (tmux, the stores, the history database in the db worker) and PLANS: it applies nothing,
 // posts nothing and writes only its own store (`topics/state.sqlite`) and report. First plan two minutes after boot; the 60 s sweep carries an
 // unfinished run on. The migration is applied ONCE: after that the planner starts no run (no daily re-plan, no model spend).

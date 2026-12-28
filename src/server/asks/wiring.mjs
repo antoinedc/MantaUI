@@ -1,18 +1,46 @@
 // Side chats put together for index.mjs (spec 2026-12-27-asks-part-2-build): the working conversations, the reader, the `ask_line` tool and
 // the list's data, over the box's own services. It is a module of its own so a test can run the real wiring over a made-up box
 // (wiring.test.mjs). Nothing here does anything until `asks.lineProjects` names a project.
+import { DatabaseSync } from "node:sqlite";
+import { splitAttachedFiles } from "../../shared/attachedFiles.mjs";
 import { createUserStarted } from "../chatCommandRules.mjs";
+import { statePath } from "../../shared/paths.mjs";
 import { TOOL_SCOPE, withAsksScope } from "../toolScopes.mjs";
 import { createListChanges } from "./changes.mjs";
+import { CHECKER_ON } from "./checker/index.mjs";
+import { createFacts } from "./checker/packet.mjs";
+import { createChecker } from "./checker/queue.mjs";
 import { createSessionFacts } from "./engine.mjs";
 import { createLineRoute, createLineTool } from "./lineTool.mjs";
 import { createAskQuestions } from "./questions.mjs";
 import { createAskNotes } from "./notes.mjs";
 import { createAsksRead } from "./read.mjs";
+import { assistantEvents, isUserMessage, messageText } from "./reader/packet.mjs";
 import { createModelFor, createReader } from "./reader/queue.mjs";
 import { createAskStore } from "./store.mjs";
 import { createTies } from "./ties.mjs";
 import { createAskWork } from "./work.mjs";
+
+/** A delivered file's name, from the deliveries' own store, read only. */
+function deliveredName(id) {
+  const db = new DatabaseSync(statePath("requests", "deliverables", "receipts.sqlite"), { readOnly: true });
+  try {
+    return JSON.parse(db.prepare("SELECT data FROM receipt WHERE id=?").get(id)?.data ?? "null")?.label ?? null;
+  } finally {
+    db.close();
+  }
+}
+
+/** What was answered about a line: the reply to its newest message, or the conversation's newest reply. */
+async function replyText(listMessages, sessionID, messageID) {
+  const all = await listMessages(sessionID, { limit: 80 });
+  const from = messageID ? all.findIndex((m) => m.info.id === messageID) : -1;
+  if (messageID && from < 0) return "";
+  const rest = all.slice(from + 1);
+  const end = messageID ? rest.findIndex(isUserMessage) : -1;
+  const events = (end < 0 ? rest : rest.slice(0, end)).filter((m) => m.info.role === "assistant").flatMap(assistantEvents);
+  return events.map((e) => (e.kind === "reply" ? e.text : `(${e.kind}: ${e.text})`)).join("\n");
+}
 
 /**
  * @param {object} deps
@@ -29,10 +57,12 @@ import { createAskWork } from "./work.mjs";
  * @param {() => Iterable<string>} deps.runningSessions
  * @param {(event: {kind: string, payload: object}) => void} deps.publish
  * @param {(listener: (event: object) => void) => void} deps.subscribe  the bus publish goes to
+ * @param {Function} deps.landed  the box's landed check (agents.mjs `createLandedCheck`), for the line checker
+ * @param {(project: string) => Promise<string>} deps.rules  the project's written rules (projectRules.mjs), for the line checker
  */
 export function createSideChats({
   handle, asks, oc, handoff, delegate, agents, promptOrigins, correlator, card, answerRecommended, runningSessions, publish, subscribe, readJsonBody, respondJson,
-  warn = console.warn,
+  landed, rules, checkerOn = CHECKER_ON, checkLimitMs, deliveryOf = deliveredName, now, warn = console.warn,
 }) {
   const { lineEnabled, lineProjects } = asks;
   const thread = (sid) => handoff.thread(sid);
@@ -44,7 +74,7 @@ export function createSideChats({
     handle, lineEnabled, lineProjects, thread, userStarted, commandOf: (id) => correlator.originOf(id),
     readMessage: (sid, id) => oc.getMessage(sid, id), readMessageStrict: (sid, id) => oc.readMessageStrict(sid, id),
     listInbox: (sid) => oc.listInbox(sid), readSession: (sid) => oc.readSession(sid), createSession: (args) => oc.createSession(args),
-    send: (args) => handoff.admitPrompt(args), postSynthetic: (sid, body) => handoff.admitSynthetic(sid, body),
+    now, send: (args) => handoff.admitPrompt(args), postSynthetic: (sid, body) => handoff.admitSynthetic(sid, body),
     isRunning: async (sid) => (await oc.getSessionStatus(sid)) !== "idle",
     runs, repointSessions: (args) => delegate.repointSessions(args), card, publish, warn,
     inProject: async (sid, project) => (await facts(sid)).project === project,
@@ -89,7 +119,26 @@ export function createSideChats({
 
   const ties = createTies({ store: createAskStore({ handle }), lineProjects, timeline: (sid, o) => oc.listRawTimeline(sid, o), publish });
   const tieLoose = (sid) => ties.tieLoose(sid).catch((e) => warn(`[asks] couldn't tie what ${sid} made to a line:`, e?.message ?? e));
-  const listChanged = createListChanges({ store: createAskStore({ handle }), askOfSession: work.askOfSession, lineProjects, lineEnabled, publish, tieLoose });
+  const factsStore = createAskStore({ handle });
+  const { factsOf } = createFacts({
+    handle, store: factsStore, runs, card, landed, deliveryOf, now,
+    folderOf: async (project) => (await agents.registeredFoldersOf(project))[0] ?? null,
+  });
+  const checker = createChecker({
+    on: checkerOn, limitMs: checkLimitMs, handle, store: factsStore, work, factsOf, rules, lineProjects, thread, publish, tieLoose, now, warn,
+    generate: (a) => oc.generateTextStrict(a),
+    modelFor: createModelFor({ listModels: () => oc.listModels(), lastUsedModel: (sid) => oc.lastUsedModel(sid) }),
+    readMessage: async (sid, id) => {
+      for (const s of thread(sid).parts.map((p) => p.sessionId).reverse()) {
+        const m = await oc.getMessage(s, id);
+        if (m) return splitAttachedFiles(messageText(m)).text;
+      }
+      return null;
+    },
+    replyOf: (sid, messageID) => replyText((s, o) => oc.listMessages(s, o), sid, messageID),
+    isRunning: async (sid) => (await oc.getSessionStatus(sid)) !== "idle", listInbox: (sid) => oc.listInbox(sid),
+  });
+  const listChanged = createListChanges({ store: createAskStore({ handle }), askOfSession: work.askOfSession, lineProjects, lineEnabled, publish, tieLoose, checker });
   subscribe((evt) => void listChanged(evt).catch((e) => warn("[asks] couldn't tell whether the list changed:", e?.message ?? e)));
 
   return {
@@ -99,7 +148,11 @@ export function createSideChats({
     questions,
     asksRead,
     /** A pull request merged (agentMerge.mjs). */
-    onMerged: ties.onMerged,
+    onMerged: async (merge) => {
+      const line = await ties.onMerged(merge);
+      checker.note([line], "merge");
+    },
+    checker,
     lineRoute: createLineRoute({ tool: lineTool, readJsonBody, respondJson, warn }),
     /** The correlator tied a message to its slash command: only now is it known to be one, so it is read now. */
     noteCommand({ sessionId, messageID, name, arguments: args }) {
