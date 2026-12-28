@@ -2,7 +2,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { box, PROJECT } from "../../fixtures/sideChatsBox.mjs";
-import { CHECKER_ON } from "./index.mjs";
 import { createFacts, RULES_MAX } from "./packet.mjs";
 import { CALLS_A_DAY } from "./queue.mjs";
 import { createProjectRules } from "../../projectRules.mjs";
@@ -25,7 +24,7 @@ const nobody = (why) => answer("nobody", { why });
 function checked(t, { on = true, limitMs } = {}) {
   const w = box(t, {
     wiring: (w) => ({
-      ...(on ? { checkerOn: true } : {}),
+      checkerOn: on,
       checkLimitMs: limitMs,
       now: () => Date.now() + (w.ahead ?? 0),
       rules: async () => w.rules,
@@ -411,8 +410,7 @@ test("at the day's cap no call is made, and it is said once", async (t) => {
   assert.equal(w.warnings.filter((m) => m.includes("line checks today")).length, 1);
 });
 
-test("13. with CHECKER_ON false there is no call and no write", async (t) => {
-  assert.equal(CHECKER_ON, false);
+test("13. switched off, there is no call and no write", async (t) => {
   const w = checked(t, { on: false });
   const line = w.line();
   w.task(line, { commit: SHA });
