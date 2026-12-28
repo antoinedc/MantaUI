@@ -152,9 +152,9 @@ code{font:12.5px/1.4 var(--font-mono);overflow-wrap:anywhere}
 </head>
 <body>
 <div class="demo" role="region" aria-label="Mockup controls, not part of the design">
-  <label>State <select id="d-state"></select></label>
-  <label>Theme <select id="d-theme"><option>light</option><option>dark</option></select></label>
-  <label>Width <select id="d-w"><option>1280</option><option>1000</option><option>800</option><option>390</option></select></label>
+  <label>State <select id="d-state" data-manta-control="state"></select></label>
+  <label>Theme <select id="d-theme" data-manta-control="theme"><option>light</option><option>dark</option></select></label>
+  <label>Width <select id="d-w" data-manta-control="width"><option>1280</option><option>1000</option><option>800</option><option>390</option></select></label>
   <label><input type="checkbox" id="d-notes" checked> Notes</label>
   <span id="about"></span>
 </div>
@@ -181,6 +181,34 @@ code{font:12.5px/1.4 var(--font-mono);overflow-wrap:anywhere}
   <li><span class="new">New 2</span> <b>Agent hours</b>. Asked for. The box doesn’t record them today: cost and hours count from the update that brings this page.</li>
 </ol></section>
 </div>
+
+<script type="application/json" id="manta-views">
+{ "v": 1,
+  "choices": { "state": { "label": "State", "values": {
+    "running": {"label": "Usual case", "shows": "servers-running"},
+    "idle": {"label": "Nothing running", "shows": "servers-idle"},
+    "first": {"label": "Never used", "shows": "servers-first"},
+    "started": {"label": "First day after the update", "shows": "servers-started"},
+    "month": {"label": "After a month", "shows": "servers-month"},
+    "full": {"label": "Sandbox limit reached", "shows": "servers-full"},
+    "daily": {"label": "Daily limit reached", "shows": "servers-daily"},
+    "account": {"label": "Provider’s own limit reached", "shows": "servers-account"},
+    "refused": {"label": "Key refused", "shows": "servers-refused"},
+    "silent": {"label": "Freestyle not answering", "shows": "servers-silent"},
+    "server": {"label": "Own server not answering", "shows": "servers-server"},
+    "address": {"label": "Key saved, box not reachable", "shows": "servers-address"},
+    "off": {"label": "Off, no key", "shows": "servers-off"},
+    "removed": {"label": "Off after use", "shows": "servers-removed"},
+    "settings": {"label": "Off in the box’s settings", "shows": "servers-settings"},
+    "switching": {"label": "Changing key", "shows": "servers-switching"},
+    "unknown": {"label": "Box can’t tell", "shows": "servers-unknown"},
+    "older": {"label": "Older box", "shows": "servers-older"},
+    "loading": {"label": "Loading", "shows": "servers-loading"},
+    "error": {"label": "Couldn’t load", "shows": "servers-error"},
+    "later": {"label": "LATER: three providers", "shows": "servers-later"}
+  } } },
+  "actions": { "retry": { "label": "Try again", "when": { "state": "error" }, "shows": "servers-running" } } }
+</script>
 
 <script>
 const $=(id)=>document.getElementById(id), esc=(s)=>String(s).replace(/[&<>"]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -221,27 +249,27 @@ const JAN=LEFT.slice(0,2).map((r,i)=>[r[0],r[1],['29 Jan, 11:20','31 Jan, 14:05'
 const month=(o={})=>P({days:W,dates:WEEK,total:[318.60,2070],since:'last 30 days',left:2,rows:JAN,...o});
 const SILENT={name:'hetzner-fsn1',pill:['danger','No contact since 14:02','If it isn’t back by 14:32, its 4 tasks are stopped and your chat is told. Check that it’s on and online. If it is, run a new Add server command on it to repair the connection.'],read:['4 tasks running']};
 const STATES={
-  running:['Usual case','Invented figures and names.',()=>[P()]],
-  idle:['Nothing running','A new user’s limits, a few tasks so far.',()=>[fresh({days:[[.24,1.6],[1.11,7.4]],dates:['Today','25 Dec'],since:'since 25 Dec'})]],
-  first:['Never used','The key was just saved.',()=>[fresh()]],
-  started:['First day after the update','Freestyle was in use before, but the box has only just started counting for this page. Cost and hours start together, so they always match.',()=>[P({days:[[1.71,11.4]],today:14.10,since:'since 14:05 today'})]],
-  month:['After a month','Invented figures at today’s size and price.',()=>[month()]],
-  full:['Sandbox limit reached','Normal on a busy day, so it is grey, like a full server.',()=>[P({state:'full',running:16})]],
-  daily:['Daily limit reached','Manta stops before the limit: it counts what the running tasks could still cost.',()=>[P({state:'daily_limit',running:16,days:[[52.60,346],...SAMPLE.slice(1)]})]],
-  account:['Provider’s own limit reached','The account can’t get more sandboxes from Freestyle.',()=>[P({state:'account_full',running:5,until:'14:20'})]],
-  refused:['Key refused','',()=>[P({state:'key_refused',running:2})]],
-  silent:['Freestyle not answering','The figures are the box’s own, so they stay.',()=>[P({state:'unreachable',at:'14:02'})]],
-  server:['Own server not answering','As built today; unchanged.',()=>[P()]],
-  address:['Key saved, box not reachable','For example a box that is only on Tailscale.',()=>[fresh({state:'no_address'})]],
-  off:['Off, no key','What most people see at first.',()=>[fresh({state:'off'})]],
-  removed:['Off after use','The key was removed. Past usage stays.',()=>[P({state:'off',running:0,left:3,rows:LEFT.slice(0,3)})]],
-  settings:['Off in the box’s settings','Turned off by hand in the box’s settings file, with the key still there.',()=>[fresh({state:'off',why:1})]],
-  switching:['Changing key','For the short time until the box uses a new key.',()=>[P({state:'switching'})]],
-  unknown:['Box can’t tell','The part of the box that runs sandboxes doesn’t answer. The servers still show.',()=>[fresh({state:'unknown'})]],
-  older:['Older box','The app is newer than the box.',()=>null],
-  loading:['Loading','',()=>null],
-  error:['Couldn’t load','Try again plays.',()=>null],
-  later:['LATER: three providers','Not part of what ships. Invented providers and figures.',()=>[
+  running:['Invented figures and names.',()=>[P()]],
+  idle:['A new user’s limits, a few tasks so far.',()=>[fresh({days:[[.24,1.6],[1.11,7.4]],dates:['Today','25 Dec'],since:'since 25 Dec'})]],
+  first:['The key was just saved.',()=>[fresh()]],
+  started:['Freestyle was in use before, but the box has only just started counting for this page. Cost and hours start together, so they always match.',()=>[P({days:[[1.71,11.4]],today:14.10,since:'since 14:05 today'})]],
+  month:['Invented figures at today’s size and price.',()=>[month()]],
+  full:['Normal on a busy day, so it is grey, like a full server.',()=>[P({state:'full',running:16})]],
+  daily:['Manta stops before the limit: it counts what the running tasks could still cost.',()=>[P({state:'daily_limit',running:16,days:[[52.60,346],...SAMPLE.slice(1)]})]],
+  account:['The account can’t get more sandboxes from Freestyle.',()=>[P({state:'account_full',running:5,until:'14:20'})]],
+  refused:['',()=>[P({state:'key_refused',running:2})]],
+  silent:['The figures are the box’s own, so they stay.',()=>[P({state:'unreachable',at:'14:02'})]],
+  server:['As built today; unchanged.',()=>[P()]],
+  address:['For example a box that is only on Tailscale.',()=>[fresh({state:'no_address'})]],
+  off:['What most people see at first.',()=>[fresh({state:'off'})]],
+  removed:['The key was removed. Past usage stays.',()=>[P({state:'off',running:0,left:3,rows:LEFT.slice(0,3)})]],
+  settings:['Turned off by hand in the box’s settings file, with the key still there.',()=>[fresh({state:'off',why:1})]],
+  switching:['For the short time until the box uses a new key.',()=>[P({state:'switching'})]],
+  unknown:['The part of the box that runs sandboxes doesn’t answer. The servers still show.',()=>[fresh({state:'unknown'})]],
+  older:['The app is newer than the box.',()=>null],
+  loading:['',()=>null],
+  error:['Try again plays.',()=>null],
+  later:['Not part of what ships. Invented providers and figures.',()=>[
     fresh({name:'Acme Sandboxes',key:'ACME_SANDBOXES_KEY',state:'off'}),
     month({name:'Example Cloud',key:'EXAMPLE_CLOUD_KEY',state:'daily_limit',running:4,max:10,limit:20,each:'4 cores, 8 GB memory, about $0.21 an hour',days:[[17.30,71],[9.10,38],[0,0],[0,0],[12.40,52],[6.80,29],[3.20,14]],total:[104.90,438],left:1,rows:[[LEFT[3][0],LEFT[3][1],'30 Jan, 09:12']]}),
     month()]],
@@ -266,22 +294,23 @@ function provider(f,i){
 }
 let id='running', said='';
 function draw(){
-  const d=STATES[id][2](), bones='<ul class="card" aria-busy="true" aria-label="Loading servers">'+'<li><span class="sk" style="width:140px;margin:5px 0 12px"></span><span class="sk" style="width:min(300px,100%);margin-bottom:5px"></span></li>'.repeat(2)+'</ul>';
+  const d=STATES[id][1](), bones='<ul class="card" aria-busy="true" aria-label="Loading servers">'+'<li><span class="sk" style="width:140px;margin:5px 0 12px"></span><span class="sk" style="width:min(300px,100%);margin-bottom:5px"></span></li>'.repeat(2)+'</ul>';
   $('later').hidden=id!=='later'; $('said').textContent=said;
   $('add').innerHTML=['loading','error'].includes(id)?'':`<button class="btn primary" data-asis>${PLUS}Add server</button>`;
-  $('problem').innerHTML=id==='error'?'<div class="callout bad" role="alert"><p><b>Couldn’t load your servers.</b> The box didn’t answer.</p><button class="btn" data-retry>Try again</button></div>':'';
+  $('problem').innerHTML=id==='error'?'<div class="callout bad" role="alert"><p><b>Couldn’t load your servers.</b> The box didn’t answer.</p><button class="btn" data-retry data-manta-control="retry">Try again</button></div>':'';
   const remove='<button class="btn" data-asis aria-label="Remove hetzner-fsn1">Remove…</button>';
   $('list').innerHTML=id==='error'?'':id==='loading'?bones:`<ul class="card" aria-label="Servers">${server('my-box','This box',['ok','Ready',''],['2 of 10 tasks running','Processor 34% used','Memory 52% used','90 GB disk free'])}${id==='server'?server(SILENT.name,'',SILENT.pill,SILENT.read,remove):server('hetzner-fsn1','',['quiet','Full',''],['4 of 4 tasks running','Processor 71% used','Memory 66% used','182 GB disk free'],remove)}</ul>`;
   $('sandboxes').hidden=id==='error';
   $('sandboxes').innerHTML=`<h2 class="group-h" id="sandboxes-h">Sandboxes ${mark(1)}</h2>`+(id==='loading'?bones.replace('servers','sandboxes').replace(/(<li>.*?<\/li>).*<\/ul>/,'$1</ul>'):d?`<ul class="panels">${d.map(provider).join('')}</ul>`:'<p class="foot" role="note">Update your box to see sandboxes here</p>');
-  $('about').textContent=STATES[id][1];
+  $('about').textContent=STATES[id][0];
+  $('page').dataset.result='servers-'+id;
 }
 document.addEventListener('click',(e)=>{if(e.target.closest('[data-retry]')){load('running');return document.querySelector('.btn.primary').focus()}const b=e.target.closest('[data-asis]');if(!b)return;const was=b.getAttribute('aria-label');said='Mockup: this button works as it does today, so it isn’t played here.';draw();(was?document.querySelector(`[aria-label="${was}"]`):document.querySelector('.btn.primary')).focus()});
 
 /* ---------- mockup bar ---------- */
 $('rail').innerHTML=[['General'],['SETUP',1],['Box'],['Servers'],['Accounts'],['Models'],['Background work'],['AGENT',1],['Sessions'],['Knowledge'],['Research sources'],['Files'],['Extensions'],['Secrets'],['Voice']].map(([t,g])=>g?`<div aria-hidden="true">${t}</div>`:t==='Servers'?`<button aria-current="page">${t}</button>`:`<button disabled title="Not part of this mockup">${t}</button>`).join('');
 const q=new URLSearchParams(location.search);
-$('d-state').innerHTML=Object.entries(STATES).map(([k,[l]])=>`<option value="${k}">${l}</option>`).join('');
+$('d-state').innerHTML=Object.entries(JSON.parse($('manta-views').textContent).choices.state.values).map(([k,v])=>`<option value="${k}">${v.label}</option>`).join('');
 const load=(s)=>{id=STATES[s]?s:'running';said='';$('d-state').value=id;draw()}; $('d-state').onchange=(e)=>load(e.target.value);
 const theme=(t)=>{document.documentElement.dataset.theme=t;$('d-theme').value=t}; $('d-theme').onchange=(e)=>theme(e.target.value);
 const width=(w)=>{document.documentElement.style.setProperty('--w',w+'px');$('d-w').value=w}; $('d-w').onchange=(e)=>width(e.target.value);

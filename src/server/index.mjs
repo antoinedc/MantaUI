@@ -1211,7 +1211,8 @@ seatAssigner.start();
 // flushes. `httpDrain` is created where the listeners are (below); a signal before that has nothing to drain.
 let httpDrain = null;
 installShutdownFlush({
-  drain: () => httpDrain?.drain(),
+  // (a voice call's waiting notifications go out first: the call's end released them)
+  drain: () => push.drainAfterNews(() => httpDrain?.drain()),
   // Also waits for the store writes already started (jsonStore.mjs), so a background write queued just before the signal lands.
   flush: () => Promise.allSettled([(async () => seatAssigner.flush())(), (async () => backgroundBudget.flushEvidence())(), settleJsonWrites(), workers.close(), windowsTrial.flush()]),
 });
@@ -1917,7 +1918,7 @@ const questionProjectOf = createQuestionProjectOf(() => knowledgeLayer);
 const taskQuestions = createTaskQuestions({
   linkAsk,
   // side chats are built further down
-  askQuestions: { shownIn: async (sid) => sideChatsRef?.questions.shownIn(sid), mainFor: async (id) => sideChatsRef?.questions.mainFor(id) },
+  askQuestions: { shownIn: async (sid) => sideChatsRef?.questions.shownIn(sid), shownBy: async (id) => sideChatsRef?.questions.shownBy(id) },
   delegate: delegateEngine,
   oc,
   publish: (payload) => {
@@ -2241,13 +2242,12 @@ forgeRulesEngine = createRulesEngine({
       link,
     });
   },
-  notify: async ({ message, event }) =>
-    push.fireNotify({
-      source: "forge",
-      message: message ?? "Forge event",
-      title: event?.type ?? "Forge",
-      urgent: false,
-    }),
+  // not awaited: a forge gives its webhook 10 s, and a notification said in a voice call can take 30
+  notify: async ({ message, event }) => {
+    void push
+      .fireNotify({ source: "forge", message: message ?? "Forge event", title: event?.type ?? "Forge", urgent: false })
+      .catch((e) => console.warn(`[forge-rules] couldn't notify: ${e?.message ?? e}`));
+  },
   invalidateInbox: async ({ repoKey }) => {
     // The inbox cache is invalidated on the bus; the engine never logs or
     // wakes a session for an inbox verb.
@@ -4140,6 +4140,8 @@ const voice = createVoice({
   },
 });
 voice.keepLog();
+// a notification about to go out during a call is said instead (voice/news.mjs)
+push.setNewsOffer(voice.offer);
 // before the drain closes the sockets: the window is told the call ended
 for (const signal of ["SIGTERM", "SIGINT"]) process.prependListener(signal, () => void voice.close());
 // Which project's secrets a conversation gets (the card's RPC channels, the agent's /api/secrets tools and secret_share).

@@ -435,6 +435,8 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
       version: before + 1, latestId: versions[0]?.id ?? r.id, versions,
       ...changesOf(before + 1, payload.changes),
       feedback: Array.isArray(payload.feedback) ? payload.feedback : [],
+      // what the page declared its own controls show (`pageViews.mjs`), for notes to remember and reopen their screen; absent on a plain page
+      ...(payload.views ? { views: payload.views } : {}),
     };
   }
   /**

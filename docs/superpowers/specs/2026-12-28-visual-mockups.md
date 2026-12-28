@@ -1,6 +1,8 @@
 # Visual mockups: boards, editing tools and voice (converged proposal)
 
-28 Dec 2026. Status: **proposal, nothing built.** Every new control here is unapproved until the user says yes (§13).
+28 Dec 2026. Status: **building approved; step 1 in progress.** The user saw the clickable example on 28 Dec 2026 and said "this is
+great lets go". The lead took the recommended answers to the two open decisions (§13): **a**, a mockup opens in Use; **b**, other
+pages get the same toolbar with only Use and Comment. The paragraphs below are the history that led there.
 The page the user reads: `docs/screens/visual-mockups/proposal.html` (one file, no network, works in the locked frame).
 
 Two models (Astra 6.3 and Fable 5.2) each wrote a proposal without seeing the other's, then criticised both. This is the one
