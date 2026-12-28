@@ -98,7 +98,7 @@ test("the model is told to ask in French; an English call's request is unchanged
   const input = { commands: COMMANDS, words: "x", screen: HOME, projects: [] };
   assert.deepEqual(buildRequest({ ...input, language: "en" }), buildRequest(input));
   assert.match(buildRequest({ ...input, language: "fr" }).instructions, /question.*French.*"tu"/s);
-  assert.deepEqual(readChoice({ output: [] }, COMMANDS, "fr"), { kind: "unclear", question: "Qu'est-ce que je dois faire ?" });
+  assert.deepEqual(readChoice({ output: [] }, COMMANDS, "fr"), { kind: "unclear", question: "Qu'est-ce que je dois faire ?", why: "no_call" });
 });
 
 test("a French call says French sentences: results, what's new, what it can't do, the silence", async () => {

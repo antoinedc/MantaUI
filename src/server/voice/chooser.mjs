@@ -133,29 +133,31 @@ function inputFits(schema, args) {
   });
 }
 
-/** The model's reply as a choice. No function, an unknown name or input that doesn't fit is a question. */
+/** The model's reply as a choice. No function, an unknown name or input that doesn't fit is a question; `why` says which, for the log. */
 export function readChoice(data, commands, language = "en") {
   const fallback = textsFor(language).unclear;
-  const ask = { kind: "unclear", question: fallback };
+  const ask = (why) => ({ kind: "unclear", question: fallback, why });
   const call = (data?.output ?? []).find((item) => item.type === "function_call");
-  if (!call) return ask;
+  if (!call) return ask("no_call");
   let args;
   try {
     args = JSON.parse(call.arguments || "{}");
   } catch {
-    return ask; // input that can't be read is input that doesn't fit: ask
+    return ask("bad_input"); // input that can't be read is input that doesn't fit
   }
   if (call.name === "not_for_manta") return { kind: "not_for_manta" };
   if (call.name === "unclear") {
     const q = String(args?.question ?? "").trim();
-    return { kind: "unclear", question: q && wordCount(q) <= QUESTION_MAX_WORDS ? q : fallback };
+    if (!q) return ask("bad_input");
+    return wordCount(q) <= QUESTION_MAX_WORDS ? { kind: "unclear", question: q, why: "asked" } : ask("too_long");
   }
   if (call.name === "no_such_command") {
     const wanted = String(args?.wanted ?? "").trim().replace(/[.!?]+$/, "");
     return { kind: "no_such_command", wanted: wanted && wordCount(wanted) <= WANTED_MAX_WORDS ? wanted : null };
   }
   const command = commands.find((c) => c.name === call.name);
-  if (!command || !inputFits(command.input, args)) return ask;
+  if (!command) return ask("unknown");
+  if (!inputFits(command.input, args)) return ask("bad_input");
   return { kind: "command", name: command.name, args };
 }
 

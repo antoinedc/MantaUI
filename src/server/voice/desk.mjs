@@ -262,6 +262,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     });
     entry.result = choice.kind === "command" ? choice.name : choice.kind;
     if (choice.kind !== chosen.kind) entry.checkFailed = chosen.name;
+    if (choice.why) entry.why = choice.why;
 
     if (choice.kind === "not_for_manta") {
       if (choice.declined) carry = null;

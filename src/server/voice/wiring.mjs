@@ -27,6 +27,14 @@ export function readVoiceKey({ load = loadSecretsStrict, warn = console.warn } =
 }
 
 /**
+ * The lookup's reader of a project's newest conversations: its four most recently updated top-level ones, internal ones left out, read
+ * from the database so that a restart forgets nothing.
+ * @param {{ sessionsFor: (slug: string) => string[], internalSessions: () => Promise<Iterable<string>>, runDbTask: Function }} deps
+ */
+export const newestSessionsOf = ({ sessionsFor, internalSessions, runDbTask }) => async (slug) =>
+  (await runDbTask("newestSessions", { ids: sessionsFor(slug), exclude: [...(await internalSessions())], limit: 4 }, { lane: "user", timeoutMs: 5_000 })).ids;
+
+/**
  * @param {object} deps
  * @param {() => Promise<object>} deps.configGet
  * @param {(channel: string, arg?: unknown) => Promise<any>} deps.rpc  the same handlers the buttons use
