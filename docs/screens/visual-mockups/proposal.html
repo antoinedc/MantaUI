@@ -35,6 +35,7 @@ button, textarea { font: inherit; color: inherit; }
 h1 { font-size: 26px; line-height: 1.2; font-weight: 600; letter-spacing: -.01em; margin-top: 4px; }
 .lede { color: var(--tx2); max-width: 74ch; margin-top: 8px; }
 section.wrap { padding-top: 34px; }
+section.ex { padding-top: 8px; }
 h2 { font-size: 18px; font-weight: 600; line-height: 1.3; }
 .sub { color: var(--tx2); margin-top: 4px; max-width: 74ch; }
 .xs { font-size: 12px; color: var(--tx3); }
@@ -148,7 +149,7 @@ h2 { font-size: 18px; font-weight: 600; line-height: 1.3; }
 .ni .w { display: block; color: var(--tx2); font-size: 12px; }
 .ni .tx { display: block; overflow-wrap: anywhere; }
 .ni .o { display: block; font-size: 12px; margin-top: 2px; }
-.ni .o.built { color: var(--ok); } .ni .o.open { color: var(--warn); } .ni .o.mine { color: var(--accent); }
+.ni .o.built { color: var(--ok); } .ni .o.open { color: var(--warn); } .ni .o.yours { color: var(--accent); }
 .nempty { margin-top: 8px; font-size: 13px; color: var(--tx2); }
 .nacts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
 .sentline { margin-top: 10px; font-size: 13px; padding: 7px 9px; border-radius: var(--r-sm); background: var(--ok-bg); }
@@ -186,7 +187,7 @@ th { font-size: 12px; color: var(--tx3); font-weight: 600; white-space: nowrap; 
 tr:last-child td { border-bottom: 0; }
 td:first-child { font-weight: 600; }
 td.pick { background: var(--accent-soft); }
-.decide { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-top: 14px; }
+.decide { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px 28px; margin-top: 16px; }
 .dcard { background: var(--card); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 14px 16px; }
 .dcard h3 { font-size: 15px; font-weight: 600; line-height: 1.35; }
 .dcard p { font-size: 13px; margin-top: 6px; color: var(--tx2); }
@@ -204,7 +205,7 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
   h1 { font-size: 22px; }
   .wrap { padding: 0 12px; } .top { padding: 18px 12px 0; }
   /* on a phone the boards stack and the page scrolls as usual: no pan, no zoom */
-  .zoomer { display: none; }
+  .zoomer, .c-how { display: none; }
   .surface { height: auto; overflow: visible; touch-action: auto; cursor: auto; }
   .plane { position: static; transform: none !important; flex-direction: column; align-items: center; width: auto; gap: 18px; padding: 14px 12px 18px; }
   .board { width: min(var(--w), 100%); }
@@ -224,7 +225,7 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
   <p class="lede">Mockups stay real, working pages, and would gain three things: boards side by side, resizing inside Add a note, and controls that your click, your note and your voice all press the same way.</p>
 </header>
 
-<section class="wrap" aria-labelledby="ex-h">
+<section class="wrap ex" aria-labelledby="ex-h">
   <h2 id="ex-h" class="vh">Working example</h2>
   <p class="sim"><b>Try it: the frame below works.</b> Simulated in it: voice (you press a line instead of saying it), Send and the agent’s next version, and keeping notes after a restart. Controls marked <span class="tag">Proposal</span> do not exist in the product today.</p>
 
@@ -238,19 +239,19 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
       <button type="button" class="btn" id="notesbtn">Add a note</button>
     </div>
 
-    <!-- The mockup's own controls. Each is marked, and each option names what must be showing afterwards. -->
+    <!-- The mockup's own controls. Each option says which choice it sets, to what, and (for "Show") what must be showing afterwards. -->
     <div class="mbar" id="mbar">
       <div class="ctl"><span id="l-state">Show</span>
-        <div class="opts" role="group" aria-labelledby="l-state" data-manta-control="state">
-          <button type="button" data-value="ready" data-manta-shows="capacity-ready" aria-pressed="true">Usual case</button>
-          <button type="button" data-value="full" data-manta-shows="capacity-full" aria-pressed="false">Sandbox limit reached</button>
-          <button type="button" data-value="error" data-manta-shows="load-error" aria-pressed="false">Couldn’t load</button>
-          <button type="button" data-value="paused" data-manta-shows="capacity-paused" aria-pressed="false">Paused</button>
+        <div class="opts" role="group" aria-labelledby="l-state" id="m-state">
+          <button type="button" data-manta-control="state" data-manta-value="ready" data-manta-shows="capacity-ready" aria-pressed="true">Usual case</button>
+          <button type="button" data-manta-control="state" data-manta-value="full" data-manta-shows="capacity-full" aria-pressed="false">Sandbox limit reached</button>
+          <button type="button" data-manta-control="state" data-manta-value="error" data-manta-shows="load-error" aria-pressed="false">Couldn’t load</button>
+          <button type="button" data-manta-control="state" data-manta-value="paused" data-manta-shows="capacity-paused" aria-pressed="false">Paused</button>
         </div></div>
       <div class="ctl"><span id="l-rows">Rows</span>
-        <div class="opts" role="group" aria-labelledby="l-rows" data-manta-control="rows">
-          <button type="button" data-value="comfortable" aria-pressed="true">Comfortable</button>
-          <button type="button" data-value="compact" aria-pressed="false">Compact</button>
+        <div class="opts" role="group" aria-labelledby="l-rows" id="m-rows">
+          <button type="button" data-manta-control="rows" data-manta-value="comfortable" aria-pressed="true">Comfortable</button>
+          <button type="button" data-manta-control="rows" data-manta-value="compact" aria-pressed="false">Compact</button>
         </div></div>
       <p class="xs why" id="mwhy">These are the mockup’s own controls. “Paused” is wired to nothing on purpose, to show an honest failure.</p>
     </div>
@@ -272,15 +273,15 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
       <div class="c-head"><b id="c-title">Note</b><span class="xs" id="c-where"></span></div>
       <label class="vh" for="c-text">Your note</label>
       <textarea id="c-text" rows="2" placeholder="Type a note"></textarea>
-      <div class="c-size"><span class="tag">Proposal</span><span>Drag a handle on the element, or:</span>
+      <div class="c-size"><span class="tag">Proposal</span><span class="c-how">Drag a handle on the element, or:</span>
         <span class="c-ax">Width <button type="button" class="btn" id="w-less" aria-label="Narrower">−</button><output id="c-w"></output><button type="button" class="btn" id="w-more" aria-label="Wider">+</button></span>
         <span class="c-ax">Height <button type="button" class="btn" id="h-less" aria-label="Shorter">−</button><output id="c-h"></output><button type="button" class="btn" id="h-more" aria-label="Taller">+</button></span>
-        <button type="button" class="btn quiet" id="c-undo" hidden>Undo resize</button>
       </div>
       <p class="c-msg" id="c-msg"></p>
       <div class="c-acts">
         <button type="button" class="btn primary" id="c-add">Add note</button>
         <button type="button" class="btn quiet" id="c-cancel">Cancel</button>
+        <button type="button" class="btn quiet" id="c-undo" hidden>Undo resize</button>
         <button type="button" class="btn quiet" id="c-remove" hidden>Remove this note</button>
       </div>
     </div>
@@ -395,14 +396,14 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
   <h2 id="lo-h" class="vh">Left out, and how others work</h2>
   <div class="plain">
     <p><b>Left out:</b> drawing tools, layers, rearranging boards by hand, editing text in place, a second file format, and guessing the controls of old mockups for voice (they open and take notes exactly as today).</p>
-    <p><b>Others today:</b> Claude Design and Figma are canvases of their own layers that you drag and resize; Figma’s agent takes dictated prompts and can place running code on its canvas; Claude opens plain web pages but does not let you edit them by hand; Canva’s apps edit its own shapes and text. What you described, resizing inside a live mockup and saying which screen to show, is in none of the pages we read.</p>
+    <p><b>Others today:</b> Claude Design and Figma are canvases of their own layers that you drag and resize; Figma’s agent takes dictated prompts and can place running code on its canvas; Claude opens plain web pages but only lets you edit them by hand after converting them into its own boards; Canva’s apps edit its own shapes and text. What you described, resizing inside a live mockup and saying which screen to show, is described in none of their pages read for this proposal.</p>
   </div>
   <details>
     <summary>Names and numbers, for the curious</summary>
     <ul>
-      <li>A mockup marks its own control with <code>data-manta-control</code> and names what must be visible afterwards with <code>data-manta-shows</code>; the screen carries the same name in <code>data-result</code>. An optional <code>manta-views</code> list covers only what a control cannot say. This page uses all three for its example.</li>
+      <li>A mockup marks its own control with <code>data-manta-control</code> and names what must be visible afterwards with <code>data-manta-shows</code>; the screen carries the same name in <code>data-result</code>. An optional <code>manta-views</code> list covers only what a control cannot say. The example on this page is written that way.</li>
       <li>Ordinary controls already cover most switching in recent mockups. Two counts on the same nine files: 132 enabled options, 130 of them changing the page visibly (each started from another option); and a run in sequence, 135 options: 107 changed, 21 were already selected, 7 failed because an earlier choice had removed the control.</li>
-      <li>The diagram was drawn with Mermaid 13.0.0 (MIT) when this page was written: one wide drawing and two narrow ones for a phone, about 21 kB together, with no script.</li>
+      <li>The diagram was drawn with Mermaid 13.0.0 (MIT, released 16 Dec 2026) when this page was written: one wide drawing and two narrow ones for a phone, about 21 kB together, with no script. Its boxes carry no note ids in this file: today each id would be listed as a question to you.</li>
       <li>Moving and zooming the boards is about 60 lines written for this example, with no library. In the product it would live in the viewer or the box’s own script, never in each mockup.</li>
       <li>Not checked: the app’s own window, a real iPhone, and how long the second voice choice takes.</li>
     </ul>
@@ -415,7 +416,7 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
 'use strict';
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const viewer = $('#viewer'), surface = $('#surface'), plane = $('#plane'), status = $('#status'), heard = $('#heard');
-const S = { state: 'ready', running: 8, rows: 'comfortable', version: 3, built: {}, adding: false, edit: null, notes: [], nextN: 1, z: { x: 0, y: 0, s: 1 }, canvas: true, pressing: false, swallow: false, sending: false };
+const S = { state: 'ready', running: 8, rows: 'comfortable', version: 3, built: {}, adding: false, edit: null, notes: [], nextN: 1, z: { x: 0, y: 0, s: 1 }, canvas: true, pressing: false, swallow: false, sending: false, lift: 0 };
 const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const shown = el => !!el && el.getClientRects().length > 0;
 
@@ -458,17 +459,17 @@ function render() {
   for (const e of $$('.js-more', plane)) e.textContent = run - 3;
   for (const e of $$('.meter', plane)) e.style.setProperty('--f', (run / 16 * 100) + '%');
   plane.classList.toggle('compact', S.rows === 'compact');
-  for (const b of $$('[data-manta-control="state"] button')) b.setAttribute('aria-pressed', String(b.dataset.value === S.state));
-  for (const b of $$('[data-manta-control="rows"] button')) b.setAttribute('aria-pressed', String(b.dataset.value === S.rows));
+  for (const b of $$('#m-state button')) b.setAttribute('aria-pressed', String(b.dataset.mantaValue === S.state));
+  for (const b of $$('#m-rows button')) b.setAttribute('aria-pressed', String(b.dataset.mantaValue === S.rows));
   applyPreviews();
 }
 /* the mockup's own handlers */
-$('[data-manta-control="state"]').addEventListener('click', e => {
+$('#m-state').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.value === 'paused') return;                 // wired to nothing, on purpose
-  S.state = b.dataset.value; if (S.state === 'ready') S.running = 8; render();
+  if (b.dataset.mantaValue === 'paused') return;            // wired to nothing, on purpose
+  S.state = b.dataset.mantaValue; if (S.state === 'ready') S.running = 8; render();
 });
-$('[data-manta-control="rows"]').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S.rows = b.dataset.value; render(); });
+$('#m-rows').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S.rows = b.dataset.mantaValue; render(); });
 plane.addEventListener('click', e => {
   if (e.target.closest('[data-manta-control="retry"]')) { S.state = 'ready'; S.running = 8; render(); return; }
   if (e.target.closest('[data-act="start"]')) {              // a product action inside a board: never replayed by a note or by voice
@@ -480,14 +481,15 @@ plane.addEventListener('click', e => {
 /* ================= 2. WHAT THE BOX'S SCRIPT WOULD ADD: read the marked controls, press one, check the result ================= */
 const VIEWS = JSON.parse($('#manta-views').textContent);
 const labelOf = opt => opt.firstChild.textContent.trim();
-const optionOf = (control, value) => value == null ? $$(`[data-manta-control="${control}"]`).find(shown) ?? null : $(`[data-manta-control="${control}"] [data-value="${value}"]`);
+const optionOf = (control, value) => value == null ? $$(`[data-manta-control="${control}"]`).find(shown) ?? null : $(`[data-manta-control="${control}"][data-manta-value="${value}"]`);
+const tokens = el => el.dataset.result.split(/\s+/).filter(Boolean);
 const fingerprint = () => [plane.innerText, plane.className, plane.offsetHeight, $$('[hidden]', plane).length].join('|');
-/** Is the named result showing? Every showing region of this control's results must carry that name, and there must be one. */
+/** Is the named result showing? It must be on something that is showing, and no other result of the same choice may be showing with it. */
 function resultShowing(opt) {
-  const name = opt.dataset.mantaShows, group = opt.closest('[role="group"][data-manta-control]');
-  const names = group ? $$('[data-manta-shows]', group).map(o => o.dataset.mantaShows) : Object.values(RESULT);
-  const regions = $$('[data-result]', plane).filter(shown).filter(r => names.includes(r.dataset.result));
-  return regions.length > 0 && regions.every(r => r.dataset.result === name);
+  const name = opt.dataset.mantaShows, c = opt.dataset.mantaControl;
+  const rivals = (opt.dataset.mantaValue != null ? $$(`[data-manta-control="${c}"][data-manta-value]`).map(o => o.dataset.mantaShows) : Object.values(RESULT)).filter(n => n && n !== name);
+  const showing = new Set($$('[data-result]', viewer).filter(shown).flatMap(tokens));
+  return showing.has(name) && !rivals.some(n => showing.has(n));
 }
 /** After a press: "done" only when the named result is showing. With no name the most that can be said is "the page changed". */
 function verdict(opt, before) {
@@ -495,7 +497,7 @@ function verdict(opt, before) {
   return fingerprint() !== before ? 'changed' : 'nothing';
 }
 function press(opt) { const before = fingerprint(); S.pressing = true; opt.click(); S.pressing = false; return verdict(opt, before); }
-const resultLabel = opt => { const o = $$('[role="group"] [data-manta-shows]').find(x => x.dataset.mantaShows === opt.dataset.mantaShows); return o && o !== opt ? labelOf(o) : null; };
+const resultLabel = opt => { const o = $$('[data-manta-value][data-manta-shows]').find(x => x.dataset.mantaShows === opt.dataset.mantaShows); return o && o !== opt ? labelOf(o) : null; };
 const SENTENCE = {
   done: (l, opt) => ['k-done', 'Done', resultLabel(opt) ? `“${l}” was pressed and “${resultLabel(opt)}” is showing.` : `“${l}” is showing.`],
   failed: l => ['k-failed', 'Not done', `“${l}” was pressed, but the mockup did not show it. Nothing else changed.`],
@@ -506,7 +508,7 @@ function say(kind, by, text, lead) { status.className = 'status ' + kind; status
 /* a click by hand goes through the same check */
 document.addEventListener('click', e => {
   if (S.pressing || S.adding) return;
-  const opt = e.target.closest?.('[role="group"][data-manta-control] [data-value], button[data-manta-control]'); if (!opt || !viewer.contains(opt)) return;
+  const opt = e.target.closest?.('[data-manta-control]'); if (!opt || !viewer.contains(opt)) return;
   const before = fingerprint(), was = opt.getAttribute('aria-pressed') === 'true';
   setTimeout(() => {
     const v = verdict(opt, before);
@@ -555,7 +557,11 @@ surface.addEventListener('pointerdown', e => {
 surface.addEventListener('pointermove', e => {
   if (!pan || e.pointerId !== pan.id) return;
   const dx = e.clientX - pan.x, dy = e.clientY - pan.y;
-  if (!pan.moved) { if (Math.hypot(dx, dy) < 4) return; pan.moved = true; surface.setPointerCapture(e.pointerId); surface.classList.add('panning'); }
+  if (!pan.moved) {
+    if (Math.hypot(dx, dy) < 4) return;
+    if (e.pointerType === 'touch' && Math.abs(dy) > Math.abs(dx)) { pan = null; return; }   // a finger moving up or down is scrolling the page, not moving the boards
+    pan.moved = true; surface.setPointerCapture(e.pointerId); surface.classList.add('panning');
+  }
   S.z.x = pan.tx + dx; S.z.y = pan.ty + dy; applyView();
 });
 function endPan() { if (!pan) return; if (pan.moved) { S.swallow = true; setTimeout(() => { S.swallow = false; }, 0); } pan = null; surface.classList.remove('panning'); }
@@ -620,11 +626,16 @@ function select(el) {
   S.edit = { key, n: note?.n ?? null, text: note?.text ?? '', resize: note?.resize ? structuredClone(note.resize) : null, base: null };
   applyPreviews();                                           // the element is now shown without its own saved preview, or with the copy being edited
   S.edit.base = S.edit.resize ? { ...S.edit.resize.from } : { w: el.offsetWidth, h: el.offsetHeight };
-  $('#c-text').value = S.edit.text; drawComposer();
-  const over = el.getBoundingClientRect().bottom + 28 - $('#composer').getBoundingClientRect().top;   // the composer floats over the foot of the page: keep the element clear of it
-  if (over > 0 && S.canvas) { S.z.y -= over; applyView(); } else if (over > 0) scrollBy(0, over);
-  placeOverlay();
+  $('#c-text').value = S.edit.text; drawComposer(); keepClear();
 }
+/** The composer floats over the foot of the page: keep the selected element clear of it. */
+function keepClear() {
+  const el = S.edit && elOf(S.edit.key); if (!shown(el)) return;
+  const over = el.getBoundingClientRect().bottom + 30 - $('#composer').getBoundingClientRect().top;
+  if (over > 0 && S.canvas) { S.z.y -= over; S.lift += over; applyView(); } else if (over > 0) { scrollBy(0, over); placeOverlay(); }
+}
+/** When the composer closes, the boards go back to where they were. */
+function settle() { if (S.lift && S.canvas) { S.z.y += S.lift; applyView(); } S.lift = 0; }
 function drawComposer() {
   const c = $('#composer'), ed = S.edit; c.hidden = !ed; if (!ed) return;
   const el = elOf(ed.key), name = el.dataset.n, r = ed.resize, now = { w: el.offsetWidth, h: el.offsetHeight };
@@ -637,14 +648,14 @@ function drawComposer() {
   if (!r) return void (msg.textContent = '');
   const off = changed(r).filter(([a]) => Math.abs(now[a] - r.to[a]) > 1);
   if (off.length) { msg.classList.add('warn'); msg.textContent = `The layout decides the ${off.map(x => x[1]).join(' and ')} here: you asked for ${off.map(([a]) => r.to[a] + ' px').join(' and ')} and it gives ${off.map(([a]) => now[a] + ' px').join(' and ')}. The note still asks for your size.`; }
-  else msg.textContent = 'Shown here as yours, not built yet. Send asks the agent to build it into the next version.';
+  else msg.textContent = 'Shown here as yours, not built yet. Send asks the agent to build it in.';
 }
 function resizeTo(size) {
   const ed = S.edit; if (!ed) return;
   const r = ed.resize ?? { from: { ...ed.base }, to: { ...ed.base } };
   for (const a of ['w', 'h']) if (size[a] != null) r.to[a] = Math.max(24, Math.min(1200, Math.round(size[a])));
   ed.resize = changed(r).length ? r : null;
-  applyPreviews(); drawComposer();
+  applyPreviews(); drawComposer(); keepClear();
 }
 const asked = () => S.edit.resize?.to ?? S.edit.base;
 for (const [id, a, d] of [['w-less', 'w', -8], ['w-more', 'w', 8], ['h-less', 'h', -8], ['h-more', 'h', 8]]) $('#' + id).onclick = () => resizeTo({ [a]: asked()[a] + d });
@@ -666,11 +677,11 @@ function commit() {
   const el = elOf(ed.key);
   if (ed.n) Object.assign(S.notes.find(n => n.n === ed.n), { text, resize: ed.resize });
   else S.notes.push({ n: S.nextN++, key: ed.key, name: el.dataset.n, version: S.version, screen: { state: S.state, rows: S.rows }, text, resize: ed.resize, sent: null, outcome: null });
-  S.edit = null; applyPreviews(); drawComposer(); drawNotes(); return true;
+  S.edit = null; applyPreviews(); drawComposer(); settle(); drawNotes(); return true;
 }
 /** Leaving a note that has words or a size keeps it; an empty one is dropped. */
 function keepEdit() { if (S.edit && (S.edit.text.trim() || S.edit.resize)) commit(); else if (S.edit) cancelEdit(); }
-function cancelEdit() { S.edit = null; applyPreviews(); drawComposer(); }
+function cancelEdit() { S.edit = null; applyPreviews(); drawComposer(); settle(); }
 $('#c-add').onclick = commit; $('#c-cancel').onclick = cancelEdit;
 $('#c-remove').onclick = () => { S.notes = S.notes.filter(n => n.n !== S.edit.n); cancelEdit(); drawNotes(); };
 function setAdding(on) {
@@ -704,7 +715,7 @@ function outcomeWords(n) {
 }
 function drawNotes() {
   const drafts = S.notes.filter(n => !n.sent), open = S.notes.filter(n => ['unmet'].includes(n.outcome?.kind)), gone = S.notes.filter(n => n.outcome?.kind === 'gone'), earlier = S.notes.filter(n => ['built', 'answered'].includes(n.outcome?.kind));
-  const item = n => { const t = toneOf(n); return `<li><button type="button" class="ni" data-note="${n.n}"><span class="mark ${t}">${n.n}</span><span class="b"><span class="w">${esc(n.name)} · board ${boardName(n.key)} · on ${esc(screenWords(n.screen))}</span>${n.text ? `<span class="tx">${esc(n.text)}</span>` : ''}${n.resize && !n.sent ? `<span class="o mine">${esc(sizeWords(n.resize))} · yours, not built yet</span>` : ''}${n.sent ? `<span class="o ${t}">${esc(outcomeWords(n))}</span>` : ''}</span></button></li>`; };
+  const item = n => { const t = toneOf(n); return `<li><button type="button" class="ni" data-note="${n.n}"><span class="mark ${t}">${n.n}</span><span class="b"><span class="w">${esc(n.name)} · board ${boardName(n.key)} · on ${esc(screenWords(n.screen))}</span>${n.text ? `<span class="tx">${esc(n.text)}</span>` : ''}${n.resize && !n.sent ? `<span class="o yours">${esc(sizeWords(n.resize))} · yours, not built yet</span>` : ''}${n.sent ? `<span class="o ${t}">${esc(outcomeWords(n))}</span>` : ''}</span></button></li>`; };
   const group = (title, list) => list.length ? `<p class="nsec">${title}</p><ul class="nlist">${list.map(item).join('')}</ul>` : '';
   $('#n-body').innerHTML = S.notes.length ? group('Your notes', [...drafts, ...open]) + group('Not placed', gone) + group('Earlier notes', earlier) : '<p class="nempty">No notes yet. Add one on any element of a board. To see all three outcomes of a resize, try the meter (the agent builds it), a row (its list decides the width, so it is not met) and the footnote (gone from the next version).</p>';
   for (const b of $$('[data-note]', $('#n-body'))) b.onclick = () => openNote(S.notes.find(n => n.n === +b.dataset.note));
@@ -744,7 +755,8 @@ function nextVersion() {
   }
   Object.assign(S, keep); render(); fit(); drawNotes();
   const count = k => sent.filter(n => n.outcome.kind === k).length;
-  $('#n-sent').textContent = `v4 arrived (simulated) and was measured as built, without your previews: ${count('built')} built as asked, ${count('unmet')} not met, ${count('gone')} not placed, ${count('answered')} without a size.`;
+  const parts = [[count('built'), 'built as asked'], [count('unmet'), 'not met'], [count('gone'), 'not placed'], [count('answered'), 'without a size']].filter(x => x[0]).map(x => x.join(' '));
+  $('#n-sent').textContent = `v4 arrived (simulated) and was measured as built, without your previews: ${parts.join(', ')}.`;
   say('k-done', 'Next version', 'v4 is showing. Each note below says what was measured.');
 }
 $('#n-reset').onclick = () => { Object.assign(S, { state: 'ready', running: 8, rows: 'comfortable', version: 3, built: {}, edit: null, notes: [], nextN: 1 }); $('#ver').textContent = 'v3'; $('#n-sent').hidden = true; setAdding(false); buildBoards(); fit(); drawComposer(); say('', 'Start over', 'Back on v3, with no notes.'); };
