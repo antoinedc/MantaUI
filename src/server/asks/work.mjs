@@ -50,6 +50,20 @@ export function readerChoice(decided) {
   return { opened, joined, unfiled };
 }
 
+/** Where it is kept that the parts the reader left of a message were closed. */
+export const closedPart = (messageId) => `ask:closedPart:${messageId}`;
+
+/**
+ * Did the reader leave a part of this message that nobody has taken or closed? Taken: the message is on a line the reader didn't put it
+ * on. `counts`: which of the left parts matter to the caller.
+ */
+export function partLeft(store, messageId, decided, counts = () => true) {
+  const { opened, joined, unfiled } = readerChoice(decided);
+  const stands = (id) => store.survivor(id)?.id;
+  const readers = new Set([...opened, ...joined].map((x) => stands(x.ask)));
+  return unfiled.some(counts) && !store.saved(closedPart(messageId)) && store.tiedTo(messageId).every((id) => readers.has(stands(id)));
+}
+
 const notCopied = (names) => `\n\n[Not copied, ask the user for it again: ${names.join(", ")}]`;
 
 /** A queued message as it can be sent now. A file removed since it was queued (uploads are cleared after a while) is asked for again: OpenCode refuses a message naming it. */

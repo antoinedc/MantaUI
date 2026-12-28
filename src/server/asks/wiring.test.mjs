@@ -54,7 +54,8 @@ function box(t, { lines = [PROJECT], trial = [] } = {}) {
     thread,
     resolveAdmissionTarget: (sid) => ({ target: sid }),
     admitPrompt: async (args) => void session(args.sessionId).records.push({ id: args.messageID, type: "user", text: args.text, time: { created: ++w.clock } }),
-    admitSynthetic: async (sid, body) => void session(sid).inbox.push({ type: "synthetic", ...body }),
+    // posted to an idle conversation with `resume`, it is promoted at once and starts a reply
+    admitSynthetic: async (sid, body) => void session(sid)[body.resume ? "records" : "inbox"].push({ type: "synthetic", ...body }),
   };
   const config = { asks: { lineProjects: lines, trialProjects: trial } };
   const correlator = { originOf: (id) => w.commands.get(id) ?? null, isUserCommand: (_sid, id) => w.commands.has(id) };
@@ -374,4 +375,59 @@ test("every opencode call the side chats make exists on the box's opencode modul
   const used = [...new Set([...readFileSync(new URL("./wiring.mjs", import.meta.url), "utf8").matchAll(/\boc\.(\w+)\(/g)].map((m) => m[1]))];
   assert.ok(used.includes("getSessionStatus") && used.includes("readSession"));
   assert.deepEqual(used.filter((name) => typeof oc[name] !== "function"), []);
+});
+
+test("the end of the main conversation's turn ties a task it launched to the line it was answering", async (t) => {
+  const w = box(t);
+  w.says("Sell gift cards");
+  const { results: [{ asks: [{ ask }] }] } = await w.call("ses_main", [{ op: "lines" }]);
+  w.jobs.push({ id: "job_1", status: "running" });
+  await w.engine.link({ kind: "run", ref: "job_1", fromSession: "ses_main", at: ++w.clock });
+  w.bus.publish({ kind: "stream", sub: "turnComplete", sessionId: "ses_main", payload: {} });
+  await flush();
+  assert.equal(w.asks.link("run", "job_1").ask_id, ask);
+});
+
+test("a task announced without a line is tied, and a merge reaches the record", async (t) => {
+  const w = box(t);
+  w.says("Sell gift cards");
+  const { results: [{ asks: [{ ask }] }] } = await w.call("ses_main", [{ op: "lines" }]);
+  w.jobs.push({ id: "job_1", status: "running" });
+  await w.engine.link({ kind: "run", ref: "job_1", fromSession: "ses_main", at: ++w.clock });
+  w.bus.publish({ kind: "delegate.updated", payload: { id: "job_1", status: "running" } });
+  await flush();
+  assert.equal(w.asks.link("run", "job_1").ask_id, ask);
+  const sha = "c".repeat(40);
+  await w.side.onMerged({ project: PROJECT, repo: "acme/shop", number: 7, sha, base: "main", branch: "gift-cards", sessionID: "ses_main", at: ++w.clock });
+  assert.equal(w.asks.link("merge", `acme/shop#7@${sha}`).ask_id, ask);
+});
+
+/** A message the reader files in part: one line opened, and a part of `kind` left over. A task is launched while it is answered. */
+async function leftOver(t, kind) {
+  const w = box(t);
+  w.answer = JSON.stringify({ parts: [part([1], "request", "Sell gift cards", { title: "Gift cards" }), part([2], kind, "How long they last", { owed: false })] });
+  const message = w.says("Sell gift cards. How long do they last?");
+  const { results: [{ asks: [{ ask }] }] } = await w.call("ses_main", [{ op: "lines" }]);
+  w.jobs.push({ id: "job_1", status: "running" });
+  await w.engine.link({ kind: "run", ref: "job_1", fromSession: "ses_main", at: ++w.clock });
+  const turnEnds = async (running) => {
+    w.bus.publish({ kind: "stream", sub: "running", sessionId: "ses_main", payload: { running } });
+    await flush();
+  };
+  await turnEnds(false);
+  return { w, ask, message, turnEnds };
+}
+
+test("a part the reader left unfiled holds the tie until it is closed", async (t) => {
+  const { w, ask, message, turnEnds } = await leftOver(t, "question");
+  assert.equal(w.asks.link("run", "job_1").ask_id, "");
+  await w.call("ses_main", [{ op: "none", messages: [message] }]);
+  await turnEnds(true);
+  await turnEnds(false);
+  assert.equal(w.asks.link("run", "job_1").ask_id, ask);
+});
+
+test("a remark left over doesn't delay the tie", async (t) => {
+  const { w, ask } = await leftOver(t, "remark");
+  assert.equal(w.asks.link("run", "job_1").ask_id, ask);
 });

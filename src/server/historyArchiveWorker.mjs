@@ -2,13 +2,13 @@
 // a full-sync write of a long conversation must never hold the server's event loop. Writes are rare and run one at a time.
 
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
-import { copyToArchive, removeFromArchive } from "./historyArchiveFile.mjs";
+import { copyVerified, removeFromArchive, verifyArchived } from "./historyArchiveFile.mjs";
 
-const OPS = { copy: copyToArchive, remove: removeFromArchive };
+const OPS = { copy: copyVerified, verify: verifyArchived, remove: removeFromArchive };
 
 let queue = Promise.resolve();
 
-/** Run one write op (`copy` | `remove`) with `args`, after those already asked for. */
+/** Run one write op (`copy` | `verify` | `remove`) with `args`, after those already asked for. */
 export function runArchiveWrite(op, args) {
   const run = () =>
     new Promise((resolve, reject) => {
