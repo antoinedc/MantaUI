@@ -5259,7 +5259,7 @@ test("B4 the line is the label of the agent's last request_report; else the firs
   plain.w.deps.pathExists = () => true; // (this world keeps no disk: the job's worktree is there, so the lock check has nothing to restore)
   await reconcileV2Jobs(plain.w.deps);
   assert.equal(plain.w.job(plain.id).endLine, "Researched three vendors.");
-  assert.match(plain.w.calls.synth[0].body.text, /^\[background job "[^"]+" ended\]\nIts own line: Researched three vendors\.\nBranch: [^\n]+\nWorktree: [^\n]+\n\nResearched three vendors\.\nDetails follow\./);
+  assert.match(plain.w.calls.synth[0].body.text, /^\[background job "[^"]+" ended\]\nIts own line: Researched three vendors\.\nBranch: [^\n]+\nWorktree: [^\n]+\nMachine: the box\. Use per task isn't measured there\.\n\nResearched three vendors\.\nDetails follow\./);
 });
 
 test("B4 a continuation's round never keeps the earlier round's line or still-running commands", async () => {

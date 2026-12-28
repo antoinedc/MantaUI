@@ -23,6 +23,7 @@ const coordinator = startCoordinator({
   config,
   handlers: {
     result: (key, r) => take({ type: "result", key, outcome: r.outcome }, key),
+    health: ({ key, health }) => note({ type: "health", key, health }),
     usage: (u) => take({ type: "usage", usageSeq: u.usageSeq }, `u${u.id}`),
   },
   fetchForge: (directory) => (note({ type: "forge", directory }), forge),

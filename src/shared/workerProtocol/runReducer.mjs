@@ -75,7 +75,7 @@ function bookUsage(s, fx, b) {
 }
 
 /** Move to terminal and deliver the one result of this attempt. */
-function finish(s, fx, { outcome, endCode, endReason = null, resultText = "", git = null, at: when = null, synthetic = false, complete = !synthetic, stoppedCommands = [] }) {
+function finish(s, fx, { outcome, endCode, endReason = null, resultText = "", git = null, at: when = null, synthetic = false, complete = !synthetic, stoppedCommands = [], machine }) {
   clearAllTimers(s, fx);
   s.status = "terminal";
   s.outcome = outcome;
@@ -96,6 +96,7 @@ function finish(s, fx, { outcome, endCode, endReason = null, resultText = "", gi
       at: when,
       synthetic, // made by the coordinator: the worker never said how it ended
       complete,
+      ...(machine ? { machine } : {}),
       stoppedCommands,
     },
   });
@@ -181,7 +182,7 @@ function onFrame(s, fx, ev) {
           bookUsage(s, fx, b);
           return;
         case "job.result":
-          finish(s, fx, { outcome: b.outcome, endCode: b.endCode, endReason: b.endReason ?? null, resultText: b.resultText, git: b.git, at: b.at, complete: b.complete ?? true, stoppedCommands: b.stoppedCommands ?? [] });
+          finish(s, fx, { outcome: b.outcome, endCode: b.endCode, endReason: b.endReason ?? null, resultText: b.resultText, git: b.git, at: b.at, complete: b.complete ?? true, stoppedCommands: b.stoppedCommands ?? [], ...(b.machine ? { machine: b.machine } : {}) });
           return;
       }
   }

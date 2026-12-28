@@ -64,6 +64,7 @@ function describeJob(j: any): string {
   if (Number(j?.attempt) > 1) parts.push(`round ${j.attempt}`);
   const lines = [parts.join(" ")];
   const v = j?.view;
+  if (j?.machineLine) lines.push(`  ${j.machineLine}`);
   if (v && typeof v === "object") {
     const bits = [String(v.state ?? "")];
     if (v.headline) bits.push(`"${v.headline}"`);

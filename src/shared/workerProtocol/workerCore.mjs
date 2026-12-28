@@ -44,6 +44,7 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
   let boot = 0; // how many times this profile's daemon started: see `nextRev`
   let rev = 0;
   let online = false;
+  let takesHealth = false; // the server said it takes `machine.health`
   let connection = 0; // how many connections were welcomed
   const listening = new Set(); // who waits to hear from the server
   let dead = null; // the error that made the journal unusable: nothing is accepted after it
@@ -278,6 +279,7 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
           // after this batch is on disk: everything still owed, in order; then live
           tx.after.unshift(() => {
             online = true;
+            takesHealth = b.health === true;
             connection += 1;
             for (const p of journal.pending()) transmit(p);
             pendingCalls();
@@ -449,6 +451,14 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
       const d = draft("conv.event", { convId, event });
       const wrong = checkDraft(d);
       if (wrong) log("info", wrong.message);
+      else sendNow(d);
+    },
+    /** Never stored: the next one says it all again. */
+    health(body) {
+      if (!online || !takesHealth) return;
+      const d = draft("machine.health", body);
+      const wrong = checkDraft(d);
+      if (wrong) log("warn", wrong.message);
       else sendNow(d);
     },
     reply(re, type, body) {

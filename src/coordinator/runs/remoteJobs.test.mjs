@@ -775,3 +775,10 @@ for (const how of ["launch", "follow-up"]) {
 test("a follow-up of a Freestyle task has 135 s also with a server listed", async (t) => {
   assert.deepEqual(await answeredAfter(t, 135_000, "follow-up", { freestyleHolds: true }), { accepted: false, submits: 1, abandoned: 1 });
 });
+
+test("a machine's health reaches the server under the run's key", async () => {
+  const { remote, calls, engine } = setup();
+  engine.remoteHealth = async (...a) => calls.push(["health", ...a]);
+  await remote.handlers.health({ key: "j1:3", health: { v: 1 } });
+  assert.deepEqual(calls, [["health", "j1:3", { v: 1 }]]);
+});
