@@ -4127,6 +4127,7 @@ const secretAccess = createSecretAccess({
   registry: {
     lookup: async (directory) => (await openedRegistry()).lookup(directory),
     list: async () => (await openedRegistry()).list(),
+    removed: async () => (await openedRegistry()).removed(),
   },
   readSession: (sid) => oc.readSession(sid),
   isJob: async (sid) =>

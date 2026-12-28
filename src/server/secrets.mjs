@@ -245,8 +245,8 @@ const oneAtATime = (fn) => (...args) => writes.runExclusive(() => fn(...args));
 // { ok:false, error }. The returned meta NEVER includes the value.
 export const setSecret = oneAtATime(setSecretNow);
 async function setSecretNow(
-  { key, value, scope = "shared", sessionID = null, project = null, registered = false, hint = "", now = () => Date.now() },
-  { load = loadSecrets, save = saveSecrets, publish } = {},
+  { key, value, scope = "shared", sessionID = null, project = null, registered = false, workspace = null, retires = null, hint = "", now = () => Date.now() },
+  { load = loadSecrets, save = saveSecrets, publish, dir = SECRETS_DIR } = {},
 ) {
   if (!isValidKey(key)) {
     return {
@@ -271,7 +271,10 @@ async function setSecretNow(
   const proj = scope === "project" ? project : null;
   const owner = scope === "session" ? sid : scope === "project" ? proj : null;
   const bySlug = scope === "project" && registered;
-  const secrets = load();
+  let secrets = load();
+  // `retires` (secretAccess.mjs): the older workspace-named entries this project save replaces, gone in the same write
+  const retired = bySlug && retires ? secrets.filter((s) => s.scope === "project" && !s.registered && s.key === key && retires(s)) : [];
+  if (retired.length > 0) secrets = secrets.filter((s) => !retired.includes(s));
   const idx = secrets.findIndex((s) => sameSlot(s, scope, owner, key, bySlug));
   const t = now();
   let entry;
@@ -298,7 +301,18 @@ async function setSecretNow(
     };
     secrets.push(entry);
   }
+  // the workspaces it was saved in: what a task in a workspace of no project goes by (secretAccess.mjs)
+  if (bySlug && workspace && !entry.workspaces?.includes(workspace)) {
+    entry.workspaces = [...(entry.workspaces ?? []), workspace];
+  }
   await save(secrets);
+  for (const old of retired) {
+    try {
+      await rm(materializedPath(old, dir), { force: true });
+    } catch {
+      console.warn(`[secrets] couldn't remove the old file of ${key}`);
+    }
+  }
   publish?.({ kind: "secrets.updated", payload: { sessionID: sid, project: proj } });
   return { ok: true, meta: toMeta(entry) };
 }
@@ -470,7 +484,7 @@ async function shareSecretNow(
     current = secrets[idx];
     // `updatedAt`: when it was last changed as the user saw it (null: never recorded); left out, it isn't compared
     if (updatedAt !== undefined && (current.updatedAt ?? null) !== updatedAt) return { ok: false, error: `The secret ${key} changed since you were asked, so nothing was changed` };
-    const { registered: _registered, ...kept } = current;
+    const { registered: _registered, workspaces: _workspaces, ...kept } = current;
     secrets[idx] = { ...kept, scope: "shared", sessionID: null, project: null, updatedAt: now() };
     await save(secrets);
   } catch {

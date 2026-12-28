@@ -6,10 +6,11 @@
 //
 // Entries saved before that are filed under a workspace (tmux session) name. They stay readable where they were (that
 // workspace's windows, `manta-agents` included), and a project's chats also get them when the name is certainly that
-// project's: every workspace, or workspace folder, spelled like it (ignoring case) belongs to that one project.
+// project's: every workspace, workspace folder and project folder (removed projects too) spelled like it (ignoring case)
+// belongs to that one project. Only such an entry is retired when the project saves the same name again.
 //
-// A background task gets no more than before: the entries of the workspace it runs in, plus the project's own only when
-// that workspace is the project's or Manta's.
+// A background task gets no more than before: the entries of the workspace it runs in, plus the project's own when that
+// workspace is the project's or Manta's, or (a workspace of no project) when the secret was saved in it.
 
 import { basename } from "node:path";
 import { homedir } from "node:os";
@@ -72,9 +73,13 @@ export function createSecretAccess({
     return { live, linked: out };
   }
 
-  /** `name → the projects that could mean it` (null: something spelled so belongs to no project). */
-  function claimsOf(linked) {
-    const claims = new Map();
+  /**
+   * `certain(name, slug)`: can `name` only mean that project? Closing a workspace or removing a project doesn't end its
+   * claim on a name: every project folder the registry knows counts. A project whose folders aren't known could be meant
+   * by any name, so then nothing is certain.
+   */
+  async function certainty(linked) {
+    const claims = new Map(); // name → the projects that could mean it (null: something spelled so belongs to no project)
     const claim = (name, slug) => {
       const at = name.toLowerCase();
       claims.set(at, (claims.get(at) ?? new Set()).add(slug));
@@ -83,13 +88,19 @@ export function createSecretAccess({
       claim(l.name, l.slug);
       if (l.folder && l.folder !== home) claim(basename(l.folder), l.slug);
     }
-    return claims;
+    let untold = false;
+    for (const p of [...(await registry.list()), ...(await registry.removed())]) {
+      if (p.canonicalId === BOX_ID) continue;
+      const byPath = [p.canonicalId, ...(p.aliases ?? [])].filter((id) => id?.startsWith("path:")).map((id) => id.slice(5));
+      const folders = [...(p.paths ?? []), ...byPath];
+      if (folders.length === 0) untold = true;
+      for (const folder of folders) claim(basename(folder), p.slug);
+    }
+    return (name, slug) => {
+      const of = claims.get(String(name).toLowerCase());
+      return !untold && !isAgents(name) && of?.size === 1 && of.has(slug);
+    };
   }
-
-  const certain = (claims, name, slug) => {
-    const of = claims.get(String(name).toLowerCase());
-    return !isAgents(name) && of?.size === 1 && of.has(slug);
-  };
 
   /** How a project is shown: its workspace's name, else the registry's; the slug when two projects would read alike. */
   async function namer(linked) {
@@ -128,7 +139,7 @@ export function createSecretAccess({
    */
   async function accessFor(sessionID, { byDirectory = false } = {}, known = null) {
     const { live, linked } = known ?? (await links());
-    if (!sessionID) return { rank: () => null, target: null };
+    if (!sessionID) return { rank: () => null, target: null, workspace: null };
     let directory;
     if (byDirectory) {
       const read = await readSession(sessionID);
@@ -138,20 +149,23 @@ export function createSecretAccess({
     const workspace = at?.project?.tmuxSession ?? null;
     const scope = await projectScope(sessionID);
     const slug = scope.kind === "project" ? scope.project : null;
-    const claims = claimsOf(linked);
+    const certain = await certainty(linked);
     const background = await isBackground(sessionID);
     const ownRank = at?.matchedBy === "session" ? 1 : 3;
-    const projects = !background || (!!workspace && (isAgents(workspace) || certain(claims, workspace, slug)));
+    const link = linked.find((l) => l.name === workspace)?.slug ?? null;
+    /** Does this conversation get its project's `entry`? A task only through the workspace it runs in. */
+    const reaches = (s) =>
+      !background || (!!workspace && (isAgents(workspace) || (link ? link === slug : !!s.workspaces?.includes(workspace))));
     const rank = (s) => {
-      if (s.registered) return slug && projects && s.project === slug ? 0 : null;
+      if (s.registered) return slug && s.project === slug && reaches(s) ? 0 : null;
       if (workspace && s.project === workspace) return ownRank;
-      return slug && !background && certain(claims, s.project, slug) ? 2 : null;
+      return slug && !background && certain(s.project, slug) ? 2 : null;
     };
     let target = null;
     if (slug) target = { project: slug, registered: true };
     // deliberately no project (home, Manta's folders): a workspace of the user's still keeps its own, as before
     else if (scope.kind === "all" && at?.matchedBy === "session" && !isAgents(workspace)) target = { project: workspace };
-    return { rank, target };
+    return { rank, target, workspace: at?.matchedBy === "session" ? workspace : null };
   }
 
   /** The same, for a read: when it can't be worked out the caller still gets shared and conversation secrets. */
@@ -160,7 +174,7 @@ export function createSecretAccess({
       return { ...(await accessFor(sessionID, options, known)) };
     } catch (e) {
       warn(`[secrets] couldn't tell the project of session ${sessionID}: ${e?.message ?? e}`);
-      return { rank: () => null, target: null };
+      return { rank: () => null, target: null, workspace: null };
     }
   }
 
@@ -174,10 +188,34 @@ export function createSecretAccess({
     }
   }
 
+  /**
+   * For each project entry, the workspaces whose pick in Settings would replace it (`setSecret` below): the project's for
+   * an entry that is certainly its own, else the workspace of the same name when it belongs to no project.
+   */
+  async function replacements(linked) {
+    const certain = await certainty(linked);
+    const slugs = [...new Set(linked.map((l) => l.slug).filter(Boolean))];
+    return (entry) => {
+      const slug = entry.registered ? entry.project : slugs.find((s) => certain(entry.project, s));
+      const picks = slug ? linked.filter((l) => l.slug === slug) : linked.filter((l) => l.name === entry.project && !l.slug);
+      return picks.map((l) => l.name);
+    };
+  }
+
   async function list({ sessionID, all = false, byDirectory = false } = {}) {
     const { known, nameOf } = await gather();
     const rank = all ? null : (await readAccess(sessionID, { byDirectory }, known)).rank;
-    return listSecrets({ sessionID, project: rank, includeAll: all, nameOf }, { load });
+    const metas = listSecrets({ sessionID, project: rank, includeAll: all, nameOf }, { load });
+    if (!all) return metas;
+    let replacedBy;
+    try {
+      replacedBy = await replacements(known.linked);
+    } catch (e) {
+      warn(`[secrets] couldn't tell which saves replace which secret: ${e?.message ?? e}`);
+      return metas;
+    }
+    const byId = new Map(load().map((s) => [s.id, s]));
+    return metas.map((m) => (m.scope === "project" ? { ...m, replaceableFrom: replacedBy(byId.get(m.id)) } : m));
   }
 
   async function provide({ key, sessionID, byDirectory = false }) {
@@ -193,20 +231,34 @@ export function createSecretAccess({
   async function namedTarget(name) {
     if (isAgents(name)) return { error: NOT_A_PROJECT };
     const { linked } = await links();
-    const workspace = linked.find((l) => l.name === name);
-    const slug = workspace ? workspace.slug : (await registry.list()).find((p) => p.slug === name)?.slug;
-    return slug ? { project: slug, registered: true } : { project: name };
+    const picked = linked.find((l) => l.name === name);
+    const slug = picked ? picked.slug : (await registry.list()).find((p) => p.slug === name)?.slug;
+    return { target: slug ? { project: slug, registered: true } : { project: name }, workspace: picked?.name ?? null, linked };
   }
 
   async function set(input) {
     const i = input ?? {};
     let target = {};
+    let workspace = null;
+    let linked = null;
     if (i.scope === "project") {
       // from a conversation, the project is the box's to decide: a `project` sent along is ignored
-      if (i.sessionID) target = (await accessFor(i.sessionID)).target ?? { error: UNPLACED };
-      else if (isValidProject(i.project)) target = await namedTarget(i.project);
-      else target = { project: null };
+      if (i.sessionID) {
+        const known = await links();
+        const access = await accessFor(i.sessionID, {}, known);
+        [target, workspace, linked] = [access.target ?? { error: UNPLACED }, access.workspace, known.linked];
+      } else if (isValidProject(i.project)) {
+        const named = await namedTarget(i.project);
+        if (named.error) return { ok: false, error: named.error };
+        ({ target, workspace, linked } = named);
+      } else target = { project: null };
       if (target.error) return { ok: false, error: target.error };
+    }
+    // saving a name the project already has replaces it, older entries that are certainly the project's included
+    let retires;
+    if (target.registered) {
+      const certain = await certainty(linked);
+      retires = (s) => certain(s.project, target.project);
     }
     const result = await setSecret(
       {
@@ -217,8 +269,10 @@ export function createSecretAccess({
         hint: i.hint,
         project: target.project ?? null,
         registered: target.registered === true,
+        workspace,
+        retires,
       },
-      { load, save, publish },
+      { load, save, publish, ...(dir ? { dir } : {}) },
     );
     if (!result.ok || result.meta.scope !== "project") return result;
     const { nameOf } = await gather();
