@@ -15,6 +15,7 @@ import { Plugin } from "@opencode/plugin";
 import { createHandoffNote } from "./lib/handoff-note.ts";
 import { createPolicyClient, renderConstraintBlock } from "./lib/policy.ts";
 import { createPricesClient } from "./lib/prices.ts";
+import { watchSteps } from "./lib/step-context.ts";
 import { serverBase } from "./lib/server.ts";
 import { transformContext } from "./lib/transform.ts";
 import { createTrimStore } from "./lib/trims.ts";
@@ -42,6 +43,7 @@ export default Plugin.define({
     const trims = createTrimStore();
     const handoffNote = createHandoffNote({
       policies: server,
+      latestStep: watchSteps(ctx),
       state: ((globalThis as any)[Symbol.for("manta.optimizer.handoff-notes")] ??= new Map()), // once per process: an unloaded folder forgets nothing
     });
     prices.refreshIfDue(); // warm the price map before the first request

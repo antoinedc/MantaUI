@@ -32,6 +32,7 @@ const imp = (tree, rel) => import(pathToFileURL(join(tree.dir, rel)).href);
 const { allTools } = await imp(mantaTree, "tools/index.mjs");
 const handoffTool = allTools.find((t) => t.name === "handoff");
 const note = await imp(optTree, "lib/handoff-note.mjs");
+const steps = await imp(optTree, "lib/step-context.mjs");
 const optimizerDef = (await imp(optTree, "index.mjs")).default;
 
 const realFetch = globalThis.fetch;
@@ -162,7 +163,8 @@ const createRun = (fn) => (over = {}) => {
   const added = fn(ev);
   return { ev, added, appended: ev.messages.length - before };
 };
-const hp = (used, extra = {}) => ({ contextTokens: used, budget: 200_000, measuredAt: T0 - 1_000, mode: "auto", ...extra });
+/** As the server answers: from 70% of the budget it says whether the session may hand off. */
+const hp = (used, extra = {}) => ({ contextTokens: used, budget: 200_000, measuredAt: T0 - 1_000, mode: "auto", ...(used >= 140_000 ? { canHandoff: true } : {}), ...extra });
 
 describe("handoff budget note — gating", () => {
   test("below 70% → no note", () => {
@@ -300,7 +302,7 @@ describe("handoff budget note — thresholds per (sessionID, budget)", () => {
     assert.equal(h.run().appended, 1);
     assert.equal(h.run({ sessionID: "ses_other" }).appended, 1, "another session has its own state");
     assert.equal(h.run().appended, 0);
-    h.state.handoff = hp(75_000, { budget: 100_000 });
+    h.state.handoff = hp(75_000, { budget: 100_000, canHandoff: true });
     assert.equal(h.run().appended, 1, "a different budget (model switch) is a fresh key");
   });
 
@@ -345,6 +347,144 @@ describe("handoff budget note — fail open", () => {
   });
 });
 
+describe("handoff budget note — the working budget is used up", () => {
+  const FIRM = "The working budget is used up: finish the step in hand, call `handoff` with action `handoff` now and end the turn; the work continues in the new session. Otherwise this conversation will be compacted and detail lost.";
+  const said = (h) => {
+    const { ev, appended } = h.run();
+    return appended ? ev.messages.at(-1).content[0].text : null;
+  };
+
+  test("auto: firm from 100%, again at every further 10%, once each", () => {
+    const h = harness({ handoff: hp(180_000) });
+    assert.doesNotMatch(said(h), /used up/);
+    h.state.handoff = hp(200_000, { canHandoff: true });
+    assert.equal(said(h), `Context: 200k of a 200k working budget. ${FIRM}`);
+    h.state.handoff = hp(219_999, { canHandoff: true });
+    assert.equal(said(h), null);
+    for (const used of [220_000, 240_000, 270_000]) {
+      h.state.handoff = hp(used, { canHandoff: true });
+      assert.match(said(h), /used up/, String(used));
+      assert.equal(said(h), null, String(used));
+    }
+    h.state.handoff = hp(90_000); // compacted
+    said(h);
+    h.state.handoff = hp(210_000, { canHandoff: true });
+    assert.match(said(h), /used up/);
+  });
+
+  test("suggest mode and a session that can't hand off keep the gentle note, once", () => {
+    for (const extra of [{ mode: "suggest" }, { canHandoff: false }]) {
+      const h = harness({ handoff: hp(230_000, extra) });
+      assert.match(said(h), /natural stopping point/);
+      h.state.handoff = hp(260_000, extra);
+      assert.equal(said(h), null);
+    }
+  });
+});
+
+describe("handoff budget note — the size is the latest step's", () => {
+  /** A note whose cached policy was computed at `cached` tokens, with the plugin's own readings beside it. */
+  function fresh(cached) {
+    const state = { handoff: hp(cached), step: null, asked: [] };
+    const fn = note.createHandoffNote({
+      policies: { resolvePolicy: () => ({ authoritative: true, policy: { handoff: state.handoff } }), refreshIfAskedBefore: (sid, at) => state.asked.push(at) },
+      latestStep: () => state.step,
+      now: () => T0,
+    });
+    const say = (tokens) => {
+      if (tokens !== undefined) state.step = { tokens, at: T0 - 10 };
+      const ev = { sessionID: "ses_s", messages: [{ role: "user", content: [{ type: "text", text: "go" }] }] };
+      return fn(ev) ? ev.messages.at(-1).content[0].text : null;
+    };
+    return { state, say };
+  }
+
+  test("a reading cached from below the budget: nothing until the server says this session may hand off, then firm", () => {
+    const n = fresh(80_000);
+    assert.equal(n.say(210_000), null);
+    assert.deepEqual(n.state.asked, [T0 - 10], "asked again, without waiting for it");
+    n.state.handoff = hp(210_000, { canHandoff: true });
+    assert.match(n.say(), /used up/);
+  });
+
+  test("the answer that came with the 70% reading serves the first request over budget; a held session is told nothing below it either", () => {
+    const n = fresh(150_000);
+    n.state.handoff = hp(150_000, { canHandoff: true });
+    assert.match(n.say(150_000), /natural stopping point/);
+    assert.match(n.say(205_000), /used up/);
+    const held = fresh(100_000);
+    assert.equal(held.say(185_000), null, "not known yet");
+    held.state.handoff = hp(185_000, { canHandoff: false, hold: true });
+    assert.equal(held.say(188_000), null);
+  });
+
+  test("a subagent is never told to insist on a stale reading", () => {
+    const n = fresh(80_000);
+    assert.equal(n.say(210_000), null);
+    n.state.handoff = hp(210_000, { canHandoff: false });
+    assert.match(n.say(), /natural stopping point/);
+  });
+
+  test("a held new session is told nothing that would have it hand off, until it has grown", () => {
+    const n = fresh(80_000);
+    n.state.handoff = hp(210_000, { canHandoff: false, hold: true });
+    for (const used of [190_000, 210_000, 240_000]) assert.equal(n.say(used), null, String(used));
+    assert.equal(n.state.asked.length, 3);
+    n.state.handoff = hp(330_000, { canHandoff: true });
+    assert.match(n.say(330_000), /used up/);
+  });
+
+  test("a first policy with no budget yet is asked for again after a step", () => {
+    const n = fresh(0);
+    n.state.handoff = null;
+    assert.equal(n.say(210_000), null);
+    assert.equal(n.state.asked.length, 1);
+  });
+});
+
+describe("handoff: the plugin's own step readings", () => {
+  test("keeps the latest step's size per session and forgets it on compaction", async () => {
+    const events = [];
+    let wake;
+    const stream = (async function* () {
+      for (;;) {
+        while (events.length) yield events.shift();
+        await new Promise((r) => (wake = r));
+      }
+    })();
+    const latest = steps.watchSteps({ location: { directory: "/steps-test" }, event: { subscribe: () => stream } }, () => 7);
+    const emit = async (type, data) => {
+      events.push({ type, data });
+      wake?.();
+      await new Promise((r) => setTimeout(r, 5));
+    };
+    await new Promise((r) => setTimeout(r, 5));
+    await emit("session.step.ended", { sessionID: "ses_r", tokens: { input: 1000, cache: { read: 200, write: 30 } } });
+    assert.deepEqual(latest("ses_r"), { tokens: 1230, at: 7 });
+    await emit("session.compaction.ended", { sessionID: "ses_r" });
+    assert.equal(latest("ses_r"), null);
+  });
+
+  test("a closed folder leaves no reader behind and doesn't clear what another one keeps current", async () => {
+    const readers = globalThis[Symbol.for("manta.optimizer.step-readers")];
+    const before = readers.size;
+    let close;
+    const open = (directory, until) =>
+      steps.watchSteps({ location: { directory }, event: { subscribe: () => (async function* () {
+        yield { type: "session.step.ended", data: { sessionID: `ses_${directory}`, tokens: { input: 5 } } };
+        await until;
+      })() } }, () => 7);
+    const latest = open("stays", new Promise(() => {}));
+    open("closes", new Promise((r) => (close = r)));
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(readers.size, before + 2);
+    close();
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(readers.size, before + 1);
+    assert.equal(latest("ses_stays").tokens, 5);
+  });
+});
+
 // ------------------------------------------------------- wiring in the plugin
 
 describe("optimizer plugin `context` hook wiring", () => {
@@ -384,7 +524,7 @@ describe("optimizer plugin `context` hook wiring", () => {
   });
 
   test("cold session: no note; once the policy has landed (authoritative) the note rides after the last message, once", async () => {
-    policyBody = { enabled: false, handoff: { contextTokens: 150_000, budget: 200_000, measuredAt: Date.now(), mode: "auto" } };
+    policyBody = { enabled: false, handoff: { contextTokens: 150_000, budget: 200_000, measuredAt: Date.now(), mode: "auto", canHandoff: true } };
     const run = await boot();
     const cold = event();
     await run(cold);

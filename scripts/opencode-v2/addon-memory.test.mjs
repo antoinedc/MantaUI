@@ -116,7 +116,7 @@ describe("a chat that goes on after its folder was unloaded", () => {
   test("the context-budget note already said is not said again", async () => {
     globalThis.fetch = async (url) =>
       String(url).includes("/api/optimizer/policy")
-        ? answer({ enabled: false, handoff: { mode: "auto", contextTokens: 80_000, budget: 100_000, measuredAt: Date.now() } })
+        ? answer({ enabled: false, handoff: { mode: "auto", contextTokens: 80_000, budget: 100_000, canHandoff: true, measuredAt: Date.now() } })
         : answer({});
     const src = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta-optimizer");
     const stub = pathToFileURL(join(HERE, "v2-plugin-stub.mjs")).href;
