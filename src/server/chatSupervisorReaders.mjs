@@ -6,6 +6,7 @@
 //     - results delivered or still being delivered that finished after the chat's last normal turn (`completionDelivery` pending / delivered /
 //       deferred): a result the chat has not seen a normal turn since;
 //     - scheduled check-ins of that chat;
+//     - the open side-chat line it is the working conversation of (none of its work counts while that line has a question for the user);
 //     - for a project's lead chat, the tracker items waiting on a step only Manta handles.
 //   candidates()  the chats worth reading the last turn end of without having seen them end (boot, a reconnect, every 10 minutes);
 //   limitFor(sessionId, error)  the chat's own plan, when this failure is a plan limit with a known reset (the shared fact, providerLimits.mjs).
@@ -26,15 +27,19 @@ const TERMINAL = new Set(["done", "failed", "stopped"]);
  * @param {(job: object) => string} deps.completionOwnerOf
  * @param {(job: object) => string} deps.titleOf
  * @param {(project: string, sessionId: string) => Promise<number>} [deps.trackerItems]  items on a Manta-only step this chat owns
+ * @param {(sessionId: string) => Promise<{title: string, asking: boolean}|null>} [deps.openLine]  the unfinished line of a side chat
  * @param {() => number} [deps.now]
  */
-export function createPendingWork({ loadJobs, listSchedules, chainOf, completionOwnerOf, titleOf, trackerItems = async () => 0, now = () => Date.now() }) {
+export function createPendingWork({ loadJobs, listSchedules, chainOf, completionOwnerOf, titleOf, trackerItems = async () => 0, openLine = async () => null, now = () => Date.now() }) {
   return async function pendingWork(sessionId, { kind, project, since }) {
     const ids = [...new Set([sessionId, ...(chainOf(sessionId) ?? [])])];
     const mine = new Set(ids);
     const jobs = ((await loadJobs()) ?? []).filter((j) => mine.has(j?.parentSessionID) && !j.supersededBy && j.origin !== "observed" && completionOwnerOf(j) === "manta");
     const t = now();
     const out = { running: [], queued: [], results: [], schedules: 0, items: 0 };
+    const line = await openLine(sessionId);
+    if (line?.asking) return { ...out, asking: true }; // it waits for the user's answer: never woken
+    if (line) out.lines = [line.title];
     for (const j of jobs) {
       if (j.status === "running") out.running.push(titleOf(j));
       else if (j.status === "queued") out.queued.push(titleOf(j));

@@ -148,4 +148,18 @@ describe("a sent message shows in exactly one place", () => {
     expect(count(TEXT)).toBe(1);
     expect(count("shot.png")).toBe(1);
   });
+
+  // Vitest removes `window` after a test file; a timer still updating the closed panel then fails the whole run.
+  it("closing the panel during the hide window leaves nothing to fire once the window is gone", async () => {
+    await sendWithAttachment();
+    await pushInbox([{ id: sentId(), text: TEXT, attachmentCount: 1 }]);
+    h!.unmount();
+    h = null;
+    vi.stubGlobal("window", undefined);
+    try {
+      expect(() => vi.advanceTimersByTime(IDLE_SEND_HIDE_MS)).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

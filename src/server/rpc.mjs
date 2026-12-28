@@ -681,6 +681,8 @@ export function buildHandlers({
   topics = null,
   // The list of asks (src/server/asks/read.mjs): `asks:list`, `asks:find`, `asks:seen`. Null when not wired (tests): the list is off.
   asksRead = null,
+  // `/clear` replaced a chat with a new one (asks/work.mjs `noteCleared`): a side chat's replacement stays a side chat.
+  noteCleared = null,
   // The box-wide research sources store (src/server/researchSources.mjs). Null when not wired (tests): the `research:sources-*` channels answer 503.
   researchSources = null,
   // The user's own servers (serversApi.mjs). Null when not wired (tests): `servers:*` then answers that it failed.
@@ -2737,6 +2739,7 @@ export function buildHandlers({
     //
     // The workspace shows ONE conversation (the project chat's live session): the session this window carried is replaced by the new one there too,
     // else the sidebar entry keeps naming the old session (a window-less one) and opens it again. The old session stays in the chat's lineage, kept.
+    // A cleared side chat's new session is a side chat too, noted before anything can show or follow it.
     "opencode:clear-session": async ({ sessionName, windowIndex, cwd, title }) => {
       const directory = await resolveProjectCwd(sessionName, cwd);
       const cleared = (await tmux.listProjects()).find((p) => p.tmuxSession === sessionName)?.windows?.find((w) => w.index === windowIndex);
@@ -2751,6 +2754,7 @@ export function buildHandlers({
       const sess = await withoutHandoff(cleared?.opencodeSessionId, async () => {
         const created = await oc.createSession({ directory, title });
         await inherit?.(created.id);
+        if (cleared?.opencodeSessionId) noteCleared?.(cleared.opencodeSessionId, created.id);
         await tmux.restampSessionId(sessionName, windowIndex, created.id);
         return created;
       }, { window: { sessionName, windowIndex }, changed: "any" });

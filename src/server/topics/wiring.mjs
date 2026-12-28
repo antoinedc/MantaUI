@@ -201,6 +201,8 @@ export function createTopicsEngine(p) {
     liveFactsFresh,
     projectOfSession: p.projectOfSession,
     onMainChanged: p.onMainChanged,
+    lineOf: p.lineOf,
+    projectOfMain: p.projectOfMain,
     projectName: p.projectName,
     sessionTitle: p.sessionTitle,
     isUserMessage: p.isUserMessage,

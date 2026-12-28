@@ -89,17 +89,18 @@ function check(text, packet) {
 export function closeProblems(answer, packet, facts) {
   const bad = [];
   const byId = new Map(packet.facts.map((f) => [f.id, f]));
-  const named = answer.asked.flatMap((a) => a.facts).map((id) => byId.get(id));
-  if (!answer.asked.length || answer.asked.some((a) => !a.facts.length) || named.some((f) => !f)) bad.push("a part has no fact");
-  if (named.some((f) => f && !f.closing)) bad.push("a named fact can't close a line");
+  const parts = answer.asked.map((a) => a.facts.map((id) => byId.get(id)));
+  const closing = parts.flat().filter((f) => f?.closing);
+  if (!parts.length || parts.some((p) => !p.length) || parts.flat().some((f) => !f)) bad.push("a part has no fact");
+  else if (parts.some((p) => !p.some((f) => f.closing))) bad.push("a part has no fact that can close it"); // (a report beside one is harmless)
   if (packet.cut || packet.unreadable) bad.push("the user's words were only partly read");
   const code = facts.merges.length > 0 || facts.tasks.some((t) => t.commit);
   if (code) {
     const words = answer.rule.words.trim();
     if (answer.rule.done_when !== "merged" || words.split(/\s+/).length < 3 || !packet.rules.includes(words)) bad.push("the project's rules don't say merged is done");
   }
-  if (facts.tasks.some((t) => t.commit && !t.landed)) bad.push("a change isn't in the default branch");
-  const last = Math.max(0, ...named.map((f) => f?.at ?? 0));
+  if (facts.tasks.some((t) => t.missing)) bad.push("a change isn't in the default branch");
+  const last = Math.max(0, ...closing.map((f) => f.at));
   if (facts.messages.some((m) => m.at > last)) bad.push("the user wrote after the newest fact");
   return bad;
 }
@@ -110,7 +111,8 @@ function decide(text, packet, facts) {
   if (answer.state === "done") {
     const problems = closeProblems(answer, packet, facts);
     if (problems.length) return { do: "ask", reason: LOOKS_FINISHED, problems };
-    const named = [...new Set(answer.asked.flatMap((a) => a.facts))].map((id) => packet.facts.find((f) => f.id === id).text);
+    const ids = new Set(answer.asked.flatMap((a) => a.facts));
+    const named = packet.facts.filter((f) => f.closing && ids.has(f.id)).map((f) => f.text);
     return { do: "done", result: answer.result.trim(), facts: named, words: answer.rule.words.trim() };
   }
   if (answer.state === "needs") return { do: "needs", action: answer.action.trim() };

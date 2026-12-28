@@ -927,6 +927,8 @@ enum TranscriptBlock: Equatable, Sendable {
     /// collapsed `› /name args` band instead of the expanded template. Keyed by
     /// the user message id.
     case command(TranscriptCommandTurn)
+    /// A user-role message that holds Manta's words (`info.askManta`): folded, closed until pressed.
+    case passedOn(TranscriptPassedOn)
     /// A reasoning part, drawn only while "Show reasoning & full output" is on.
     /// Keyed by the PART id.
     case reasoning(TranscriptReasoning)
@@ -953,7 +955,7 @@ enum TranscriptBlock: Equatable, Sendable {
         case .command(let turn): return turn.at
         case .background(let row): return row.timestamp
         case .steps, .file, .notice, .queuedPrompt, .permission, .planExit, .question, .activity, .todos, .handoff,
-             .handoffRow, .sessionDeleted, .reasoning, .turnFooter, .artifact, .routine, .replySteps, .taskPill:
+             .handoffRow, .sessionDeleted, .passedOn, .reasoning, .turnFooter, .artifact, .routine, .replySteps, .taskPill:
             return nil
         }
     }
@@ -967,6 +969,38 @@ struct TranscriptCommandTurn: Equatable, Sendable {
     let arguments: String
     let expandedText: String
     let at: Date?
+}
+
+/// Manta's brief or a note of the box's, in the place of the user message that carried it.
+struct TranscriptPassedOn: Equatable, Sendable {
+    let messageID: String
+    let text: String
+
+    /// The row's id and the key its "open" is remembered under.
+    var rowID: String { "ask-passed:\(messageID)" }
+}
+
+struct TranscriptPassedOnView: View {
+    let passedOn: TranscriptPassedOn
+    let tokens: Tokens
+
+    var body: some View {
+        BackgroundDisclosure(key: passedOn.rowID, tokens: tokens, headerMinHeight: StepRowLayout.minHeight) {
+            Text("What Manta passed on")
+                .font(.manta(size: Metrics.type.small, weight: mantaFontWeight(Metrics.type.semibold)))
+                .foregroundColor(tokens.tx3)
+        } content: {
+            Text(TranscriptLinkify.attributed(passedOn.text, linkColor: tokens.accent))
+                .textSelection(.enabled)
+                .font(.manta(size: Metrics.type.small))
+                .foregroundColor(tokens.tx2)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(Metrics.spacing.sp3)
+                .background(tokens.panel, in: RoundedRectangle(cornerRadius: Metrics.radius.md))
+        }
+        .accessibilityIdentifier("ask-passed-on")
+    }
 }
 
 /// The files attached to ONE user message, drawn as a row of chips above the

@@ -1,11 +1,11 @@
 // chatSupervisor.mjs — level 1 of the chat supervision tree (unattended-work spec step 5 / §4.C:
 // docs/superpowers/specs/2026-12-17-unattended-work-reliability.md). Deterministic server code, no model call anywhere in it.
 //
-// It watches every chat Manta leads (a project's lead chat, the user's own Manta conversation) and acts only when BOTH hold:
+// It watches every chat Manta leads (a project's lead chat, the user's own Manta conversation) and every side chat of an open line, and acts only when BOTH hold:
 //   1. the chat's last turn ended abnormally: it failed, it was interrupted by something that is not the user (a restart, a crash, an eviction, a
 //      foreign resume), or it was stuck (no activity and no tool running for 30 minutes: a long tool run is never cut);
 //   2. the chat still has work in flight: jobs it launched running or queued, results or answers delivered and not processed, a turn cut mid-step,
-//      scheduled check-ins, or tracker items on a step it owns.
+//      scheduled check-ins, tracker items on a step it owns, or (a side chat) a line that is still open.
 // A chat that was handed off is not the box's to revive: once it has a successor it is neither woken nor reported, and while its handoff is in
 // flight it is left alone (the handoff interrupts it on purpose); a handoff that fails puts it back under supervision.
 // A chat with no work in flight is left alone, whatever its last turn did. The user's own Stop is recorded before it is relayed and is never
@@ -23,6 +23,8 @@
 //                         report ONCE to the user's own Manta conversation (through notify when the chat is that conversation).
 // It NEVER chooses or swaps a model: a wake carries no model, so the chat's own model is the one that runs.
 //
+// A wake that is queued, being sent or running has not failed: the end it answers is not judged again (no second wake, no report) until it has.
+//
 // Budgets (it can never loop): 3 wakes per incident (1 when an interrupt has no known cause), 6 per chat per hour, 30 per chat per day, never two
 // prompts to one chat within a minute, one wake a second box-wide, one escalation per incident. An incident ends when a turn completes.
 //
@@ -31,6 +33,7 @@
 //
 // Pure + dependency-injected. Tests: chatSupervisor.test.mjs.
 
+import { BEFORE_RUNNING_AGAIN } from "../shared/jobEndFacts.mjs";
 import { latency } from "./latencyStats.mjs";
 import { runAsOcSource, DEFAULT_POLLER_CAP } from "./ocSource.mjs";
 
@@ -58,7 +61,7 @@ const MAX_CHATS = 500;
 /** A Stop is kept this long: an end read from the store after a restart is matched against it (an abnormal end older than ADOPT_MAX_AGE_MS is history anyway). */
 const STOP_KEEP_MS = 24 * 60 * MIN;
 const MAX_STOPS = 1000;
-/** An escalated end is the same end when the store gives its time back within this (the box stamps it at the event, opencode at the write). */
+/** A broken end is the same end when the store gives its time back within this (the box stamps it at the event, opencode at the write). */
 const SAME_END_MS = 2 * MIN;
 /** How long after the box's own interrupt an end is still explained by it (opencode settles an interrupt after the finalizers). */
 const OWN_ABORT_WINDOW_MS = 5 * MIN;
@@ -116,6 +119,7 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
  * @returns {{ text: string, log: string }|null}
  */
 export function describePending(w, { posts = 0, answers: answersSeen = 0, cut = false } = {}) {
+  if (w?.asking) return null; // a question of the chat is the user's to answer
   const f = [];
   const l = [];
   const add = (n, text, key) => {
@@ -133,6 +137,8 @@ export function describePending(w, { posts = 0, answers: answersSeen = 0, cut = 
   add(posts, plural(posts, "tracker post"), "posts");
   add(running.length, `${plural(running.length, "task")} still running${listOf(running)}`, "running");
   add(queued.length, `${plural(queued.length, "task")} queued${listOf(queued)}`, "queued");
+  const lines = w?.lines ?? [];
+  add(lines.length, `the unfinished line of this side chat${listOf(lines)}`, "lines");
   add(w?.schedules ?? 0, plural(w?.schedules ?? 0, "scheduled check-in"), "schedules");
   add(w?.items ?? 0, `${plural(w?.items ?? 0, "tracker item")} on a step for you`, "items");
   if (cut) {
@@ -143,8 +149,8 @@ export function describePending(w, { posts = 0, answers: answersSeen = 0, cut = 
 }
 
 /** The wake: today's "Keep going" plus what stopped and what is pending. */
-export const wakeText = ({ cause, pending, atLimit = false }) =>
-  `Keep going. The last turn stopped (${cause})${atLimit ? "; the limit has been reset" : ""}. Waiting for you: ${pending.text}.`;
+export const wakeText = ({ cause, pending, atLimit = false, cut = false }) =>
+  `Keep going. The last turn stopped (${cause})${atLimit ? "; the limit has been reset" : ""}. Waiting for you: ${pending.text}.${cut ? ` ${BEFORE_RUNNING_AGAIN}` : ""}`;
 
 const isAbort = (error) => error?.name === "MessageAbortedError";
 
@@ -163,6 +169,7 @@ const isAbort = (error) => error?.name === "MessageAbortedError";
  * @param {(sessionId: string) => Promise<any>} [deps.abortSession]
  * @param {(sessionId: string) => number|undefined} [deps.boxAbortedAt]  when the box last interrupted the session on its own (opencode.mjs)
  * @param {(sessionId: string) => Promise<boolean>} [deps.isRunningNow]  opencode itself says the session is running
+ * @param {(sessionId: string) => boolean} [deps.isDelivering]  a prompt is queued for the session or being sent to it (promptDelivery.mjs)
  * @param {{ load: () => { stops: Record<string, number>, chats: Record<string, object> }, save: (state: object) => Promise<any> }|null} [deps.store]
  *        the durable file (chatSupervisorStore.mjs): the user's Stops and each chat's wake times and escalated end survive a restart
  * @param {() => Promise<string[]>} [deps.candidates]  chats that have work (jobs, check-ins, tracker items) to look at without having seen them end
@@ -185,6 +192,7 @@ export function createChatSupervisor({
   abortSession = async () => {},
   boxAbortedAt = () => undefined,
   isRunningNow = async () => false,
+  isDelivering = () => false,
   candidates = async () => [],
   store = null,
   now = () => Date.now(),
@@ -458,6 +466,9 @@ export function createChatSupervisor({
     // an incident a restart interrupted goes on with the wakes it had used (an escalated one that a newer end follows starts over)
     c.incident ??= { startedAt: now(), wakes: rec && !rec.escalated ? rec.wakes : 0, escalated: false, timer: null, dueEnd: null };
     const inc = c.incident;
+    // A wake that is queued, being sent, or running but not seen yet has not failed: nothing is decided until it has.
+    if (inc.wakes > 0 && (await underway(c.sid))) return;
+    if (c.end !== end || c.incident !== inc || live.has(c.sid)) return; // something happened while asking
     if (end.class === "other") return escalate(c, end.cause, pending, "unrecoverable");
     const attempt = inc.wakes + 1;
     const max = end.maxWakes;
@@ -472,6 +483,16 @@ export function createChatSupervisor({
     const seqNow = end.seq;
     inc.timer = setTimeoutFn(() => void fire(c.sid, seqNow), Math.max(0, due - now()));
     inc.timer?.unref?.();
+  }
+
+  async function underway(sid) {
+    if (isDelivering(sid)) return true;
+    try {
+      return await isRunningNow(sid);
+    } catch (e) {
+      warn(`[supervise] couldn't ask whether ${sid} runs:`, e?.message ?? e);
+      return true; // asked again at the next sweep: a chat is never reported on a guess
+    }
   }
 
   /** The chat's hourly or daily wake budget is spent: the user hears of it once an hour at most, however often the chat flaps. */
@@ -568,7 +589,7 @@ export function createChatSupervisor({
     const end = c.end;
     log(`[supervise] wake session=${c.sid} class=${end.class} attempt=${inc.wakes}/${end.maxWakes} pending=${pending.log}`);
     try {
-      await deliver({ sessionId: c.sid, text: wakeText({ cause: end.cause, pending, atLimit: end.class === "limit" }) });
+      await deliver({ sessionId: c.sid, text: wakeText({ cause: end.cause, pending, atLimit: end.class === "limit", cut: end.cut === true }) });
     } catch (e) {
       warn(`[supervise] the wake of ${c.sid} could not be sent:`, e?.message ?? e); // it counted; the next sweep tries the next attempt
     }
@@ -793,7 +814,9 @@ export function createChatSupervisor({
     }
     if (!last) return;
     const c = chats.get(sid);
-    if (c?.end && last.at <= c.end.at) {
+    // One broken turn is one end however it is read: the store's time for it (the reply's end, then the idle record) differs from the event's.
+    const sameBrokenTurn = !!c?.end && c.end.outcome !== "succeeded" && last.outcome !== "succeeded" && last.at - c.end.at <= SAME_END_MS;
+    if (c?.end && (last.at <= c.end.at || sameBrokenTurn)) {
       // nothing newer; a foreign resume may still explain the end the box already has
       if (why === "foreign-resume" && c.end.outcome !== "succeeded" && !c.end.byUser) {
         const f = foreign.get(sid);

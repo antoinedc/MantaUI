@@ -4,6 +4,7 @@ import { createAsksEngine, createSessionFacts } from "../asks/engine.mjs";
 import { part } from "../asks/reader/examples.fixture.mjs";
 import { createAskStore } from "../asks/store.mjs";
 import { createSideChats } from "../asks/wiring.mjs";
+import { createConversationWork } from "../conversationWork.mjs";
 import { createBus } from "../events.mjs";
 import { createThreadResolver } from "../handoff/thread.mjs";
 import { askStores } from "./askStores.mjs";
@@ -15,7 +16,7 @@ const oneLine = JSON.stringify({ parts: [part([1], "request", "Sell gift cards",
 
 export function box(t, { lines = [PROJECT], trial = [], wiring = () => ({}) } = {}) {
   const { store, origins } = askStores(t, "asks-wired-");
-  const w = { clock: Date.now(), sessions: {}, events: [], generated: [], classified: [], warnings: [], cards: {}, jobs: [], folders: [DIR], running: [], busy: [], commands: new Map(), answer: oneLine };
+  const w = { clock: Date.now(), sessions: {}, events: [], generated: [], classified: [], warnings: [], cards: {}, jobs: [], folders: [DIR], running: [], busy: [], commands: new Map(), answer: oneLine, shells: [] };
   const session = (id) => (w.sessions[id] ??= { id, records: [], calls: [], inbox: [], time: { updated: w.clock } });
   const thread = (sid) => createThreadResolver({ records: {}, links: {} })(sid);
   const classifySession = async (sid) => {
@@ -65,6 +66,9 @@ export function box(t, { lines = [PROJECT], trial = [], wiring = () => ({}) } = 
   w.deps = () => ({
     handle: store.trackerHandle(), asks: w.engine, oc, handoff, delegate: { loadRecordsStrict: async () => w.jobs, repointSessions: async () => 0 },
     agents: { classifySession, projectScope, registeredFoldersOf: async () => w.folders }, promptOrigins: origins, correlator, card, runningSessions: () => w.running, publish, subscribe: (fn) => w.bus.subscribe(fn),
+    conversationWork: createConversationWork({
+      listRunningShells: async () => w.shells, readSession: oc.readSession, readLastTurnEnd: async () => null, chainOf: (sid) => [sid], subagentRunning: () => false,
+    }),
     readJsonBody: async () => ({}), respondJson: () => {}, warn: (...a) => w.warnings.push(a.join(" ")), ...wiring(w),
   });
   w.side = createSideChats(w.deps());

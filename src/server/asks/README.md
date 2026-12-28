@@ -58,6 +58,8 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   Besides the operations above it has `{op:"wait", ask, what, until?}` (what the line waits for; `until` a date or date and time at least an
   hour ahead) and `{op:"needs", ask, what}` (the one action only the user can take). Same callers as `now`. Each replaces the other, and
   both are cleared when the line ends or reopens, gets a sub-line, or the user writes about it (added or written inside).
+- Only the line a subject belongs to answers it: a working conversation passes the rest on and says just where it went (`ASK_WORK_RULES`,
+  `../agents.mjs`). The box does not enforce this.
 - `work.mjs`: the working conversations. One has no window: where no workspace holds its folder, its launches use the main conversation's. It works in the main conversation's folder; where that
   conversation isn't in the ask's project (Manta's own chat), in the project's registered folder, and with none it is refused.
 - Picking up a line that stands still (`work.mjs`). `pickUp([{line, reason}])` asks each line's conversation to get it moving: its own, or
@@ -73,7 +75,10 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   task's or main conversation is no line's. By question: the ask on the card's link. `messageId` only for a line done on the spot: where to
   open the main conversation. No model call, no transcript read.
 - `read.mjs`: the list's data (`runs[].sessionId` is a task's conversation, absent when unknown). State, first that applies: open question card (`needs`); ended (`done`/`earlier`); running; `needs`; a wait
-  still due (`waiting`); last run didn't finish (`stopped`); tries used up (`needs`); else `waiting`.
+  still due (`waiting`); last run didn't finish (`stopped`); tries used up (`needs`); else `waiting`. A working conversation with a
+  background command or subagent running is running, and is not picked up. A failed, stopped or paused newest run is "didn't finish" only
+  until the conversation that got the result has completed a turn after it (`../conversationWork.mjs`). The chat supervisor also watches the
+  working conversations of open lines.
 - `ties.mjs`: what a main conversation makes names no line. `tieLoose(session)` fills the rows that hold none, when an untied task is
   announced and at each turn end, from the user messages that reply answers (`message`) and the task results that started it (`result`),
   counted together. A missing tie is better than a wrong one, so there is none unless exactly one line is certain: none for two lines; none
@@ -92,8 +97,8 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
 - `notes.mjs`: what the user writes in a line's conversation is noted in the main one (`askNote`, no turn). The note is for its agent only:
   clients are given no message and no list of notes for it, since a row there read as the message being in the main conversation too. It
   goes through `work.mjs`'s outbox; messages in a row about one ask replace the still-waiting note with one that holds them all.
-- `checker/`: lines sort themselves (spec `2026-12-28-lines-sort-themselves` §2.3 to §2.8). OFF: `CHECKER_ON = false` in `checker/index.mjs`,
-  and while it is false there is no model call and no write.
+- `checker/`: lines sort themselves (spec `2026-12-28-lines-sort-themselves` §2.3 to §2.8). ON: `CHECKER_ON` in `checker/index.mjs`;
+  while it is false there is no model call and no write.
   - Events only name candidate lines (`checker.note`, `noteSession`: a turn's end, a task's status, a card, a merge). The asks poller runs
     `checker.tick` after the sweep, so there is no other timer: a line is looked at 60 s after its last event, while its leading conversation
     is idle with nothing queued. Every 2 hours (and at boot) every open line is compared, and older untied records are tied.
