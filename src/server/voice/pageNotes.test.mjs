@@ -176,3 +176,99 @@ test("a French call answers in French", async () => {
   await c.say("envoie la note");
   assert.deepEqual(c.spoken(), ["Il n'y a pas de note 9.", "D'accord. Note ajoutée.", "Ça marche. Note envoyée."]);
 });
+
+// ---- a note is sent only when his words, the open note or the note just left single it out (owner review, 2026-12-28) ----
+
+/** What one request does: the `which` the window is asked to send (null: nothing), and what was said. */
+async function sends(words, which, { current = null, notes, language } = {}) {
+  const c = await onPage({ [words]: send(which) }, { screen: page({ current, ...(notes ? { notes } : {}) }), language });
+  await c.say(words);
+  return { sent: c.dos()[0]?.args.which ?? null, said: c.spoken().at(-1) };
+}
+
+test("a note number he didn't say, or anything that isn't a plain list, is asked about and nothing is sent", async () => {
+  const rows = [
+    ["send the note", "2"],
+    ["envoie la note", "3"],
+    ["send this one", "1"],
+    ["send the last one", "this", 1],
+    ["send note three", "this", 1],
+    ["send all except note two", "all except 2"],
+    ["send all except note two", "2"],
+    ["send all the notes except the second", "all"],
+    ["envoie toutes les notes sauf la deux", "all"],
+    ["send notes one to three", "1-3"],
+    ["send notes one to three", "1, 3"],
+    ["send notes 1-3", "1, 3"],
+    ["send the first two notes", "this", 1],
+    ["send both notes", "all"],
+    ["send the next one", "this", 1],
+    ["send one", "1"],
+    ["send note two", "3"],
+    ["send notes one and three", "1"],
+    ["send them, note two", "all"],
+  ];
+  for (const [words, which, current = null] of rows) {
+    assert.deepEqual(await sends(words, which, { current }), { sent: null, said: "Which note? You have three." }, `${words} → ${which}`);
+  }
+});
+
+test("the notes his words name are sent, in English and French", async () => {
+  const rows = [
+    ["send note two", "2", [2]],
+    ["send note 2", "2", [2]],
+    ["send the second one", "2", [2]],
+    ["envoie la deuxième", "2", [2]],
+    ["envoie la deux", "2", [2]],
+    ["envoie la une", "1", [1]],
+    ["send the last one", "3", [3]],
+    ["envoie la dernière", "3", [3]],
+    ["send notes one and three", "1, 3", [1, 3]],
+    ["envoie les notes un et trois", "1,3", [1, 3]],
+    ["send all three", "all", "all"],
+    ["envoie les trois", "all", "all"],
+    ["send this note", "2", [2], 2],
+    ["send the last one", "this", [3], 3],
+    ["send the second one", "this", [2], 2],
+  ];
+  for (const [words, which, expected, current = null] of rows) {
+    assert.deepEqual((await sends(words, which, { current })).sent, expected, `${words} → ${which}`);
+  }
+});
+
+test("after 'Which note?' his answer sends that note, and another number from the model asks again", async () => {
+  const rows = [
+    ["two", "2", [2]], ["one", "1", [1]], ["the second one", "2", [2]], ["la deuxième", "2", [2]], ["la une", "1", [1]],
+    ["the last one", "3", [3]], ["the last", "3", [3]], ["one and three", "1, 3", [1, 3]], ["two", "3", null],
+  ];
+  for (const [answer, which, expected] of rows) {
+    const c = await onPage({ "send the note": send("this"), [answer]: send(which) });
+    await c.say("send the note");
+    await c.say(answer);
+    assert.deepEqual(c.dos()[0]?.args.which ?? null, expected, `${answer} → ${which}`);
+  }
+});
+
+test("the note just left is 'it' until he opens another one", async () => {
+  const choices = { "leave a note the logo is off": command("leave_note", { text: "the logo is off" }), "send it": send("this"), "send this note": send("this") };
+  const did = (name) => ({ ok: true, data: name === "leave_note" ? { n: 4 } : { count: 1 } });
+  const notes = [note(1), note(2), note(3), note(4)];
+  const c = await onPage(choices, { did, screen: page({ current: 1 }) });
+  await c.say("leave a note the logo is off");
+  c.window({ t: "screen", screen: page({ current: 1, notes }) });
+  await c.say("send it");
+  assert.deepEqual(c.dos().at(-1), { name: "send_notes", args: { which: [4] } });
+
+  const opened = await onPage(choices, { did, screen: page({ current: 1 }) });
+  await opened.say("leave a note the logo is off");
+  opened.window({ t: "screen", screen: page({ current: 2, notes }) });
+  await opened.say("send this note");
+  assert.deepEqual(opened.dos().at(-1).args.which, [2]);
+  // going back to the note that was open then is opening it too
+  const back = await onPage(choices, { did, screen: page({ current: 1 }) });
+  await back.say("leave a note the logo is off");
+  back.window({ t: "screen", screen: page({ current: 2, notes }) });
+  back.window({ t: "screen", screen: page({ current: 1, notes }) });
+  await back.say("send this note");
+  assert.deepEqual(back.dos().at(-1).args.which, [1]);
+});

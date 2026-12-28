@@ -307,16 +307,8 @@ export function usePageVoice(pins: ReturnType<typeof usePagePins>, o: { row: Art
         return { ok: true, data: { n: latest.current.pins.leaveNote(text) } };
       },
       async send(which) {
-        const { pins, row, page, audioBase } = latest.current;
+        const { row, page, audioBase } = latest.current;
         if (!row || !page) return fail("failed", voiceText().pageNotReady);
-        const all = getPageNotes(pins.lineage);
-        const named = which === "all" ? all.filter((x) => !x.sent) : which.map((n) => all.find((x) => x.n === n));
-        const chosen = named.filter((x): x is PageNote => x !== undefined);
-        if (chosen.length < named.length) return fail("not_found", voiceText().noSuchNote);
-        if (chosen.some((x) => x.sent)) return fail("nothing_there", voiceText().alreadySent);
-        if (!chosen.length) return fail("nothing_there", voiceText().noNotes);
-        if (pins.unsaved.current && chosen.some((x) => x.n === pins.edit?.note?.n)) return fail("ambiguous", voiceText().noteUnsaved);
-        if (getSend(pins.lineage).pending) return fail("failed", voiceText().sendBusy);
         const newest = { id: page.latestId, version: page.versions[0]?.version ?? page.version };
         let target;
         try {
@@ -325,6 +317,17 @@ export function usePageVoice(pins: ReturnType<typeof usePagePins>, o: { row: Art
           console.warn("[voice] couldn't tell where a note goes:", e);
           return fail("failed", voiceText().failed(e));
         }
+        // the notes are picked only now, with nothing awaited before the send starts: another send may have gone while the box was asked
+        const { pins } = latest.current;
+        const all = getPageNotes(pins.lineage);
+        const named = which === "all" ? all.filter((x) => !x.sent) : which.map((n) => all.find((x) => x.n === n));
+        const chosen = named.filter((x): x is PageNote => x !== undefined);
+        if (chosen.length < named.length) return fail("not_found", voiceText().noSuchNote);
+        if (chosen.some((x) => x.sent)) return fail("nothing_there", voiceText().alreadySent);
+        if (!chosen.length) return fail("nothing_there", voiceText().noNotes);
+        // a new note being written has no number yet, so "this note" can't have meant any other
+        if (pins.unsaved.current && (!pins.edit?.note || chosen.some((x) => x.n === pins.edit?.note?.n))) return fail("ambiguous", voiceText().noteUnsaved);
+        if (getSend(pins.lineage).pending) return fail("failed", voiceText().sendBusy);
         const out = await sendPageNotes({ row, shown: page.version, latest: newest, lineage: pins.lineage, target, spots: pins.spots, audioBase }, chosen, "");
         if (!out) return fail("failed", voiceText().sendBusy);
         if (!out.ok) return fail("failed", voiceText().sendFailed(out.message));

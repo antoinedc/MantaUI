@@ -16,6 +16,7 @@
 // told was said instead of it).
 
 import { needsCountsOf } from "../work/needsCounts.mjs";
+import { parseWhich, thisNoteOf } from "./chooser.mjs";
 import { namesOf, projectByName } from "./names.mjs";
 import { whichOf } from "./text.mjs";
 
@@ -114,21 +115,31 @@ export async function screenForChooser(screen, lookup) {
   return { ...screen, page: { ...screen.page, notes: notes.map((n, i) => ({ ...n, text: texts?.[i] ?? "" })) } };
 }
 
-/** The number of the note left last in this call, if it was left on the page on screen. */
-export const leftNoteOf = (talk, screen) => (talk.left && talk.left.page === screen.page?.id ? talk.left.n : null);
+/**
+ * The number of the note left last in this call on the page on screen, while it is what "this note" means: until he opens another note
+ * than the one that was open when he left it, or with no note open.
+ */
+export function leftNoteOf(talk, screen) {
+  const { left } = talk;
+  if (!left || left.page !== screen.page?.id) return null;
+  const { current } = screen.page;
+  return current === null || (!left.movedOn && current === left.open) ? left.n : null;
+}
+
+/** The window told a new screen: an opened note takes the place of the one left. */
+export function followOpenNote(talk, screen) {
+  const { left } = talk;
+  if (left && left.page === screen.page?.id && screen.page.current !== left.open) left.movedOn = true;
+}
 
 /** Which notes `send_notes` names: "all", their numbers, or `{ ask }` when the words don't single them out. */
 function notesToSend(ctx, which) {
   const drafts = ctx.screen.page.notes.filter((n) => !n.sent);
-  const said = which.trim().toLowerCase();
-  if (said === "all") return { which: "all" };
+  const said = parseWhich(which);
   if (said === "this") {
-    const n = ctx.screen.page.current ?? leftNoteOf(ctx.talk, ctx.screen) ?? (drafts.length === 1 ? drafts[0].n : null);
-    if (n != null) return { which: [n] };
-  } else {
-    const numbers = said.match(/\d+/g);
-    if (numbers) return { which: [...new Set(numbers.map(Number))] };
-  }
+    const n = thisNoteOf(ctx.screen, leftNoteOf(ctx.talk, ctx.screen));
+    if (n !== null) return { which: [n] };
+  } else if (said) return { which: said };
   return drafts.length ? { ask: ctx.t.whichNote(drafts.length) } : { none: true };
 }
 
@@ -321,7 +332,7 @@ export const COMMANDS = [
       const answer = await ctx.window("leave_note", { text: args.text });
       if (answer.timedOut) return { say: ctx.t.noteUnknown, plain: true };
       if (!answer.ok) return { say: ctx.t.didntWork, detail: answer.message, plain: true };
-      if (Number.isInteger(answer.data?.n)) ctx.talk.left = { page: page.id, n: answer.data.n };
+      if (Number.isInteger(answer.data?.n)) ctx.talk.left = { page: page.id, n: answer.data.n, open: page.current };
       return { say: ctx.t.noteAdded };
     },
   },
@@ -337,7 +348,6 @@ export const COMMANDS = [
       const picked = notesToSend(ctx, args.which);
       if (picked.ask) return { say: picked.ask, plain: true, ask: true };
       if (picked.none) return { say: ctx.t.noDraft, plain: true };
-      const left = leftNoteOf(ctx.talk, ctx.screen);
       const answer = await ctx.window("send_notes", { which: picked.which });
       if (answer.timedOut) return { say: ctx.t.sendUnknown, plain: true };
       if (!answer.ok) {
@@ -345,7 +355,8 @@ export const COMMANDS = [
         if (answer.code === "ambiguous") return { say: ctx.t.noteUnsaved, plain: true };
         return { say: ctx.t.notSent, detail: answer.message, plain: true };
       }
-      if (left !== null && (picked.which === "all" || picked.which.includes(left))) ctx.talk.left = null;
+      const { left } = ctx.talk;
+      if (left?.page === ctx.screen.page.id && (picked.which === "all" || picked.which.includes(left.n))) ctx.talk.left = null;
       return { say: ctx.t.notesSent(answer.data?.count) };
     },
   },

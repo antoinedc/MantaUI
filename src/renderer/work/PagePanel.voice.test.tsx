@@ -153,6 +153,42 @@ describe("notes on a page by voice", () => {
     expect(editor()!.querySelector("textarea")!.value).toBe("unsaved words");
   });
 
+  it("sends nothing while a new note has words not added yet; an editor with nothing typed doesn't block", async () => {
+    putNote(LINEAGE, note(1));
+    await open();
+    await press(dialog().querySelector<HTMLButtonElement>(".wm-pnotes-btn")!);
+    await press(notesList().querySelector<HTMLButtonElement>(".wm-pn-add")!);
+    await fromFrame({ pin: { x: 1, y: 2, rect: { x: 0, y: 0, w: 1, h: 1 }, anchor: anchor({ tag: "li" }) } });
+    await type(editor()!.querySelector("textarea")!, "make it blue");
+    for (const which of [[1], "all"] as const) expect(await run("send_notes", { which })).toMatchObject({ ok: false, code: "ambiguous" });
+    expect(bodies()).toEqual([]);
+    expect(editor()!.querySelector("textarea")!.value).toBe("make it blue");
+    await type(editor()!.querySelector("textarea")!, "");
+    expect(await run("send_notes", { which: [1] })).toMatchObject({ ok: true });
+  });
+
+  it("two sends that learn where a note goes at different speeds send it once", async () => {
+    putNote(LINEAGE, note(1));
+    const target = boxMocks(new Set()).artifactsFeedbackTarget as (a: object) => Promise<unknown>;
+    const answers: Array<() => void> = [];
+    let hold = false;
+    await open({ artifactsFeedbackTarget: (a: object) => (hold ? new Promise((ok) => answers.push(() => void target(a).then(ok))) : target(a)) });
+    hold = true;
+    let late!: Promise<DidResult>;
+    let early!: Promise<DidResult>;
+    await act(async () => {
+      late = runWindowCommand("send_notes", { which: "all" });
+      early = runWindowCommand("send_notes", { which: "all" });
+    });
+    await act(async () => void answers[1]());
+    await flush();
+    expect(await early).toMatchObject({ ok: true });
+    await act(async () => void answers[0]());
+    await flush();
+    expect(await late).toMatchObject({ ok: false, code: "nothing_there" });
+    expect(bodies()).toHaveLength(1);
+  });
+
   it("send_notes sends exactly the notes named: the others stay drafts and the typed text is neither sent nor cleared", async () => {
     [1, 2, 3].forEach((n) => putNote(LINEAGE, note(n)));
     setDraft(LINEAGE, "my half-written message");

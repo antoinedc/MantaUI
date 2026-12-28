@@ -696,24 +696,56 @@
   {
    "id": "p15",
    "words": "Send this note.",
-   "expect": {
-    "command": "send_notes",
-    "args": {
-     "which": "this"
+   "expect": [
+    {
+     "command": "send_notes",
+     "args": {
+      "which": "this"
+     }
+    },
+    {
+     "command": "send_notes",
+     "args": {
+      "which": "2"
+     }
     }
-   },
+   ],
    "screen": "note2"
   },
   {
    "id": "p17",
    "screen": "note1",
    "words": "Send the note.",
-   "expect": {
-    "command": "send_notes",
-    "args": {
-     "which": "this"
+   "expect": [
+    {
+     "command": "send_notes",
+     "args": {
+      "which": "this"
+     }
+    },
+    {
+     "command": "send_notes",
+     "args": {
+      "which": "1"
+     }
     }
-   }
+   ]
+  },
+  {
+   "id": "p18",
+   "screen": "note1",
+   "words": "Send the last one.",
+   "expect": [
+    {
+     "command": "send_notes",
+     "args": {
+      "which": "3"
+     }
+    },
+    {
+     "kind": "unclear"
+    }
+   ]
   },
   {
    "id": "p16",
@@ -1478,12 +1510,20 @@
   {
    "id": "F35",
    "words": "Envoie cette note.",
-   "expect": {
-    "command": "send_notes",
-    "args": {
-     "which": "this"
+   "expect": [
+    {
+     "command": "send_notes",
+     "args": {
+      "which": "this"
+     }
+    },
+    {
+     "command": "send_notes",
+     "args": {
+      "which": "2"
+     }
     }
-   },
+   ],
    "language": "fr",
    "screen": "note2"
   },

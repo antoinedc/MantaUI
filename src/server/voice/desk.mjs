@@ -7,7 +7,7 @@ import { DID_MS, FRAME_BYTES, FRAME_MS, HELLO_MS, SEND_NOTES_DID_MS, parseToBox 
 import { checkChoice } from "./chooser.mjs";
 import { SAY_MAX } from "./lookup.mjs";
 import { labelOf, projectIn } from "./names.mjs";
-import { leftNoteOf, screenForChooser } from "./commands.mjs";
+import { followOpenNote, leftNoteOf, screenForChooser } from "./commands.mjs";
 import { textsFor } from "./text.mjs";
 
 export const SILENCE_MS = 60_000;
@@ -486,6 +486,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
         case "screen":
           if (msg.screen.project && msg.screen.project !== screen.project) talk.project = msg.screen.project;
           screen = msg.screen;
+          followOpenNote(talk, screen);
           return;
         case "text":
           return typed(msg);
