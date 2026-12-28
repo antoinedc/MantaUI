@@ -243,6 +243,9 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
   }, [notesUi]);
   const fromFrame = (m: FrameMessage) => (m.kind === "esc" ? goBackRef.current() : pins.onFrame(m));
 
+  // why a link pressed in this page didn't open
+  const [linkSaid, setLinkSaid] = useState<{ src: string; message: string } | null>(null);
+
   const frameSays = (() => {
     if (read.error != null || data == null) return null;
     if (data.availability !== "available") return "The page isn’t there any more.";
@@ -304,7 +307,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
         ) : (
           src && (
             <>
-              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? fromFrame : undefined} onEndSpace={room.onApplied} onCanvas={boards.onCanvas} linksOff={adding} />
+              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? fromFrame : undefined} onEndSpace={room.onApplied} onCanvas={boards.onCanvas} onLinkSaid={(message) => setLinkSaid(message === null ? null : { src, message })} linksOff={adding} />
               {!loaded && (
                 <div className="wm-pload">
                   <DelayedLoader pending label="Opening the page" />
@@ -331,6 +334,11 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
             {boards.unanswered && (
               <p className="wm-phint" role="alert">
                 The page didn’t answer, so full size didn’t change.
+              </p>
+            )}
+            {linkSaid?.src === src && (
+              <p className="wm-phint" role="alert">
+                {linkSaid.message}
               </p>
             )}
             <div className="wm-pcard" hidden={inCall}>
