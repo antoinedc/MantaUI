@@ -3,8 +3,8 @@
 // sendWhileBusy), with the pieces the composer shares:
 //   - the message carries an id minted here (`mintMessageId`) and goes through `sendWithRetry`: a retry, or pressing Send again after a failure, never makes a second message;
 //   - while that conversation's turn is running the message joins it at its next step (steer), and a question that is blocking the turn is dismissed first (nothing is sent if that fails);
-//   - while it is idle the message goes with the conversation's own model (the box's record of the session's choice, read with the composer's own rule `resolveSessionChoice`; an Auto
-//     conversation is routed by the composer's router, which is the composer's alone, so it sends without one and the box uses its own).
+//   - while it is idle the message goes with the conversation's own model (the box's record of the session's choice, read with the composer's own rule `resolveSessionChoice`; with none saved
+//     it sends without one and the box fills it).
 // Throws the sentence that says why not.
 
 import { uncertainChatSendCopy } from "../chatUtils";
@@ -44,7 +44,7 @@ async function dismissPendingQuestions(sessionId: string): Promise<void> {
 /** What the failure of a send says: the composer's own words for an uncertain or a transient failure, else the box's. */
 export const sendFailure = (e: unknown): string => uncertainChatSendCopy(e) ?? transientSendFailureCopy(e, false) ?? (e instanceof Error ? e.message : String(e));
 
-/** The model the conversation is set to: its choice in the box's record, or none (Auto, or the server's default). Throws when the box can't say: sending on a model nobody chose is worse than not sending. */
+/** The model the conversation is set to: its choice in the box's record, or none (the box fills it). Throws when the box can't say: sending on a model nobody chose is worse than not sending. */
 async function conversationModel(sessionId: string): Promise<{ providerID: string; modelID: string; variant?: string } | undefined> {
   let prefs;
   try {
