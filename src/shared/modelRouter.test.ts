@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { chooseModel, modelUsability, incumbentStillEligible, describeDecision, AGENT_TIER, quotaScarcity, SCARCE_RESET_HORIZON_MS, type RoutingServices } from "./modelRouter.mjs";
+import { chooseModel, incumbentStillEligible, describeDecision, AGENT_TIER, quotaScarcity, SCARCE_RESET_HORIZON_MS, type RoutingServices } from "./modelRouter.mjs";
+import { modelUsability } from "./modelUsability.mjs";
 import { endpointKey } from "./endpointKey.mjs";
 import { tierRank } from "./modelGuide.mjs";
 import { AGENT_FLOOR_SCORE } from "./modelQuality.mjs";
