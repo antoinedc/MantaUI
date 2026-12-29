@@ -74,6 +74,8 @@ export function createMachines({
   acquireMs = ACQUIRE_MS, probeMs = PROBE_MS, now = Date.now, ulid = newUlid, log = () => {},
   // the account's part (`account.mjs`), and whether any run of a job is live
   refused = () => {}, stamp = () => null, settle = () => {}, jobLive = () => false,
+  // a machine is at rest or gone: its place is free
+  freed = () => {},
 }) {
   const records = state.data.machines;
   const busy = new Map(); // runKey an operation of this process is working on → resolves when it is done; the sweep leaves those alone
@@ -134,6 +136,7 @@ export function createMachines({
     delete records[rec.runKey];
     state.save();
     core.worker(rec.workerId, "gone");
+    freed();
   }
 
   /** `promise`, or an error once `ms` have passed. A `message` that is a function is asked then. */
@@ -286,6 +289,7 @@ export function createMachines({
     const billing = { cpu: 0, memoryGiB: 0, storageGiB: rec.size.storageGiB + rec.size.memoryGiB, since: now(), maxRunSeconds: seconds, daily: true };
     Object.assign(rec, { state: "paused", keep, why: keep ? (until ? rec.why : whyKept(git)) : null, deleteAt: until ?? now() + seconds * 1000, billing });
     state.save();
+    freed();
     return kept(rec);
   }
   const kept = (rec) => ({
