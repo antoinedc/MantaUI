@@ -156,6 +156,19 @@ test("a pick made while the list may be partial is used but not saved, and is de
   assert.equal(w.cfg.summaryModel.modelID, "gpt-4o-mini");
 });
 
+test("a saved pick missing from a list that may be partial is back to ok once the list is complete, with nothing written", async () => {
+  const w = world({ models: [CHEAP], cfg: { summaryModel: { providerID: "anthropic", modelID: SONNET.id, source: "auto", pickedAt: 1 } } });
+  w.settlesIn = 60_000;
+  assert.equal((await w.api.status()).state, "unavailable");
+  w.models = [CHEAP, SONNET];
+  w.settle();
+  await new Promise((r) => setImmediate(r));
+  const s = await w.api.status();
+  assert.equal(s.state, "ok");
+  assert.equal(s.current.modelID, SONNET.id);
+  assert.equal(w.writes.length, 0);
+});
+
 test("a model of a provider outside the order (nobody signed in) is never the first pick", async () => {
   const w = world({ models: [CHEAP], order: [] });
   assert.equal((await w.api.status()).state, "unset");

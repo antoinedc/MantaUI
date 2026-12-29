@@ -64,10 +64,13 @@ export function chooseHiddenModel({ candidates, order, need, exclude = [] }) {
     const state = providerState(ticked);
     if (state !== "ready") return { providerID, reason: state };
     const wanted = chosen ? Math.min(needRank, rankOf(chosen)) : floor;
-    const strong = ticked.filter((c) => c.usable && rankOf(c) >= wanted);
+    const strong = ticked.filter((c) => rankOf(c) >= wanted);
     if (strong.length === 0) return { providerID, reason: "not-strong-enough" };
-    if (!strong.some((c) => fits(c, need.contextBudget))) return { providerID, reason: "context" };
-    return { providerID, reason: "only-stronger" };
+    // Its models that would have won, had they been able to run this job: what held them back is the reason.
+    const wouldWin = chosen && rankOf(chosen) >= needRank ? strong.filter((c) => rankOf(c) <= rankOf(chosen)) : strong;
+    if (wouldWin.length === 0) return { providerID, reason: "only-stronger" };
+    const held = providerState(wouldWin);
+    return { providerID, reason: held === "ready" ? "context" : held };
   });
 
   if (chosen) return { model: chosen, weaker: rankOf(chosen) < needRank, passedOver };

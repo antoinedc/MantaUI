@@ -70,6 +70,11 @@ describe("listChoices", () => {
     assert.equal(text[25], "+15 more");
   });
 
+  test("with one provider its rows aren't cut to 8", async () => {
+    const models = Array.from({ length: 10 }, (_, i) => ({ providerID: "a", id: `m-${i}` }));
+    assert.equal((await choice({ models }).describeChoices()).split("\n").length, 10);
+  });
+
   test("nothing connected is said in words", async () => {
     assert.equal(await choice({ models: [] }).describeChoices(), "No model is connected yet.");
   });

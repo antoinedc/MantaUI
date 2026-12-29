@@ -50,6 +50,27 @@ const CASES = [
     model: "a/deep",
   },
   {
+    name: "its strong model is at the limit, a small one works: the reason is the limit",
+    candidates: [m("a/deep", { tier: "deep", ...limited }), m("a/small", { tier: "fast" }), m("b/deep", { tier: "deep" })],
+    need: STRONG,
+    model: "b/deep",
+    passedOver: [{ providerID: "a", reason: "at-limit" }],
+  },
+  {
+    name: "its right-sized model is at the limit, a stronger one works: the reason is the limit",
+    candidates: [m("a/mid", limited), m("a/deep", { tier: "deep" }), m("b/mid")],
+    need: STANDARD,
+    model: "b/mid",
+    passedOver: [{ providerID: "a", reason: "at-limit" }],
+  },
+  {
+    name: "its right-sized model can't hold the job, a stronger one can: the reason is the context",
+    candidates: [m("a/mid", { context: null }), m("a/deep", { tier: "deep" }), m("b/mid")],
+    need: STANDARD,
+    model: "b/mid",
+    passedOver: [{ providerID: "a", reason: "context" }],
+  },
+  {
     name: "standard work takes a standard model over a stronger one of the same provider",
     candidates: [m("a/deep", { tier: "deep", price: 0.1 }), m("a/mid", { price: 5 })],
     need: STANDARD,

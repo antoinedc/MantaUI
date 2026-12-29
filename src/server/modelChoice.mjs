@@ -124,10 +124,12 @@ export function createModelChoice(deps) {
 
   const lines = (rows, cap) => {
     const taken = new Map();
+    // the cap keeps the first provider from filling the list; with one provider there is nothing to make room for
+    const perProvider = new Set(rows.map((r) => r.providerID)).size > 1 ? PER_PROVIDER_CAP : cap;
     const shown = rows
       .filter((r) => {
         taken.set(r.providerID, (taken.get(r.providerID) ?? 0) + 1);
-        return taken.get(r.providerID) <= PER_PROVIDER_CAP;
+        return taken.get(r.providerID) <= perProvider;
       })
       .slice(0, cap)
       .map((r) => r.line);

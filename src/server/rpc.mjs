@@ -1286,9 +1286,8 @@ export function buildHandlers({
         patch = rest;
       }
       // The provider order is written only by `providers:order-save` (providerOrder.mjs).
-      if (patch && typeof patch === "object" && "providerOrder" in patch) {
-        const { providerOrder: _p, ...rest } = patch;
-        patch = rest;
+      if (patch && typeof patch === "object" && Object.keys(patch).some((k) => k === "providerOrder" || k.startsWith("providerOrder."))) {
+        patch = Object.fromEntries(Object.entries(patch).filter(([k]) => k !== "providerOrder" && !k.startsWith("providerOrder.")));
       }
       // The Knowledge settings are written only by `knowledge:settings-set` (validated, sole
       // writer): a generic config write can never set them. Dotted `knowledge.*` keys too.
