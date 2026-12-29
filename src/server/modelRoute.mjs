@@ -6,6 +6,8 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 
 export const PLACEHOLDER = "placeholder-replaced-at-the-edge";
+/** `stays`: the message is the one reason the task runs on the box; it names no secret, so it may be logged. */
+const stays = (why) => Object.assign(new Error(why), { stays: true });
 const PROVIDERS = "@opencode/ai/providers/";
 const chat = { path: () => "/chat/completions", header: "authorization" };
 const responses = { path: () => "/responses", header: "authorization" };
@@ -39,15 +41,15 @@ async function publicUrl(baseURL, key, lookup) {
   try {
     url = new URL(baseURL);
   } catch {
-    throw new Error("its provider has no usable base URL");
+    throw stays("its provider has no usable base URL");
   }
-  if (url.protocol !== "https:") throw new Error("its provider's base URL is not https");
-  if (url.port) throw new Error("its provider's base URL names a port");
-  if (url.username || url.password || url.search || url.hash || baseURL.includes(key)) throw new Error("its provider's base URL holds a key, a login or a query");
+  if (url.protocol !== "https:") throw stays("its provider's base URL is not https");
+  if (url.port) throw stays("its provider's base URL names a port");
+  if (url.username || url.password || url.search || url.hash || baseURL.includes(key)) throw stays("its provider's base URL holds a key, a login or a query");
   const host = url.hostname;
   const local = isIP(host.replace(/^\[|\]$/g, "")) || !host.includes(".") || /\.(local|localhost|internal|ts\.net)\.?$/.test(host);
   const addresses = local ? [] : await lookup(host, { all: true }).catch(() => []);
-  if (!addresses.length || addresses.some((a) => notPublic.check(a.address, a.family === 6 ? "ipv6" : "ipv4"))) throw new Error("its provider's address is not a public one");
+  if (!addresses.length || addresses.some((a) => notPublic.check(a.address, a.family === 6 ? "ipv6" : "ipv4"))) throw stays("its provider's address is not a public one");
   return url;
 }
 
@@ -77,14 +79,14 @@ function definitionOf(m) {
 export async function resolveRoute(model, { models, apiKey, oauthToken, lookup = dnsLookup }) {
   const { providerID, modelID, variant } = model;
   const found = (await models()).find((m) => m.providerID === providerID && m.id === modelID);
-  if (!found) throw new Error(`OpenCode has no model ${providerID}/${modelID}`);
+  if (!found) throw stays(`OpenCode has no model ${providerID}/${modelID}`);
   const name = String(found.package ?? "").replace(PROVIDERS, "");
   const kind = String(found.package ?? "").startsWith(PROVIDERS) && Object.hasOwn(PACKAGES, name) ? PACKAGES[name] : null;
-  if (!kind) throw new Error(`its provider's package (${found.package}) can't be given to a machine`);
-  if (await oauthToken(providerID)) throw new Error("its provider is signed in with an account, not an API key");
+  if (!kind) throw stays(`its provider's package (${found.package}) can't be given to a machine`);
+  if (await oauthToken(providerID)) throw stays("its provider is signed in with an account, not an API key");
   // (the account's key wins over the config's)
   const key = (await apiKey(providerID)) || found.settings?.apiKey;
-  if (!key) throw new Error("no API key of its provider can be read");
+  if (!key) throw stays("no API key of its provider can be read");
   const url = await publicUrl(String(found.settings?.baseURL ?? ""), key, lookup);
   const base = url.pathname.replace(/\/+$/, "");
 
@@ -92,7 +94,7 @@ export async function resolveRoute(model, { models, apiKey, oauthToken, lookup =
   const headers = Object.fromEntries(Object.entries(configured).map(([k, v]) => [k.toLowerCase(), String(v)]));
   // (the key wins over a configured header of the same name)
   headers[kind.header] = kind.header === "authorization" ? `Bearer ${key}` : key;
-  if (Object.values(headers).some((v) => !/^[\x20-\x7e]+$/.test(v))) throw new Error("its provider has a header or key that can't be sent");
+  if (Object.values(headers).some((v) => !/^[\x20-\x7e]+$/.test(v))) throw stays("its provider has a header or key that can't be sent");
 
   const definition = definitionOf(found);
   const settings = some({ baseURL: `${url.origin}${base}`, apiKey: PLACEHOLDER, transport: kind.http ? "http" : undefined });
@@ -100,8 +102,8 @@ export async function resolveRoute(model, { models, apiKey, oauthToken, lookup =
   // a secret copied into a setting or a body (short header values such as a client's name are in ordinary text too)
   // (the package is one of the table's, and its name is ordinary text: "@opencode/…")
   const text = JSON.stringify({ ...definition, package: undefined });
-  if (text.includes(key) && key.length >= 8) throw new Error("its model's definition holds the key");
-  if (Object.values(configured).some((v) => String(v).length >= 8 && text.includes(String(v)))) throw new Error("its model's definition holds a header's value");
+  if (text.includes(key) && key.length >= 8) throw stays("its model's definition holds the key");
+  if (Object.values(configured).some((v) => String(v).length >= 8 && text.includes(String(v)))) throw stays("its model's definition holds a header's value");
 
   return { domain: url.hostname, path: `${base}${kind.path(found.modelID ?? modelID)}`, headers, config };
 }

@@ -24,6 +24,9 @@ import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { isQuestionForm } from "../shared/opencodeV2.mjs";
 import { readOpencodeConfig } from "./providers.mjs";
 import { readFreestyleSandbox } from "./sandboxes.mjs";
+import { resolveRoute } from "./modelRoute.mjs";
+import { listOpencodeModels } from "./opencodeAdmin.mjs";
+import { readProviderApiKeyOrThrow, readProviderOAuthToken } from "./opencode.mjs";
 import { createFreestyleLimits } from "./freestyleLimits.mjs";
 
 const PLUGIN = fileURLToPath(new URL("../coordinator/runs/plugin.mjs", import.meta.url));
@@ -186,8 +189,11 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
     }
   }
 
-  /** The newest login of the seat that serves the task's conversation on this box. */
+  /** Claude: the newest login of the seat that serves the task's conversation on this box. Any other model: its route from here. */
   async function loginFor(job, model) {
+    if (model.providerID !== "anthropic") {
+      return resolveRoute(model, { models: () => listOpencodeModels(), apiKey: readProviderApiKeyOrThrow, oauthToken: readProviderOAuthToken, ...testOverrides.route });
+    }
     const seat = await seats().resolve("claude", job.childSessionID, job.parentSessionID, { model: model.modelID });
     if (!seat.live && !seat.credentialFile && seat.reason !== "no-seats") throw new Error("no seat can serve");
     const creds = await readClaudeCredentialsFile(seat.live || !seat.credentialFile ? CREDENTIALS_PATH : seat.credentialFile);

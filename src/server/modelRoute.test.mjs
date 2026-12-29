@@ -45,5 +45,5 @@ test("what can't be reached from a machine, or has no readable key, gives one re
   await assert.rejects(of("acme", [record("acme", "amazon-bedrock")]), /package/);
   await assert.rejects(of("acme", [record("acme", "openai-compatible")], { oauthToken: async () => "tok" }), /signed in with an account/);
   await assert.rejects(of("acme", [record("acme", "openai-compatible", { settings: {} })]), /no API key/);
-  await assert.rejects(of("acme", []), /no model/);
+  await assert.rejects(of("acme", []), (e) => e.stays && /no model/.test(e.message));
 });
