@@ -234,3 +234,20 @@ test("boards moved away are fitted back before the result is called shown; still
   assert.deepEqual(await onBoards((el) => el.setAttribute("data-box", "10 10 50 50")), { told: [{ seq: 1, verdict: "already" }], refits: 1 });
   assert.deepEqual(await onBoards(() => {}), { told: [{ seq: 1, verdict: "not-done" }], refits: 1 });
 });
+
+test("an edit's preview is still there after a press, with Use, Move and Comment on", async () => {
+  for (const tool of ["use", "move", "comment"]) {
+    const f = await boot();
+    const target = {
+      board: "One", shape: "p", name: "Words", screen: null,
+      anchor: { tag: "p", path: "html > body > main > p", text: "Some words", quote: { exact: "Some words", prefix: "", suffix: "" }, ox: 0, oy: 0 },
+    };
+    const changes = [{ key: "chg_0123456789abcdef", n: 1, target, draw: null, edits: { text: { from: "Some words", to: "Other words" } } }];
+    f.send({ mantaTools: { v: 1, tool, can: "all", latest: 1, dark: false, foot: 0, ack: 0, changes } });
+    await wait(100);
+    assert.equal(f.$("words").textContent, "Other words", `${tool}: previewed`);
+    assert.deepEqual(await f.press(value("state", "full")), verdict("done"), tool);
+    await wait(100);
+    assert.equal(f.$("words").textContent, "Other words", `${tool}: still previewed`);
+  }
+});
