@@ -31,7 +31,7 @@ describe("canvasFromFrame", () => {
 describe("toolsMessage", () => {
   it("sends the whole message with no tools on: the tools are off in this release", () => {
     expect(PAGE_TOOLS).toBe(false);
-    expect(toolsMessage({ latest: 4, dark: true, foot: 120.2 })).toEqual({ mantaTools: { v: 1, tool: "use", can: "none", latest: 4, dark: true, foot: 121, ack: 0, changes: [], views: [] } });
+    expect(toolsMessage({ latest: 4, dark: true, foot: 120.2 })).toEqual({ mantaTools: { v: 1, tool: "use", can: "none", latest: 4, dark: true, foot: 121, ack: 0, changes: [], } });
   });
   it("keeps the covered height within 0..1000 and adds the press when there is one", () => {
     expect(toolsMessage({ latest: 1, dark: false, foot: 5000 }).mantaTools.foot).toBe(1000);

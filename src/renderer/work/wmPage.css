@@ -39,6 +39,10 @@ dialog.wm-sheet[data-wide] > .wm-pagecol { flex: 1 1 auto; min-height: 0; margin
 .wm-pview { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .wm-pframe { flex: 1 1 auto; width: 100%; min-height: 0; border: 0; background: #fff; color-scheme: light; }
 .wm-pload { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+/* The frame that checks a new version lies behind the page's frame, in the same box: never off screen (a frame there stops drawing), never seen. */
+.wm-pview:has(> .wm-pcheck) { isolation: isolate; }
+.wm-pcheck { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+.wm-pcheck-frame { border: 0; background: #fff; color-scheme: light; }
 .wm-pnote { margin: 0; padding: 32px 24px; color: var(--tx2); font-size: 13.5px; }
 .wm-pview > .wm-read-error { padding-inline: 24px; }
 
@@ -181,6 +185,11 @@ dialog.wm-sheet:has(:is(.wm-pvers, .wm-pshare):popover-open) .wm-pframe { pointe
 .wm-pn-vc { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; margin-top: 2px; padding: 2px 8px; border-radius: 99px; background: var(--sunk); color: var(--tx2); font-size: 12px; }
 .wm-pn-sent { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; padding: 10px 12px; border-radius: 10px; background: var(--ok-bg); color: var(--tx1); font-size: 12.5px; }
 .wm-pn-sent svg { flex: none; margin-top: 2px; color: var(--ok); }
+.wm-pn-o { color: var(--tx2); font-size: 12px; overflow-wrap: anywhere; }
+span.wm-pn-o { display: block; }
+.wm-pn-o[data-tone="built"] { color: var(--ok); }
+.wm-pn-o:is([data-tone="open"], [data-tone="gone"]) { color: var(--wait); }
+.wm-pn-check { margin: 6px 8px; color: var(--tx2); font-size: 12.5px; }
 .wm-pn-link { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--accent); font: 500 12px var(--font-sans); letter-spacing: 0; text-transform: none; cursor: pointer; }
 .wm-pn-link:hover { text-decoration: underline; }
 .wm-pn-hide { margin-left: auto; }

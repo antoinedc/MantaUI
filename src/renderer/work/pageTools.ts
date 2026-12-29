@@ -3,7 +3,8 @@
 // As for pins (`pagePins.ts`): the frame's script runs in the PAGE's realm, so what it says is a claim a page can fake. It is accepted only from this frame's own window (`PageFrame.tsx`), only with exactly
 // these keys and within these caps; anything else is dropped. A faked message can only mislead the person's own view of that page.
 
-import { checkDraw, checkEdits, checkTarget, type Draw, type Edits, type Target } from "../../shared/pageChanges.mjs";
+import { CHANGE_CAPS, checkDraw, checkEdits, checkFound, checkTarget, type Draw, type Edits, type Found, type Target } from "../../shared/pageChanges.mjs";
+import type { FrameViews } from "./pagePins";
 
 /** The editing tools are off: the frame draws no toolbar and no tool can be on. */
 export const PAGE_TOOLS: boolean = false;
@@ -20,9 +21,6 @@ export const SETTLE_MS = 1000;
 export const FOOT_MAX = 1000;
 export const BOARDS_MAX = 1000;
 
-/** The same value as `mantaPins.views`: `{ name, values: [value, result][] }` per control. The app sends none yet. */
-export type FrameViews = Array<{ name: string; values: Array<[string, string]> }>;
-
 // ---- app → frame ---------------------------------------------------------------------------------------------------------------------------------------------------
 /** `settle`: submit what is being typed, then answer `{ settled: seq }`. */
 export type FrameDo = { seq: number; kind: "full" | "unfull" | "settle" };
@@ -36,7 +34,6 @@ export type FrameToolsMessage = {
     foot: number;
     ack: number;
     changes: FrameChange[];
-    views: FrameViews;
     do?: FrameDo;
   };
 };
@@ -57,10 +54,29 @@ export function toolsMessage({ latest, dark, foot, act, state = IDLE }: { latest
       foot: Math.min(FOOT_MAX, Math.max(0, Math.ceil(foot))),
       ack: state.ack,
       changes: state.changes,
-      views: [],
       ...(act ? { do: act } : {}),
     },
   };
+}
+
+// ---- the next version's check (P1.6): app → hidden frame, and its answer ------------------------------------------------------------------------------------------
+/** How long the hidden frame has to load and answer. */
+export const CHECK_WAIT_MS = 10_000;
+export type CheckJob = { id: string; target: Target; edits: Edits };
+export type FrameCheckMessage = { mantaCheck: { v: 1; seq: number; views: FrameViews; jobs: CheckJob[] } };
+
+/** `{ checked: { seq, results } }` for this `seq`, keeping only the jobs asked about; null for a wrong `seq` or anything malformed. */
+export function checkedFromFrame(data: unknown, seq: number, jobs: readonly CheckJob[]): Found[] | null {
+  if (!exactly(data, ["checked"])) return null;
+  const c = data.checked;
+  if (!exactly(c, ["seq", "results"]) || c.seq !== seq || !Array.isArray(c.results) || c.results.length > CHANGE_CAPS.results) return null;
+  const out: Found[] = [];
+  for (const item of c.results) {
+    const found = checkFound(item);
+    if (!found.ok) return null;
+    if (jobs.some((j) => j.id === found.value.id)) out.push(found.value);
+  }
+  return out;
 }
 
 // ---- frame → app ---------------------------------------------------------------------------------------------------------------------------------------------------

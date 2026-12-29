@@ -322,6 +322,45 @@ describe("editing tools in the page panel", () => {
     expect(focused).toHaveBeenCalled();
   });
 
+  it("after Undo or Redo pressed in the head, Esc goes to the mockup, not to the panel", async () => {
+    await open();
+    await from({ tool: { ask: "move" } });
+    await from(resize(1));
+    await from(resize(2, 260));
+    const inPage = vi.spyOn(frame(), "focus");
+    const esc = async () => {
+      const e = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      await act(async () => void (document.activeElement ?? document.body).dispatchEvent(e));
+      return e.defaultPrevented;
+    };
+    // by pointer: the keys go back to the mockup at once
+    await act(async () => void bar("Undo")!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
+    expect(inPage).toHaveBeenCalledTimes(1);
+    // by keyboard: the button keeps them, and the Esc that follows is not the panel's
+    bar("Redo")!.focus();
+    await press(bar("Redo"));
+    expect(inPage).toHaveBeenCalledTimes(1);
+    expect(await esc()).toBe(true);
+    expect(inPage).toHaveBeenCalledTimes(2);
+    expect(dialog().open).toBe(true);
+  });
+
+  it("switch off: today's note box still drops typed words when dismissed", async () => {
+    setPageTools(false);
+    await open(3, -1);
+    await press(bar("Add a note"));
+    await from({ pin: { x: 5, y: 5, rect: { x: 0, y: 0, w: 10, h: 10 }, anchor: target().anchor } });
+    const pop = () => dialog().querySelector<HTMLDialogElement>("dialog.wm-pnote-pop");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(pop()!.querySelector("textarea")!, "typed but dropped");
+      pop()!.querySelector("textarea")!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => void pop()!.hidePopover());
+    await flush();
+    expect(pop()).toBeNull();
+    expect(notes()).toHaveLength(0);
+  });
+
   it("switch off: nothing says `open`, and × closes at once", async () => {
     setPageTools(false);
     await open(3, -1);

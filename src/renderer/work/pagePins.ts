@@ -8,6 +8,8 @@
 //   { esc: true }                                       the person pressed Esc inside the page while their notes were open
 //   { placed: { results: [{ key, how, x?, y? }] } }     where each mark the app sent was found in this document ("none": not placed)
 
+import type { Edits, Target } from "../../shared/pageChanges.mjs";
+
 export type PinQuote = { exact: string; prefix: string; suffix: string };
 /** The element under a pin, as the agent and the re-anchoring need it. `id` is the agent's own `data-feedback` id when the element is (or sits in) a marked spot. */
 export type PinAnchor = { id?: string; tag: string; path: string; text: string; quote: PinQuote; ox: number; oy: number };
@@ -121,7 +123,7 @@ export function pinMessageFromFrame(data: unknown): FrameMessage | null {
 // ---- what the app tells the frame ----------------------------------------------------------------------------------------------------------------------------------
 export type MarkState = "ask" | "draft" | "sent" | "resolved";
 /** One spot to find and draw. `fresh`: made on the version on screen (its path is still good). `label` names the button for a screen reader. */
-export type FrameMark = { key: string; n: number; state: MarkState; fresh: boolean; label: string; /** the screen the note was made on: opening the mark reopens it */ screen?: Screen; anchor: { id: string; path: string; ox: number; oy: number; quote: PinQuote | null } };
+export type FrameMark = { key: string; n: number; state: MarkState; fresh: boolean; label: string; /** the screen the note was made on: opening the mark reopens it */ screen?: Screen; /** a change made on an older version: what to find it by on this one */ find?: { id: string; target: Target; edits: Edits | null }; anchor: { id: string; path: string; ox: number; oy: number; quote: PinQuote | null } };
 /** `mode`: a note is being added (the page's clicks are off). `show`: the markers are drawn (adding, or the person's notes are open). */
 export type FramePinsMessage = { mantaPins: { mode: boolean; show: boolean; marks: FrameMark[]; /** only on a page that declares choices */ views?: FrameViews; reveal?: { key: string; seq: number }; /** a mockup only: a comment or the notes list is open, so Esc inside the page is the app's */ open?: boolean } };
 

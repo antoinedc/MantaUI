@@ -228,6 +228,7 @@ export type ArtifactPage = {
   feedback: Array<{ id: string; ask?: string }>;
   /** What the page declared its own controls show (spec 2026-12-28-visual-mockups.md §3). Absent on a page that declares nothing. */
   views?: PageViews;
+  answers?: { n: number; text: string }[];
 };
 
 export type PageViews = {

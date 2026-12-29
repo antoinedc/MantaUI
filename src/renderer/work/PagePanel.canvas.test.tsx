@@ -69,7 +69,7 @@ describe("mockup boards in the page panel", () => {
       return this.classList.contains("wm-pfloat") ? 96 : 0;
     });
     await open(2);
-    expect(tools().at(-1)).toEqual({ v: 1, tool: "use", can: "none", latest: 3, dark: expect.any(Boolean), foot: 96, ack: 0, changes: [], views: [] });
+    expect(tools().at(-1)).toEqual({ v: 1, tool: "use", can: "none", latest: 3, dark: expect.any(Boolean), foot: 96, ack: 0, changes: [] });
   });
 
   it("sends it again when the app's theme changes", async () => {
