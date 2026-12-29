@@ -3067,6 +3067,12 @@ export function createAgentsEngine({
     return { kind: "project", project: slug, name: record ? projectNameOf(record) : slug };
   }
 
+  /** `projectScope` of a task before its session exists: the project its record names, else the folder it was asked from. */
+  async function taskScope({ project, parentDirectory }) {
+    const recorded = await storedProjectId({ project, parentDirectory });
+    return recorded ? recordedScope(recorded) : folderScope(parentDirectory);
+  }
+
   /** `folderScope` of the folder a chat is in: one that isn't there any more is said so, since trying again never brings it back. */
   async function chatFolderScope(directory) {
     const scope = await folderScope(directory);
@@ -10951,6 +10957,7 @@ export function createAgentsEngine({
     delegateScopeRefusal,
     projectScope,
     taskProject,
+    taskScope,
     forgeRulesScope,
     clearChat,
     chats,
