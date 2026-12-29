@@ -128,4 +128,8 @@ regexes = [
   # 5d00fbcb). The full-history scan reaches every fetched branch, so it blocked every PR.
   # Exact value only. Audited 2026-12-29.
   '''key: \\?"chg_0123456789abcdef\\?"''',
+  # The WebSocket standard's published example key ("the sample nonce", RFC 6455) in a probe script
+  # (branch prove-gpt-over-plain-http-on-c3c1a33a, 06cab0c2). It blocked every PR the same way.
+  # Exact value only. Audited 2026-12-29.
+  '''(?i)sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==''',
 ]

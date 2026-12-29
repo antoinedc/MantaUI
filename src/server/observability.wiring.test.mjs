@@ -25,3 +25,8 @@ test("the hand-rolled sweeps that the spec names are timed", () => {
   }
   assert.match(index, /latency\.time\("poller", "sync-state"/);
 });
+
+test("both HTTP listeners run each request under its route's opencode source", () => {
+  assert.match(index, /runAsRouteOcSource\(req\.method, req\.url, \(\) => handleRequest\(req, res\)\)/);
+  assert.equal((index.match(/createServer\(httpDrain\.wrap\(handleRouted\)\)/g) ?? []).length, 2);
+});
