@@ -423,6 +423,35 @@ test("a build, a review naming its branch and a fix naming the review's commit a
   assert.equal(await w.then("job_2", "job_3", { prompt: "Fix the findings on a1b2c3d." }), line);
 });
 
+for (const [what, fix] of [
+  ["names the build's branch", { prompt: "Fix the review's findings on gift-cards-build" }],
+  ["names the build's commit", { prompt: "Fix the review's findings on a1b2c3d" }],
+  ["was started from the build's branch", { base: { ref: "gift-cards-build", source: "explicit" } }],
+]) {
+  test(`after a review that leaves no commit, a fix that ${what} is on the line, as is what follows it`, async (t) => {
+    const { w, line } = await afterResult(t, { branch: "gift-cards-build", commit: "a1b2c3d4".repeat(5) });
+    assert.equal(await w.then("job_1", "job_2", { prompt: "Review gift-cards-build" }), line);
+    assert.equal(await w.then("job_2", "job_3", { ...fix, branch: "gift-cards-fix" }), line);
+    assert.equal(await w.then("job_3", "job_4", { prompt: "Review gift-cards-fix" }), line);
+  });
+}
+
+test("a task may name the work of a line that was since merged into this one", async (t) => {
+  const { w, line } = await afterResult(t, { branch: "gift-cards-build" });
+  const emails = w.line("Order emails");
+  w.user(emails.message);
+  w.reply();
+  await w.launch("job_2", { branch: "order-emails-build" });
+  await w.ties.tieLoose(MAIN);
+  w.store.mark(line, { merged_into: emails.ask });
+  w.ends();
+  w.result("job_2");
+  w.reply();
+  await w.launch("job_3", { prompt: "Review gift-cards-build" });
+  await w.ties.tieLoose(MAIN);
+  assert.equal(w.lineOf("run", "job_3"), emails.ask);
+});
+
 const FIRST = { branch: "gift-cards", item: "itm_1", session: "ses_child1", commit: "b".repeat(40) };
 for (const [what, task] of [
   ["is on the same item", { item: "itm_1" }],

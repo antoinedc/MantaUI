@@ -42,7 +42,7 @@ No outside tool fits: these are the box's own records.
 
 **Build**
 1. `ties.mjs`, when no user message's line backs the tie (`how` would be `result`):
-   - **Task:** after today's checks pass (every starting result has a line, exactly one line in all), at least one starting task must be the same work. Same work, any of:
+   - **Task:** after today's checks pass (every starting result has a line, exactly one line in all), at least one task already on that line must be the same work (changed in review: comparing with the starting task alone lost the fix after a review that left no commit). Same work, any of:
      - same `item_run.item_id`;
      - the new task was started from the earlier one's branch (`branchedFrom.source` is `explicit` and its `ref` is that branch, with or without the remote's name);
      - the brief contains the earlier task's branch as a whole word (not next to a letter, digit, `_` or `-`; a branch that is one plain word such as `review` doesn't count);

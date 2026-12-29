@@ -82,7 +82,7 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
 - `ties.mjs`: what a main conversation makes names no line. `tieLoose(session)` fills the rows that hold none, when an untied task is
   announced and at each turn end, from the user messages that reply answers (`message`) and the task results that started it (`result`),
   counted together. A line backed by results alone (`result`) was itself inferred, so it carries only to the same work (`carries`): a task on
-  the same item as a starting one, started from its branch (`branchedFrom`, asked for by name), or whose brief names its branch (not a single
+  the same item as a task already on that line, started from its branch (`branchedFrom`, asked for by name), or whose brief names its branch (not a single
   plain word), commit, job id or session id; an item only when its own tasks are on that line and no other. The brief is what Manta wrote
   (`taskBrief ?? prompt` on the job record; with the record gone only the same item counts), never the stored prompt, which holds recent chat.
   A missing tie is better than a wrong one, so there is none unless exactly one line is certain: none for two lines; none

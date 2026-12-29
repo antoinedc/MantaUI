@@ -18,7 +18,7 @@ const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const holds = (text, word) => new RegExp(`(?<![\\p{L}\\p{N}_-])${literal(word)}(?![\\p{L}\\p{N}_-])`, "u").test(text);
 
 /**
- * Is a new task the same work as `earlier` (its `item_run` row), whose result started the reply that launched it? `next`: its row, if the
+ * Is a new task the same work as `earlier` (the `item_run` row of a task already on the line)? `next`: its row, if the
  * box has one. `job`: its job record, if still kept. Only the brief Manta wrote is read: the box adds recent chat to the stored prompt.
  */
 function sameWork(earlier, next, job) {
@@ -98,28 +98,33 @@ export function createTies({ store, lineProjects, timeline, publish, askOfSessio
 
   /**
    * The lines of the messages a reply answers and of the task results that started it, counted together. Every post that started it must
-   * lead to a line: what one without a known line set off may be about any. `startedBy`: the tasks of those results.
+   * lead to a line: what one without a known line set off may be about any.
    */
   function byReply(reply, on) {
     const ids = reply.inputs.map((m) => m.id);
     if (ids.some(unsettled)) return { found: [] };
     const answered = lines(ids.flatMap((id) => store.tiedTo(id)), on);
-    const startedBy = reply.started.map((r) => r.metadata?.manta?.jobId);
-    const started = startedBy.map((id) => ofRuns([id].filter(Boolean), on));
+    const started = reply.started.map((r) => ofRuns([r.metadata?.manta?.jobId].filter(Boolean), on));
     if (started.some((found) => !found.length)) return { found: [] };
-    return { found: [...new Set([...answered, ...started.flat()])], how: answered.length ? "message" : "result", startedBy };
+    return { found: [...new Set([...answered, ...started.flat()])], how: answered.length ? "message" : "result" };
   }
+
+  /** The tasks on a line, with those of the lines merged into it. */
+  const tasksOn = (askId) => [
+    ...store.linksOfAsk(askId).filter((l) => l.kind === "run").map((l) => l.ref),
+    ...store.mergedInto(askId).flatMap((a) => tasksOn(a.id)),
+  ];
 
   /**
    * A line that only task results back was itself inferred, and a main conversation often reads one result and starts other work. So it
-   * carries only to the same work: a task recognisably the same as a starting one; an item whose own tasks are on that line, and no
-   * other. A card, delivery or merge starts no task, so a wrong one stays one record.
+   * carries only to the same work: a task recognisably the same as one already on that line (not only the starting one: a review often
+   * leaves no commit, and its fix names the build's); an item whose own tasks are on that line, and no other. A card, delivery or merge starts no task, so a wrong one stays one record.
    */
   function carries(row, hit, on, jobs) {
     if (row.kind === "run") {
       const next = store.runWork(row.ref);
       const job = jobs.find((j) => j.id === row.ref);
-      return hit.startedBy.some((id) => {
+      return tasksOn(hit.found[0]).some((id) => {
         const earlier = store.runWork(id);
         return !!earlier && sameWork(earlier, next, job);
       });
