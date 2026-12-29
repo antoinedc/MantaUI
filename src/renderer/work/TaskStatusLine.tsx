@@ -147,7 +147,7 @@ export const ResultStatusLine = memo(function ResultStatusLine({ part, at }: { p
           agent: agentSlug(part.agent),
           agentName,
           model: part.model ?? job?.modelUsed ?? job?.model ?? null,
-            jobId,
+          jobId,
           query: { kind: "end" },
           canOpen: jobId != null,
           report: text || null,
