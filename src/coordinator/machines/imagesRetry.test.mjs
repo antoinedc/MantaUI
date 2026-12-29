@@ -51,6 +51,10 @@ function world() {
       if (w.broken) return { ok: false, error: "the project could not be prepared" };
       w.images.push({ name: image, setup: w.installFails ? "true" : "npm ci", failed: w.installFails });
     }
+    if (verb === "drop" && w.dropFails) {
+      w.dropFails = false;
+      return { ok: false, error: "the copy could not be deleted" };
+    }
     if (verb === "drop") w.images = w.images.filter((i) => i.name !== name);
     return { ok: true };
   };
@@ -59,10 +63,55 @@ function world() {
     w.provider = createOwnServerProvider({ call, box: "box-1" });
     w.s = createImages({ provider: w.provider, state: openState(file), releaseRoot: () => release, settings: () => w.settings, now: () => w.time, log: (l, m) => w.logs.push(`${l} ${m}`) });
   };
+  w.file = file;
   w.boot();
   w.ensure = () => w.s.ensure("proj", { repoDir: repo, ref: "main" });
   return w;
 }
+
+/**
+ * A server nobody can start a task on: two projects with copies their rebuilds replaced, and another box's copy. The second
+ * project's newest is recorded without `at`, as older records are.
+ */
+function stuck() {
+  const w = world();
+  const copy = (key, at) => {
+    const name = w.provider.imageName("proj", key.repeat(8), "aaaaaa");
+    w.images.push({ name, setup: "npm ci", failed: false });
+    return { id: name, slug: name, key, ...(at === undefined ? {} : { at }) };
+  };
+  const snapshots = {
+    proj: { old: [copy("a", 0), copy("b", 1), copy("c", 2)], current: copy("d", w.time - 10 * 60_000) },
+    two: { old: [copy("e", 0)], current: copy("f") },
+  };
+  w.images.push({ name: "m000000-00000000-aaaaaa", setup: "npm ci", failed: false });
+  w.left = [snapshots.proj.current.id, snapshots.two.current.id, "m000000-00000000-aaaaaa"];
+  writeFileSync(w.file, JSON.stringify({ machines: {}, builds: {}, snapshots, days: {} }));
+  w.boot();
+  w.names = () => w.images.map((i) => i.name);
+  return w;
+}
+
+test("a sweep deletes each project's old copies on a server no task was ever started on", async () => {
+  const w = stuck();
+  await w.s.sweep();
+  assert.deepEqual(w.names(), w.left);
+  assert.equal(w.prepares, 0);
+});
+
+for (const [title, restart] of [
+  ["at the next sweep", false],
+  ["at the next sweep after a restart of the box", true],
+])
+  test(`an old copy whose delete failed is deleted ${title}`, async () => {
+    const w = stuck();
+    w.dropFails = true;
+    await assert.rejects(w.s.sweep(), /could not be deleted/);
+    assert.ok(w.names().length > w.left.length);
+    if (restart) w.boot();
+    await w.s.sweep();
+    assert.deepEqual(w.names(), w.left);
+  });
 
 test("a failed install is tried again once 6 hours have passed, and no launch waits for it", async () => {
   const w = world();
@@ -224,6 +273,14 @@ async function oneRoom(t, { failed = false } = {}) {
   const w = { time: 1_000_000, broken: false, prepares: 0, logs: [], images: [] };
   const workspaces = new Map(); // name → { name, image, state }
   let gate = null;
+  let making = null;
+  /** The next `make` stays under way until released. */
+  w.holdMake = () => {
+    let open;
+    making = new Promise((r) => (open = r));
+    return () => ((making = null), open());
+  };
+  w.makes = 0;
   /** The next `prepare` reaches the server only when released. */
   w.hold = () => {
     let open;
@@ -244,7 +301,11 @@ async function oneRoom(t, { failed = false } = {}) {
       if (w.broken) return { ok: false, error: "the project could not be prepared" };
       w.images.push({ name: image, setup: "true", failed });
     }
-    if (verb === "make") workspaces.set(name, { name, image, state: "made" });
+    if (verb === "make") {
+      w.makes++;
+      await making;
+      workspaces.set(name, { name, image, state: "made" });
+    }
     if (verb === "start") plugin.worker("online", JSON.parse(stdin).workerId);
     if (verb === "rest") workspaces.get(name).state = "resting";
     if (verb === "remove") workspaces.delete(name);
@@ -362,4 +423,19 @@ test("a failed install whose new try found no room is made once the workspace is
   assert.equal(w.prepares, 2);
   await w.ends("j:1");
   await until(() => w.prepares === 3 && w.images.length === 2);
+});
+
+test("a launch under way keeps its copy through a rebuild and a sweep", async (t) => {
+  const w = await oneRoom(t);
+  const release = w.holdMake();
+  const task = w.task("j:1");
+  await until(() => w.makes === 1);
+  w.commit();
+  w.launch();
+  await until(() => w.images.length === 2);
+  await settled();
+  await w.plugin.machines.sweep();
+  assert.ok(w.images.some((i) => i.name === w.copy), "the copy the launch is making its workspace from");
+  release();
+  await soon(task);
 });
