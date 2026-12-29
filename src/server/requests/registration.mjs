@@ -42,9 +42,9 @@ export function registerRequestDelivery({ core, path, oc, delegate, agents, repo
       }
       const turnMessageId = turnMessageOf("delegate", body);
       const item = typeof body.item === "string" ? body.item.trim() : ""; // the item the work is for; its project is the one the job runs in (checked when the run is bound)
-      return delegate.startJobWithApproval({ ...(topicId ? { topicId } : {}), ...(turnMessageId ? { turnMessageId } : {}), ...(item ? { itemRef: { item, project: null } } : {}), askRef: { ask: body.ask, now: body.now }, prompt: body.prompt, parentSessionID: body.sessionID, parentDirectory: body.directory, model: body.model, effort: body.effort, subagent_type: body.subagent_type, tools: body.tools, maxDurationMinutes: body.maxDurationMinutes, ...(typeof body.base === "string" && body.base.trim() ? { base: body.base.trim() } : {}), trustMode: !!(await configGet())?.chatAutoAllow, queueIfFull: true });
+      return delegate.startJobWithApproval({ ...(topicId ? { topicId } : {}), ...(turnMessageId ? { turnMessageId } : {}), ...(item ? { itemRef: { item, project: null } } : {}), askRef: { ask: body.ask, now: body.now }, prompt: body.prompt, parentSessionID: body.sessionID, parentDirectory: body.directory, model: body.model, effort: body.effort, subagent_type: body.subagent_type, tools: body.tools, maxDurationMinutes: body.maxDurationMinutes, ...(body.onBox === true ? { onBox: true } : {}), ...(typeof body.base === "string" && body.base.trim() ? { base: body.base.trim() } : {}), trustMode: !!(await configGet())?.chatAutoAllow, queueIfFull: true });
     },
-    delegate_send: (body) => delegate.continueJob(body.id, { prompt: body.prompt, sessionID: body.sessionID, askRef: { ask: body.ask, now: body.now }, queueIfFull: true }), // (full box: in line, like a handoff's round)
+    delegate_send: (body) => delegate.continueJob(body.id, { prompt: body.prompt, sessionID: body.sessionID, askRef: { ask: body.ask, now: body.now }, queueIfFull: true, ...(body.onBox === true ? { onBox: true } : {}) }), // (full box: in line, like a handoff's round)
   };
   // Saved code versions: temporary checkouts removed when their work is over, the one-time pinning of older snapshot directories, and
   // retention. A failure is logged and retried on the next pass; it never blocks the reconcile.

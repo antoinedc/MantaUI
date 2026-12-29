@@ -2357,6 +2357,8 @@ forgeRulesEngine = createRulesEngine({
       parentDirectory: cwd,
       permission,
       link,
+      // a rule's job may be asked for a pull request, and a machine has no forge sign-in
+      onBox: true,
     });
   },
   // not awaited: a forge gives its webhook 10 s, and a notification said in a voice call can take 30
