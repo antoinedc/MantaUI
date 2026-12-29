@@ -36,7 +36,7 @@ function world({ config = {} } = {}) {
       },
     }),
   );
-  return { handlers, sent, commands, updates };
+  return { handlers, oc, sent, commands, updates };
 }
 
 test("a prompt with no model is sent on the last reply's model, which is saved", async () => {
@@ -45,6 +45,14 @@ test("a prompt with no model is sent on the last reply's model, which is saved",
   assert.deepEqual(w.sent[0].model, gpt);
   const saved = (await getModelPrefs()).sessions.ses_fill_prompt;
   assert.equal(saved.modelID, "gpt");
+});
+
+test("a model the user picked while the message was being sent is not overwritten", async () => {
+  const w = world();
+  const pick = { providerID: "anthropic", modelID: "picked" };
+  w.oc.sendPrompt = async () => void (await w.handlers["model-prefs:set"]({ sessionId: "ses_race", selection: pick }));
+  await w.handlers["opencode:prompt"]({ sessionId: "ses_race", text: "hi" });
+  assert.equal((await getModelPrefs()).sessions.ses_race.modelID, "picked");
 });
 
 test("a named model and a steered message are left alone", async () => {

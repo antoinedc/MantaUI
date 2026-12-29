@@ -84,6 +84,8 @@ import {
   PROVIDERS_CACHE_TTL_MS,
   PROVIDERS_EMPTY_TTL_MS,
   PROVIDERS_RESTART_GRACE_MS,
+  modelListSettlesInMs,
+  whenModelListSettled,
   getDefaultModel,
   generateSessionTitle,
   generateText,
@@ -2354,6 +2356,19 @@ test("restartOpencode opens the grace window itself: a partial read before the e
     assert.equal(await getProviders(), good);
     assert.equal(warnings.filter((w) => w.includes(RESTART_WARN)).length, 1);
   }));
+});
+
+test("the model list is settled one grace after the server starts, and again after an opencode restart", async () => {
+  let t = 1_000_000;
+  _resetProvidersCacheForTests({ now: () => t, startedAt: t });
+  const sleep = async (ms) => void (t += ms);
+  assert.equal(modelListSettlesInMs(), PROVIDERS_RESTART_GRACE_MS);
+  await whenModelListSettled({ sleep });
+  assert.equal(t, 1_000_000 + PROVIDERS_RESTART_GRACE_MS);
+  assert.equal(modelListSettlesInMs(), 0);
+  invalidateProvidersCache({ restarted: true });
+  assert.equal(modelListSettlesInMs(), PROVIDERS_RESTART_GRACE_MS);
+  _resetProvidersCacheForTests();
 });
 
 test("getProviders: the restart grace is bounded — a provider genuinely gone across a restart drops out once it ends", async () => {

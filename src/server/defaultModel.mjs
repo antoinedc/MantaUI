@@ -27,12 +27,13 @@ function fromRecent(recent, models) {
  * model gets the one its last reply ran on: a default appearing must not move a chat that already runs on something else.
  *
  * @param {object} deps
+ * @param {() => Promise<void>} deps.whenListSettled           resolves once the list is complete: a partial one would be saved for good
  * @param {() => Promise<Array<any>>} deps.listModels          strict: rejects when the list can't be read
  * @param {() => Promise<any>} deps.configGet
  * @param {(patch: object) => Promise<any>} deps.configUpdate
  * @param {() => Promise<{providerID: string, modelID: string}|null>} deps.opencodeDefault
  * @param {() => Promise<{sessions: object, recents: any[]}>} deps.getModelPrefs
- * @param {(sessionId: string, selection: object) => Promise<void>} deps.saveModel
+ * @param {(input: {sessions: object}) => Promise<void>} deps.seedModelPrefs  never overwrites a saved choice
  * @param {() => Promise<string[]>} deps.listChatSessions
  * @param {(sessionId: string) => Promise<{providerID: string, modelID: string}|null>} deps.lastReplyModel  strict
  */
@@ -40,9 +41,12 @@ export function createDefaultModelKeeper(deps) {
   let chain = Promise.resolve();
 
   async function ensureNow() {
+    if (validModel((await deps.configGet())?.defaultModel)) return null;
+    await deps.whenListSettled();
     const config = await deps.configGet();
     if (validModel(config?.defaultModel)) return null;
     const models = await deps.listModels();
+    if (models.length === 0) throw new Error("no model is listed yet");
     const approved = await listRoutableModels("main", config, async () => models);
     if (approved.length === 0) return null;
     const prefs = await deps.getModelPrefs();
@@ -64,7 +68,7 @@ export function createDefaultModelKeeper(deps) {
         console.warn(`[default-model] couldn't read the last reply of ${sessionId}: ${e?.message ?? e}`);
         continue;
       }
-      if (last && listed(models, last)) await deps.saveModel(sessionId, last);
+      if (last && listed(models, last)) await deps.seedModelPrefs({ sessions: { [sessionId]: last } });
     }
     // someone may have picked one while the chats were read
     if (validModel((await deps.configGet())?.defaultModel)) return null;
@@ -73,7 +77,7 @@ export function createDefaultModelKeeper(deps) {
   }
 
   return {
-    /** Resolves the model it saved, or null when there was nothing to do; rejects when the model list can't be read. */
+    /** Resolves the model it saved, or null when there was nothing to do; rejects when the model list can't be read or is empty. */
     ensure() {
       const run = chain.then(ensureNow);
       chain = run.then(
