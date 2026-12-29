@@ -1,0 +1,275 @@
+
+// ---- appended by whole.sh to the setup of own-servers-2026-12-26/pr3.mjs ----
+// The box's skills on a machine: a made-up home (makehome.mjs), tasks started by the chat's own `agent_handoff`, and the model
+// scripted. Secret values are never printed. Points are numbered as in the design note's "Done when".
+const { LISTING, PUBLIC_TEXT, SENT_THEN_SECRET, makeHome } = await import("/work/docs/reviews/evidence/2026-12-29-machine-skills/makehome.mjs");
+const H = "/home/maria";
+const WORKER = "/home/manta-worker";
+const put = (path, text, mode = 0o755) => {
+  mkdirSync(join(H, path, ".."), { recursive: true });
+  writeFileSync(join(H, path), text, { mode });
+};
+makeHome(H, "/srv/made-up-shots");
+// the OpenCode program where an install puts it: what it holds is public text
+mkdirSync(join(H, ".opencode/bin"), { recursive: true });
+execFileSync("ln", ["-sfn", binary, join(H, ".opencode/bin/opencode")]);
+say("made-up home:", sh(`cd ${H} && echo $(find -L .config/opencode/skills .agents/skills .claude/skills -type f | wc -l) skill files, $(du -scbL .config/opencode/skills .agents/skills .claude/skills | tail -1 | cut -f1) bytes`));
+put(".local/bin/sample-check", '#!/bin/sh\necho "sample-check ran"\nfor f in "$@"; do if h=$(sha256sum < "$f"); then echo "$(basename "$f") $(echo "$h" | cut -c1-16)"; else echo "$(basename "$f") UNREADABLE"; fi; done\n');
+put(".manta/agents/dev/skills/made-up/run.sh", "#!/bin/sh\necho agent-script-ran\n");
+const ATTACHED = `${H}/.manta-uploads/sample/notes/release-notes.txt`;
+put(".manta-uploads/sample/notes/release-notes.txt", "Release notes (made up): the orchard page opens faster.\n", 0o644);
+
+const { randomBytes } = await import("node:crypto");
+const values = Object.fromEntries(["shared", "sample"].map((k) => [k, `made-up-${k}-${randomBytes(12).toString("hex")}`]));
+const h16 = (v) => createHash("sha256").update(v).digest("hex").slice(0, 16);
+const slugs = { sample: await server("slug", { directory: repo }) };
+
+async function api(method, path, body) {
+  const res = await fetch(`http://127.0.0.1:${PORT}${path}`, { method, headers: { authorization: `Bearer ${token()}`, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  const out = await res.json();
+  if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${out.error}`);
+  return out;
+}
+
+// ---- a model that runs the steps the message names, and notes the made-up skills each first request lists ----
+const STEPPER = `
+import { appendFileSync } from "node:fs";
+import { createServer } from "node:http";
+const note = (o) => appendFileSync("/root/model.log", JSON.stringify({ t: Date.now(), ...o }) + "\\n");
+const text = (c) => typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => p.text ?? text(p.content)).join("\\n") : "";
+createServer(async (req, res) => {
+  let raw = "";
+  for await (const c of req) raw += c;
+  const body = JSON.parse(raw || "{}");
+  const names = (body.tools ?? []).map((t) => t.name);
+  const messages = body.messages ?? [];
+  const at = messages.findLastIndex((m) => m.role === "user" && /STEPS64:|LEADGO:/.test(JSON.stringify(m.content)));
+  const asked = at < 0 ? "" : JSON.stringify(messages[at].content);
+  const code = /STEPS64:([A-Za-z0-9+\\/=]+)/.exec(asked) ?? /LEADGO:([A-Za-z0-9+\\/=]+)/.exec(asked);
+  const steps = code ? JSON.parse(Buffer.from(code[1], "base64").toString()) : [];
+  const results = messages.slice(at + 1).flatMap((m) => Array.isArray(m.content) ? m.content.filter((c) => c.type === "tool_result") : []).map((r) => text(r.content));
+  const step = names.length ? steps[results.length] : null;
+  const given = results.join("\\n").match(/\\/[^\\s"]*secrets\\/[^\\s"),]+/g)?.at(-1) ?? "NO-PATH-WAS-GIVEN";
+  if (names.length && at >= 0) note({ results, ...(results.length ? {} : { task: /STEPS64:/.test(asked), skills: [...new Set(raw.match(/mk-[a-z]+-[0-9]+/g) ?? [])].sort() }) });
+  const send = (type, data) => res.write("event: " + type + "\\ndata: " + JSON.stringify({ type, ...data }) + "\\n\\n");
+  const usage = { input_tokens: 10, output_tokens: 1 };
+  res.writeHead(200, { "content-type": "text/event-stream" });
+  send("message_start", { message: { id: "msg_" + Date.now(), type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, stop_sequence: null, usage } });
+  if (step) {
+    const wanted = step.tool === "shell" ? /^(mcp_)?(shell|bash)$/i : step.tool === "read" ? /^(mcp_)?read$/i : new RegExp(step.tool + "$", "i");
+    const name = names.find((n) => wanted.test(n));
+    if (!name) note({ missing: step.tool, names });
+    const input = step.tool === "shell" ? { command: step.command.replaceAll("{PATH}", given), description: "check" } : step.input;
+    send("content_block_start", { index: 0, content_block: { type: "tool_use", id: "toolu_" + Date.now(), name: name ?? step.tool, input: {} } });
+    send("content_block_delta", { index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(input ?? {}) } });
+  } else {
+    send("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+    send("content_block_delta", { index: 0, delta: { type: "text_delta", text: "DONE" } });
+  }
+  send("content_block_stop", { index: 0 });
+  send("message_delta", { delta: { stop_reason: step ? "tool_use" : "end_turn", stop_sequence: null }, usage: { ...usage, output_tokens: 20 } });
+  send("message_stop", {});
+  res.end();
+}).listen(9999, "127.0.0.1");
+`;
+writeFileSync("/root/stepper.mjs", STEPPER);
+spawn(process.execPath, ["/root/stepper.mjs"], { stdio: "ignore" }).unref();
+
+const sh_ = (command) => ({ tool: "shell", command });
+const STEPS = [
+  { tool: "secrets_provide", input: { key: "API_KEY" } },
+  sh_(`${H}/.local/bin/sample-check {PATH} ~/.manta-secrets/SHARED_KEY; echo exit=$?`),
+  sh_(`${H}/.manta/agents/dev/skills/made-up/run.sh`),
+  sh_(`echo checked > result.txt; git add result.txt && git commit -qm made && git log -1 --format=%s`),
+  sh_(`${H}/.local/bin/mk-cmd-10; ${H}/.local/bin/mk-cmd-11`),
+];
+const b64 = (v) => Buffer.from(JSON.stringify(v)).toString("base64");
+
+let chat = null;
+const say_ = (session, text) => box(`/api/session/${session}/prompt`, { method: "POST", body: JSON.stringify({ text }) });
+const logOf = (file) => file.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+const stepLog = () => [...logOf(existsSync("/root/model.log") ? readFileSync("/root/model.log", "utf8") : ""), ...(SANDBOX ? [] : logOf(srv("cat /root/model.log")))];
+const resultsFrom = (since) => stepLog().filter((l) => l.t >= since && l.results).sort((a, b) => b.results.length - a.results.length || b.t - a.t)[0]?.results ?? [];
+const record = async (id) => (await records()).find((j) => j.id === id);
+const flat = (s) => s.replace(/\n/g, " | ");
+
+// ---- the sandbox: this machine stands for each new machine; its home is filled by the newest image's own commands.sh ----
+const enrolled = [];
+const machineLog = () => (existsSync(join(dir, "machines.log")) ? logOf(readFileSync(join(dir, "machines.log"), "utf8")) : []);
+function playMachine() {
+  sh(`mkdir -p /etc/systemd/system/manta-worker.service.d && printf '[Service]\\nEnvironment=ANTHROPIC_API_KEY=placeholder\\nStandardOutput=append:/var/tmp/worker.log\\nStandardError=append:/var/tmp/worker.log\\n' > /etc/systemd/system/manta-worker.service.d/test.conf && systemctl daemon-reload`);
+  sh(`rm -f ${WORKER}/.claude/.credentials.json; mkdir -p ${WORKER}/.config/opencode && echo '{"providers":{"anthropic":{"settings":{"baseURL":"http://127.0.0.1:9999/v1"}}}}' > ${WORKER}/.config/opencode/opencode.jsonc && chown -R manta-worker:manta-worker ${WORKER}/.config ${WORKER}/.claude`);
+  let done = 0;
+  setInterval(() => {
+    const lines = machineLog();
+    for (const l of lines.slice(done)) {
+      if (l.op === "start" && l.vmId === enrolled.at(-1)) sh("systemctl start manta-worker");
+      if (l.op !== "enrol") continue;
+      enrolled.push(l.vmId);
+      sh(`systemctl stop manta-worker; pkill -KILL -u manta-worker; find ${WORKER}/.manta-worker -delete 2>/dev/null; true`);
+      sh(`rm -rf ${WORKER}/.manta-skills ${WORKER}/.agents ${WORKER}/.claude/skills ${WORKER}/.config/opencode/skills; d=$(mktemp -d); cp ${join(dir, "image")}/commands.sh "$d/"; for p in ${join(dir, "image")}/*.00000; do n=$(basename "$p" .00000); case "$n" in *[!0-9]*) ;; *) cat ${join(dir, "image")}/"$n".* > "$d/$n" ;; esac; done; chmod -R a+rX "$d"; runuser -u manta-worker -- env HOME=${WORKER} PATH=/usr/bin:/bin bash "$d/commands.sh" "$d"; rm -rf "$d"`);
+      sh(`install -d -m 700 -o manta-worker -g manta-worker ${WORKER}/.manta-worker ${WORKER}/.manta-worker/default`);
+      writeFileSync(`${WORKER}/.manta-worker/default/enroll.json`, JSON.stringify({ url: l.url, code: l.code, kind: "freestyle-task", vmId: l.vmId, workerId: l.workerId }), { mode: 0o600 });
+      sh(`chown manta-worker:manta-worker ${WORKER}/.manta-worker/default/enroll.json && systemctl enable -q --now manta-worker`);
+    }
+    done = lines.length;
+  }, 100).unref();
+}
+
+// ---- the two folders compared ----
+const listing = (text) => new Map(text.split("\n").filter(Boolean).map((l) => [l.slice(19), l.slice(0, 18)]));
+const boxList = () => listing(execFileSync("bash", ["-c", LISTING, "sh", H], { encoding: "utf8", maxBuffer: 1 << 26 }));
+function machineList() {
+  if (SANDBOX) return listing(execFileSync("bash", ["-c", LISTING, "sh", WORKER], { encoding: "utf8", maxBuffer: 1 << 26 }));
+  const where = srv("ls -td /var/lib/manta-server/homes/t-* | head -1");
+  return listing(execFileSync("docker", ["exec", "-i", "srv", "bash", "-s", "--", where], { input: `set -- "$1"\n${LISTING}`, encoding: "utf8", maxBuffer: 1 << 26 }));
+}
+/** → { missing: on the box only, extra: on the machine only, differ } */
+function compare() {
+  const [b, m] = [boxList(), machineList()];
+  return { box: b.size, machine: m.size, missing: [...b.keys()].filter((k) => !m.has(k)).sort(), extra: [...m.keys()].filter((k) => !b.has(k)), differ: [...b.keys()].filter((k) => m.has(k) && m.get(k) !== b.get(k)) };
+}
+const ALWAYS_OUT = [".claude/skills/mk-keys/id_made_up", ".claude/skills/mk-token-1/login.md"];
+function checkSame(name, out = ALWAYS_OUT) {
+  const c = compare();
+  check(name, c.extra.length === 0 && c.differ.length === 0 && JSON.stringify(c.missing) === JSON.stringify([...out].sort()), `box ${c.box} files, machine ${c.machine}; only on the box: ${c.missing.join(" ") || "none"}; extra ${c.extra.length}; differing ${c.differ.length}`);
+}
+
+const images = () => machineLog().filter((l) => l.op === "image").length;
+const dropped = () => machineLog().filter((l) => l.op === "image-deleted").length;
+const lines = (from, pattern) => serverLog.join("").split("\n").slice(from).map((l) => pattern.exec(l)?.[1]).filter(Boolean).map(Number);
+const workerMs = (since) => Number(/skills in place in (\d+) ms/.exec(sh(SANDBOX ? `grep 'skills in place' /var/tmp/worker.log | tail -1; true` : `echo`))?.[1] ?? NaN);
+
+/** One task, by the chat's `agent_handoff`. → what was seen of its launch. */
+async function handoff(title, steps, onBox = false) {
+  const since = Date.now() - 500;
+  const logAt = serverLog.join("").split("\n").length - 1;
+  const known = new Set((await records()).map((j) => j.id));
+  const brief = `Prepare the sample release.\nSTEPS64:${b64(steps)}`;
+  const call = [{ tool: "agent_handoff", input: { agent: "dev", title, brief, project: slugs.sample, ...(onBox ? { onBox: true } : {}) } }];
+  // the server's own answers while it launches
+  let slowest = 0;
+  let watching = true;
+  const watch = (async () => {
+    while (watching) {
+      const from = Date.now();
+      await rpc("config:get");
+      slowest = Math.max(slowest, Date.now() - from);
+      await sleep(20);
+    }
+  })();
+  const t = Date.now();
+  await say_(chat, `Please hand this off. LEADGO:${b64(call)}`);
+  const made = await until(async () => (await records()).find((j) => !known.has(j.id) && j.title === title), 300);
+  if (!made) throw new Error(`no task from the handoff ${title}`);
+  await until(async () => stepLog().some((l) => l.t >= since && l.task), 600);
+  const firstMs = Date.now() - t;
+  watching = false;
+  await watch;
+  await until(async () => ["done", "failed", "stopped"].includes((await record(made.id))?.status), 600);
+  await sleep(10_000);
+  const rec = await record(made.id);
+  const card = (await box(`/api/session/${chat}/message`)).data.filter((m) => m.type !== "assistant" && JSON.stringify(m).includes(title) && !JSON.stringify(m).includes("LEADGO:")).map((m) => JSON.stringify(m));
+  const seen = {
+    rec, since, firstMs, slowest, card,
+    note: /Not sent to the machine:.*?(?=\\n|")/.exec(card[0] ?? "")?.[0] ?? "",
+    skills: stepLog().find((l) => l.t >= since && l.task && l.skills)?.skills ?? [],
+    ready: lines(logAt, /skills ready in (\d+) ms/),
+    sent: lines(logAt, /: (\d+) bytes of skills sent/),
+    machine: workerMs(since),
+  };
+  say(`${title}: ${rec?.status}, ${rec?.place?.on === "machine" ? "on a machine" : "on the box"}; first model request after ${firstMs} ms; box skills ready ms ${seen.ready}; skill bytes sent ${seen.sent}; in place on the machine ms ${seen.machine}; slowest answer of the server meanwhile ${slowest} ms`);
+  check(`${title}: done, where it should`, rec?.status === "done" && (rec?.place?.on === "machine") === !onBox, rec?.error ?? "");
+  return seen;
+}
+
+async function warmUp() {
+  let on = false;
+  for (let i = 0; i < 40 && !on; i++) {
+    const job = await startTask(`TAG-warm${i}`, "say ok");
+    on = job.place?.on === "machine";
+    await until(async () => !["running", "queued"].includes((await record(job.id))?.status), 600);
+    if (!on) await sleep(10_000);
+  }
+  check("the project is prepared for machines", on);
+}
+
+try {
+  if (SANDBOX) {
+    writeFileSync(state("freestyle-key"), "none");
+    writeFileSync(state("workers.json"), JSON.stringify({ enabled: true, agents: ["dev"], maxMachines: 4, dailyUsd: 30, keyFile: state("freestyle-key"), projects: { [slugs.sample]: { setup: "true" } } }));
+    playMachine();
+  } else {
+    await joined("add");
+    sh("docker cp /root/stepper.mjs srv:/root/model.mjs; docker cp $(node -p process.execPath) srv:/root/node");
+    srv(`printf '[Service]\\nExecStart=/root/node /root/model.mjs\\nRestart=always\\n[Install]\\nWantedBy=multi-user.target\\n' > /etc/systemd/system/model.service
+systemctl daemon-reload && systemctl enable --quiet --now model.service`);
+  }
+  await api("POST", "/api/secrets", { key: "PUBLIC", value: PUBLIC_TEXT, scope: "shared" });
+  await warmUp();
+  await api("POST", "/api/secrets", { key: "SHARED_KEY", value: values.shared, scope: "shared" });
+  await api("POST", "/api/secrets", { key: "API_KEY", value: values.sample, scope: "project", project: slugs.sample });
+  await api("POST", "/api/secrets/provide", { key: "SHARED_KEY", sessionID: lead });
+  for (let s = 0; s < 1; s++) {
+    const agentFile = join(H, ".manta", "agents", "dev", "agent.md");
+    writeFileSync(agentFile, readFileSync(agentFile, "utf8").replace("---\n", `---\nmodel: ${MODEL_ID}\n`));
+  }
+  await rpc("config:update", { chatAutoAllow: true });
+  chat = (await rpc("agents:open-project-chat", { project: slugs.sample })).sessionId;
+  if (!chat) throw new Error("no project chat");
+
+  const onBox = await handoff("SKILLS-box", STEPS, true);
+  const first = await handoff("SKILLS-first", STEPS);
+  console.log(`---- the note of the machine's task\n${first.note}`);
+  checkSame("1: the machine's three folders equal the box's, but for the keys and the token");
+  check("1: the note names the token's file and the link to the keys", first.note.includes("mk-token-1/login.md") && first.note.includes("mk-keys"));
+  check("2: the first request lists the same skills as on the box", onBox.skills.length > 50 && JSON.stringify(first.skills) === JSON.stringify(onBox.skills), `box ${onBox.skills.length}, machine ${first.skills.length}`);
+  const out = resultsFrom(first.since);
+  check("row 3: executable scripts without #! arrive and run", /mk-cmd-10/.test(out[4] ?? "") && /mk-cmd-11/.test(out[4] ?? ""), flat(out[4] ?? ""));
+  check("8: the agent's script, the shared secret and the script by its path arrive", (out[1] ?? "").includes(`API_KEY ${h16(values.sample)}`) && (out[1] ?? "").includes(`SHARED_KEY ${h16(values.shared)}`) && /agent-script-ran/.test(out[2] ?? ""), flat(`${out[1]} ${out[2]}`));
+
+  const built = images();
+  writeFileSync(join(H, ".agents/skills/mk-own-1/SKILL.md"), "---\nname: mk-own-1\ndescription: Edited.\n---\nEdited.\n");
+  put(".claude/skills/mk-added-1/SKILL.md", "---\nname: mk-added-1\ndescription: Added.\n---\nAdded.\n", 0o644);
+  sh(`rm -rf ${H}/.agents/skills/mk-own-20`);
+  const edited = await handoff("SKILLS-edited", [sh_("true")]);
+  checkSame("3: edited, added and deleted skills are right at the next launch");
+  check("3: one request, under 100 KB, no image built", edited.sent.length === 1 && edited.sent[0] < 100_000 && images() === built, `requests ${edited.sent.length}, bytes ${edited.sent}, images built ${images() - built}`);
+
+  const same = await handoff("SKILLS-same", [sh_("true")]);
+  check("4: nothing changed: at most 0.5 s on the box", same.ready.length === 1 && same.ready[0] <= 500, `${same.ready} ms`);
+  if (SANDBOX) say("4 (not judged: two CPUs shared with the whole test box): in place on the machine", same.machine, "ms");
+  say("4 (not judged, the whole launch): slowest answer of the server", same.slowest, "ms");
+
+  await api("POST", "/api/secrets", { key: "LATER", value: SENT_THEN_SECRET, scope: "shared" });
+  const [before, gone] = [images(), dropped()];
+  const later = await handoff("SKILLS-later", [sh_("true")]);
+  checkSame("5: the file that is now a secret is not on the next task's machine", [...ALWAYS_OUT, ".claude/skills/mk-later-1/value.md"]);
+  let newest = later; // the one machine stands for the latest task's: a follow-up of an earlier one would find it wiped
+  if (SANDBOX) {
+    newest = await handoff("SKILLS-after", [sh_("true")]);
+    check("5: the image is rebuilt, and the old one deleted once a machine started from the new one", images() === before + 1 && dropped() > gone, `built ${images() - before}, deleted ${dropped() - gone}`);
+  }
+
+  writeFileSync(join(H, ".agents/skills/mk-own-2/SKILL.md"), "---\nname: mk-own-2\ndescription: Edited for a follow-up.\n---\nAgain.\n");
+  const round = await server("send", { id: newest.rec.id, input: { prompt: `go on STEPS64:${b64([sh_("true")])}`, sessionID: chat } });
+  await until(async () => ["done", "failed", "stopped"].includes((await record(round.job?.id))?.status), 600);
+  const follow = await record(round.job?.id);
+  check("6: a follow-up runs on its machine", round.ok && follow?.status === "done" && follow?.place?.on === "machine", JSON.stringify([round.error, follow?.status, follow?.error]));
+  checkSame("6: and has the edit", [...ALWAYS_OUT, ".claude/skills/mk-later-1/value.md"]);
+
+  const since = Date.now();
+  const before_ = new Set((await records()).map((j) => j.id));
+  await rpc("agents:dispatch", { sessionId: chat, directory: repo, slug: "dev", text: `Read the attached file. STEPS64:${b64([{ tool: "read", input: { path: ATTACHED } }])}`, attachedFiles: [ATTACHED] });
+  const mention = await until(async () => (await records()).find((j) => !before_.has(j.id)), 180);
+  await until(async () => ["done", "failed", "stopped"].includes((await record(mention.id))?.status), 600);
+  const got = stepLog().filter((l) => l.t >= since && l.results).flatMap((l) => l.results);
+  check("8: an attached file arrives", (await record(mention.id))?.place?.on === "machine" && got.some((r) => /orchard page opens faster/.test(r)));
+  const misses = stepLog().filter((l) => l.missing);
+  check("every tool the steps name was offered", misses.length === 0, JSON.stringify(misses[0] ?? null));
+} catch (e) {
+  failed++;
+  console.log("STOPPED", e?.stack ?? e);
+}
+if (failed) console.log("---- the coordinator's own lines\n" + serverLog.join("").split("\n").filter((l) => l.includes("[coordinator]")).slice(-30).join("\n").slice(-4000));
+await finish();

@@ -470,7 +470,7 @@ test("a server without room fails a submission as full, not as a failed start", 
 
 /** A server with a ready copy of project "p" whose `make` and `wake` answer when the test says. `plain`: one set of machines with no
  *  limit of its own, as Freestyle's is. */
-async function slowServer(t, { plain = false } = {}) {
+async function slowServer(t, { plain = false, extra = {}, home } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-ownc-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const repo = project(t, [["package-lock.json"]]);
@@ -500,7 +500,9 @@ async function slowServer(t, { plain = false } = {}) {
     gateway: { mintEnrol: () => ({ code: "code" }) },
     events: { serverCommand, emit: () => {} },
     log: () => {},
+    ...extra,
   };
+  if (home) machines.home = home;
   plugin = plain
     ? createFreestyleSet({ ...args, provider: createOwnServerProvider({ call: (argv) => serverCommand({ argv }), box: "box-1" }), config: { machines } })
     : createPlugin({ ...args, config: { machines: { ...machines, own: { servers: [server] } } } });
@@ -540,6 +542,25 @@ async function slowServer(t, { plain = false } = {}) {
   w.count = (verb) => w.asked.filter((v) => v === verb).length;
   return w;
 }
+
+test("a project's image is built with the box's skills and public-text check", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "manta-own-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const bundled = [];
+  let checked = 0;
+  const skills = {
+    current: async () => ({ commit: "c1", root: "r1", left: [] }),
+    bundle: async (commit, have, file) => {
+      bundled.push([commit, have]);
+      writeFileSync(file, "a bundle");
+      return true;
+    },
+  };
+  const machine = { values: () => [], ready: async () => void checked++ };
+  await slowServer(t, { plain: true, home, extra: { skills, machine } });
+  assert.deepEqual(bundled, [["c1", null]]);
+  assert.ok(checked > 0, "the commands are checked with the box's public text");
+});
 
 test("a server whose make takes longer than Freestyle's 90 s gets the task, once", async (t) => {
   const w = await slowServer(t);

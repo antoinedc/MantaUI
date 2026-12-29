@@ -35,6 +35,7 @@ import { createFolderGit } from "./folderGit.mjs";
 import { createHealthReader } from "./health.mjs";
 import { installPack } from "./pack.mjs";
 import { createSecretFiles } from "./secrets.mjs";
+import { installSkills } from "./skills.mjs";
 
 const LOOPBACK_PORT = 8787; // the add-ons' default; fixed, because an engine that outlives the daemon keeps its address
 const ENROL_POLL_MS = 200;
@@ -296,10 +297,27 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
 
     async function perform(action) {
       // (never into the home of an engine that isn't this daemon's)
-      if (!attached && action.step === "prepare" && action.params?.pack?.length) {
+      if (!attached && action.step === "prepare" && (action.params?.pack?.length || action.params?.skills)) {
         try {
+          // the box's skills: all there before the engine opens the task
+          if (action.params.skills) {
+            const from = now();
+            await installSkills({
+              commit: action.params.skills,
+              home,
+              signal: action.signal,
+              async fetchBundle(have, { signal }) {
+                const res = await api(`${runPath(HTTP.skills, action)}${have ? `?have=${have}` : ""}`, { signal });
+                if (res.status === 204) return null;
+                if (res.status === 409) throw new Error((await res.json()).error);
+                if (!res.ok) throw new Error(`the skills could not be fetched (HTTP ${res.status})`);
+                return res.body;
+              },
+            });
+            say("info", `prepare: skills in place in ${now() - from} ms`);
+          }
           await installPack({
-            files: action.params.pack,
+            files: action.params.pack ?? [],
             home,
             signal: action.signal,
             async fetchFile(sha, { signal }) {

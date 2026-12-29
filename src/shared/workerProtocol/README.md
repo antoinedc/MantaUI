@@ -63,6 +63,7 @@ Paths: `HTTP` in `constants.mjs`; every one needs the credential of the machine 
 | `base`, `latest` | `?have=<sha>,…`; 200 with a bundle, **204 when nothing is missing** |
 | `latest`, 200 and 204 | header **`x-manta-refs`** (`REFS_HEADER`, `formatRefs`/`parseRefs`): where the default branch and the run's branch are now. The machine moves its copy's branches by the header, never by the bundle: main may have moved to a commit it already has |
 | `work` | header **`x-manta-head`** (`HEAD_HEADER`): the head commit. The bundle holds **exactly one ref** (`HEAD` or the run's branch) at that commit. 200 `{ headSha, commits }`; **409 when the head shares no history with the base, or the branch holds somebody else's commits** (nothing changed, don't retry); 413 over 200 MiB |
+| `skills` | `?have=<commit>`; 200 with a bundle of what the machine lacks of `params.skills`, **204 when nothing is missing**; all of it for an unknown `have`; 409 when the box's snapshot no longer has that commit |
 | `secrets` | `[?key=]`; 200 `{ secrets: [{ path, value }] }`, `no-store`: without `key` the shared files, with it that secret. 403 on a link that isn't encrypted; 502 when the server doesn't give it. 404 (a server without the route) = none |
 | `tool.call` (on the socket) | `path` is the path **with its query string** |
 

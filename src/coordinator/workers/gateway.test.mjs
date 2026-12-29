@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, statSync, utimesSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { savePages } from "../../server/servePage.mjs";
@@ -615,4 +615,28 @@ test("a machine's secret files are asked of the server each time, over an encryp
   // the server's refusal can name a secret: the log says the run and the fact only
   assert.ok(rig.logs.join("\n").includes("its secrets were not given"));
   assert.ok(!rig.logs.join("\n").includes("TOKEN"), "a secret's name is in the log");
+});
+
+test("a run's skills go to the machine that holds it only, and only that run's commit", async (t) => {
+  const rig = await createRig(t);
+  const asked = [];
+  rig.host.skills = async (commit, have, file) => {
+    asked.push([commit, have]);
+    if (have === commit) return false;
+    writeFileSync(file, "the bundle");
+    return true;
+  };
+  const commit = "a".repeat(40);
+  const a = await rig.task("w1", "j1", { skills: commit });
+  const b = await rig.task("w2", "j2", { skills: "b".repeat(40) });
+  assert.equal(a.worker.got.find((f) => f.type === "offer").body.params.skills, undefined, "a worker that doesn't say `skills` is not sent them");
+  const path = "/worker/v1/runs/j1/1/skills.bundle";
+  const get = (url, credential = a.credential) => rig.http("GET", url, { credential });
+  const whole = await get(path);
+  assert.deepEqual([whole.status, whole.bytes.toString()], [200, "the bundle"]);
+  assert.equal((await get(`${path}?have=${commit}`)).status, 204);
+  assert.deepEqual(asked, [[commit, null], [commit, commit]]);
+  assert.equal((await get(path, b.credential)).status, 403);
+  assert.equal((await rig.http("GET", path)).status, 401);
+  assert.equal(asked.length, 2);
 });

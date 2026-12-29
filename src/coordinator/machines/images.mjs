@@ -4,8 +4,8 @@
 // one that found no room there is tried again at a launch 10 minutes later.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createReadStream, existsSync, readFileSync } from "node:fs";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -40,9 +40,12 @@ export async function boxRights(run = promisify(execFile)) {
 }
 
 /** The user's commands that go into an image. Throws when the secrets can't be read: nothing leaves this box unchecked. */
-export function boxCommands(home, secretValues = defaultSecretValues) {
+export function boxCommands(home, machine = { values: defaultSecretValues, ready: async () => {} }) {
   const cache = new Map();
-  return () => surveyCommands({ home, values: secretValues(), cache });
+  return async () => {
+    await machine.ready();
+    return surveyCommands({ home, values: machine.values(), cache });
+  };
 }
 
 /** Which release `root` is: the commit it was packed from. */
@@ -57,7 +60,7 @@ export async function packRelease(root, file) {
   await promisify(execFile)("tar", ["-czf", file, "-C", root, ...RELEASE_PATHS.filter((p) => existsSync(join(root, p)))], { timeout: 300000 });
 }
 
-export function createImages({ provider, state, releaseRoot, settings, git = gitRun, now = Date.now, ulid = newUlid, log = () => {}, refused = () => {}, commands = async () => null, rights = async () => ({}) }) {
+export function createImages({ provider, state, releaseRoot, settings, git = gitRun, now = Date.now, ulid = newUlid, log = () => {}, refused = () => {}, commands = async () => null, skills = null, rights = async () => ({}) }) {
   const building = new Map(); // projectId → promise
   const fullAt = new Map(); // projectId → when its build found the account full
   const again = new Map(); // projectId → { copy, done }: its failed install being tried again, while `copy` still serves launches
@@ -88,13 +91,15 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
     // a user's own server never gets the box user's rights: they would open every other task on it
     const may = provider.setupOnly ? {} : await rights();
     const home = settings().home;
-    const key = hash(JSON.stringify({ commands: personal && { npm: personal.npm, programs: personal.programs.map((p) => [p.folder, p.name, p.sha256]) }, docker: may.docker || undefined, sudo: may.sudo || undefined, home, repoDir, release: await releaseId(root, git), node: process.versions.node, opencode: OPENCODE_V2_VERSION, setup: recipe.setup, system: recipe.system || undefined, ...size, assets: assets.map(hash), locks: await out(repoDir, "ls-tree", fullRef, "--", ...LOCK_FILES) }));
-    return { recipe, size, fullRef, root, assets, key, repoDir, personal, may, home };
+    // the first commit of the skills' history is in the key, not the newest: an edited skill rebuilds nothing, a withdrawn content does
+    const snapshot = skills && (await skills.current());
+    const key = hash(JSON.stringify({ skills: snapshot?.root, commands: personal && { npm: personal.npm, programs: personal.programs.map((p) => [p.folder, p.name, p.sha256]) }, docker: may.docker || undefined, sudo: may.sudo || undefined, home, repoDir, release: await releaseId(root, git), node: process.versions.node, opencode: OPENCODE_V2_VERSION, setup: recipe.setup, system: recipe.system || undefined, ...size, assets: assets.map(hash), locks: await out(repoDir, "ls-tree", fullRef, "--", ...LOCK_FILES) }));
+    return { recipe, size, fullRef, root, assets, key, repoDir, personal, may, home, skills: snapshot?.commit };
   }
 
-  async function files({ recipe, root, assets, personal, may, home, repoDir }) {
+  async function files({ recipe, root, assets, personal, may, home, repoDir, skills: snapshot }) {
     // a user's own server has Manta's release already: the project's install is all it is sent
-    const own = personal ? { "commands.sh": Buffer.from(commandScript(personal)) } : {};
+    const own = personal || snapshot ? { "commands.sh": Buffer.from(commandScript({ ...personal, skills: snapshot })) } : {};
     // where the box's paths are, so the machine has them too
     const paths = home ? { "box.json": Buffer.from(JSON.stringify({ home, project: repoDir, ...may })) } : {};
     if (provider.setupOnly) return { "setup.sh": Buffer.from(recipe.setup), ...own, ...paths };
@@ -102,6 +107,22 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
     try {
       await packRelease(root, join(dir, "release.tgz"));
       return { "provision.sh": assets[0], "manta-worker.service": assets[1], "setup.sh": Buffer.from(recipe.setup), ...own, ...paths, ...(recipe.system ? { "system.sh": Buffer.from(recipe.system) } : {}), "release.tgz": await readFile(join(dir, "release.tgz")) };
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  /** The programs that go into an image; the whole skills snapshot goes last, in the same way (`commands.sh` unpacks it). */
+  async function withSkills(p, fn) {
+    const programs = p.personal?.programs ?? [];
+    if (!p.skills) return fn(programs);
+    const dir = await mkdtemp(join(tmpdir(), "manta-skills-"));
+    try {
+      const real = join(dir, "skills.bundle");
+      await skills.bundle(p.skills, null, real);
+      const sum = createHash("sha256");
+      for await (const chunk of createReadStream(real)) sum.update(chunk);
+      return await fn([...programs, { name: "the skills", real, sha256: sum.digest("hex"), bytes: (await stat(real)).size }]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -120,7 +141,7 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
         rec.vmId = vmId;
         state.save();
       };
-      const imageId = await provider.buildImage({ name: rec.slug, image: rec.snapshotSlug, size, limitMs: BUILD_SECONDS * 1000, project: { id: projectId, repoDir: p.repoDir, ref: p.fullRef }, files: upload, programs: p.personal?.programs ?? [], made });
+      const imageId = await withSkills(p, (programs) => provider.buildImage({ name: rec.slug, image: rec.snapshotSlug, size, limitMs: BUILD_SECONDS * 1000, project: { id: projectId, repoDir: p.repoDir, ref: p.fullRef }, files: upload, programs, made }));
       const entry = (state.data.snapshots[projectId] ??= { current: null, old: [] });
       if (entry.current) entry.old.push(entry.current);
       entry.current = { id: imageId, slug: rec.snapshotSlug, key: p.key, ...size, at: now() };

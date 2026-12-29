@@ -962,8 +962,9 @@ for (const old of [false, true]) {
   });
 }
 
-// More skill files than a pack holds. The launch is the real one; the pack is built from what it sends the link, as the link
-// does (coordinator/link/client.mjs).
+// More skill files than a pack holds: they travel as their own snapshot, so none is in the pack. The launch is the real one; the
+// pack is built from what it sends the link, as the link does (coordinator/link/client.mjs). `agent_handoff` carries no
+// attached file: the user's @mention is the launch that does.
 for (const mention of [false, true]) {
   test(`600 skill files don't push out a script or an attached file: ${mention ? "an @mention with a file" : "a handoff"}`, async (t) => {
     let home;
@@ -991,9 +992,8 @@ for (const mention of [false, true]) {
     const { pack, skipped } = await buildPack({ ...machines.submits[0].packSources, store: { tx: (fn) => fn(), putBlob: () => {} }, scanner: createSecretScanner({ secretValues: () => [] }), secretValues: () => [] });
     const sent = new Set(pack.map((p) => p.path));
     for (const path of [".manta/agents/dev/agent.md", `.manta/agents/dev/seats/${MANTAUI}.md`, script, ...(mention ? [attached] : [])]) assert.ok(sent.has(path), `${path} is sent`);
-    // the limit is as it was: skills take what is left of it
-    assert.equal(pack.length, 500);
-    assert.ok(skipped.length > 100 && skipped.every((s) => s.path.startsWith(".claude/skills/")), JSON.stringify(skipped.slice(0, 3)));
+    assert.deepEqual(pack.filter((p) => p.path.startsWith(".claude/skills/")), [], "skills are not in the pack");
+    assert.deepEqual(skipped, []);
   });
 }
 

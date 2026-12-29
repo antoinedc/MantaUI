@@ -58,7 +58,7 @@ export async function installPack({ files, home, fetchFile, signal }) {
     await checkNoLink(home, f.path);
     const temp = `${target}.${randomBytes(6).toString("hex")}.tmp`;
     try {
-      await writeFile(temp, content, { mode: isCommand(f.path) ? 0o700 : 0o600, flag: "wx" });
+      await writeFile(temp, content, { mode: f.exec === true || isCommand(f.path) ? 0o700 : 0o600, flag: "wx" });
       await rename(temp, target);
     } finally {
       await rm(temp, { force: true });

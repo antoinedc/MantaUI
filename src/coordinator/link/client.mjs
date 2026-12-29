@@ -9,7 +9,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createSecretScanner } from "../../server/knowledge/secretScan.mjs";
 import { buildPack } from "../workers/packs.mjs";
-import { notSentNote } from "../workers/commands.mjs";
+import { createMachineValues } from "../workers/publicText.mjs";
 import { routeOf } from "../workers/tools.mjs";
 import { LINK_HEADER, readJson } from "./common.mjs";
 
@@ -24,7 +24,7 @@ const BACKOFF = [250, 1000, 2000, 5000, 15000, 30000];
  * `boxSession(sessionId)` → is it a session of this box's own engine (rejects when it can't say).
  * `runSecrets({ runKey, sessionId, projectId, name })` → the secret files that run's machine gets (rejects when it may not).
  */
-export function startCoordinator({ config, handlers = {}, fetchForge, boxSession, serverCommand, runSecrets, scanner = createSecretScanner(), log = (l, m) => console[l === "info" ? "log" : l](`[coordinator] ${m}`) }) {
+export function startCoordinator({ config, handlers = {}, fetchForge, boxSession, serverCommand, runSecrets, machine = createMachineValues(), scanner = createSecretScanner({ secretValues: machine.values }), log = (l, m) => console[l === "info" ? "log" : l](`[coordinator] ${m}`) }) {
   const toolToken = randomBytes(32).toString("base64url"); // for the allowlisted routes of the server's API, nothing else
   let child = null;
   let link = null; // { port, secret }
@@ -120,14 +120,13 @@ export function startCoordinator({ config, handlers = {}, fetchForge, boxSession
   async function submit({ jobId, attempt, params, login, packSources, server }) {
     const blobs = {};
     let pack;
-    let notSent;
+    let skipped;
     if (packSources) {
       const collect = { tx: (fn) => fn(), putBlob: (sha, data) => (blobs[sha] = data.toString("base64")) };
-      let skipped;
-      ({ pack, skipped } = await buildPack({ ...packSources, store: collect, scanner, checked, log }));
-      notSent = notSentNote(skipped);
+      await machine.ready();
+      ({ pack, skipped } = await buildPack({ ...packSources, store: collect, scanner, checked, log, secretValues: machine.values }));
     }
-    return call("POST", "/runs", { jobId, attempt, params: pack ? { ...params, pack } : params, blobs, login, ...(notSent ? { notSent } : {}), ...(server ? { server } : {}) });
+    return call("POST", "/runs", { jobId, attempt, params: pack ? { ...params, pack } : params, blobs, login, ...(skipped?.length ? { skipped } : {}), ...(server ? { server } : {}) });
   }
 
   /** `/worker/v1…` from outside, passed through unread; the caller's address is added for the rate limits. */

@@ -1,8 +1,8 @@
 // Test fixture: `plugin.mjs` in the coordinator's process over the fake Freestyle. The account outlives the process (it is a file), as the
 // real one does; `control.json` breaks or holds one of its operations, and every enrolment, stop and start of a machine is written to
 // `machines.log` for the test, which plays the machines.
-import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { createFakeFreestyle } from "../machines/fakeFreestyle.mjs";
 import { createPlugin as createRunsPlugin } from "./plugin.mjs";
 
@@ -46,6 +46,20 @@ export function createPlugin(deps) {
       const made = name === "createVm";
       if (made || name === "snapshotVm") saved.made += 1; // both take the fake's next number
       const value = await op(...args);
+      // what an image's builder is sent lies in files (it can be 100 MB and more), and the newest image's in `image/`
+      if (name === "writeFile") {
+        const at = join(dir, "uploads", args[0]);
+        mkdirSync(at, { recursive: true });
+        writeFileSync(join(at, basename(args[1])), args[2]);
+        delete fake.vms.get(args[0]).files[args[1]];
+      }
+      if (name === "snapshotVm") {
+        rmSync(join(dir, "image"), { recursive: true, force: true });
+        mkdirSync(join(dir, "uploads", args[0]), { recursive: true });
+        renameSync(join(dir, "uploads", args[0]), join(dir, "image"));
+        note({ op: "image", slug: args[1].slug });
+      }
+      if (name === "deleteSnapshot") note({ op: "image-deleted" });
       if (made) saved.creates.push(args[0].slug);
       save();
       if (name === "exec" && args[2]?.stdin) note({ op: "enrol", vmId: args[0], ...JSON.parse(args[2].stdin) });

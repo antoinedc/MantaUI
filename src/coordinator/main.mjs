@@ -16,6 +16,8 @@ import { createBundles } from "./workers/bundles.mjs";
 import { createToolHost } from "./workers/tools.mjs";
 import { createRemoteHost } from "./sessions/remoteHost.mjs";
 import { createLinkServer, forFolder } from "./link/serve.mjs";
+import { createMachineValues } from "./workers/publicText.mjs";
+import { createSkills } from "./workers/skills.mjs";
 import { FILE_HEADER, SESSIONS_HEADER } from "./link/common.mjs";
 import { createRunFiles } from "./workers/files.mjs";
 
@@ -30,7 +32,9 @@ export async function run(config) {
   const store = createSqliteStore(dbPath);
   let core, gateway, sessions;
   let plugin = {};
-  const link = createLinkServer({ secret, store, core: () => core, gateway: () => gateway, plugin: () => plugin, log });
+  const machine = createMachineValues({ log });
+  const skills = config.machines?.home ? createSkills({ home: config.machines.home, secretValues: machine.values, ready: machine.ready, log }) : null;
+  const link = createLinkServer({ secret, store, core: () => core, gateway: () => gateway, plugin: () => plugin, skills, log });
 
   const files = createRunFiles(filesDir ? { dir: filesDir } : {});
   const tools = createToolHost({
@@ -97,11 +101,11 @@ export async function run(config) {
     store,
     log,
     ...(limits ? { limits: { ...GATEWAY_LIMITS, ...limits } } : {}),
-    host: { repoDir, fetchForge: link.fetchForge, boxSession: link.boxSession, secrets: link.runSecrets, enrolled: (workerId) => store.getWorker(workerId)?.link.kind === "local" || plugin.worker?.("enrolled", workerId), fatal: die },
+    host: { repoDir, fetchForge: link.fetchForge, boxSession: link.boxSession, secrets: link.runSecrets, ...(skills ? { skills: skills.bundle } : {}), enrolled: (workerId) => store.getWorker(workerId)?.link.kind === "local" || plugin.worker?.("enrolled", workerId), fatal: die },
     bundles: createBundles({ store, repoDir, fetchForge: link.fetchForge, log, ...(tmpDir ? { tmpRoot: () => tmpDir } : {}) }),
     logs: createEngineLogs({ store, log, ...(logDir ? { dir: () => logDir } : {}) }),
   });
-  if (config.plugin) plugin = await (await import(pathToFileURL(config.plugin).href)).createPlugin({ core, store: elsewhere, gateway, events: link, config });
+  if (config.plugin) plugin = await (await import(pathToFileURL(config.plugin).href)).createPlugin({ core, store: elsewhere, gateway, events: link, config, skills, machine });
   sessions = createRemoteHost({ store: elsewhere, core, events: link, log });
   plugin = { engine: sessions.engine, ...plugin }; // the machines have no engine route; a plugin that has one stands in for the answers
 

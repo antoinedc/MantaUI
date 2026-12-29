@@ -58,7 +58,7 @@ function watched(client, contact) {
   );
 }
 
-export function createPlugin({ core, store, gateway, events, config, client, clientFor, provider: given, now = Date.now, log = (level, msg) => process.stderr.write(`${level} ${msg}\n`) }) {
+export function createPlugin({ core, store, gateway, events, config, client, clientFor, provider: given, skills, machine, now = Date.now, log = (level, msg) => process.stderr.write(`${level} ${msg}\n`) }) {
   const m = config.machines;
   /** `key` → the key to call with; without it `m.keyFile` is read at each call. */
   const clientOf = client ? () => client : (clientFor ?? ((key) => createFreestyleClient({ keyFile: () => m.keyFile, key })));
@@ -86,7 +86,7 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
     },
   };
   const onRefused = (why) => void events.emit("account", { why });
-  const base = createMachinesPlugin({ core, store: machineStore, gateway, config, provider, listWith, onRefused, now, log });
+  const base = createMachinesPlugin({ core, store: machineStore, gateway, config, provider, listWith, onRefused, skills, machine, now, log });
   const { machines, account } = base;
   /** The machines' own file, as of now: it is written before anything it describes happens. */
   const state = () => openState(m.stateFile);

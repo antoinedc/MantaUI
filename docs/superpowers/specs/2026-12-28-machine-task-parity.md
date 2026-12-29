@@ -40,7 +40,7 @@ So background tasks and routines are not gaps. The resource snapshot is refused 
 | 3 | The check before a shell command is refused, so some commands the box allows are "Not run" | route allowed | 1 |
 | 4 | `tracker_file` silently loses `serious` | argument allowed | 1 |
 | 5 | `resource_snapshot` is refused | the worker answers it itself with the same module, `resourceSnapshot.mjs`, so the figures are the machine's own | 1 |
-| 6 | Skills in `~/.claude/skills` are not sent, though the box offers them | sent like the other two skill folders | 2 |
+| 6 | Skills: `~/.claude/skills` not sent; and, found live on 29 December, a home with more than 500 skill files loses the rest | section 5, "Skills" | 2, 6 |
 | 7 | The user's own commands are missing | section 5 | 2 |
 | 8 | Paths written with the box's home or project folder don't exist | section 5 | 2 |
 | 9 | Docker and passwordless `sudo`, when the box's user has them | section 5, rented sandboxes only | 2 |
@@ -117,6 +117,19 @@ A path that already exists is never replaced: with a box that runs as `root`, `~
 - A task on a machine may also open its own checkout through the project's path: the rules sent to the machine allow that path.
 - The task's shell finds a personal script before a system tool of the same name, as on the box. The worker's own calls (git, tar) don't.
 
+**Skills** (29 December 2026; replaces sending them in the file pack). Reasons and figures: `reviews/2026-12-29-fix-design-machine-skills.md`.
+- The three folders (`~/.config/opencode/skills`, `~/.agents/skills`, `~/.claude/skills`) are kept on the box as one git snapshot. The project's image, or its copy on an own server, holds the snapshot of the day it was made. At each launch the machine says which one it has and gets the difference in one request: new, changed and deleted files, before the first turn.
+- A changed skill doesn't rebuild an image. A machine whose copy the box doesn't know gets the whole snapshot.
+- Links are followed. One that leaves the three folders is followed only when it is an entry of a skills folder and leads to a folder with a `SKILL.md`. Hidden files and `node_modules` stay out. 100 MiB a file, 500 MiB in all. The executable bit is kept.
+- Each file passes the secret scanner once per content; a hit is left out and named. When a content already sent becomes suspect, the snapshot starts a new history, and that rebuilds the images.
+- The agent's own skills, definition and brief, the global instructions, scripts and attached files stay in the file pack.
+
+**Corrections after the first live task** (29 December 2026; they replace what this section says above).
+- An executable text file without `#!` is a script too. Without the executable bit it is still not sent.
+- `~/.local/bin` and `~/bin` stand in a machine's PATH where the box's has them, or not at all; no longer always first.
+- A stored value that also occurs in the OpenCode program is public text (a region's name) and blocks no file on its way to a machine.
+- The "Not sent" line names attached files, skills and scripts; entries that are no script or program are only counted.
+
 **Docker and `sudo`.** A sandbox holds one task and is deleted. If the box's user has the docker group or passwordless `sudo`, the worker's user gets the same when the image is built. Never on an own server.
 
 | Option | Verdict |
@@ -181,6 +194,7 @@ Read 28 December 2026 from npm and GitHub.
 | Need | Chosen | Considered | Why |
 |---|---|---|---|
 | Send scripts | The existing file pack (hash, scan, limits) | `tar` 8.2.3 (28 Dec 2026, BlueOak-1.0.0, 118.8 M downloads a week) | Files are already sent one by one by hash; a second format adds nothing |
+| Send skills | `git` bundles, already on both sides and already used for the project's commits. Its manual: bundles can be "both incremental and full backups" (git-scm.com, version of 21 Dec 2026, read 29 Dec 2026) | `tar`; `rsync`; fetching by hash, our own | `tar` has no difference: the whole set at each launch. `rsync` needs a login to the machine or a service on the box. Our own would be git written again. Judged from their design; only git was tried |
 | Bring personal commands | Read two folders | `chezmoi` (22,709 stars, last push 27 Dec 2026, MIT) | It wants the user to manage a repository of their files: a new step |
 | Install npm commands | npm, already on the machine | - | - |
 | Keep values off the disk | systemd and `tmpfs`, already there | `sops` (24,169 stars, last push 28 Dec 2026, MPL-2.0) | Encrypts files at rest; the task needs the plain value, so the key would sit beside it |
@@ -210,6 +224,8 @@ One branch, four commits, in this order: each is useful alone, and the files ove
 - Attached files count towards the pack's 16 MiB. One that doesn't fit is named as not sent; the task still goes to the machine.
 
 5. **Machine facts for the lead** (section 12). A branch and brief of its own; steps 1 to 4 don't wait for it, nor it for them.
+
+6. **Skills and the corrections** (section 5). A branch of its own, after the fix of the secret tools and of the sending order. Brief and checks: `reviews/2026-12-29-fix-design-machine-skills.md`.
 
 For steps 1 to 4: an independent security review of the whole branch, then the owner review, then the merge.
 
@@ -307,6 +323,7 @@ The server keeps **only the latest** in the task's record, per round, about 1.5 
 
 ## Not verified
 
+- Skills: size and time for a whole large home, and the speed between box and sandbox (step 6 measures both).
 - How often briefs name box-only files.
 - Whether delivery really needs "don't amend or rebase".
 - That a memory-only folder set up in the image comes back after a sandbox starts from it. First thing to try in step 3; if not, mount it at the machine's start.
