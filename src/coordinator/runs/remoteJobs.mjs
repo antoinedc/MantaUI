@@ -71,6 +71,8 @@ const redact = (message, login) =>
   [login?.token, ...Object.values(login?.headers ?? {}).flatMap((v) => [v, v.replace(/^\w+ /, "")])].reduce((m, secret) => (secret ? m.replaceAll(secret, "[login]") : m), String(message));
 /** Claude's login is the box's seat; every other model goes by a route of its own (`modelRoute.mjs`), to Freestyle only. */
 const isClaude = (model) => model.providerID === "anthropic";
+/** Where a login goes; "" for Claude's one address. */
+const addressOf = (login) => `${login.domain ?? ""}${login.path ?? ""}`;
 
 /**
  * deps: link (the link client), engine() → { remoteResult, remoteProgress, remoteWaiting, remoteUsage }, settings() → workers.json or
@@ -119,11 +121,11 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
   }
 
   // ---- the logins of the live runs ----
-  /** key → { job, model, given: the last login its machine was given (as JSON), want, sent, busy } */
+  /** key → { job, model, given: the last login its machine was given (as JSON), at: its address (unknown for a run from before a restart), want, sent, busy } */
   const runs = new Map();
   const ended = new Set();
   const end = (key) => (ended.add(key), runs.delete(key));
-  const track = (key, job, model, login) => void (ended.has(key) || runs.set(key, { job, model, given: JSON.stringify(login), want: 0, sent: 0, busy: false }));
+  const track = (key, job, model, login) => void (ended.has(key) || runs.set(key, { job, model, given: JSON.stringify(login), at: login && addressOf(login), want: 0, sent: 0, busy: false }));
 
   /** An unreadable login's own error may quote it: it is not passed on. */
   async function currentLogin(job, model) {
@@ -154,8 +156,14 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
           const asked = run.want;
           login = await currentLogin(run.job, run.model);
           const given = JSON.stringify(login);
-          if (given !== run.given) await link.login({ key, ...login });
-          run.given = given;
+          // the running engine keeps the config it started with: a new credential never goes to the old address, nor the rule to a new one
+          if (run.at !== undefined && addressOf(login) !== run.at) {
+            if (!run.moved) log(`[workers] run ${key}: its model's address changed, so its machine keeps the login it has`);
+            run.moved = true;
+          } else if (given !== run.given) {
+            await link.login({ key, ...login });
+            run.given = given;
+          }
           run.sent = asked;
         },
         live,

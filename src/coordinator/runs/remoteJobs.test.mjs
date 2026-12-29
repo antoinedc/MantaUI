@@ -852,19 +852,27 @@ test("a route never reaches an own server: not the one holding the task, and not
   assert.equal("server" in free.calls.find(([n]) => n === "submit")[1], false);
 });
 
-test("a changed route, also to another provider, is sent whole; an unchanged one is not sent again", async () => {
+test("a running machine gets new header values, never a new address; the reason is logged once", async () => {
   let route = ROUTE;
   let renew;
   const sent = [];
-  const { remote } = setup({ login: async (l) => sent.push(l) }, { loginFor: async () => route, onLoginChange: (cb) => (renew = cb) });
+  const lines = [];
+  const { remote } = setup({ login: async (l) => sent.push(l) }, { loginFor: async () => route, onLoginChange: (cb) => (renew = cb), log: (l) => lines.push(l) });
+  const renewed = async () => (renew(), await new Promise((r) => setTimeout(r, 20)));
   await remote.nextRound(followUp(), { text: "again" });
-  await renew();
-  await new Promise((r) => setImmediate(r));
+  await renewed();
   assert.deepEqual(sent, []);
-  route = { ...ROUTE, domain: "api.other.example", headers: { "x-api-key": "key-secret-2" } };
-  renew();
-  await new Promise((r) => setTimeout(r, 20));
+  route = { ...ROUTE, headers: { authorization: "Bearer key-secret-2" } };
+  await renewed();
   assert.deepEqual(sent, [{ key: "j1:2", ...route }]);
+  for (const moved of [{ domain: "api.other.example" }, { path: "/v1/responses" }]) {
+    route = { ...ROUTE, ...moved, headers: { authorization: "Bearer key-secret-3" } };
+    await renewed();
+    await renewed();
+  }
+  assert.equal(sent.length, 1);
+  assert.equal(lines.filter((l) => /address changed/.test(l)).length, 1);
+  assert.doesNotMatch(lines.join(" "), /key-secret/);
 });
 
 test("no header value of a route appears in the answer or the log", async () => {

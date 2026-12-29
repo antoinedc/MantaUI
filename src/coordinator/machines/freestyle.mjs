@@ -58,6 +58,7 @@ export function sizesOf({ cpu, memoryGiB }) {
 export function createFreestyleProvider({ client, box, prefix = "manta-", runningLimit = 400, imageTtlSeconds, partBytes = PART_BYTES, loginRetryMs = 2000, log = () => {} }) {
   if (!box || box.length > 63) throw new Error("machines need this box's id (1 to 63 characters)");
   const scope = { prefix, box };
+  const moved = new Set(); // machines whose login's address changed during a run: said once
   const owned = `${prefix}snap-${hash(box).slice(0, 8)}-`;
 
   /** The project goes straight from git to the machine in parts: a big one (1 GB) fits neither one request nor this box's memory and disk. */
@@ -187,7 +188,11 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", runnin
     },
     // counted from the start of this run, and honoured on a running machine
     extend: async (id, { limitMs }) => void (await client.updateVm(id, { maxRunSeconds: limitMs / 1000 })),
-    login: (id, login) => rotate(client, id, login),
+    async login(id, login) {
+      if (await rotate(client, id, login, { sameAddress: true })) return void moved.delete(id);
+      if (!moved.has(id)) log("warn", `machine ${id}: its new login goes to another address, so its rule keeps the one it has`);
+      moved.add(id);
+    },
     async remove(ref) {
       const vm = await client.getVm(ref);
       if (!vm) return;

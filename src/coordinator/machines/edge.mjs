@@ -68,10 +68,16 @@ export async function checkRules(client, vmId, login) {
   return rule;
 }
 
-/** The login was refreshed, or is another one now (another seat, key or provider): the whole rule is replaced in place. */
-export async function rotate(client, vmId, login) {
+/**
+ * The login was refreshed, or is another one now (another seat, key or provider): the whole rule is replaced in place.
+ * `sameAddress` (a running machine, whose engine keeps its config): only the header values may change → false, and nothing is
+ * replaced, when the login goes elsewhere.
+ */
+export async function rotate(client, vmId, login, { sameAddress = false } = {}) {
   const [next] = edgeRules(login, { vmId });
   const rule = await ruleOf(client, vmId, next.domain);
+  if (sameAddress && (rule.domain !== next.domain || rule.match?.path?.exact !== next.match.path.exact)) return false;
   await client.updateRule(rule.id, next);
   await checkRules(client, vmId, login);
+  return true;
 }

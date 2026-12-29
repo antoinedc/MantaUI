@@ -66,14 +66,19 @@ test("a route is the machine's one rule: its key goes to the rule alone and noth
   for (const { command, stdin } of w.task().execs) assert.doesNotMatch(`${command} ${stdin ?? ""}`, /MARKER-model-token/);
 });
 
-test("a running task's login that becomes another provider's route replaces its rule whole", async (t) => {
+test("a running machine's rule takes new header values, never another address, also when the box doesn't know the old one", async (t) => {
   const w = await world(t);
   const key = w.submit();
-  await w.plugin.submitted(key, LOGIN);
-  await w.plugin.login({ key, domain: "api.example.com", path: "/v1/responses", headers: { authorization: "Bearer MARKER-other-key" } });
-  const [rule, ...more] = [...w.fake.rules.values()];
-  assert.deepEqual(more, []);
-  assert.deepEqual([rule.domain, rule.match.path.exact, rule.transform], ["api.example.com", "/v1/responses", [{ headers: { authorization: "Bearer MARKER-other-key" } }]]);
+  const at = { domain: "api.example.com", path: "/v1/responses" };
+  await w.plugin.submitted(key, { ...at, headers: { authorization: "Bearer MARKER-key-1" } });
+  const rule = () => [...w.fake.rules.values()].map((r) => [r.domain, r.match.path.exact, r.transform[0].headers.authorization]);
+  await w.plugin.login({ key, ...at, headers: { authorization: "Bearer MARKER-key-2" } });
+  assert.deepEqual(rule(), [["api.example.com", "/v1/responses", "Bearer MARKER-key-2"]]);
+  for (const moved of [{ domain: "api.other.example" }, { path: "/v1/chat/completions" }]) await w.plugin.login({ key, ...at, ...moved, headers: { authorization: "Bearer MARKER-key-3" } });
+  await w.plugin.login({ key, token: "MARKER-claude" });
+  assert.deepEqual(rule(), [["api.example.com", "/v1/responses", "Bearer MARKER-key-2"]]);
+  assert.equal(w.logs.filter((l) => /another address/.test(l)).length, 1);
+  assert.doesNotMatch(w.logs.join(" "), /MARKER/);
 });
 
 test("a result pauses the machine; work left on it keeps it and says which files", async (t) => {
