@@ -46,6 +46,7 @@ describe("the work-modes channels", () => {
     ["workLooked", () => httpApi.workLooked({ project: "envie", at: 1700000000000 }), "work:looked", [{ project: "envie", at: 1700000000000 }]],
     ["needsContext", () => httpApi.needsContext({ key: "q:item:itm_13:1" }), "needs:context", [{ key: "q:item:itm_13:1" }]],
     ["asksList", () => httpApi.asksList({ project: "envie" }), "asks:list", [{ project: "envie" }]],
+    ["asksFind", () => httpApi.asksFind({ sessionId: "ses_1" }), "asks:find", [{ sessionId: "ses_1" }]],
     ["asksSeen", () => httpApi.asksSeen({ ask: "ask_1" }), "asks:seen", [{ ask: "ask_1" }]],
     ["artifactsReady (no input)", () => httpApi.artifactsReady(), "artifacts:ready", [{}]],
     ["artifactsReady", () => httpApi.artifactsReady({ project: "envie" }), "artifacts:ready", [{ project: "envie" }]],
