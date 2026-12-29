@@ -3,6 +3,7 @@
 // Every machine carries its own expiry (ttl, max run, auto delete), so nothing stays when this server is down.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { hardenGitArgs } from "../../server/gitHardening.mjs";
 import { createFreestyleClient } from "./client.mjs";
@@ -16,6 +17,7 @@ const KIND = "freestyle-task";
 const WORKER_HOME = "/home/manta-worker"; // made by scripts/worker/snapshot/provision.sh
 const PROFILE = `${WORKER_HOME}/.manta-worker/default`;
 const IN = "/root/manta-in";
+const SECRET_FILES = "/run/manta-secrets-manta-worker"; // manta-worker.service's RuntimeDirectory
 const PART_BYTES = 32 * 1048576;
 const MIN_STORAGE_GIB = 32;
 const LOGIN_TRIES = 3;
@@ -75,25 +77,44 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", hosts 
     child.stderr.on("data", (d) => (err = (err + d).slice(-1500)));
     const ended = new Promise((resolve, reject) => child.on("error", reject).on("close", (code) => (code === 0 ? resolve() : reject(new Error(`git bundle failed with status ${code}: ${err}`)))));
     ended.catch(() => {}); // awaited below; a failed upload must not leave it unhandled
-    let parts = 0;
-    const send = (chunks) => client.writeFile(vmId, `${IN}/project.bundle.${String(parts++).padStart(5, "0")}`, Buffer.concat(chunks));
     try {
-      let chunks = [];
-      let size = 0;
-      for await (const chunk of child.stdout) {
-        chunks.push(chunk);
-        size += chunk.length;
-        if (size < partBytes) continue;
-        await send(chunks);
-        chunks = [];
-        size = 0;
-      }
-      if (size) await send(chunks);
+      await sendParts(vmId, child.stdout, `${IN}/project.bundle`);
       await ended;
     } finally {
       child.kill();
     }
-    await client.exec(vmId, `cd ${IN} && cat project.bundle.* >joined && rm project.bundle.* && mv joined project.bundle`, { timeoutMs: 300000 });
+  }
+
+  async function sendParts(vmId, source, target) {
+    let parts = 0;
+    const send = (chunks) => client.writeFile(vmId, `${target}.${String(parts++).padStart(5, "0")}`, Buffer.concat(chunks));
+    let chunks = [];
+    let size = 0;
+    for await (const chunk of source) {
+      chunks.push(chunk);
+      size += chunk.length;
+      if (size < partBytes) continue;
+      await send(chunks);
+      chunks = [];
+      size = 0;
+    }
+    if (size) await send(chunks);
+    const at = target.lastIndexOf("/");
+    const file = target.slice(at + 1);
+    await client.exec(vmId, `cd ${target.slice(0, at)} && cat ${file}.* >joined && rm ${file}.* && mv joined ${file}`, { timeoutMs: 300000 });
+  }
+
+  /** The very bytes that were searched for secrets, or the build fails. */
+  async function sendProgram(vmId, { real, sha256, name }, target) {
+    const sent = createHash("sha256");
+    async function* read() {
+      for await (const chunk of createReadStream(real)) {
+        sent.update(chunk);
+        yield chunk;
+      }
+    }
+    await sendParts(vmId, read(), target);
+    if (sent.digest("hex") !== sha256) throw new Error(`${name} changed while it was sent`);
   }
 
   /** Before a machine's worker may make a call: the rule read back from Freestyle doesn't say that the edge applies it. */
@@ -122,7 +143,7 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", hosts 
       return { more: runningLimit - FREE_FOR_OTHERS - account.busy, why: `the Freestyle account has ${account.busy} machines running, ${FREE_FOR_OTHERS} of ${runningLimit} are left free`, machine: vm ? viewOf(vm) : null };
     },
 
-    async buildImage({ name, image, size, limitMs, project, files, made }) {
+    async buildImage({ name, image, size, limitMs, project, files, programs = [], made }) {
       const base = baseFor(size);
       const vm = await client.createVm({ slug: name, snapshotId: base.snapshotId, ttlSeconds: limitMs / 1000, autoDeleteSeconds: 0, metadata: { owner: "manta", box, run: `snapshot:${project.id}`.slice(0, 63) }, firewall: INTERNET });
       made(vm.id);
@@ -130,6 +151,8 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", hosts 
       await client.exec(vm.id, `mkdir -p ${IN}`);
       for (const [file, bytes] of Object.entries(files)) await client.writeFile(vm.id, `${IN}/${file}`, bytes);
       await sendProject(vm.id, project, limitMs);
+      if (programs.length) await client.exec(vm.id, `mkdir -p ${IN}/commands`);
+      for (const [i, program] of programs.entries()) await sendProgram(vm.id, program, `${IN}/commands/${i}`);
       await client.exec(vm.id, `NODE_VERSION=${sh(process.versions.node)} BASE_REF=${sh(project.ref)} BRANCH=${sh(project.ref.replace(/^refs\/(heads|remotes\/[^/]+)\//, ""))} bash ${IN}/provision.sh 2>&1`, { timeoutMs: 1800000 });
       const snap = await client.snapshotVm(vm.id, { slug: image, ...(imageTtlSeconds ? { ttlSeconds: imageTtlSeconds } : {}) });
       return snap.id;
@@ -155,8 +178,10 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", hosts 
       const seconds = Math.ceil(forMs / 1000);
       await client.updateVm(id, { autoDeleteSeconds: seconds, ttlSeconds: Math.ceil(ageMs / 1000) + seconds + 6 * HOUR });
       expiring();
-      // Freestyle starts a paused machine again on traffic of any connection it holds open: the worker and its connections end first
-      if ((await client.getVm(id))?.state === "running") await client.exec(id, "systemctl stop manta-worker && ss -K -tn state established >/dev/null").catch(unsure);
+      // Freestyle starts a paused machine again on traffic of any connection it holds open: the worker and its connections end first.
+      // No secret file stays in the saved memory (the folder itself does, for the engine that is left running).
+      const forgetSecrets = `if [ -d ${SECRET_FILES} ]; then find ${SECRET_FILES} -mindepth 1 -delete; fi`;
+      if ((await client.getVm(id))?.state === "running") await client.exec(id, `systemctl stop manta-worker && ${forgetSecrets} && ss -K -tn state established >/dev/null`).catch(unsure);
       try {
         await client.pauseVm(id);
       } catch (e) {

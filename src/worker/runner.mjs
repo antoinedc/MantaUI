@@ -67,7 +67,7 @@ export async function recordSetup(path, setup) {
   writeFileSync(marker, hash);
 }
 
-const INSTALL_FAILED_NOTE = "Note from Manta: this project's packages did not install when this task started, so they may be missing. If your work needs them, install what you need first and read its error. If they still can't be installed, say so in your report and name the checks you could not run.";
+const INSTALL_FAILED_NOTE = "Note from Manta: this project's packages did not install when this task started, so they may be missing.";
 const commandList = (commands) => commands.map((c) => ({ id: c.id ?? "", command: c.command, startedAt: c.startedAt ?? 0 }));
 const addCommands = (into, more) => [...into, ...commandList(more).filter((c) => !into.some((x) => x.id === c.id))];
 const nudgeText = (commands) =>
@@ -85,6 +85,7 @@ export function createRunner({
   fetchAttachment = notGiven("fetchAttachment"), // ({ jobId, attempt, sha256 }) → a local path
   sendLog = notGiven("sendLog"), // ({ jobId, attempt, file })
   startEngine = () => engine.start(), // the daemon's: it also saves how to find the engine and subscribes its events again
+  secrets = null, // the task's secret files (secrets.mjs); none for a folder of the box itself, whose files are there
   readMachine = null, // health.mjs; null beside the box, whose use isn't measured per task
   now = Date.now,
   log = (message) => console.log(`[runner] ${message}`),
@@ -597,7 +598,8 @@ export function createRunner({
     // a setup that goes on after a failed install says so by making this file (a user's own server's does)
     const failedFile = join(dir, `setup-${t.jobId}.${t.attempt}.failed`);
     rmSync(failedFile, { force: true });
-    const env = { ...process.env, ...t.params.env };
+    // the project's setup is a shell of the task's, so it has the task's PATH (`ownPath`, index.mjs)
+    const env = { ...process.env, PATH: process.env.MANTA_WORKER_TASK_PATH ?? process.env.PATH, ...t.params.env };
     // its own process group: a stop ends the install and everything it started
     const child = spawn("bash", ["-lc", command], { cwd: t.path, env: { ...env, MANTA_WORKER_PATH: env.PATH, MANTA_SETUP_FAILED: failedFile }, stdio: ["ignore", out, out], detached: true });
     closeSync(out);
@@ -667,6 +669,7 @@ export function createRunner({
     async prepare(t, signal) {
       try {
         const { jobId, attempt } = t;
+        await secrets?.clear(); // none of an earlier round's while the project is prepared
         const { path, baseSha } = await orAbort(git.checkout({ jobId, attempt, workdir: t.params.workdir }), signal);
         Object.assign(t, { path, baseSha });
         save(t);
@@ -684,6 +687,7 @@ export function createRunner({
     async launch(t, signal) {
       const s = t.params.session;
       try {
+        await secrets?.bring({ jobId: t.jobId, attempt: t.attempt }, { signal });
         await engine.createSession({ id: s.id, directory: t.path, model: s.model, agent: s.agent, ruleset: s.ruleset, title: s.title }, { signal });
         keepConv(t.convId, { sessionId: s.id, key: t.key });
         // the first message has no parts of its own: every file it brings is one
@@ -753,6 +757,12 @@ export function createRunner({
         if (signal?.aborted) return;
         t.stopOwed = false;
         save(t);
+      }
+      // every round that ran ends here: no secret file stays on the machine, and they are gone before its result is sent
+      try {
+        await secrets?.clear();
+      } catch (e) {
+        log(`task ${t.key}: its secret files could not be removed: ${clean(e)}`);
       }
       if (t.engineLost || jobOf(t.key)?.pending?.endCode === "engine-lost") {
         try {
@@ -925,8 +935,11 @@ export function createRunner({
         const tool = l.tools.get(e.callId);
         if (tool) tool.lastOutputAt = now();
       } else if (e.kind === "toolEnded") {
-        if (l.tools.get(e.callId)?.shell) (l.ran ??= []).push(e.callId); // a kill is seen at the next reading, after the command ended
+        const ran = l.tools.get(e.callId)?.shell;
+        if (ran) (l.ran ??= []).push(e.callId); // a kill is seen at the next reading, after the command ended
         l.tools.delete(e.callId);
+        // read now, before the next command starts: a kill is then pinned on this one
+        if (ran) void track(health(t), `task ${t.key}: reading the machine`);
         l.boundary?.();
         void track(checkpoint(t), `task ${t.key}: delivering`);
       }
@@ -962,14 +975,20 @@ export function createRunner({
 
   const HEALTH_EVERY_MS = 60_000;
   /** Reads the machine for a task; sends at the first reading, every minute, and at once after a memory kill. → the health, or null. */
-  async function health(t) {
-    if (!readMachine) return null;
+  function health(t) {
+    if (!readMachine) return Promise.resolve(null);
+    const l = liveOf(t.key);
+    // one at a time, in order: an older kill counter taken in late would read as one that started over
+    return (l.reading = (l.reading ?? Promise.resolve()).then(() => readHealth(t, l)));
+  }
+
+  async function readHealth(t, l) {
     // a reading is never worth the task's result: what fails is logged, and the server says the machine's last known figures
     try {
-      const reading = await readMachine();
-      const l = liveOf(t.key);
+      // (the commands of this moment, not of when the reading comes back)
       const callIds = [...new Set([...(l.ran ?? []), ...[...l.tools].filter(([, tool]) => tool.shell).map(([id]) => id)])];
-      l.ran = [];
+      const reading = await readMachine();
+      l.ran = (l.ran ?? []).filter((id) => !callIds.includes(id));
       const r = addReading(t.health ?? null, reading, callIds, now());
       t.health = r.kept;
       save(t);

@@ -9,6 +9,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createSecretScanner } from "../../server/knowledge/secretScan.mjs";
 import { buildPack } from "../workers/packs.mjs";
+import { notSentNote } from "../workers/commands.mjs";
 import { routeOf } from "../workers/tools.mjs";
 import { LINK_HEADER, readJson } from "./common.mjs";
 
@@ -21,8 +22,9 @@ const BACKOFF = [250, 1000, 2000, 5000, 15000, 30000];
  * `handlers`: result(key, result), usage(row) — taken when they resolve, sent again until then — and, live only: run, progress, conv,
  * question, waiting; and connected({ reconnect }) each time the event stream opens. `fetchForge(directory)` → { repo, branch }: the server's own fetch of the forge.
  * `boxSession(sessionId)` → is it a session of this box's own engine (rejects when it can't say).
+ * `runSecrets({ runKey, sessionId, projectId, name })` → the secret files that run's machine gets (rejects when it may not).
  */
-export function startCoordinator({ config, handlers = {}, fetchForge, boxSession, serverCommand, scanner = createSecretScanner(), log = (l, m) => console[l === "info" ? "log" : l](`[coordinator] ${m}`) }) {
+export function startCoordinator({ config, handlers = {}, fetchForge, boxSession, serverCommand, runSecrets, scanner = createSecretScanner(), log = (l, m) => console[l === "info" ? "log" : l](`[coordinator] ${m}`) }) {
   const toolToken = randomBytes(32).toString("base64url"); // for the allowlisted routes of the server's API, nothing else
   let child = null;
   let link = null; // { port, secret }
@@ -74,8 +76,8 @@ export function startCoordinator({ config, handlers = {}, fetchForge, boxSession
   async function take(event) {
     after = event.seq;
     const { type, id } = event;
-    if (type === "forge-fetch" || type === "session-check" || type === "server") {
-      const asked = { "forge-fetch": () => fetchForge(event.directory), "session-check": async () => ({ box: await boxSession(event.sessionId) }), server: async () => ({ answer: await serverCommand(event) }) };
+    if (type === "forge-fetch" || type === "session-check" || type === "server" || type === "secrets") {
+      const asked = { "forge-fetch": () => fetchForge(event.directory), "session-check": async () => ({ box: await boxSession(event.sessionId) }), server: async () => ({ answer: await serverCommand(event) }), secrets: async () => ({ files: await runSecrets(event) }) };
       const answer = await Promise.resolve()
         .then(asked[type])
         .then((r) => ({ id, ok: true, ...r }), (e) => ({ id, ok: false, error: String(e?.message ?? e).slice(0, 300) }));
@@ -118,11 +120,14 @@ export function startCoordinator({ config, handlers = {}, fetchForge, boxSession
   async function submit({ jobId, attempt, params, login, packSources, server }) {
     const blobs = {};
     let pack;
+    let notSent;
     if (packSources) {
       const collect = { tx: (fn) => fn(), putBlob: (sha, data) => (blobs[sha] = data.toString("base64")) };
-      ({ pack } = await buildPack({ ...packSources, store: collect, scanner, checked, log }));
+      let skipped;
+      ({ pack, skipped } = await buildPack({ ...packSources, store: collect, scanner, checked, log }));
+      notSent = notSentNote(skipped);
     }
-    return call("POST", "/runs", { jobId, attempt, params: pack ? { ...params, pack } : params, blobs, login, ...(server ? { server } : {}) });
+    return call("POST", "/runs", { jobId, attempt, params: pack ? { ...params, pack } : params, blobs, login, ...(notSent ? { notSent } : {}), ...(server ? { server } : {}) });
   }
 
   /** `/worker/v1…` from outside, passed through unread; the caller's address is added for the rate limits. */

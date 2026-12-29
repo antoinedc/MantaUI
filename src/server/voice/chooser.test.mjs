@@ -64,7 +64,7 @@ test("a reply is one command or one of the three results", () => {
 
 test("no function, an unknown name, a command not offered or invalid input is a question", () => {
   for (const [why, output] of [
-    ["no_call", []], ["no_call", [{ type: "message" }]], ["unknown", [call("clear_notes")]], ["unknown", [call("show_question")]],
+    ["no_call", []], ["no_call", [{ type: "message" }]], ["unknown", [call("clear_notes")]], ["unknown", [call("rename_project")]],
     ["bad_input", [call("tell_project", { project: "Harbor" })]], ["bad_input", [{ type: "function_call", name: "open_home", arguments: "{" }]], ["bad_input", [call("open_project", { project: 7 })]],
   ]) {
     assert.deepEqual(readChoice({ output }, COMMANDS), { kind: "unclear", question: "What should I do?", why }, JSON.stringify(output));

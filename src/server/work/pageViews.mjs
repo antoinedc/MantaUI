@@ -10,6 +10,8 @@ export const VALUES_MAX = 64;
 export const ACTIONS_MAX = 32;
 export const LABEL_MAX = 80;
 const DROPPED_MAX = 20;
+export const BOARD_NAME_MAX = 60;
+const BOARDS_SAID_MAX = 12;
 // what one label read may visit: without these, a page whose controls sit inside one another is re-read once per control
 const TEXT_NODES_MAX = 500;
 const TEXT_CHARS_MAX = 2000;
@@ -79,6 +81,46 @@ function elements(document) {
   return out;
 }
 
+/** A parser that reads the page once however many readers ask. */
+export const parsedOnce = (html) => {
+  let document;
+  return () => (document ??= parse(Buffer.isBuffer(html) ? html.toString("utf8") : String(html)));
+};
+
+/**
+ * What the agent is told about the boards written in the file (spec 2026-12-28-visual-mockups-technical.md P1.8), or null when there is none. It is advice: the live document decides.
+ * A canvas is good when its first element child that holds EVERY board (the plane) exists. Linear in the size of the page.
+ */
+export function readPageBoards(html, document = parsedOnce(html)) {
+  if (!/data-manta-board/i.test(Buffer.isBuffer(html) ? html.toString("utf8") : String(html))) return null;
+  const names = [];
+  let boards = 0;
+  let unnamed = 0;
+  let canvas = null;
+  const all = elements(document());
+  const isBoard = new Set();
+  for (const el of all) {
+    const attrs = attrsOf(el);
+    if (!canvas && attrs.has("data-manta-canvas")) canvas = el;
+    const raw = attrs.get("data-manta-board");
+    if (raw === undefined) continue;
+    const name = clean(raw);
+    if (!name || name.length > BOARD_NAME_MAX) { unnamed++; continue; }
+    boards++;
+    isBoard.add(el);
+    if (names.length <= BOARDS_SAID_MAX && !names.includes(quoted(name))) names.push(quoted(name));
+  }
+  const skipped = unnamed ? ` ${unnamed} with an empty name or one over ${BOARD_NAME_MAX} characters ${unnamed === 1 ? "is" : "are"} not a board.` : "";
+  if (!boards) return skipped ? `No boards read.${skipped}` : null;
+  const listed = names.slice(0, BOARDS_SAID_MAX).join(", ") + (names.length > BOARDS_SAID_MAX ? " and more" : "");
+  if (boards === 1) return `Boards: ${listed}. One board is a plain page: no pan and zoom.${skipped}`;
+  // the children's subtrees don't overlap, so counting each one visits every node of the canvas once
+  const plane = (canvas?.childNodes ?? []).some((child) => child.tagName && elements(child).reduce((n, el) => n + (isBoard.has(el) ? 1 : 0), 0) === boards);
+  if (plane) return `Boards: ${listed} on a canvas.${skipped}`;
+  const row = canvas ? " Put all the boards in one row element inside `data-manta-canvas`." : "";
+  return `Boards found but no \`data-manta-canvas\` around them: no pan and zoom.${row}${skipped}`;
+}
+
 /** The label a `<label>` around a radio gives it. */
 const wrappingLabel = (node) => {
   for (let p = node.parentNode, up = 0; p && up < TEXT_NODES_MAX; p = p.parentNode, up++) if (p.tagName === "label") return textOf(p);
@@ -89,9 +131,11 @@ const wrappingLabel = (node) => {
  * @returns {{ views: { choices: Array<{name: string, label: string, values: Array<{value: string, label: string, shows?: string}>}>, actions: Array<{name: string, label: string, when?: Record<string,string>, shows?: string}> } | null, report: string | null }}
  * `views` is what gets stored (null: a plain page); `report` is what the agent is told (null: the page declares nothing, and nothing is said).
  */
-export function readPageViews(html) {
+export function readPageViews(html, document = parsedOnce(html)) {
   const text = Buffer.isBuffer(html) ? html.toString("utf8") : String(html);
-  if (!/data-manta-|manta-views/i.test(text)) return { views: null, report: null };
+  // on a page with boards, their marks aren't an attempt to declare controls: only another mark is
+  const declares = /data-manta-board(?![a-z0-9-])/i.test(text) ? /data-manta-(?!(?:board|canvas)(?![a-z0-9-]))|manta-views/i : /data-manta-|manta-views/i;
+  if (!declares.test(text)) return { views: null, report: null };
 
   const choices = new Map();
   const actions = new Map();
@@ -99,7 +143,7 @@ export function readPageViews(html) {
   const drop = (why) => dropped.add(why);
   const plain = (why) => ({ views: null, report: `Controls read from this page: none. The page was delivered as a plain page.\nNot read: ${why}` });
 
-  const all = elements(parse(text));
+  const all = elements(document());
   const blocks = all.filter((el) => el.tagName === "script" && attrsOf(el).get("id") === "manta-views");
   let block = null;
   if (blocks.length) {

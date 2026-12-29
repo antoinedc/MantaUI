@@ -402,3 +402,31 @@ test("spokenPick: the other ways of naming an action count for their own kind", 
     }
   }
 });
+
+test("spokenPick: French words that name an action ask for a tap at Ask and none at Auto, in the label, the description and the question", () => {
+  const words = {
+    merge: ["Fusionner", "Branches fusionnées", "Une fusion"],
+    deploy: ["Mettre en ligne", "Mettre en production", "Déployer", "C'est déployé", "Mets-le en ligne", "Mise en ligne", "Passe en prod"],
+    publish: ["Publier", "Publiez la page", "Rendre la page publique"],
+    send_external: ["Envoyer", "L’envoyer", "Envoie un courriel", "Transmettez-le"],
+    delete_data: ["Supprimer les anciennes données", "Données effacées", "Videz la table", "Détruisez-les"],
+    spend: ["Payer", "Acheter", "Achète-le", "Dépensé"],
+  };
+  const allAuto = Object.fromEntries(ACTION_KINDS.map((k) => [k, "auto"]));
+  for (const [kind, list] of Object.entries(words)) {
+    for (const phrase of list) {
+      const inDescription = { questions: [{ question: "Et ?", options: [{ label: "Oui", description: phrase }], multiple: false }] };
+      for (const [question, picked] of [[card([phrase]), phrase], [inDescription, "Oui"], [asked(`${phrase} ?`, ["Oui", "Attendre"]), "Oui"]]) {
+        assert.equal(tapFor({ question, picked, settings: { ...allAuto, [kind]: "ask" } }), true, `${phrase} at Ask`);
+        assert.equal(tapFor({ question, picked, settings: allAuto }), false, `${phrase} at Auto`);
+      }
+    }
+  }
+});
+
+test("spokenPick: everyday French words need no tap", () => {
+  const allAsk = Object.fromEntries(ACTION_KINDS.map((k) => [k, "ask"]));
+  for (const phrase of ["vide", "livre", "livraison", "boutique en ligne", "grand public", "page publique", "régler", "règle", "commande", "poste de travail", "le lien renvoie vers", "écran", "paix", "envol", "confusion", "mettre le titre à gauche"]) {
+    assert.equal(tapFor({ question: card([phrase]), picked: phrase, settings: allAsk }), false, phrase);
+  }
+});

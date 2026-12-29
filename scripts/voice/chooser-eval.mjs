@@ -8,14 +8,7 @@ import { fileURLToPath } from "node:url";
 import { buildRequest, checkChoice, chooseRemote, readChoice } from "../../src/server/voice/chooser.mjs";
 import { COMMANDS } from "../../src/server/voice/commands.mjs";
 
-const object = (properties, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
-const text = (description) => ({ type: "string", description });
-// The two commands of a later delivery (spec §3), declared as they will be offered.
-const LATER = [
-  { name: "show_question", description: "Show the open question of a project (or the current one) that waits for the user's answer.", input: object({ project: text("Project name") }, []), sends: false },
-  { name: "answer_question", description: "Answer the question shown, with one of its options.", input: object({ option: text("The option number, or \"recommended\"") }), sends: true },
-];
-const commands = [...COMMANDS, ...LATER];
+const commands = COMMANDS;
 const CHANGES = new Set(["tell_project", "leave_note", "send_notes", "answer_question"]);
 
 const PROJECTS = ["Harbor", "Lantern", "Bluebird", "Cedar Notes"].map((name) => ({ slug: name.toLowerCase().replace(" ", "-"), name }));
@@ -33,6 +26,7 @@ const latencies = [];
 
 const lower = (s) => String(s).toLowerCase();
 function matches(got, want) {
+  if (want.not) return !(got.kind === "command" && got.name === want.not); // anything but that command
   if (got.kind === "command") {
     if (want.command !== got.name) return false;
     return Object.entries(want.args ?? {}).every(([k, v]) => {

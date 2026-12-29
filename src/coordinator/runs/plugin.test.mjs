@@ -1,14 +1,18 @@
 // Seam 1 of docs/proposals/v3-briefs/M1-F-split.md, asked over the link as the server does, of the coordinator's real process.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import test from "node:test";
 import { keyHash } from "../machines/account.mjs";
 import { hourlyUsd } from "../machines/spend.mjs";
 import { createRemoteJobs } from "./remoteJobs.mjs";
 import { createBox, LOGIN, until } from "./rig.mjs";
+import { keepNamedFiles } from "../../server/promptAttachments.mjs";
+import { stateHome, uploadRoot } from "../../shared/paths.mjs";
+import { startWorker } from "../../worker/index.mjs";
+import { fakeEngine, fakeRunner } from "../../worker/testRunner.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const LONG = { timeout: 60_000 };
@@ -605,4 +609,74 @@ test("a provider that gets no answer is remembered from when, until it answers a
   const capacity = await box.link.capacity();
   assert.equal(capacity.blocked, "full");
   assert.ok(capacity.until > Date.now());
+});
+
+test("a file attached to a task is on its machine, under the same path of the home folder, when the turn starts", LONG, async (t) => {
+  // what an @agent task with a file does on the box: the upload is kept and the task's record lists the kept copy
+  const uploaded = join(uploadRoot(), "p", "1", "my notes.txt");
+  mkdirSync(dirname(uploaded), { recursive: true });
+  writeFileSync(uploaded, "the attached words\n");
+  const attachedFiles = [];
+  const text = await keepNamedFiles(`read @${uploaded}`, [uploaded], "ses_attach", attachedFiles);
+  const [kept] = attachedFiles;
+
+  const machine = mkdtempSync(join(tmpdir(), "manta-attached-machine-"));
+  const seen = [];
+  let worker;
+  const box = await createBox(t, {
+    accept: { min: "0.0.0", max: "999.0.0" },
+    // the real worker daemon, with a stand-in engine
+    play: ({ code }, url) => {
+      const dir = join(machine, ".manta-worker", "default");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "enroll.json"), JSON.stringify({ url, code, kind: "freestyle-task", vmId: "vm-1", workerId: "ignored" }));
+      const script = async () => void seen.push(readFileSync(join(machine, relative(stateHome(), kept)), "utf8"));
+      worker = startWorker({ dir, home: machine, loopbackPort: 0, pollMs: 100, log: () => {}, createEngine: fakeEngine(join(machine, "engine.json")), createRunner: fakeRunner({ script }) });
+      return { down() {}, up() {}, close() {} };
+    },
+  });
+  t.after(async () => {
+    await worker?.stop();
+    rmSync(machine, { recursive: true, force: true });
+  });
+  await box.ready();
+  const remote = createRemoteJobs({
+    link: box.link, engine: () => ({}), settings: () => ({ enabled: true, projects: "all", agents: "all", maxMachines: 3, dailyUsd: 30 }), home: stateHome(),
+    projectOf: async () => "proj-1", author: async () => ({ name: "n", email: "e@x" }),
+    git: async (dir, args) => execFileSync("git", ["-C", dir, ...args]).toString(), loginFor: async () => LOGIN, onLoginChange: () => {},
+    liveRuns: async () => [], packFor: async () => ({ home: stateHome(), agent: "qa" }), log: () => {},
+  });
+  const answer = await remote.launch(
+    { id: "j1", name: "j1", agent: "agent-qa", isolation: "worktree", parentDirectory: box.repo, childSessionID: "ses_j1", launch: {}, place: { on: "machine", key: "j1:1" }, attachedFiles },
+    { model: { providerID: "anthropic", modelID: "claude-x" }, agent: "agent-qa", prompt: text, baseCommit: box.baseSha, permission: [] },
+  );
+  assert.equal(answer.accepted, true, answer.why);
+  await until(() => box.results.length === 1, 30_000);
+  assert.deepEqual(seen, ["the attached words\n"]);
+  assert.equal(box.results[0].notSent, undefined);
+});
+
+test("a worker too old to receive an attached file: the task still runs there, and its result names the file", LONG, async (t) => {
+  const file = join(uploadRoot(), "p", "2", "old.txt");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, "words\n");
+  // one the box itself leaves out, so there is a line already
+  const outside = join(stateHome(), "outside.txt");
+  writeFileSync(outside, "words\n");
+  // the played daemon says it knows nothing beyond the first protocol
+  const box = await createBox(t);
+  await box.ready();
+  const remote = createRemoteJobs({
+    link: box.link, engine: () => ({}), settings: () => ({ enabled: true, projects: "all", agents: "all", maxMachines: 3, dailyUsd: 30 }), home: stateHome(),
+    projectOf: async () => "proj-1", author: async () => ({ name: "n", email: "e@x" }),
+    git: async (dir, args) => execFileSync("git", ["-C", dir, ...args]).toString(), loginFor: async () => LOGIN, onLoginChange: () => {},
+    liveRuns: async () => [], packFor: async () => ({ home: stateHome(), agent: "qa" }), log: () => {},
+  });
+  const answer = await remote.launch(
+    { id: "j1", name: "j1", agent: "agent-qa", isolation: "worktree", parentDirectory: box.repo, childSessionID: "ses_j1", launch: {}, place: { on: "machine", key: "j1:1" }, attachedFiles: [file, outside] },
+    { model: { providerID: "anthropic", modelID: "claude-x" }, agent: "agent-qa", prompt: "go", baseCommit: box.baseSha, permission: [] },
+  );
+  assert.equal(answer.accepted, true, answer.why);
+  await endRound(box);
+  assert.equal(box.results[0].notSent, "Not sent to the machine: `~/outside.txt` (attached from outside the uploads folder), `~/.manta-uploads/p/2/old.txt` (the machine's software is too old to receive it).");
 });

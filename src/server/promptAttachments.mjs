@@ -71,7 +71,7 @@ async function keep(path, ino, sessionId) {
 }
 
 /** `text` with each of `files` it names as `@path` pointed at the kept copy: a task is given words only. */
-export async function keepNamedFiles(text, files, sessionId) {
+export async function keepNamedFiles(text, files, sessionId, named = []) {
   let out = text;
   // Longest first, so one path that starts another isn't rewritten inside it.
   for (const path of [...files].sort((a, b) => b.length - a.length)) {
@@ -81,6 +81,7 @@ export async function keepNamedFiles(text, files, sessionId) {
     });
     const kept = await keep(path, info.ino, sessionId);
     out = out.replaceAll(`@${path}`, () => `@${kept}`);
+    named.push(kept);
   }
   return out;
 }

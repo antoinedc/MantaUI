@@ -151,8 +151,8 @@ Three upload paths all land in `~/.manta-uploads/<session>/<ts>/` on the remote:
    A file over 16 MB goes to `/api/upload` in pieces (`X-Upload-Offset`), since a
    tunnel caps one request at 100 MB; ✕ on the chip aborts it. An `@agent` task
    takes words only: each file goes as `@path`, and `agents:dispatch` (`files`)
-   moves those paths to the kept copies. Such a task stays on the box (`boxFiles`,
-   never a task machine), and read-only and Architect tasks may open `kept/`.
+   moves those paths to the kept copies. A task that runs on a machine is sent
+   those listed files (`attachedFiles`), and read-only and Architect tasks may open `kept/`.
 2. **Paste** (`⌘V` in chat input) — intercepts `image/*` clipboard items,
     calls `uploadBuffer` IPC (bytes → Mac tmpfile → HTTP `POST /api/upload`).
     Same chip as drag-drop.

@@ -18,6 +18,8 @@ import { nowMs } from "../clock";
 import { useNarrow } from "../shell/WmNarrow";
 import { closeArtifactPage, usePageRow } from "./pagePanelStore";
 import { PageComposer } from "./PageComposer";
+import { PageToolsHead } from "./PageToolsHead";
+import { usePageCanvas } from "./usePageCanvas";
 import { PageFrame, type PageFrameHandle } from "./PageFrame";
 import type { FrameMessage } from "./pagePins";
 import { hasPopover, NoteEditor, NotesButton, popoverOpen } from "./PageNotes";
@@ -178,6 +180,8 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
   const pins = usePagePins({ page, frameRef, loaded });
   const [float, setFloat] = useState<HTMLDivElement | null>(null);
   const room = usePageEndSpace({ frameRef, float, loaded, src });
+  // the composer covers none of the frame when the panel had to keep the frame above it
+  const boards = usePageCanvas({ frameRef, loaded, src, latest: page?.versions[0]?.version ?? page?.version ?? null, foot: room.noRoom ? 0 : room.height });
   const { trigger: notesTrigger, pop: notesPop } = usePopoverUnder<HTMLDialogElement>();
   const focusAdd = useRef(false);
   const showList = useCallback(() => {
@@ -239,6 +243,9 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
   }, [notesUi]);
   const fromFrame = (m: FrameMessage) => (m.kind === "esc" ? goBackRef.current() : pins.onFrame(m));
 
+  // why a link pressed in this page didn't open
+  const [linkSaid, setLinkSaid] = useState<{ src: string; message: string } | null>(null);
+
   const frameSays = (() => {
     if (read.error != null || data == null) return null;
     if (data.availability !== "available") return "The page isn’t there any more.";
@@ -269,6 +276,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
                 props={{ groups: pins.groups, hasSpots: pins.spots.length > 0, shown: pins.shown, latest: pins.latest, sentLine: pins.sentLine, onJumpNote: pins.jumpToNote, onJumpAsk: pins.jumpToAsk, onAttach: pins.attach, onRemove: pins.remove }}
               />
             )}
+            <PageToolsHead canvas={boards.canvas} onFull={boards.toggleFull} />
             {page && hasPopover() && <ShareLink rowId={shownId} version={page.version} />}
           </div>,
           bar,
@@ -299,7 +307,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
         ) : (
           src && (
             <>
-              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? fromFrame : undefined} onEndSpace={room.onApplied} linksOff={adding} />
+              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? fromFrame : undefined} onEndSpace={room.onApplied} onCanvas={boards.onCanvas} onLinkSaid={(message) => setLinkSaid(message === null ? null : { src, message })} linksOff={adding} />
               {!loaded && (
                 <div className="wm-pload">
                   <DelayedLoader pending label="Opening the page" />
@@ -322,6 +330,16 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
                   <p className="wm-phint">{hint}</p>
                 ) : null}
               </div>
+            )}
+            {boards.unanswered && (
+              <p className="wm-phint" role="alert">
+                The page didn’t answer, so full size didn’t change.
+              </p>
+            )}
+            {linkSaid?.src === src && (
+              <p className="wm-phint" role="alert">
+                {linkSaid.message}
+              </p>
             )}
             <div className="wm-pcard" hidden={inCall}>
               <div className="wm-pblur" aria-hidden="true" />

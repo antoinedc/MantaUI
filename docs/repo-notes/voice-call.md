@@ -13,6 +13,13 @@ Spec `docs/superpowers/specs/2026-12-27-voice-mode-v1.md`; code `src/server/voic
   number, only plain words ("send it", "envoie cette note") send "this": a note described by what it says is asked about.
   `did` code `ambiguous` = a note being written isn't added yet. A send is `sendPageNotes`, the composer's own, without the typed text. Note texts
   lose secrets, e-mails and numbers (`lookup.scrub`, which is `withoutPrivate`) before they are spoken or put in the chooser's request; the note and the message keep them.
+- **Answers** (`show_question`, `answer_question`): `commands.mjs` keeps the question shown last (`talk.shown`); what of it reaches Meta went
+  through `withoutPrivate`. The desk times the 4 s (`hold`, wire `pending` / `pending_done` / `dont_send`): speech holds it; after words it goes
+  only for a clear yes (`isClearYes`) or another command (not `go_back`, `stop_talking`), decided in `act`; all else drops it. The send reads
+  the question first and calls the engine only once `commit()` allows, so it stays stoppable until then. `talk.shown` is forgotten when the
+  window's view, project or page changes. An option goes only when his newest words name its number, or say "recommended", and are all plain
+  choosing words (`checkAnswer`); else "Which one?". A recorded action (`act.kind`) skips the classification. It goes through `agentsEngine` directly with `via: "voice-call"`, which `rpc` refuses, so
+  the engines' own lock decides; a stored question whose `classifyQuestion` hasn't finished needs a tap.
 - The turn log is `~/.manta/voice-log/<day>.jsonl` (0600, 14 days). The server log gets event names and codes only, never words.
 - **A question about a project** (`ask_project`, spec `2026-12-27-voice-project-questions.md`): `lookup.mjs` gets named read functions only
   (wired in `index.mjs`), never `rpc` or a sender; one tool-less model call writes the answer and code checks it (cited sources, numbers,

@@ -23,6 +23,8 @@ import {
   startQueued,
   startSweeper,
 } from "./delegate.mjs";
+import { MODES } from "./autonomy.mjs";
+import { validateEntry } from "./projectActions.mjs";
 import { createRepeatGate } from "./work/recovery/repeatGate.mjs";
 import { statePath } from "../shared/paths.mjs";
 import { gitRun } from "./gitExec.mjs";
@@ -42,7 +44,11 @@ const PARENT = "ses_parent";
 const REPO = "/repo";
 const BASE = "a".repeat(40);
 const HEAD = "b".repeat(40);
-const KEEP_HISTORY = "Add new commits; don't amend or rebase commits already made.";
+const MACHINE_ONLY = [
+  "You are working in an isolated git checkout in your current folder, on a branch of its own.",
+  "Stay on that branch: only its commits are sent back. To continue another branch, get it with `git_fetch` (its `branch`) and merge it into yours.",
+];
+const FS_RUN_LINE = "Run tests directly here, not through fs-run: this machine has no key for it.\n";
 
 /** The coordinator's side: one run per key, however often it is asked for. */
 function fakeRemote() {
@@ -201,8 +207,7 @@ test("launch: an accepted task has its place and session in the record, and no w
   assert.equal(opts.prompt, job.launch.text);
   assert.ok(opts.prompt.includes("Commit your work to that branch"));
   assert.ok(!opts.prompt.includes("/wt/"), "no box folder in a machine's prompt");
-  assert.ok(opts.prompt.includes(KEEP_HISTORY));
-  assert.ok(opts.prompt.includes("If a commit holds a secret or private file, don't publish the branch; say so in your result."));
+  for (const line of MACHINE_ONLY) assert.ok(opts.prompt.includes(line), line);
   assert.deepEqual(opts.permission.at(-1), { permission: "subagent", pattern: "*", action: "deny" });
 });
 
@@ -219,7 +224,6 @@ test("refusal: today's launch on the same record; its fields are a local job's",
   assert.equal(job.launchState, "running");
   assert.equal(w.calls.send.length, 1);
   assert.ok(w.calls.send[0].text.includes("isolated git worktree at /wt/fix-the-bug, on branch job/fix-the-bug"));
-  assert.ok(!w.calls.send[0].text.includes(KEEP_HISTORY), "a task on the box is told nothing about rewriting");
   const fields = (j) => Object.keys(JSON.parse(JSON.stringify(j))).sort();
   assert.deepEqual(fields(job), fields(plain));
 });
@@ -286,6 +290,15 @@ test("uncommitted files: one line for the lead with the files and until when the
   const other = await start(w2);
   await report(w2, other, { git, keptUntil: Date.parse("2027-01-02T10:00:00Z") });
   assert.ok(texts(w2)[0].includes("2 files are in no commit (notes.txt, x.js); the task's machine is kept until 2027-01-02."));
+});
+
+test("what was not sent to the machine is in the task's result", async () => {
+  const w = world();
+  const job = await start(w);
+  const notSent = "Not sent to the machine: `deploy.sh` (it looks like it holds a secret).";
+  await report(w, job, { notSent });
+  assert.equal(texts(w).length, 1);
+  assert.ok(texts(w)[0].split("\n").includes(notSent), texts(w)[0]);
 });
 
 test("a reviewer that only read, with no commits, ends right", async () => {
@@ -436,6 +449,102 @@ test("follow-up: a round on the same session through the machine; a fresh one is
   assert.equal(w.job(job.id).supersededBy, round.id);
 });
 
+/** The rules a task is created with are what its machine gets: a follow-up, even long after, must carry them too. */
+test("a follow-up after the store was tidied sends the machine the task's rules", async () => {
+  const w = world();
+  const job = await start(w);
+  const first = job.permission;
+  assert.ok(first.length > 0);
+  w.job(job.id).launch.model = { providerID: "anthropic", modelID: "claude-sonnet-4-6" }; // (only such a task goes to a machine)
+  await report(w, job);
+  await w.engine.sweep();
+  assert.equal(w.job(job.id).launch.text, undefined, "the sweep slimmed the record");
+  const res = await w.engine.continueJob(job.id, { prompt: "also the lexer", sessionID: PARENT });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(w.job(res.job.id).permission, first);
+});
+
+// A follow-up of a handed-off task whose record lost its rules (tidied before they were kept).
+const POLICY = { ...MODES.balanced, deploy: "never", publish: "ask" };
+const PAGE = [validateEntry({ kind: "deploy", command: "scripts/deploy-web.sh", what: "x", file: "scripts/deploy-web.sh" })];
+const MODEL = "anthropic/claude-sonnet-4-6";
+function handedOffWorld() {
+  const w = world();
+  w.deps.autonomyPolicy = async () => POLICY;
+  w.deps.projectActions = { forTask: async () => ({ entries: PAGE, promptEntries: PAGE }) };
+  w.deps.listModels = async () => [{ providerID: "anthropic", id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" }];
+  // the rules each follow-up is sent with (the machine is made from the record's)
+  w.sent = [];
+  const { nextRound } = w.remote;
+  w.remote.nextRound = (job, opts) => (w.sent.push(job.permission), nextRound(job, opts));
+  w.engine = w.newEngine();
+  return w;
+}
+const handOff = (w) => start(w, { agent: "agent-dev", specialist: true, autonomy: { load: async () => POLICY, check: () => null }, model: MODEL });
+// (a task is refused an "ask" kind the same way as a "Never" one: it has no one to ask)
+const refuses = (rules, command) => rules.some((r) => r.permission === "bash" && r.action === "deny" && r.pattern.includes(command));
+const forget = (w, id, ...keys) => keys.forEach((k) => delete w.job(id)[k]);
+
+test("a follow-up of a machine task whose rules are gone gets the rules of its first round, and none reach the machine empty", async () => {
+  const w = handedOffWorld();
+  const job = await handOff(w);
+  const first = job.permission;
+  assert.ok(refuses(first, "scripts/deploy-web.sh"), "the deploy Never is among them");
+  assert.ok(refuses(first, "gh gist create"), "the publish ask is among them");
+  await report(w, job);
+  forget(w, job.id, "permission");
+  const res = await w.engine.continueJob(job.id, { prompt: "also the lexer", sessionID: PARENT });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(w.job(res.job.id).permission, first);
+  assert.deepEqual(w.sent, [first]);
+});
+
+test("a box task that moves to a machine without rules on its record is given its first round's, for the new session", async () => {
+  const w = handedOffWorld();
+  w.remote.refuse = "the machine limit";
+  const job = await handOff(w);
+  w.remote.refuse = null;
+  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]);
+  w.say(job.childSessionID, "Rewrote the tokenizer.");
+  w.finish(job.childSessionID, "succeeded");
+  await settleV2Job(w.job(job.id), w.deps);
+  await settled();
+  const first = w.job(job.id).permission;
+  cleanWorktree(w, w.job(job.id));
+  forget(w, job.id, "permission");
+  const round = await follow(w, job.id);
+  assert.equal(round.place.on, "machine");
+  const moved = first.map((r) => ({ ...r, pattern: r.pattern.replaceAll(job.childSessionID, round.childSessionID) }));
+  assert.deepEqual(w.job(round.id).permission, moved);
+  assert.deepEqual(w.sent, [moved]);
+});
+
+test("with nothing to rebuild the rules from, the follow-up is refused and nothing is started", async () => {
+  const w = handedOffWorld();
+  const job = await handOff(w);
+  await report(w, job);
+  forget(w, job.id, "permission", "basePermission");
+  const res = await w.engine.continueJob(job.id, { prompt: "also the lexer", sessionID: PARENT });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /permission rules are no longer on record/);
+  assert.equal(w.jobs.length, 1);
+  assert.deepEqual(w.sent, []);
+});
+
+test("a round with no rules is never sent to a machine, also when it is sent again after a restart", async () => {
+  const w = handedOffWorld();
+  const job = await handOff(w);
+  await report(w, job);
+  const restart = killAt(w, (next) => next.some((j) => j.attempt === 2 && j.launchState === "running"));
+  await assert.rejects(w.engine.continueJob(job.id, { prompt: "more", sessionID: PARENT }), /killed/);
+  restart();
+  forget(w, w.jobs[1].id, "permission");
+  const sent = w.sent.length;
+  await w.engine.reconcileV2();
+  assert.equal(w.sent.length, sent);
+  assert.equal(w.jobs[1].status, "failed");
+});
+
 /** A result whose work is partly on the machine only: what follows it stays there. */
 const UNSAVED = { git: { ...result().git, uncommitted: { count: 1, paths: ["left.txt"] } } };
 
@@ -535,6 +644,41 @@ test("a run lost to the engine whose record is complete and sent nothing is resu
   await settled(() => resumed.length === 1);
   assert.deepEqual(resumed, [job.id]);
 });
+
+test("the opening text differs between box and machine only in where the task works", () => {
+  const opening = (more) => buildJobPrompt({ prompt: "Fix it", worktree: "/wt/x", branch: "job/x", ...more }).split("\n");
+  const box = opening({});
+  const machine = opening({ worktree: null, branch: null, machine: true });
+  assert.deepEqual(machine.filter((l) => !box.includes(l)), MACHINE_ONLY);
+  const boxOnly = box.filter((l) => !machine.includes(l));
+  assert.equal(boxOnly.length, 3);
+  assert.match(boxOnly[0], /^You are working in an isolated git worktree at \/wt\/x, on branch job\/x\.$/);
+  assert.match(boxOnly[1], /^Put scratch files in /);
+  assert.equal(boxOnly[2], "All of it is deleted when the task ends; commit what must stay.");
+});
+
+const MEMORY_LINES =
+  'A command that ends with "Killed" or exit code 137 probably ran out of this machine\'s memory: run fewer things at once, ' +
+  "and if it still doesn't fit, say so in your report.\n" +
+  "Add new commits; don't amend or rebase commits already made. " +
+  "If a commit holds a secret or private file, don't publish the branch; say so in your result.\n";
+for (const [wording, earlier] of [
+  ["the first", FS_RUN_LINE + MEMORY_LINES],
+  ["the next", FS_RUN_LINE],
+  ["today's", ""],
+]) {
+  test(`a task started with ${wording} machine wording moves to the box without any of it`, async () => {
+    const w = world();
+    const job = await start(w);
+    const record = w.job(job.id);
+    record.launch.text = record.launch.text.replace(`${MACHINE_ONLY.join("\n")}\n`, `${MACHINE_ONLY.join("\n")}\n${earlier}`);
+    assert.ok(record.launch.text.includes(earlier));
+    await report(w, job, { outcome: "failed", endCode: "prepare-failed", endReason: "npm ci failed" });
+    const sent = w.calls.send[0].text;
+    assert.ok(sent.includes("isolated git worktree at /wt/fix-the-bug"));
+    for (const gone of [...MACHINE_ONLY, "fs-run", "run fewer things", "amend or rebase", "private file"]) assert.ok(!sent.includes(gone), gone);
+  });
+}
 
 test("prepare-failed on a first attempt runs once on the box, on the same record", async () => {
   const w = world();
@@ -1319,6 +1463,50 @@ test("box full: a waiting task that names no model is not offered to the server,
   }
 });
 
+// A task that names no model runs on the one its agent and folder give it: a machine takes it by that one.
+function unnamedWorld(defaultModel) {
+  const { remote, machines } = realRemote();
+  machines.room = 1;
+  const w = world({ remote });
+  w.asked = [];
+  w.deps.getTaskModel = async (directory, agent) => (w.asked.push([directory, agent]), defaultModel());
+  return { w, machines };
+}
+const claudeDefault = () => ({ providerID: "anthropic", modelID: "claude-sonnet-4-6" });
+
+test("a task that names no model, on a default Claude model, goes to the server and keeps that model", async () => {
+  const { w, machines } = unnamedWorld(claudeDefault);
+  const job = await start(w, { agent: "agent-dev" });
+  assert.equal(job.place?.on, "machine");
+  assert.deepEqual(machines.submits.map((s) => s.params.session.model), [CLAUDE]);
+  assert.deepEqual(job.launch.model, claudeDefault());
+  assert.deepEqual(w.asked, [[REPO, "agent-dev"]]);
+});
+
+test("a task that names no model stays on the box, unpinned, when its default isn't Claude or can't be read", async () => {
+  const unreadable = () => {
+    throw new Error("opencode is down");
+  };
+  for (const defaultModel of [() => ({ providerID: "openai", modelID: "gpt-5" }), () => null, unreadable]) {
+    const { w, machines } = unnamedWorld(defaultModel);
+    const job = await start(w, { agent: "agent-dev" });
+    assert.equal(job.place, undefined);
+    assert.equal(job.launch.model, null);
+    assert.equal(w.calls.create[0].model, undefined);
+    assert.equal(machines.submits.length, 0);
+  }
+});
+
+test("box full: a task that names no model, on a default Claude model, goes to the server", async () => {
+  const { w, machines } = fullRealBox();
+  w.deps.getTaskModel = async () => claudeDefault();
+  machines.room = 1;
+  const res = await ask(w, { agent: "agent-dev" });
+  await settled();
+  assert.equal(w.job(res.job.id).place?.on, "machine", JSON.stringify(res));
+  assert.deepEqual(machines.submits.map((s) => s.params.session.model), [CLAUDE]);
+});
+
 test("box full: a tracker launch is answered as before", async () => {
   const { w, machines } = fullRealBox();
   machines.room = 1;
@@ -1427,49 +1615,27 @@ test("a queued task pinned to a code version keeps the pin when its machine refu
   assert.deepEqual(bases, [PIN]);
 });
 
-const composed = { taskBrief: "Fix the parser", prompt: "Fix the parser\n\n---\nYour brief for this project:\nThe key is in ~/.keys/x" };
+const files = ["/home/me/.manta-uploads/p/kept/1/my clip.mp4"];
 
-test("a task with attached files keeps that on its record, from launch and from the queue", async () => {
-  assert.equal((await start(world(), { boxFiles: true })).boxFiles, true);
-
-  const remote = placedRemote({ max: 0 });
-  const asked = [];
-  remote.room = async (j) => (asked.push(j.boxFiles), "no");
-  const w = world({ remote });
-  const res = await startJobEngine(input({ boxFiles: true }), w.deps);
-  assert.equal(res.ok, true, JSON.stringify(res));
-  await w.engine.startQueued();
-  assert.equal(w.job(res.job.id).boxFiles, true);
-  assert.ok(asked.every((v) => v === true), JSON.stringify(asked));
-});
-
-test("a handed-off task's record keeps the brief apart from what was put around it, from launch and from the queue", async () => {
-  const direct = world();
-  const job = await start(direct, composed);
-  assert.equal(job.plainBrief, "Fix the parser");
-  // `request` of the lead's handoff is the title; the user's own @mention says its brief as `plainBrief`
-  assert.equal((await start(world(), { plainBrief: "@dev fix it", prompt: "@dev fix it\n\n---\nnotes" })).plainBrief, "@dev fix it");
+test("a task's attached files stay named on its record, at launch, from the queue and in its follow-up", async () => {
+  assert.deepEqual((await start(world(), { attachedFiles: files })).attachedFiles, files);
 
   const remote = placedRemote({ max: 0 });
   const asked = [];
-  remote.room = async (j) => (asked.push(j.plainBrief), "no");
-  const w = fullBox(remote);
-  const queued = (await ask(w, composed)).job;
-  assert.equal(w.job(queued.id).plainBrief, "Fix the parser");
-  await w.engine.startQueued();
-  assert.deepEqual([...new Set(asked)], ["Fix the parser"]);
-  await freeSlot(w);
-  assert.equal(w.job(queued.id).status, "running");
-  assert.equal(w.job(queued.id).plainBrief, "Fix the parser");
-});
+  remote.room = async (j) => (asked.push(j.attachedFiles), "no");
+  const queuedIn = fullBox(remote);
+  const queued = (await ask(queuedIn, { attachedFiles: files })).job;
+  assert.deepEqual(queuedIn.job(queued.id).attachedFiles, files);
+  await queuedIn.engine.startQueued();
+  assert.ok(asked.length > 0);
+  for (const seen of asked) assert.deepEqual(seen, files);
 
-test("a follow-up round doesn't carry the first round's brief", async () => {
   const w = world();
-  const job = await start(w, composed);
+  const job = await start(w, { attachedFiles: files });
   await report(w, job);
-  const res = await w.engine.continueJob(job.id, { prompt: "also the lexer", sessionID: PARENT });
+  const res = await w.engine.continueJob(job.id, { prompt: "again", sessionID: PARENT });
   assert.equal(res.ok, true, JSON.stringify(res));
-  assert.equal(w.job(res.job.id).plainBrief, undefined);
+  assert.deepEqual(w.job(res.job.id).attachedFiles, files);
 });
 
 // The `Result:` line (spec 2026-12-23-iphone-app.md C1) is taken at run end, redacted, and handed to the run table with the record.
@@ -1534,12 +1700,6 @@ test("a task's prompt asks for the Result line; a read-only one is not asked", (
   // the words the user can't use are named; a task with no repository hears nothing about git
   assert.match(buildJobPrompt({ prompt: "p", worktree: "/wt/x", branch: "b" }), /no branches, commits, file or test names/);
   assert.match(buildJobPrompt({ prompt: "p", worktree: null, branch: null }), /no file or test names/);
-});
-
-test("a machine task is told what a killed command means; a task on the box is not", () => {
-  const killed = /A command that ends with "Killed" or exit code 137 probably ran out of this machine's memory/;
-  assert.match(buildJobPrompt({ prompt: "p", worktree: null, branch: null, machine: true }), killed);
-  assert.doesNotMatch(buildJobPrompt({ prompt: "p", worktree: "/wt/x", branch: "b" }), killed);
 });
 
 // ---- a tracker task takes a machine when the box has no slot ----
@@ -2026,6 +2186,17 @@ function cleanWorktree(w, job, { status = "" } = {}) {
   w.engine = w.newEngine();
 }
 
+test("box round, then a machine round: the rules about the session's own files follow it to the new session", async () => {
+  const w = world();
+  const job = await ranOnTheBox(w);
+  const rule = (session) => ({ permission: "external_directory", pattern: `/home/u/handed/sessions/${session}/*`, action: "allow" });
+  w.job(job.id).permission = [...w.job(job.id).permission, rule(job.childSessionID)];
+  cleanWorktree(w, job);
+  const round = await follow(w, job.id);
+  assert.notEqual(round.childSessionID, job.childSessionID);
+  assert.deepEqual(round.permission.at(-1), rule(round.childSessionID));
+});
+
 test("box round, then a machine round: from the committed branch, on a new session that knows what was done", async () => {
   const w = world();
   const job = await ranOnTheBox(w);
@@ -2046,6 +2217,43 @@ test("box round, then a machine round: from the committed branch, on a new sessi
   await report(w, round);
   const stale = await w.engine.continueJob(job.id, { prompt: "once more", sessionID: PARENT });
   assert.equal(stale.error, `that job has a newer run — use ${round.id}`);
+});
+
+test("box round of a task that named no model, then a machine round on the default Claude model", async () => {
+  const w = world();
+  const model = { providerID: "anthropic", modelID: "claude-sonnet-4-6" };
+  w.deps.getTaskModel = async () => model;
+  w.remote.refuse = "the machine limit";
+  const job = await start(w);
+  assert.equal(job.launch.model, null);
+  w.remote.refuse = null;
+  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]);
+  w.say(job.childSessionID, "Rewrote the tokenizer.");
+  w.finish(job.childSessionID, "succeeded");
+  await settleV2Job(w.job(job.id), w.deps);
+  await settled();
+  cleanWorktree(w, w.job(job.id));
+  const round = await follow(w, job.id);
+  assert.equal(round.place?.on, "machine");
+  assert.deepEqual(w.job(round.id).launch.model, model);
+});
+
+test("a follow-up of a box task that named no model and has no rules left stays on the box, not refused", async () => {
+  const w = world();
+  w.deps.getTaskModel = async () => claudeDefault();
+  w.remote.refuse = "the machine limit";
+  const job = await start(w);
+  w.remote.refuse = null;
+  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]);
+  w.say(job.childSessionID, "Rewrote the tokenizer.");
+  w.finish(job.childSessionID, "succeeded");
+  await settleV2Job(w.job(job.id), w.deps);
+  await settled();
+  cleanWorktree(w, w.job(job.id));
+  delete w.job(job.id).permission; // (tidied once the round was over)
+  const round = await follow(w, job.id);
+  assert.equal(round.place, undefined);
+  assert.equal(w.remote.named("nextRound").length, 0);
 });
 
 test("work saved on the box keeps the follow-up on the box: a machine would start without it", async () => {

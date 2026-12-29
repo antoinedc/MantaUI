@@ -1,0 +1,28 @@
+kernel 6.1.102, 7941 MiB, 4 CPU
+[47s] add: Downloading Manta... | Installing... | This server is added. Manta prepares it now.
+PASS  add: the row appears with the command's id  ({"id":"srv-f00a3661646055fa","name":"6041900ffd9a","addedAt":1798485179957,"addId":"cb9d4d1fe91710d1","state":"ready","running":0,"places":2,"cpuPct":43,"memUsedPct":13,"diskFreeGb":22,"unsaved":[]})
+PASS  server: a task runs on the box until the project is copied, then on the server  (first task on the box)
+[69s] a task on the box says: Machine: 4 CPU, 7.8 GB memory, 31.2 GB disk (the whole server's). Highest reading: memory 0.4 GB, processor 48%, disk 8.6 GB. No memory kills.
+PASS  TAG-beside: runs on the machine  (2014a299:1)
+PASS  TAG-hog: runs on the machine  (24e7a2fa:1)
+[124s] TAG-hog [done] 1 message(s) | Machine: 4 CPU, 7.8 GB memory, 31.2 GB disk (the whole server's). Highest reading: memory 3.5 GB, processor 39%, disk 8.7 GB. 1 process killed for lack of memory, while running: node hog.js; sleep 20
+[124s] TAG-hog kept (409 bytes): {"v":1,"at":1798485283839,"size":{"cpus":4,"memoryBytes":8326746112,"diskBytes":33501757440},"shared":true,"now":{"memoryBytes":342941696,"cpuPercent":3.5640611902766137,"diskBytes":9291272192},"peak":{"memoryBytes":3803627520,"cpuPercent":39.12680552753682,"diskBytes":9291272192},"kills":{"count":1,"calls":[]},"key":"24e7a2fa:1","receivedAt":1798485286836,"commands":["node hog.js; sleep 20"],"final":true}
+[124s] the job list while it ran: Machine (read 3 s ago): 4 CPU, 7.8 GB memory, 31.2 GB disk (the whole server's). Now: memory 0.3 GB, processor 23%, disk 8.7 GB. Highest reading: memory 3.5 GB, processor 39%, disk 8.7 GB. 1 process killed for lack of memory, while running: node hog.js; sleep 20
+PASS  the kill is counted and its command named
+PASS  nothing of the second line in the message or the record
+[141s] TAG-beside [done] 1 message(s) | Machine: 4 CPU, 7.8 GB memory, 31.2 GB disk (the whole server's). Highest reading: memory 0.4 GB, processor 23%, disk 8.7 GB. No memory kills.
+[141s] TAG-beside kept (370 bytes): {"v":1,"at":1798485301645,"size":{"cpus":4,"memoryBytes":8326746112,"diskBytes":33501757440},"shared":true,"now":{"memoryBytes":352071680,"cpuPercent":4.432789439160381,"diskBytes":9291218944},"peak":{"memoryBytes":443523072,"cpuPercent":22.70127777777778,"diskBytes":9291268096},"kills":{"count":0,"calls":[]},"key":"2014a299:1","receivedAt":1798485304323,"final":true}
+PASS  the neighbour counts none
+PASS  TAG-plain: runs on the machine  (6e0cff7f:1)
+[161s] TAG-plain [done] 1 message(s) | Machine: 4 CPU, 7.8 GB memory, 31.2 GB disk (the whole server's). Highest reading: memory 0.4 GB, processor 22%, disk 8.7 GB. No memory kills.
+[161s] TAG-plain kept (372 bytes): {"v":1,"at":1798485321508,"size":{"cpus":4,"memoryBytes":8326746112,"diskBytes":33501757440},"shared":true,"now":{"memoryBytes":445263872,"cpuPercent":12.577067490494297,"diskBytes":9327747072},"peak":{"memoryBytes":445263872,"cpuPercent":22.414449263667542,"diskBytes":9327747072},"kills":{"count":0,"calls":[]},"key":"6e0cff7f:1","receivedAt":1798485324165,"final":true}
+PASS  a plain kill -9 counts none
+PASS  TAG-lost: runs on the machine  (8f573f2c:1)
+[180s] the machine is gone now
+[853s] TAG-lost [failed] 1 message(s) | Machine (last heard 11 min before the end): 4 CPU, 7.8 GB memory, 31.2 GB disk (the whole server's). Highest reading: memory 0.1 GB, processor unknown, disk 8.7 GB. No memory kills.
+[853s] TAG-lost kept (331 bytes): {"v":1,"at":1798485330436,"size":{"cpus":4,"memoryBytes":8326746112,"diskBytes":33501757440},"shared":true,"now":{"memoryBytes":156864512,"cpuPercent":null,"diskBytes":9354698752},"peak":{"memoryBytes":156864512,"cpuPercent":null,"diskBytes":9354698752},"kills":{"count":0,"calls":[]},"key":"8f573f2c:1","receivedAt":1798485330440}
+PASS  a lost machine leaves its last figures with their age
+---- message
+{"id":"msg_8bf7520b78cb4f4e8cd685e2b2f3b6d9","metadata":{"source":"subagent","childID":"ses_53291969ab4944a4a9be249b9e744184","agent":"agent-dev","state":"failed","manta":{"jobId":"8f573f2c","name":"TAG-lost","model":"anthropic/claude-haiku-4-5"}},"time":{"created":1798486016271},"text":"[background job \"tag-lost-run64-c2xlzxagotaw\" failed]\nIts server was silent for 10 minutes. The task may still run there until the server hears from this box: what it does outside could happen twice.\nMachine (last heard 11 min before the end): 4 CPU, 7.8 GB memory, 31.2 GB disk (the whole server's). Highest reading: memory 0.1 GB, processor unknown, disk 8.7 GB. No memory kills.\nItem: #5. To try again, continue this job (8f573f2c), or name item #5 on a new task.\n\nError: the run was cut off — the machine running it was lost. Something may already have been sent.","description":"TAG-lost","type":"synthetic"}
+[853s] all passed
+ended with 0; kernel: task_memcg=/system.slice/docker-6041900ffd9a88bfdcae8e40d788f19704581b2d6cb72321b26b2cfb4f659d3d.scope/mantaworkspaces.slice/manta-ws@t-qhch5rc03ahq.service,tas

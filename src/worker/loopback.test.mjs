@@ -125,3 +125,42 @@ test("no other call waits for a delivery", async (t) => {
   await ask("/api/progress", "POST");
   assert.equal(sent.length, 1);
 });
+
+test("resource_snapshot is answered with this machine's own figures, also with the link down", async (t) => {
+  const { sent, ask } = await setup(t, () => ({ error: "unreachable" }));
+  const [status, body] = await ask(`/api/resource-snapshot?directory=${encodeURIComponent(process.cwd())}`);
+  assert.equal(status, 200);
+  assert.equal(body.disk.path, process.cwd());
+  assert.ok(body.memory.totalBytes > 0);
+  assert.equal(sent.length, 0);
+});
+
+test("a secret is answered only once its file is on the machine", async (t) => {
+  const brought = [];
+  let fail = false;
+  const loopback = createLoopback({
+    core: { toolCall: async () => ({ status: 200, body: { path: "/s/TOKEN" } }) },
+    ready: Promise.resolve(),
+    ulid: () => "call-1",
+    conversationOf: async () => "conv-1",
+    flush: async () => {},
+    rootConversation: () => "conv-1",
+    secretFile: async (convId, name) => {
+      brought.push([convId, name]);
+      if (fail) throw new Error("this task's secrets could not be fetched (HTTP 502)");
+    },
+  });
+  const url = await loopback.listen(0);
+  t.after(() => loopback.close());
+  const provide = async () => {
+    const res = await fetch(`${url}/api/secrets/provide`, { method: "POST", body: JSON.stringify({ sessionID: "ses-1", key: "TOKEN" }) });
+    return [res.status, await res.json()];
+  };
+  assert.deepEqual(await provide(), [200, { path: "/s/TOKEN" }]);
+  assert.deepEqual(brought, [["conv-1", "TOKEN"]]);
+  fail = true;
+  const [status, body] = await provide();
+  assert.equal(status, 502);
+  assert.match(body.error, /could not be brought to this machine/);
+  assert.equal("path" in body, false);
+});

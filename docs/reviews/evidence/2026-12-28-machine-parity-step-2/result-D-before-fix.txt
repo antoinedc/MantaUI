@@ -1,0 +1,28 @@
+[2s] what boxRights reads for this box's own user: {"docker":false,"sudo":false}
+[7s] machine started: dev-mantaui-build-4ca1sswczvpe
+STOPPED Error: freestyle exec failed with status 126: node-v22.22.2-linux-x64.tar.xz: OK
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'unpdf@2.2.2',
+npm warn EBADENGINE   required: { node: '>=24' },
+npm warn EBADENGINE   current: { node: 'v22.22.2', npm: '10.9.7' }
+npm warn EBADENGINE }
+
+added 319 packages in 8s
+npm notice
+npm notice New major version of npm available! 10.9.7 -> 12.2.3
+npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+npm notice To update run: npm install -g npm@12.2.3
+npm notice
+[fetch-binary] downloading @opencode/cli-linux-x64@2.6.7
+[fetch-binary] integrity verified, extracting
+bash: /root/manta-in/commands.sh: Permission denied
+
+
+    at Object.exec (file:///home/dev/projects/better-ui-machine-parity-step-2-run-the/src/coordinator/machines/client.mjs:96:37)
+    at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+    at async buildImage (file:///home/dev/projects/better-ui-machine-parity-step-2-run-the/src/coordinator/machines/freestyle.mjs:155:7)
+    at async provider.buildImage (file:///home/dev/projects/better-ui-machine-parity-step-2-run-the/docs/reviews/evidence/2026-12-28-machine-parity-step-2/d-image.mjs:50:14)
+    at async build (file:///home/dev/projects/better-ui-machine-parity-step-2-run-the/src/coordinator/machines/images.mjs:123:23)
+    at async file:///home/dev/projects/better-ui-machine-parity-step-2-run-the/docs/reviews/evidence/2026-12-28-machine-parity-step-2/d-image.mjs:70:17
+[34s] machine deleted: dev-mantaui-build-4ca1sswczvpe
+[34s] 1 FAILED

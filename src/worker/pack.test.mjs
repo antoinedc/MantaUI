@@ -83,3 +83,18 @@ test("fetches several files at once, and one that fails stops the rest and is th
   assert.equal(most, 8);
   assert.ok(asked < 60, `${asked} files were asked for`);
 });
+
+test("a command is written executable, over a link the image left under its name", async () => {
+  const fs = await import("node:fs/promises");
+  const { createHash } = await import("node:crypto");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const home = await fs.mkdtemp(join(tmpdir(), "manta-pack-cmd-"));
+  const body = Buffer.from("#!/bin/sh\necho hi\n");
+  const file = { path: ".local/bin/hi", sha256: createHash("sha256").update(body).digest("hex"), bytes: body.length };
+  await fs.mkdir(join(home, ".local/bin"), { recursive: true });
+  await fs.symlink("/nowhere", join(home, file.path));
+  await installPack({ files: [file], home, fetchFile: async () => body });
+  assert.equal((await fs.lstat(join(home, file.path))).mode & 0o777, 0o700);
+  await fs.rm(home, { recursive: true, force: true });
+});

@@ -18,6 +18,8 @@
 // Every message has this fixed shape, and the app accepts them only from this frame's own window (`work/pageView.ts`). The script lives in the page's own realm, so a page can fake a pin position: that only
 // misleads its own feedback, it reaches nothing of Manta.
 //
+// It also hands its describe and quote functions to the editing tools, so that an element is described one way.
+//
 // It is written as one self-contained function so that it is linted, typechecked-by-reading and run by the tests as it is: `PIN_SCRIPT` is that function's source in a <script> tag. It touches no global
 // other than through its arguments (`window`, `document`, `parent`, `viewsKit`'s answers, and the boards' `canvas` when the served script has one).
 
@@ -363,9 +365,10 @@ export function pinFrame(window, document, parent, kit, canvas) {
   }
 
   // ---- a pin: where the person clicked, and what is under it
-  function describe(el, cx, cy) {
+  function describe(el, cx, cy, itself) {
     cache = null;
-    var spot = spotOf(el);
+    // `itself` (the editing tools): the element asked for, never the marked spot around it
+    var spot = itself ? ((el.getAttribute(DATA) || "").trim() ? el : null) : spotOf(el);
     var a = spot || el;
     var r = a.getBoundingClientRect();
     var text = collapse(a.innerText != null ? a.innerText : a.textContent || "").trim().slice(0, MAXTEXT);
@@ -485,7 +488,18 @@ export function pinFrame(window, document, parent, kit, canvas) {
       }
     }
   });
-  return { redraw: redraw, raise: raise };
+
+  // what the boards' canvas calls (`redraw`, `raise`), and what the editing tools (`pageTools/locate.mjs`) use: one way to describe an element and to measure a quote. `forget` drops the
+  // text index the quotes are read from.
+  return {
+    redraw: redraw,
+    raise: raise,
+    describe: describe,
+    quoteOf: quoteOf,
+    sim: sim,
+    forget: function () { cache = null; },
+    screen: function () { return views.length ? kit.screen(views) : {}; },
+  };
 }
 /* eslint-enable */
 

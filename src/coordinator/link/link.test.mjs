@@ -95,7 +95,7 @@ test("through the server: the worker routes, the forge fetch, a tool call with t
   assert.deepEqual(stack.notes().filter((n) => n.type === "health"), [{ type: "health", key: "j1:1", health: { v: 1, at: 7 } }]);
   const answer = await m.core.toolCall({ callId: "c1", convId: "conv-j1", method: "POST", path: "/api/progress", payload: { sessionID: "lie", label: "l" } });
   assert.deepEqual(answer, { status: 200, body: { ok: true } });
-  assert.deepEqual(stack.notes().filter((n) => n.type === "api"), [{ type: "api", url: "/api/progress", body: { label: "l", sessionID: "ses_j1" }, elsewhere: [false, false, false] }]);
+  assert.deepEqual(stack.notes().filter((n) => n.type === "api"), [{ type: "api", url: "/api/progress", body: { label: "l", sessionID: "ses_j1" }, elsewhere: [false, false, false, false] }]);
 
   // a subagent's session is checked against the box's own, over the link
   for (const [sessionId, status] of [["ses_boxchat", undefined], ["ses_sub", 200]]) {

@@ -29,7 +29,7 @@
 // Materialized files: ~/.manta-secrets/ (dir 0700, files 0600).
 
 import { readFileSync } from "node:fs";
-import { writeFile, mkdir, chmod, rm } from "node:fs/promises";
+import { writeFile, mkdir, chmod, rm, readdir } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { join, dirname } from "node:path";
 import { statePath, secretsRoot } from "../shared/paths.mjs";
@@ -180,6 +180,26 @@ function sameSlot(a, scope, owner, key, registered = false) {
   return a.scope === scope && aOwner === (scope === "shared" ? null : owner) && a.key === key;
 }
 
+/** Under a task's own session folder: the files of the project secrets it was given (a key can't start with a dot, so no clash). */
+export const TASK_PROJECT_DIR = ".project";
+
+/** Every task's copy of the secret `key`: removed with the file of an entry that is deleted or changed. */
+export async function removeTaskCopies(key, dir = SECRETS_DIR) {
+  let sessions;
+  try {
+    sessions = await readdir(join(dir, "sessions"));
+  } catch (e) {
+    if (e?.code === "ENOENT") return;
+    throw e;
+  }
+  for (const sid of sessions) await rm(join(dir, "sessions", sid, TASK_PROJECT_DIR, key), { force: true });
+}
+
+async function removeFiles(entry, dir) {
+  await rm(materializedPath(entry, dir), { force: true });
+  if (entry.scope === "project") await removeTaskCopies(entry.key, dir);
+}
+
 // Path the value file is materialized to for a resolved entry. Shared →
 // ~/.manta-secrets/<key>; session → ~/.manta-secrets/sessions/<sessionID>/<key>;
 // project → ~/.manta-secrets/projects/<project>/<key>.
@@ -308,7 +328,7 @@ async function setSecretNow(
   await save(secrets);
   for (const old of retired) {
     try {
-      await rm(materializedPath(old, dir), { force: true });
+      await removeFiles(old, dir);
     } catch {
       console.warn(`[secrets] couldn't remove the old file of ${key}`);
     }
@@ -372,7 +392,7 @@ async function updateSecretNow(
     await save(secrets);
     if (nameOrValueChanged) {
       try {
-        await rm(materializedPath(current, dir), { force: true });
+        await removeFiles(current, dir);
       } catch {
         /* best-effort */
       }
@@ -416,7 +436,7 @@ export async function sessionInfoFor(ids, readSession, { max = SESSION_INFO_MAX 
 // Delete by store id (the UI passes the id from a listed meta). Also removes
 // any materialized value file. Returns { ok, deleted }.
 export const deleteSecret = oneAtATime(deleteSecretNow);
-async function deleteSecretNow(id, { load = loadSecrets, save = saveSecrets, publish } = {}) {
+async function deleteSecretNow(id, { load = loadSecrets, save = saveSecrets, publish, dir = SECRETS_DIR } = {}) {
   const secrets = load();
   const idx = secrets.findIndex((s) => s.id === id);
   if (idx === -1) return { ok: true, deleted: false };
@@ -425,7 +445,7 @@ async function deleteSecretNow(id, { load = loadSecrets, save = saveSecrets, pub
   // Best-effort: remove the materialized file so a deleted secret can't be
   // re-read off disk by a later `cat`.
   try {
-    await rm(materializedPath(removed), { force: true });
+    await removeFiles(removed, dir);
   } catch {
     /* best-effort */
   }
@@ -492,7 +512,7 @@ async function shareSecretNow(
     return { ok: false, error: "Couldn't read or write the secrets store, so nothing was changed" };
   }
   try {
-    await rm(materializedPath(current, dir), { force: true });
+    await removeFiles(current, dir);
   } catch {
     log.warn?.(`[secrets] couldn't remove the old file of ${key}`);
   }
@@ -521,8 +541,7 @@ export function listSecrets({ sessionID, project, includeAll = false, nameOf = (
 
 // Write a resolved entry's value to its 0600 materialized file and return the
 // path. The one place a secret value ever touches the filesystem on a provide.
-async function materializeEntry(entry, dir) {
-  const path = materializedPath(entry, dir);
+async function materializeEntry(entry, dir, path) {
   await mkdir(dirname(path), { recursive: true });
   // Tighten the containing dir(s) to 0700 (best-effort).
   await chmod(dir, 0o700).catch(() => {});
@@ -536,7 +555,7 @@ async function materializeEntry(entry, dir) {
 // RETURNED — only the path, so nothing secret reaches the transcript. The
 // caller (secret_provide tool) instructs the agent to use $(cat <path>).
 export async function provideSecret(
-  { key, sessionID, project, dir = SECRETS_DIR },
+  { key, sessionID, project, dir = SECRETS_DIR, pathOf = materializedPath },
   { load = loadSecrets } = {},
 ) {
   if (!isValidKey(key)) {
@@ -547,7 +566,7 @@ export async function provideSecret(
   if (!entry) {
     return { ok: false, error: `No secret named "${key}" is available to this session.` };
   }
-  const path = await materializeEntry(entry, dir);
+  const path = await materializeEntry(entry, dir, pathOf(entry, dir));
   return { ok: true, path, key: entry.key, hint: entry.hint ?? "" };
 }
 

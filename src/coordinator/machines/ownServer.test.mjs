@@ -15,7 +15,7 @@ after(() => made.forEach((dir) => rmSync(dir, { recursive: true, force: true }))
 function server() {
   const root = mkdtempSync(join(tmpdir(), "manta-ownp-"));
   made.push(root);
-  const paths = Object.fromEntries(["state", "releases", "units", "run"].map((n) => [n, join(root, n)]));
+  const paths = Object.fromEntries(["state", "releases", "units", "run", "runtime"].map((n) => [n, join(root, n)]));
   for (const d of [join(paths.state, "workspaces"), join(paths.state, "homes"), join(paths.state, "images"), join(paths.releases, "r1"), paths.units, paths.run]) mkdirSync(d, { recursive: true });
   symlinkSync(join(paths.releases, "r1"), join(paths.releases, "current"));
   writeFileSync(join(paths.state, "config.json"), '{"proxyPort":8790}');
