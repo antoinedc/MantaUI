@@ -1499,7 +1499,7 @@ test("agent_handoff's tool description carries the same model guidance", async (
   const tools = await readFile(new URL("../../docs/opencode-plugins-v2/manta/tools/agents.ts", import.meta.url), "utf-8");
   const at = tools.indexOf('name: "agent_handoff"');
   const description = tools.slice(at, tools.indexOf("input: input(", at)).replace(/\s+/g, " ");
-  assert.match(description, /Leave `?model`? empty to use the agent's own model/);
+  assert.match(description, /Leave `?model`? empty to use the agent's saved model/);
   assert.match(description, /when the user asks.*different model family.*independence.*usage limit/);
 });
 

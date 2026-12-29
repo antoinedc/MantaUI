@@ -50,6 +50,7 @@ function world() {
     mark: {},
     writes: [],
     failAgent: null,
+    waitingCard: null,
     failSessions: false,
   };
   const write = (what) => w.writes.push(what);
@@ -76,6 +77,7 @@ function world() {
       modelOf: async (key) => w.agents[key.slice("agent-".length)] ?? null,
       set: async (slug, model) => {
         if (w.failAgent === slug) throw new Error("that file can't be edited");
+        if (w.waitingCard === slug) return false;
         write(`agent ${slug}`);
         w.agents[slug] = model;
       },
@@ -265,14 +267,90 @@ describe("named-models migration", () => {
     assert.equal(w.routineModel("never"), OPUS, "another routine's free run is not picked for it");
   });
 
-  test("a default from a provider nobody set up is not handed to anything", async () => {
+  test("a plain task is stored under OpenCode's own `build` agent: another one's free model is not picked for it either", async () => {
     const w = world();
-    w.config.defaultModel = obj(FREE);
+    w.jobs = [
+      { id: "old", status: "done", agent: "build", finishedAt: 6, launch: { model: obj(FREE) } },
+      { id: "waiting", status: "queued", agent: "build" },
+    ];
+    assert.equal(await w.migration.forJob(w.jobs[1]), OPUS);
+    await w.migration.run();
+    assert.equal(w.jobModel("waiting"), OPUS);
+    w.jobs = [{ ...w.jobs[0], launch: { model: obj(SONNET) } }, { id: "next", status: "queued", agent: "build" }];
+    assert.equal(await w.migration.forJob(w.jobs[1]), SONNET, "one from a provider they set up is");
+  });
+
+  test("a queued task whose model can't be told yet is not answered with none", async () => {
+    const w = world();
+    const waiting = { id: "waiting", status: "queued", agent: "build" };
+    w.jobs = [waiting];
+    w.config.defaultModel = null;
+    w.settlesIn = 60_000;
+    await assert.rejects(w.migration.forJob(waiting), /aren't all loaded/, "the list is still loading");
+    w.settlesIn = 0;
+    const providers = w.setUp;
+    w.setUp = new Error("couldn't read the providers");
+    await assert.rejects(w.migration.forJob(waiting), /aren't all loaded/, "it isn't known what the user set up");
+    w.setUp = providers;
+    assert.equal(await w.migration.forJob(waiting), HAIKU);
+    w.setUp = [];
+    assert.equal(await w.migration.forJob(waiting), null, "nothing of theirs to run on: the launch says so");
+  });
+
+  test("an agent with a change waiting for a click is left for later", async () => {
+    const w = world();
+    w.waitingCard = "dev";
+    assert.deepEqual(await w.migration.run(), { left: 1 });
+    assert.equal(w.agents.dev, null);
+    assert.equal(w.agents.scout, HAIKU);
+    w.waitingCard = null;
+    assert.deepEqual(await w.migration.run(), { left: 0 });
+    assert.equal(w.agents.dev, OPUS);
+  });
+
+  /** A box where nothing has run yet, so only the default (or its stand-in) can fill anything. */
+  function unrun(config) {
+    const w = world();
+    Object.assign(w.config, config);
     w.runs = [];
     w.jobs = [];
-    const { left } = await w.migration.run();
-    assert.ok(left > 0);
-    assert.equal(w.routineModel("never"), null);
+    return w;
+  }
+
+  test("a default turned off for background work: another model of its provider that is on, for what is saved and what is new", async () => {
+    const GPT = "openai/gpt-6-sol";
+    const w = unrun({ deactivatedSubagents: [OPUS] });
+    w.models = [row(GPT), row(HAIKU), row(OPUS), row(FREE)];
+    w.setUp = ["openai", "anthropic"];
+    assert.equal(await w.migration.forNew(), HAIKU);
+    assert.deepEqual(await w.migration.run(), { left: 0 });
+    assert.equal(w.agents.dev, HAIKU);
+    assert.equal(w.routineModel("never"), HAIKU);
+    assert.deepEqual(w.config.defaultModel, obj(OPUS), "the default itself stays");
+    w.config.deactivatedSubagents = [OPUS, HAIKU];
+    assert.equal(await w.migration.forNew(), GPT, "with none left there, one of another provider they set up");
+  });
+
+  test("no default at all: a model that is on, from a provider the user set up", async () => {
+    const w = unrun({ defaultModel: null });
+    w.models = [row(FREE), row(HAIKU)];
+    assert.deepEqual(await w.migration.run(), { left: 0 });
+    assert.equal(w.agents.dev, HAIKU);
+    assert.equal(w.routineModel("never"), HAIKU);
+  });
+
+  test("a default that isn't listed gets no stand-in: its provider may be back in a minute", async () => {
+    const w = unrun({ defaultModel: obj("openai/gpt-6-sol") });
+    assert.ok((await w.migration.run()).left > 0);
     assert.deepEqual(w.agents, { dev: null, scout: null });
+    assert.equal(w.routineModel("never"), null);
+    assert.equal(await w.migration.forNew(), null);
+  });
+
+  test("a default from a provider nobody set up is not handed to anything: a model of theirs is", async () => {
+    const w = unrun({ defaultModel: obj(FREE) });
+    assert.deepEqual(await w.migration.run(), { left: 0 });
+    assert.equal(w.routineModel("never"), HAIKU);
+    assert.deepEqual(w.agents, { dev: HAIKU, scout: HAIKU });
   });
 });

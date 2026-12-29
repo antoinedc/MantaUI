@@ -5174,17 +5174,23 @@ export function createAgentsEngine({
     return entries.filter((e) => !e.info.error && e.info.role !== "lead" && !e.info.model).map((e) => ({ slug: e.slug, key: agentKey(e.slug) }));
   }
 
-  /** The migration's write of a model into an agent that has none, through the same checked edit of agent.md as a change. */
+  /**
+   * The migration's write of a model into an agent that has none, through the same checked edit of agent.md as a change. False, with
+   * nothing written, while a change to the agent is waiting: its card applies only to the file it was made from.
+   */
   async function setAgentModel(slug, model) {
-    await syncLock.runExclusive(async () => {
+    return syncLock.runExclusive(async () => {
       const target = await resolveTarget(slug);
       const snap = target && (await readAgentSnapshot(slug));
       if (!snap) throw new Error(`@${slug} can't be edited safely`);
-      if (parseAgentMd(snap.text).meta?.model) return; // chosen meanwhile
+      if (parseAgentMd(snap.text).meta?.model) return true; // chosen meanwhile
+      const waiting = (r) => r.slug === slug && ["held", "applying", "pending"].includes(r.state) && !isExpiredAt(r, now());
+      if ((await readChanges({ strict: true })).some(waiting)) return false;
       const edited = editAgentMd(snap.text, { model }, target.entry.info.name);
       if (!edited.ok) throw new Error(edited.error);
       await writeFileAtomic(target.file, edited.after);
       await syncLocked();
+      return true;
     });
   }
 

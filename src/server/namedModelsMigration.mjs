@@ -15,6 +15,8 @@ const ENDED_JOB = new Set(["done", "failed", "stopped"]);
 // (a history read that didn't answer: the item waits, rather than get a costlier model because a read was slow)
 const UNREAD = Symbol("unread");
 
+/** A task's agent, null for a plain one: the box stores those under OpenCode's own `build`. */
+const agentOf = (job) => (job.agent && job.agent !== "build" ? job.agent : null);
 const keyOf = (m) => (m?.providerID && m?.modelID ? `${m.providerID}/${m.modelID}` : null);
 const newestFirst = (field) => (a, b) => (b[field] ?? 0) - (a[field] ?? 0);
 const usesNoModel = (routine) => routine.kind === REFRESH_KIND || routine.kind === CHECKUP_KIND;
@@ -30,7 +32,7 @@ const needsModel = (job) => job.status === "queued" && !job.queued?.continuation
  * @param {() => Promise<any>} deps.ensureDefault              sets `config.defaultModel` when it is empty (defaultModel.mjs)
  * @param {() => any} deps.storedRouting                       `modelRouting` as config.json holds it
  * @param {(patch: object) => Promise<any>} deps.configUpdate
- * @param {object} deps.agents    `{ unnamed() → [{slug, key}], modelOf(key) → "p/m"|null, set(slug, "p/m") }`
+ * @param {object} deps.agents    `{ unnamed() → [{slug, key}], modelOf(key) → "p/m"|null, set(slug, "p/m") → false when it must wait }`
  * @param {object} deps.routines  `{ facts() → {routines, runs}, setModel(id, {providerID, modelID}) }`
  * @param {object} deps.jobs      `{ list() → jobs, setModels(Map<id, "p/m">) }`
  * @param {(ids: string[]) => Promise<Record<string, {model?: object}>>} deps.sessionModels  rejects when the history read times out
@@ -45,23 +47,37 @@ export function createNamedModelsMigration(deps) {
   async function gather() {
     const config = (await deps.configGet()) ?? {};
     let approved = null;
+    let listed = null;
     if (!(deps.settlesInMs() > 0)) {
-      const listed = await deps.listModels();
+      listed = await deps.listModels();
       if (listed.length === 0) throw new Error("no model is listed yet");
       approved = new Set(await approvedKeys(config, listed));
     }
     let setUp = new Set();
+    let sure = !!approved;
     try {
       setUp = new Set(await deps.userProviderIds());
     } catch (e) {
       // nothing is picked for the user while it isn't known what they set up; what something of theirs ran on still is
+      sure = false;
       console.warn(`[named-models] couldn't read the providers: ${e?.message ?? e}`);
     }
     const { routines, runs } = await deps.routines.facts();
     const mark = (await deps.marker.load()) ?? {};
-    const ctx = { approved, setUp, routines, runs, jobs: await deps.jobs.list(), read: new Map(), agentRoutinesDone: mark.agentRoutines === true };
-    ctx.fallback = theirs(ctx, past(ctx, keyOf(config.defaultModel)));
+    const ctx = { approved, setUp, sure, routines, runs, jobs: await deps.jobs.list(), read: new Map(), agentRoutinesDone: mark.agentRoutines === true };
+    ctx.defaultKey = past(ctx, keyOf(config.defaultModel));
+    ctx.fallback = theirs(ctx, ctx.defaultKey) ?? insteadOfDefault(ctx, listed, keyOf(config.defaultModel));
     return ctx;
+  }
+
+  /**
+   * With no default, or one turned off for background work: the first model that is on, from the default's provider when it can be.
+   * Null for a default that isn't listed at all: its provider may be back in a minute, and what is saved here stays.
+   */
+  function insteadOfDefault(ctx, listed, key) {
+    if (!ctx.approved || (key && !listed.some((m) => `${m.providerID}/${m.id}` === key))) return null;
+    const usable = [...ctx.approved].filter((k) => theirs(ctx, k));
+    return (key && usable.find((k) => providerOf(k) === providerOf(key))) ?? usable[0] ?? null;
   }
 
   const past = (ctx, key) => (key && (!ctx.approved || ctx.approved.has(key)) ? key : null);
@@ -117,7 +133,7 @@ export function createNamedModelsMigration(deps) {
 
   const lastJobModel = (ctx, key, pick = () => true) =>
     ctx.jobs
-      .filter((j) => ENDED_JOB.has(j.status) && (j.agent ?? null) === key && pick(j))
+      .filter((j) => ENDED_JOB.has(j.status) && agentOf(j) === key && pick(j))
       .sort(newestFirst("finishedAt"))
       .map(jobModelOf)
       // (a plain task's history is other tasks': a pick for the user; an agent's is what that agent really ran on)
@@ -137,8 +153,9 @@ export function createNamedModelsMigration(deps) {
       }
       if (key) return key;
     }
-    const agent = job.agent ? await deps.agents.modelOf(job.agent) : null;
-    return agent ?? lastJobModel(ctx, job.agent ?? null, (j) => !j.requestedModel) ?? ctx.fallback;
+    const key = agentOf(job);
+    const agent = key ? await deps.agents.modelOf(key) : null;
+    return agent ?? lastJobModel(ctx, key, (j) => !j.requestedModel) ?? ctx.fallback;
   }
 
   // ---- the run ----------------------------------------------------------------
@@ -157,8 +174,7 @@ export function createNamedModelsMigration(deps) {
     for (const { slug, key } of await deps.agents.unnamed()) {
       await item(state, `@${slug}`, async () => {
         const model = agentPick(ctx, key);
-        if (model) await deps.agents.set(slug, model);
-        return !!model;
+        return !!model && (await deps.agents.set(slug, model)) !== false;
       });
     }
   }
@@ -278,6 +294,14 @@ export function createNamedModelsMigration(deps) {
         await readHeadless(ctx, [routine]);
         return routinePick(ctx, routine);
       }),
-    forJob: (job) => pick(`the queued task ${job.id}`, (ctx) => jobPick(ctx, job)),
+    /** Rejects while it can't be told yet: a queued task can wait. */
+    async forJob(job) {
+      const ctx = await gather();
+      const model = await jobPick(ctx, job);
+      if (model === UNREAD || (!model && !ctx.sure)) throw new Error("the models aren't all loaded yet");
+      return model;
+    },
+    /** What something new that names no model is given (an older client's routine): the default while it is on, else its stand-in. */
+    forNew: () => pick("a new routine", (ctx) => ctx.defaultKey ?? ctx.fallback),
   };
 }

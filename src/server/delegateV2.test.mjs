@@ -251,6 +251,18 @@ test("startCommandJob on a chat whose session holds no model runs on the chat's 
   assert.deepEqual(w.calls.create[0].model, chat);
 });
 
+test("startCommandJob holds the chat's model to the chat ticks; in an agent's own chat the background ones do too", async () => {
+  const start = async (on, parent) => {
+    const w = world({ parent });
+    w.deps.modelUnavailable = async (_model, surface) => (surface === on ? null : "Claude Sonnet 5.5");
+    return startCommandJob(startInput(), w.deps);
+  };
+  assert.equal((await start("main")).ok, true);
+  assert.equal((await start("sub")).error, "Claude Sonnet 5.5 isn't available any more. Pick another model for this command.");
+  assert.equal((await start("sub", { agent: "agent-dev" })).ok, true);
+  assert.equal((await start("neither", { agent: "agent-dev" })).ok, false);
+});
+
 test("startCommandJob refuses at the cap — same message as startJob — before creating anything", async () => {
   const running = Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) => v2Job({ id: `cap0000${i}`, childSessionID: `ses_c${i}` }));
   const w = world({ jobs: running });

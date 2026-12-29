@@ -91,7 +91,9 @@ test("delegate:start with no model picked passes the chat's model", async () => 
     }),
   );
   await handlers["delegate:start"]({ prompt: "do it", sessionID: "ses_1", directory: "/d" });
-  assert.deepEqual(started[0].model, gpt);
+  assert.deepEqual([started[0].model, started[0].chatModel], [gpt, true]);
+  await handlers["delegate:start"]({ prompt: "do it", sessionID: "ses_1", directory: "/d", model: gpt });
+  assert.deepEqual([started[1].model, started[1].chatModel], [gpt, undefined], "one picked for the task is a choice for background work");
 });
 
 test("a chat whose saved model is gone is refused by name and nothing is sent", async () => {
@@ -103,4 +105,24 @@ test("a chat whose saved model is gone is refused by name and nothing is sent", 
     message: "GPT isn't available any more. Pick another model for this chat.",
   });
   assert.equal(w.sent.length, 0);
+});
+
+test("an agent's own chat may run on a model ticked only for background work; another chat may not", async () => {
+  const w = world();
+  const session = { directory: "/d", agent: "agent-dev" };
+  w.oc.readSession = async () => ({ state: "found", session });
+  const handlers = buildHandlers(
+    stubRpcDeps({
+      oc: w.oc,
+      bus: { publish: () => {} },
+      local: { configGet: async () => ({ projects: [] }) },
+      modelUnavailable: async (_model, surface) => (surface === "sub" ? null : "GPT"),
+    }),
+  );
+  await handlers["opencode:prompt"]({ sessionId: "ses_agent", text: "hi", model: gpt });
+  await handlers["opencode:run-command"]({ sessionId: "ses_agent", command: "x", arguments: "", model: gpt });
+  assert.deepEqual([w.sent.length, w.commands.length], [1, 1]);
+  session.agent = "build";
+  await assert.rejects(handlers["opencode:prompt"]({ sessionId: "ses_plain", text: "hi", model: gpt }), /GPT isn't available any more/);
+  assert.equal(w.sent.length, 1);
 });

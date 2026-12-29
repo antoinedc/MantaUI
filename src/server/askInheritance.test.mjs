@@ -12,7 +12,7 @@ import { createTaskQuestions } from "./taskQuestions.mjs";
 import { createDeliverables } from "./requests/deliverables.mjs";
 import { composeHandoffText, factGroups } from "./handoff/text.mjs";
 import { adoptSubagentJob, continueJob, logIdleAsks, repointJobSessions, startJob, steerOwnedJob, sweepDelegateJobs } from "./delegate.mjs";
-import { roundWorld, PARENT, REPO } from "./fixtures/delegateRoundWorld.mjs";
+import { roundWorld, DEFAULT_MODEL, PARENT, REPO } from "./fixtures/delegateRoundWorld.mjs";
 import { askStores } from "./fixtures/askStores.mjs";
 
 const PROJECT = "acme-shop";
@@ -67,7 +67,7 @@ async function world(t, { trial = [PROJECT] } = {}) {
     return null;
   };
   w.launch = async (input = {}) => {
-    const res = await startJob({ prompt: `do ${input.title ?? "it"}`, parentSessionID: PARENT, parentDirectory: REPO, ...input }, w.deps);
+    const res = await startJob({ model: DEFAULT_MODEL, prompt: `do ${input.title ?? "it"}`, parentSessionID: PARENT, parentDirectory: REPO, ...input }, w.deps);
     assert.equal(res.ok, true, res.error);
     return res;
   };
@@ -152,7 +152,7 @@ test("a launch succeeds when the ask store can't be read or written, and the swe
 test("a link that never answers does not hold up the launch", async (t) => {
   const w = await world(t);
   const deps = { ...w.deps, bindTimeoutMs: 20, linkAsk: () => new Promise(() => {}) };
-  const res = await startJob({ prompt: "do it", parentSessionID: PARENT, parentDirectory: REPO }, deps);
+  const res = await startJob({ model: DEFAULT_MODEL, prompt: "do it", parentSessionID: PARENT, parentDirectory: REPO }, deps);
   assert.equal(res.ok, true);
 });
 

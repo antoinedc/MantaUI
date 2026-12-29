@@ -1768,7 +1768,7 @@ test("refresh provisioning: a deleted or invalid agent's routine is removed with
 });
 
 test("agents.refresh: starts the Architect's task for @slug under the run's headless session — hidden workspace, no result posted, a routine round; refusals are sentences", async () => {
-  const f = await fixture();
+  const f = await fixture({ extra: { pendingModel: async (slug) => (slug === "architect" ? "anthropic/claude-opus-5" : null) } });
   try {
     await f.engine.init();
     const res = await f.engine.refresh("dev", { runId: "run1", runSessionId: "ses_run" });
@@ -1781,6 +1781,7 @@ test("agents.refresh: starts the Architect's task for @slug under the run's head
     assert.equal(input.agent, "agent-architect");
     assert.equal(input.targetProject, AGENTS_TMUX_SESSION);
     assert.equal(input.title, "Refresh @dev", "the task is titled like its routine");
+    assert.equal(input.model, "anthropic/claude-opus-5", "it names the Architect's model");
     assert.equal(input.deliverResult, false);
     assert.deepEqual(input.architect, { mode: "routine" }, "a refresh is a routine round: its change quotes the brief, one shape is enough");
     assert.equal(input.specialist, true);

@@ -1722,6 +1722,27 @@ test("release: a click on a pending proposal applies it as `click`; the window r
   }
 });
 
+test("the named-models migration leaves an agent alone while a change to it waits, so its card still applies", async () => {
+  const f = await proposeFixture({ level: "ask" });
+  try {
+    const id = await heldFor(f);
+    const slug = (await rec(f, id)).slug;
+    const file = join(f.root, slug, "agent.md");
+    const before = await readFile(file, "utf-8");
+    assert.equal(await f.engine.setAgentModel(slug, "anthropic/claude-sonnet-5-5"), false, "held");
+    endJob(f, { status: "done" });
+    await f.engine.reconcile();
+    assert.equal(await f.engine.setAgentModel(slug, "anthropic/claude-sonnet-5-5"), false, "waiting for a click");
+    assert.equal(await readFile(file, "utf-8"), before);
+    const applied = await f.engine.apply(id);
+    assert.equal(applied.state, "applied", applied.error);
+    assert.equal(await f.engine.setAgentModel(slug, "anthropic/claude-sonnet-5-5"), true);
+    assert.match(await readFile(file, "utf-8"), /^model: "?anthropic\/claude-sonnet-5-5"?$/m);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("a held record is not applied, discarded or expired by a click or by time", async () => {
   const f = await proposeFixture();
   try {

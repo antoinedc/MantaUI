@@ -1839,7 +1839,8 @@ test("an unnamed launch, and one whose model is gone, create nothing", async () 
 
 test("a forge rule's task runs on the chat's model", () => {
   const model = { providerID: "openai", modelID: "gpt" };
-  assert.deepEqual(forgeLaunch({ prompt: "p", parentSessionID: "s", parentDirectory: "/repo" }, model).model, model);
+  const launch = forgeLaunch({ prompt: "p", parentSessionID: "s", parentDirectory: "/repo" }, model);
+  assert.deepEqual([launch.model, launch.chatModel], [model, true]);
 });
 
 test("a follow-up of a task with no recorded model runs on the default, never an unnamed one", async () => {
@@ -1847,4 +1848,76 @@ test("a follow-up of a task with no recorded model runs on the default, never an
   const w = roundWorld({}, { extra: { configGet: async () => ({ defaultModel: fallback }) } });
   assert.equal((await continueJob("fail0001", { prompt: "go on", sessionID: w.jobs[0].parentSessionID, requestedBy: "manta" }, w.deps)).ok, true);
   assert.deepEqual(w.jobs.find((j) => j.continues === "fail0001").launch.model, fallback);
+});
+
+/** Claude Haiku is ticked for `on` ("main": chats, "sub": background work) and off for the other; which ticks were asked about is kept. */
+function tickedFor(w, on) {
+  const asked = [];
+  w.deps.modelUnavailable = async (_model, surface) => (asked.push(surface), surface === on ? null : "Claude Haiku 4.5");
+  return asked;
+}
+const GONE = /Claude Haiku 4\.5 isn't available any more/;
+
+test("a task on the chat's own model is held to the chat ticks, any other to the background ones", async () => {
+  const w = world();
+  const model = chatInput().model;
+  tickedFor(w, "main");
+  const forge = await startJob(forgeLaunch(chatInput({ model: undefined }), model), w.deps);
+  assert.equal(forge.ok, true, forge.error);
+  assert.match((await startJob(chatInput({ prompt: "Another task" }), w.deps)).error, GONE);
+  tickedFor(w, "sub");
+  const plain = await startJob(chatInput({ prompt: "Write the notes", taskBrief: "Write the notes", title: "Write the notes" }), w.deps);
+  assert.equal(plain.ok, true, plain.error);
+});
+
+test("a task on the chat's own model keeps to the chat ticks while it waits and in later rounds, until a round names a model", async () => {
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
+  const model = chatInput().model;
+  const asked = tickedFor(w, "main");
+  const { id } = (await startJob(forgeLaunch(chatInput({ model: undefined }), model), w.deps)).job;
+  await stopJob(w.jobs[0].id, w.deps);
+  await until(() => w.calls.send.length === 1);
+  assert.deepEqual([...new Set(asked)], ["main"]);
+  const end = (jobId) => Object.assign(w.job(jobId), { status: "done", finishedAt: T0, completionDelivery: "delivered" });
+  const nextRound = async (from, extra = {}) => {
+    end(from);
+    const child = w.job(from).childSessionID;
+    w.deps.listActiveIds = async () => [];
+    w.sessions.get(child).outcome = "succeeded";
+    const res = await continueJob(from, { prompt: `after ${from}`, sessionID: PARENT, requestedBy: "manta", ...extra }, w.deps);
+    assert.equal(res.ok, true, res.error);
+    return res.job.id;
+  };
+  const second = await nextRound(id);
+  assert.equal(w.job(second).chatModel, true);
+  w.deps.listModels = async () => [{ providerID: "anthropic", id: "claude-haiku-4-5", name: "Claude Haiku 4.5", status: "active" }];
+  const third = await nextRound(second, { model: "anthropic/claude-haiku-4-5" });
+  assert.equal(w.job(third).chatModel, undefined, "a named model is a choice for background work");
+});
+
+test("a follow-up round whose model is gone is refused by name, and nothing is sent", async () => {
+  const w = roundWorld({ launch: { text: "Fix", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, messageId: "msg_open" } });
+  const asked = tickedFor(w, "main");
+  const res = await continueJob("fail0001", { prompt: "go on", sessionID: w.jobs[0].parentSessionID, requestedBy: "manta" }, w.deps);
+  assert.deepEqual([res.ok, res.status, res.error], [false, 409, "Claude Haiku 4.5 isn't available any more. Pick another model for this task."]);
+  assert.deepEqual(asked, ["sub"]);
+  assert.equal(w.jobs.length, 1);
+  assert.equal(w.calls.send.length, 0);
+});
+
+test("a task queued before launches named a model keeps its place while its model can't be told, then starts on it", async () => {
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
+  const { id } = (await startJob(chatInput(), w.deps)).job;
+  const old = w.job(id);
+  delete old.queued.input.model;
+  Object.assign(old, { model: null, requestedModel: null });
+  w.deps.pendingModel = async () => { throw new Error("the models aren't all loaded yet"); };
+  w.jobs[0].status = "done";
+  assert.equal(await startQueued(w.deps), 0);
+  assert.equal(w.job(id).status, "queued");
+  noLaunch(w);
+  w.state.now += 60 * 60 * 1000;
+  w.deps.pendingModel = async () => "anthropic/claude-haiku-4-5";
+  assert.equal(await startQueued(w.deps), 1);
+  assert.deepEqual(w.calls.create[0].model, { providerID: "anthropic", modelID: "claude-haiku-4-5" });
 });

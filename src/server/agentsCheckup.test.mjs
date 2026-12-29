@@ -263,7 +263,7 @@ test("the fact sheet: sentences repeated across 3 agents, references that no lon
 });
 
 test("agents.checkup: starts the Architect's routine round under the run's headless session with the fact sheet, the agents with something to look at named so their files and learned rules come along; no result is posted", async () => {
-  const f = await fixture();
+  const f = await fixture({ extra: { pendingModel: async (slug) => (slug === "architect" ? "anthropic/claude-opus-5" : null) } });
   try {
     await f.engine.init();
     f.w.jobs = [task({ id: "a", rootJobId: "a", status: "failed", error: "boom", createdAt: T0 - D }), task({ id: "ok", rootJobId: "ok", createdAt: T0 - 3 * D })];
@@ -275,6 +275,7 @@ test("agents.checkup: starts the Architect's routine round under the run's headl
     assert.equal(f.w.newSessions[0].name, AGENTS_TMUX_SESSION);
     const input = f.w.startJobs[0];
     assert.equal(input.title, "Team check-up", "the task is titled like its routine");
+    assert.equal(input.model, "anthropic/claude-opus-5", "it names the Architect's model");
     assert.equal(input.parentSessionID, "ses_run");
     assert.equal(input.parentDirectory, "/h");
     assert.equal(input.agent, "agent-architect");

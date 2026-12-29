@@ -67,6 +67,7 @@ import { listRoutableModels } from "./opencode.mjs";
 import { accountsFromSnapshots, healthFor, endpointHealthFor } from "./routingServices.mjs";
 import { modelUsability } from "../shared/modelUsability.mjs";
 import { goneModel } from "./modelGone.mjs";
+import { AGENT_PACKAGE_PREFIX } from "../shared/subagentSync.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { createJobLiveness, activityTarget, activityTimeoutMs } from "./jobLiveness.mjs";
 import {
@@ -1648,12 +1649,15 @@ async function carryEffort(model, effort, deps) {
   };
 }
 
+/** The ticks a launch's model is held to: the chat's when the box took the chat's own model for it (`chatModel`), else background work's. */
+const surfaceOf = (launch) => (launch?.chatModel === true ? "main" : "sub");
+
 /** The sentence refusing a saved model that is gone, unticked or signed out (spec no-auto-model §3); null when it can run. */
-async function unavailableModel(model, input, deps) {
+async function unavailableModel(model, input, deps, surface = surfaceOf(input)) {
   // free text is a new choice, checked against the ticks by `resolveNamedModel`
   const saved = typeof model === "string" ? parseModelString(model) : model;
   if (!saved?.providerID || !deps?.modelUnavailable) return null;
-  const name = await deps.modelUnavailable(saved);
+  const name = await deps.modelUnavailable(saved, surface);
   if (!name) return null;
   const forWhat = input?.routine ? `the routine "${input.title ?? input.name ?? "this routine"}"` : (input?.agentName ?? "this task");
   return goneModel(name, forWhat);
@@ -1879,7 +1883,7 @@ export async function pickOtherModel(job, allowed, deps) {
 }
 
 /** A forge rule's `do: delegate` launch: on the model of the project chat it runs under (none known: refused by `startJob`). */
-export const forgeLaunch = (job, chatModel) => ({ ...job, ...(chatModel ? { model: chatModel } : {}) });
+export const forgeLaunch = (job, chatModel) => ({ ...job, ...(chatModel ? { model: chatModel, chatModel: true } : {}) });
 
 // The two refusals every launch checks before it creates anything: nesting (no
 // background job from inside a background job's session) and the box-wide cap.
@@ -2169,6 +2173,8 @@ async function prepareWorktree({ input, name, parentDirectory, checkout, jobId }
  *        {providerID, modelID, variant?}. It must be in the user's Sub-ticked
  *        set; one that is gone, unticked or signed out refuses the launch by
  *        name before anything is created.
+ *        `chatModel` — true when the box took the chat's own model because the
+ *        caller named none (Inbox, forge rules): it is held to the chat ticks.
  *        `subagent_type` — the job's declared role; it does not choose a model.
  *        `link` (BET-844) — the optional session link (at most one issue + one
  *        PR, `{issue?, pr?}` shape) a forge-triggered delegate carries so the
@@ -2213,7 +2219,7 @@ export async function startJob(input, deps = {}) {
   let catalog = [];
   try {
     // a list that isn't complete yet can't refuse a saved model (the box just started)
-    catalog = deps?.modelListSettlesInMs?.() > 0 ? [] : await listRoutableModels("sub", cfg, listModelsSafe);
+    catalog = deps?.modelListSettlesInMs?.() > 0 ? [] : await listRoutableModels(surfaceOf(input), cfg, listModelsSafe);
     if (!Array.isArray(catalog)) catalog = [];
   } catch {
     catalog = [];
@@ -3253,7 +3259,13 @@ async function startQueuedJob(queuedStub, deps, { machineOnly = false } = {}) {
   // a record queued before every launch named a model gets one from the migration's own rules before it starts
   let stub = queuedStub;
   if (!stub.queued?.continuation && !stub.queued?.input?.model && !stub.requestedModel && !stub.model && deps.pendingModel) {
-    const model = await deps.pendingModel(stub);
+    let model;
+    try {
+      model = await deps.pendingModel(stub);
+    } catch (e) {
+      // it can't be told yet (the sign-ins are still loading): the task keeps its place and is asked again
+      return { ok: false, unanswered: true, error: `couldn't tell which model it runs on yet: ${e?.message ?? e}` };
+    }
     if (model) stub = { ...stub, requestedModel: model };
   }
   // a launch whose checks live in the agents engine waits until that engine has handed them over (a boot pass can come first)
@@ -7392,6 +7404,7 @@ async function startAfresh(old, input, deps) {
   const askRef = { ...input.askRef, continues: old.id }; // a new record, still the same work
   return startJob({ ...old, taskBrief: undefined, ...input, ...attachedUnion(old, input), itemRef, askRef, parentSessionID: input.sessionID, parentDirectory: old.parentDirectory,
     prompt: input.prompt, permission: old.basePermission ?? permissionBeforeNever(old),
+    chatModel: input.model ? undefined : old.chatModel,
     model: input.model ?? lastModelOf(old) ?? toDeliverModel((await deps.readSession?.(old.childSessionID))?.session?.model) ?? (await savedModelFor(old.agent, deps)),
     effort: input.effort, inheritedEffort: input.effort ? undefined : old.effort, keepsEffort: true,
     ...(old.specialist ? { autonomy: continuationAutonomy(deps, { autonomyKey: old.autonomyKey, writer: isWriterJob(old) }), continuationAutonomy: { autonomyKey: old.autonomyKey, writer: isWriterJob(old) } } : {}),
@@ -7510,7 +7523,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
     const roundBase = stub ? null : (namedModel ?? lastModelOf(peeked.job) ?? toDeliverModel(rs.session?.model) ?? (await savedModelFor(peeked.job.agent, deps)));
     if (!stub && !roundBase) return { ok: false, status: 400, error: "Name the model this should run on." };
     if (!stub && !namedModel) {
-      const gone = await unavailableModel(roundBase, { agentName: peeked.job.agentName }, deps);
+      const gone = await unavailableModel(roundBase, { agentName: peeked.job.agentName, chatModel: peeked.job.chatModel }, deps);
       if (gone) return { ok: false, status: 409, error: gone };
     }
     let effortModel = null;
@@ -7581,7 +7594,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
         // runs/remoteJobs.mjs), so a follow-up under another title doesn't name a new one
         ...(offBox(old) && !old.branch ? { branch: `${old.name}-${rootJobOf(old)}` } : {}),
         ...(input?.boxResume === true ? { autoResumedFrom, stopTried, ...(routine ? { routine } : {}), ...(cutWarning ? { cutWarning } : {}) } : {}),
-        ...(namedModel ? { model: `${namedModel.providerID}/${namedModel.modelID}`, requestedModel: `${namedModel.providerID}/${namedModel.modelID}` } : {}),
+        ...(namedModel ? { model: `${namedModel.providerID}/${namedModel.modelID}`, requestedModel: `${namedModel.providerID}/${namedModel.modelID}`, chatModel: undefined } : {}),
         ...livenessFieldsAtLaunch(baseCeiling),
         ...(roundModel?.variant ? { effort: roundModel.variant } : {}),
         id: jobId ?? premintOf(input)?.jobId ?? genId(),
@@ -8026,7 +8039,9 @@ export async function startCommandJob(input, deps = {}) {
     toDeliverModel(parentInfo.model?.providerID && parentInfo.model?.id ? { ...parentInfo.model, modelID: parentInfo.model.id } : null) ??
     toDeliverModel(await deps.chatModel?.(parentSessionID));
   if (!model) return { ok: false, error: "Name the model this should run on." };
-  const gone = await unavailableModel(model, { agentName: "this command" }, deps);
+  // the chat's model, so held to the chat ticks; in an agent's own chat it may be the agent's, chosen for background work
+  let gone = await unavailableModel(model, { agentName: "this command" }, deps, "main");
+  if (gone && agent.startsWith(AGENT_PACKAGE_PREFIX)) gone = await unavailableModel(model, { agentName: "this command" }, deps, "sub");
   if (gone) return { ok: false, error: gone };
   const permissions = Array.isArray(parentInfo.permissions) ? parentInfo.permissions : [];
   const name = commandDisplayName(command, args);
@@ -8338,6 +8353,7 @@ function askedFieldsOf({ input, prompt, name, jobId, tracked, requestedModel }) 
     ...(typeof input?.projectKey === "string" && input.projectKey ? { projectKey: input.projectKey } : {}),
     model: requestedModel ?? null,
     requestedModel: requestedModel ?? null,
+    ...(input?.chatModel === true ? { chatModel: true } : {}),
     ...(input?.effort ? { effort: input.effort } : {}),
   };
 }

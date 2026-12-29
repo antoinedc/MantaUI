@@ -111,7 +111,7 @@ import { createContextModelResolver } from "./sessionContext.mjs";
 import { loadModelPrefs, getModelPrefs, seedModelPrefs } from "./modelPrefs.mjs";
 import { createDefaultModelKeeper, createSessionModelResolver } from "./defaultModel.mjs";
 import { createModelChoice, MODELS_UNAVAILABLE } from "./modelChoice.mjs";
-import { createModelGone } from "./modelGone.mjs";
+import { createModelGone, modelOfKey } from "./modelGone.mjs";
 import { createNamedModelsMigration } from "./namedModelsMigration.mjs";
 import { createCommandCorrelator, createOriginStore } from "./commandOrigins.mjs";
 import { createLifecycleAdapter, isQuestionForm } from "../shared/opencodeV2.mjs";
@@ -1096,7 +1096,7 @@ const routinesEngine = createRoutinesEngine({
   failureNews: (a) => routineNewsSink(a),
   // the model a run is given (spec no-auto-model §2, §3, §6): all read at call time, they are built further down
   requireModel: (input, opts) => modelChoice.requireModel(input, opts),
-  defaultModel: async () => (await local.configGet())?.defaultModel,
+  defaultModel: async () => modelOfKey(await namedModels.forNew()) ?? (await local.configGet())?.defaultModel,
   modelUnavailable: (model) => modelGone.unavailable(model),
   pendingModel: (routine) => namedModels.forRoutine(routine),
   // (both sinks are built further down; before they are, recording throws and the failure notifies as usual)
@@ -1974,7 +1974,7 @@ const delegateEngine = createDelegateEngine({
   },
   listModels: (overrides) => oc.listModels(overrides),
   // every launch names its model (spec no-auto-model): these answer for one that was saved earlier
-  modelUnavailable: (model) => modelGone.unavailable(model),
+  modelUnavailable: (model, surface) => modelGone.unavailable(model, surface),
   pendingModel: (job) => namedModels.forJob(job),
   modelListSettlesInMs: () => oc.modelListSettlesInMs(),
   chatModel: (sid) => chatModelOf(sid),
