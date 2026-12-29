@@ -195,3 +195,11 @@ test("here: a double that appears later is held to its surroundings too", () => 
   f.$("div").innerHTML = `<p>test-runner</p><button>Stop</button><p>web-preview</p><button>Stop</button>`;
   assert.equal(f.locate.here(target).el, null);
 });
+
+test("here: the row that moves up when one is removed is not it, though they differ in numbers only", () => {
+  const row = (day, sum) => `<tr><th>${day} Dec</th><td>$${sum}</td></tr>`;
+  const f = boot(BOARD(`<table><tbody>${row(25, 31)}${row(24, 24)}</tbody></table><p>Total for the week</p>`));
+  const target = f.locate.describe(f.$("tr"));
+  f.$("tr").remove();
+  assert.equal(f.locate.here(target).el, null);
+});

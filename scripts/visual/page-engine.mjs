@@ -103,6 +103,21 @@ window.__t = {};
     var wrong = where.filter(function (w, i) { return w.el && w.el !== list[i].el; }).length;
     return { list: list, made: made, shown: shown, listed: list.length, wrong: wrong };
   };
+  /* the row an element is in (or is): the nearest thing with a sibling built like it */
+  t.rowOf = function (el) {
+    var shape = function (e) { return e.localName + "." + e.getAttribute("class"); };
+    for (; el && !el.hasAttribute("data-manta-board"); el = el.parentElement) if (Array.prototype.some.call(el.parentElement.children, function (s) { return s !== el && shape(s) === shape(el) && s.getClientRects().length > 0; })) return el;
+    return null;
+  };
+  t.swapped = function (el) {
+    var row = t.rowOf(el);
+    if (!row) return null;
+    var p = row.parentElement, all = Array.from(p.children).filter(function (s) { return s.localName === row.localName && s.getAttribute("class") === row.getAttribute("class") && s.getClientRects().length > 0; });
+    var other = all[(all.indexOf(row) + 1) % all.length];
+    var swap = function (a, b) { var mark = document.createComment(""); a.before(mark); b.before(a); mark.replaceWith(b); };
+    swap(row, other);
+    return { truth: el, undo: function () { swap(row, other); } };
+  };
   t.ours = function () { return Array.from(document.querySelectorAll("[style*=important]")); };
 })(window.__t);
 `;
@@ -237,6 +252,12 @@ const laterVersion = async (seed) => {
   const pool = described.slice();
   while (sample.length < 120 && pool.length) sample.push(pool.splice(rnd(pool.length), 1)[0]);
   const leaf = (el) => !el.children.length && el.textContent.trim();
+  const gone = (el, edits) => {
+    const p = el.parentElement, after = el.nextSibling;
+    el.remove();
+    return { truth: null, edits, undo: () => p.insertBefore(el, after) };
+  };
+  const { rowOf, swapped } = t;
   const cases = {
     unchanged: (el) => ({ truth: el, undo() {} }),
     reworded: (el) => {
@@ -254,13 +275,28 @@ const laterVersion = async (seed) => {
     "moved (asked)": (el) => {
       const p = el.parentElement, after = el.nextSibling, up = p.closest("[data-manta-board]") === p ? p : p.parentElement;
       up.appendChild(el);
-      return { truth: el, edits: { place: {} }, undo: () => p.insertBefore(el, after) };
+      return { truth: el, edits: { place: t.E.parts.placeOf(el) ?? {} }, undo: () => p.insertBefore(el, after) };
     },
-    removed: (el) => {
-      const p = el.parentElement, after = el.nextSibling;
-      el.remove();
-      return { truth: null, undo: () => p.insertBefore(el, after) };
+    removed: (el) => gone(el, { size: { to: { w: 100 } } }),
+    "removed (Delete asked)": (el) => gone(el, { gone: true }),
+    // the neighbours it has now stand for the ones a move asked for: the hardest thing for a look-alike not to have
+    "removed (Move asked)": (el) => gone(el, { place: t.E.parts.placeOf(el) ?? {} }),
+    "a row added on top": (el) => {
+      const row = rowOf(el);
+      if (!row) return null;
+      const more = row.cloneNode(true);
+      // the new row says other things, as a real one does
+      const walk = document.createTreeWalker(more, 4);
+      for (let n; (n = walk.nextNode()); ) if (n.data.trim()) n.data = "New " + n.data.trim();
+      [more, ...more.querySelectorAll("[aria-label]")].forEach((e) => e.hasAttribute("aria-label") && e.setAttribute("aria-label", "New " + e.getAttribute("aria-label")));
+      row.parentElement.prepend(more);
+      return { truth: el, undo: () => more.remove() };
     },
+    "its row removed": (el) => {
+      const row = rowOf(el);
+      return row ? gone(row, { size: { to: { w: 100 } } }) : null;
+    },
+    "rows swapped": (el) => swapped(el),
     "two alike": (el) => {
       const twin = el.cloneNode(true);
       el.after(twin);
@@ -285,6 +321,40 @@ const laterVersion = async (seed) => {
       if (hit && hit !== made.truth) {
         r.wrong++;
         if (r.examples.length < 3) r.examples.push(target.name + " → " + L.nameOf(hit) + (made.either?.includes(hit) ? " (one of the two)" : ""));
+      } else if (hit) r.found++;
+      made.undo();
+    }
+  }
+  return out;
+};
+
+/** The page sorts or shortens its rows itself: a preview of a part of a row may wait, and never shows on another row's part. */
+const sameVersionRows = async (seed) => {
+  const t = window.__t;
+  const L = t.E.locate;
+  await t.settle();
+  const described = t.parts().filter((el) => !el.hasAttribute("data-manta-board")).map((el) => ({ el, target: L.describe(el) })).filter((d) => d.target);
+  const out = {};
+  const cases = {
+    "rows swapped": (el) => t.swapped(el),
+    "its row removed": (el) => {
+      const row = t.rowOf(el);
+      if (!row) return null;
+      const p = row.parentElement, after = row.nextSibling;
+      row.remove();
+      return { truth: null, undo: () => p.insertBefore(row, after) };
+    },
+  };
+  for (const [name, make] of Object.entries(cases)) {
+    const r = (out[name] = { tried: 0, found: 0, wrong: 0, examples: [] });
+    for (const { el, target } of described) {
+      const made = make(el);
+      if (!made) continue;
+      r.tried++;
+      const hit = L.here(target).el;
+      if (hit && hit !== made.truth) {
+        r.wrong++;
+        if (r.examples.length < 3) r.examples.push(target.name + " → " + L.nameOf(hit));
       } else if (hit) r.found++;
       made.undo();
     }
@@ -407,6 +477,10 @@ for (const p of PAGES) {
   frame = await open(p.name);
   const n = await frame.evaluate(laterVersion, SEED);
   for (const [kind, r] of Object.entries(n)) check(`later version, ${kind}: no wrong hit`, r.wrong === 0, `tried ${r.tried}, found ${r.found}, wrong ${r.wrong}${r.examples.length ? `: ${r.examples.join("; ")}` : ""}`);
+
+  frame = await open(p.name);
+  const rows = await frame.evaluate(sameVersionRows, SEED);
+  for (const [kind, r] of Object.entries(rows)) check(`this version, ${kind}: no preview on another part`, r.wrong === 0, `tried ${r.tried}, found ${r.found}, wrong ${r.wrong}${r.examples.length ? `: ${r.examples.join("; ")}` : ""}`);
 
   frame = await open(p.name);
   const time = await frame.evaluate(timing, SEED);

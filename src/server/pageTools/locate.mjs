@@ -169,6 +169,18 @@ export function locateKit(window, document, pins) {
     var same = names.length > 0 && told === names.length;
     var text = textOf(el);
     var shape = shapeOf(el) === target.shape;
+    // What stands round the element now, against what was stored: the same but for numbers, one of which may have grown and pushed a letter out.
+    function unchanged() {
+      if (screen === undefined) pins.forget();
+      var round = surroundings(el);
+      if (screen === undefined) pins.forget();
+      return [a.quote.prefix, a.quote.suffix].every(function (was, i) {
+        var x = digits(was);
+        var y = digits(round[i]);
+        var n = Math.min(x.length, y.length);
+        return !x === !y && (i ? x.slice(0, n) === y.slice(0, n) : x.slice(x.length - n) === y.slice(y.length - n));
+      });
+    }
     function twins(read) { return inBoard(target.board, el.localName).filter(function (e) { return shapeOf(e) === shapeOf(el) && read(textOf(e)) === read(text); }); }
     var hit;
     // another declared screen: only what reads and is built exactly the same is the same thing (a title above the switched part)
@@ -176,7 +188,8 @@ export function locateKit(window, document, pins) {
     else if (text === a.text) hit = !!text || shape || same;
     // A redrawn list keeps the path and the shape and puts another row there, so different words are another element. Only its numbers may have ticked,
     // and only when nothing else of its shape in its board reads the same once the numbers are out ("Item 1" and "Item 2" do).
-    else hit = digits(text) === digits(a.text) && (shape || same) && twins(digits).length === 1;
+    // The row after a removed one moves to its path, and a table's rows differ in numbers only: what stands round it must be the same too.
+    else hit = digits(text) === digits(a.text) && (shape || same) && twins(digits).length === 1 && unchanged();
     if (!hit) return none;
     // A sorted or shortened list puts another row's copy of it at the same path: where there is, or was, a double, what stands round it must be the same.
     if (how === "path" && (hadDouble(a) || twins(String).length > 1)) {
