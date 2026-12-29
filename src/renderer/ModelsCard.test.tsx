@@ -11,7 +11,6 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { act } from "react";
 import { mount, installMockApi, resetStore, type Harness } from "./testHarness";
-import { useStore } from "./store";
 import { invalidateCachedResource } from "./useCachedResource";
 import type { ModelsTableResult, ModelsTableRow } from "../shared/types";
 

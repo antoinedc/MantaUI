@@ -53,7 +53,6 @@ import {
 } from "./routineSettingsView";
 import { cadenceWords, dayLabel } from "./schedulesView";
 import { useRoutineDetail } from "./useRoutineDetail";
-import { catalogueOf } from "./projectView";
 import { StatusLogo, type LogoState } from "./StatusLogo";
 
 type Edits = Partial<SettingsValues>;
@@ -142,7 +141,6 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
   const ids = useId();
   const id = (s: string) => `${ids}-${s}`;
   const { models } = useModelCatalog();
-  const catalogue = useMemo(() => catalogueOf(models), [models]);
   const approved = useModelsPicker(models).delegateGroups;
   const { agents } = usePackageAgents();
 

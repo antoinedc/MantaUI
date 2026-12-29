@@ -11,7 +11,7 @@ const CATALOGUE = catalogueOf([{ providerID: "anthropic", id: "claude-sonnet-5-5
 const SONNET = "anthropic/claude-sonnet-5-5";
 
 const job = (over: Record<string, unknown> = {}): DelegateJob => ({ id: "j1", status: "running", origin: "delegate", modelUsed: SONNET, model: null, startedAt: T0, finishedAt: null, createdAt: T0, activity: null, ...over }) as unknown as DelegateJob;
-const ref = (over: Partial<JobPanelRef> = {}): JobPanelRef => ({ title: "Fix the table", state: { phase: "running" }, at: T0, model: SONNET, run: { jobId: "j1", canOpen: true, agentName: "Dev", report: null, notes: [], error: null, model: SONNET, auto: false }, ...over });
+const ref = (over: Partial<JobPanelRef> = {}): JobPanelRef => ({ title: "Fix the table", state: { phase: "running" }, at: T0, model: SONNET, run: { jobId: "j1", canOpen: true, agentName: "Dev", report: null, notes: [], error: null, model: SONNET }, ...over });
 
 describe("the pill", () => {
   it("is the chip's own state words, capitalised, in the task panel's tones", () => {

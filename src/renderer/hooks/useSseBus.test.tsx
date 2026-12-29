@@ -687,7 +687,6 @@ describe("useSseBus plan-mode mirror (BET-973)", () => {
 
 describe("the model a message is sent with (ChatPanel submit)", () => {
   let api: MockApi;
-  let bus: MockEventBus;
   let h: Harness | null = null;
 
   function typeInto(el: HTMLTextAreaElement, value: string) {
@@ -734,7 +733,7 @@ describe("the model a message is sent with (ChatPanel submit)", () => {
   });
 
   async function mount_(overrides: Record<string, unknown> = {}, defaultModel: typeof DEFAULT | null = DEFAULT) {
-    ({ api, bus } = installMockApi({
+    ({ api } = installMockApi({
       opencodeModels: () => Promise.resolve(catalog),
       opencodePrompt: () => Promise.resolve({ ok: true }),
       ...overrides,
@@ -764,7 +763,7 @@ describe("the model a message is sent with (ChatPanel submit)", () => {
   });
 
   it("sends none while the transcript isn't loaded, so the box fills it", async () => {
-    ({ api, bus } = installMockApi({
+    ({ api } = installMockApi({
       opencodeMessages: () => new Promise(() => {}),
       opencodePrompt: () => Promise.resolve({ ok: true }),
     }));

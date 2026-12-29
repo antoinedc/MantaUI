@@ -262,21 +262,19 @@ export function ModelMenu({
         </>
       }
       header={
-        <>
-          {showDefault && (
-            <MenuOption
-              id="server-default"
-              selected={serverSelected}
-              active={highlight === optionIndexById.get("server-default")}
-              label={defaultLabel}
-              sub={defaultSub}
-              onSelect={() => {
-                onSelect(null);
-                onClose();
-              }}
-            />
-          )}
-        </>
+        showDefault ? (
+          <MenuOption
+            id="server-default"
+            selected={serverSelected}
+            active={highlight === optionIndexById.get("server-default")}
+            label={defaultLabel}
+            sub={defaultSub}
+            onSelect={() => {
+              onSelect(null);
+              onClose();
+            }}
+          />
+        ) : undefined
       }
       footer={
         // BET-645 — deactivating a model lives in Settings → Models; the model

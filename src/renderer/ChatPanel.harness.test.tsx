@@ -1720,7 +1720,6 @@ describe("ChatPanel plan question (box-decided)", () => {
 describe("ChatPanel attached files", () => {
   let h: Harness | null = null;
   let api: MockApi;
-  let bus: MockEventBus;
 
   afterEach(() => {
     h?.unmount();
@@ -1730,7 +1729,7 @@ describe("ChatPanel attached files", () => {
   });
 
   async function open(overrides: Record<string, unknown> = {}): Promise<Harness> {
-    ({ api, bus } = installMockApi({
+    ({ api } = installMockApi({
       uploadBuffer: (a: { filename: string }) => Promise.resolve(`/remote/${a.filename}`),
       ...overrides,
     }));
