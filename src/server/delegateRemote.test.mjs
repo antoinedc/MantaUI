@@ -3052,3 +3052,24 @@ test("a follow-up refused twice and then run on the box: the round after it asks
   const asked = Number(w.remote.named("nextRound").at(-1)[1].split(":")[1]);
   assert.ok(asked > Math.max(...used), `asked ${asked} after ${used}`);
 });
+
+test("box full, own server only: a box task's follow-up starts on the server", async () => {
+  const { remote, machines } = realRemote();
+  const w = world({ remote });
+  w.deps.listModels = async () => MODELS;
+  w.engine = w.newEngine();
+  const job = await start(w, { model: CLAUDE }); // (the server has no place yet: it runs on the box)
+  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]);
+  w.say(job.childSessionID, "Rewrote the tokenizer.");
+  w.finish(job.childSessionID, "succeeded");
+  await settleV2Job(w.job(job.id), w.deps);
+  await settled();
+  cleanWorktree(w, w.job(job.id));
+  fill(w);
+  machines.room = 1;
+  await followQueued(w, job.id);
+  const [round, ...more] = rounds(w, job);
+  assert.deepEqual([round.status, round.place?.on, more.length], ["running", "machine", 0]);
+  assert.deepEqual(machines.submits.map((s) => [s.server.id, s.params.session.id]), [["srv1", round.childSessionID]]);
+  assert.equal(onBox(w), DEFAULT_MAX_RUNNING_JOBS);
+});

@@ -12,7 +12,6 @@ function unsuitable(job) {
   if (job.launch?.model?.providerID !== "anthropic") return "not a Claude model";
   if (job.routine) return "a routine";
   if (job.architect) return "the Architect";
-  if (job.continues && job.place?.on !== "machine") return "a round of a task that ran on the box";
   return null;
 }
 
