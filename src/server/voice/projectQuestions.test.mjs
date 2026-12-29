@@ -456,6 +456,124 @@ test("a long summary: at most 180 spoken, the whole of it on the bar", async () 
   assert.equal(c.said().at(-1), summary);
 });
 
+// ---------- a long sentence, through the desk, the commands and the lookup (owner review of voice T6, second look) ----------
+
+/** The reply is what the writer gives; it arrives at once, or after 30 s when `late`. Returns what was said of it and what the bar shows. */
+async function answered(happened, open, { language, late }) {
+  let c = null;
+  const clock = { now: () => c.clock.now(), setTimeout: (fn, ms) => c.clock.setTimeout(fn, ms), clearTimeout: (t) => c.clock.clearTimeout(t) };
+  const reply = JSON.stringify({ found: true, happened, open, sources: ["s1"] });
+  const lookup = createLookup({
+    workProject: async () => ({}), needsYou: async () => ({}), trackerItems: async () => ({}), readItem: async () => ({}), taskResult: async () => null,
+    summary: async () => null, searchConversations: async () => ({}), sessionProject: () => "harbor", internalSessions: async () => new Set(), trackerEvents: async () => [],
+    projectWindow: async () => ({ newest: "ses_a", complete: true, records: [{ id: "m1", at: clock.now() - 1000, who: "an agent", text: `${happened} ${open}` }] }),
+    redactor: () => ({ redact: async (text) => ({ text, unavailable: false }) }),
+    writer: async () => ({ providerID: "p", modelID: "m" }),
+    generate: () => (late ? new Promise((resolve) => clock.setTimeout(() => resolve(reply), 30_000)) : Promise.resolve(reply)),
+  }, { clock });
+  c = await slowCall({ lookup, language });
+  await say(c, "q");
+  await c.clock.advance(late ? 60_000 : 20_000);
+  const line = lines(c).at(-1);
+  const opening = language === "fr" ? /^(?:À propos de Harbor|Harbor) ?: / : /^(?:About Harbor|Harbor): /;
+  assert.equal(/^(?:About|À propos)/.test(line), late, line);
+  return { said: line.replace(opening, ""), bar: c.said().at(-1) };
+}
+
+const LONG_SENTENCES = {
+  en: [
+    "The new invoice export was merged on Monday and installed for every customer after all of the checks, but it was then switched off for all of them because of a fault.",
+    "The signed copy of the contract for the new berths went by post to M. Martin at the harbor office and to Dr. Omar at the bank, but neither of them has sent it back.",
+    "Nora replied at 5 p.m. and agreed to all of the points about the berths, the invoices, the new export, the calendar page and the search over the old archives of the harbor.",
+  ],
+  fr: [
+    "Le nouvel export des factures a été fusionné lundi puis installé chez tous les clients après les vérifications, mais il a ensuite été coupé pour tous à cause d'une panne.",
+    "La copie signée du contrat des nouvelles places est partie par la poste chez M. Martin au bureau du port et chez le Dr. Omar à la banque, mais aucun ne l'a renvoyée.",
+    "Nora a répondu à 5 p.m. et elle est d'accord avec tous les points sur les places, les factures, le nouvel export, la page du calendrier et la recherche des archives.",
+  ],
+};
+const WITH_A_COLON = {
+  en: {
+    lead: "Nora checked the whole export with the team on Monday and wrote down every step of it for Omar.",
+    sentences: [
+      "Where it stands: it is merged, but not installed on your box, and nobody has asked for it.",
+      "One point is left: the page is ready, but nothing goes between the app and the box.",
+      "Both were seen: the export is merged, it isn't installed, and the search waits.",
+    ],
+  },
+  fr: {
+    lead: "Nora a vérifié tout l'export avec l'équipe lundi et elle a noté chaque étape pour Omar.",
+    sentences: [
+      "Où ça en est : c'est fusionné, mais pas installé sur ta box, et personne ne l'a demandé.",
+      "Il reste un point : la page est prête, mais rien ne passe entre l'app et la box.",
+      "Deux choses : l'export est fusionné, sans être installé, et la recherche attend.",
+    ],
+  },
+};
+
+for (const late of [false, true]) {
+  for (const language of ["en", "fr"]) {
+    const when = `${language}, ${late ? "late" : "in time"}`;
+    test(`a first sentence longer than the room is said whole (${when})`, async () => {
+      for (const sentence of LONG_SENTENCES[language]) {
+        assert.ok(sentence.length > 160, sentence);
+        const { said, bar } = await answered(sentence, "", { language, late });
+        assert.equal(said, sentence);
+        assert.ok(bar.includes(sentence), bar);
+      }
+    });
+
+    test(`a sentence with a colon that says "but" or "not" is said whole or left to the bar (${when})`, async () => {
+      const { lead, sentences } = WITH_A_COLON[language];
+      for (const sentence of sentences) {
+        assert.equal((await answered(sentence, "", { language, late })).said, sentence);
+        for (const [happened, open] of [[`${lead} ${sentence}`, ""], [lead, sentence]]) {
+          const { said, bar } = await answered(happened, open, { language, late });
+          assert.equal(said, lead);
+          assert.ok(bar.includes(sentence), bar);
+        }
+      }
+    });
+  }
+
+  test(`a list of 12 plain items still ends in "and more on screen" (${late ? "late" : "in time"})`, async () => {
+    const list = "Done: the anchor page, the berth map, the crane list, the dock plan, the engine log, the ferry times, the gate codes, the harbor fees, the ice report, the jetty repairs, the keel check, the light survey.";
+    const { said, bar } = await answered(list, "", { language: "en", late });
+    assert.match(said, /^Done: the anchor page, .*, and more on screen\.$/);
+    assert.ok(said.length <= 166 && bar.includes("the light survey."), said);
+  });
+
+  test(`"and" counts as a separator of a list but is never where it is cut (${late ? "late" : "in time"})`, async () => {
+    // the "and" is well within the room, the whole sentence is not
+    const list = `Still to pick: the colour of the old tiles, a date between Monday and Friday for the ${"very ".repeat(30)}long visit of the supplier.`;
+    const { said } = await answered(list, "", { language: "en", late });
+    // one comma and one "and" make it a list; "between Monday" alone would say something else
+    assert.equal(said, "Still to pick: the colour of the old tiles, and more on screen.");
+  });
+}
+
+for (const language of ["en", "fr"]) {
+  test(`a summary read out follows the same rule (${language})`, async () => {
+    const { lead, sentences } = WITH_A_COLON[language];
+    for (const [summary, expected] of [
+      ...LONG_SENTENCES[language].map((sentence) => [`${sentence} ${lead}`, sentence]),
+      // both when they fit 180, else the first only: never a part of the second
+      ...sentences.map((sentence) => [`${lead} ${sentence}`, `${lead} ${sentence}`.length <= 180 ? `${lead} ${sentence}` : lead]),
+    ]) {
+      const c = fakeCall({
+        choices: { s: { kind: "command", name: "project_status", args: { project: "Harbor" } } }, projects: PROJECTS, language,
+        summaries: { harbor: summary }, translate: language === "fr" ? async () => summary : null,
+      });
+      await start(c, screenOf(null));
+      await say(c, "s");
+      // a short one goes in one breath with "Let me check."
+      const alone = (line) => line.replace(/^(?:Let me check|Je regarde)\. /, "");
+      assert.equal(alone(spoken(c).at(-1)), expected);
+      assert.equal(alone(c.said().at(-1)), summary);
+    }
+  });
+}
+
 // ---------- what no command does (step 4) ----------
 
 const ARCHIVE = "Archive the old invoices in Harbor";

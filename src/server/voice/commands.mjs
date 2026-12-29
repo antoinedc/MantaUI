@@ -23,6 +23,7 @@
 import { needsCountsOf } from "../work/needsCounts.mjs";
 import { VOICE_CALL } from "../tracker/settle.mjs";
 import { isJustName, parseWhich, thisNoteOf } from "./chooser.mjs";
+import { FIRST_MAX, SENTENCE_END } from "./lookup.mjs";
 import { namesOf, projectByName } from "./names.mjs";
 import { sayMoved, sayPartial, withoutRefs } from "./records.mjs";
 import { whichOf } from "./text.mjs";
@@ -37,8 +38,6 @@ export const LATE_MS = 120_000;
 export const SEND_MS = 10_000;
 const RECORDS_LEAD_MS = 3000; // the records are read this long before the partial answer is due
 const TRANSLATE_MS = 1500;
-// a sentence ends at its mark, but not at the dot of a shortened month, as in lookup.mjs
-const SENTENCE_END = /(?<=[.!?…])(?<!\b(?:janv|févr|avr|juil|sept|oct|nov|déc|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\.)\s+/;
 
 const object = (properties = {}, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
 const project = { type: "string", description: "One of the project names, exactly" };
@@ -65,17 +64,19 @@ export function projectOf(ctx, name) {
   return found;
 }
 
-/** `text` in whole sentences within `room`; a first sentence longer than that is cut at a word. */
+/** `text` in whole sentences within `room`; a first sentence longer than that is kept whole up to `FIRST_MAX`, else cut at a word. */
 function fit(text, room) {
   const whole = String(text ?? "").trim();
   if (whole.length <= room) return whole;
   let out = "";
-  for (const sentence of whole.split(SENTENCE_END)) {
+  const sentences = whole.split(SENTENCE_END);
+  for (const sentence of sentences) {
     const next = out ? `${out} ${sentence}` : sentence;
     if (next.length > room) break;
     out = next;
   }
-  return out || `${whole.slice(0, room - 1).replace(/\s+\S*$/, "")}…`;
+  if (out) return out;
+  return sentences[0].length <= FIRST_MAX ? sentences[0] : `${whole.slice(0, room - 1).replace(/\s+\S*$/, "")}…`;
 }
 
 /** `value` after `ms` on the call's clock; `cancel()` when it is no longer waited for. */
