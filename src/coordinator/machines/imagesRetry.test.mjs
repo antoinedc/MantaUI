@@ -205,3 +205,161 @@ test("no room on a user's server pauses nothing and deletes no resting workspace
     plugin.stop();
   }
 });
+
+// ---- a rebuild that found no room is made once the workspace is free ----
+
+/**
+ * One server with room for one workspace, and the whole plugin over it: `prepare` is refused while a task's workspace is up, as
+ * `reserve` in scripts/worker/server/workspace.mjs refuses it. `copy` is an old copy that is ready, `commit()` puts it out of date.
+ */
+async function oneRoom(t, { failed = false } = {}) {
+  const repo = tmp();
+  const git = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args]);
+  git("init", "-q", "-b", "main");
+  writeFileSync(join(repo, "package-lock.json"), "{}");
+  git("add", "-A");
+  git("commit", "-qm", "c");
+  writeFileSync(join(repo, "RELEASE.json"), JSON.stringify({ git_sha: "a".repeat(40) }));
+
+  const w = { time: 1_000_000, broken: false, prepares: 0, logs: [], images: [] };
+  const workspaces = new Map(); // name → { name, image, state }
+  let gate = null;
+  /** The next `prepare` reaches the server only when released. */
+  w.hold = () => {
+    let open;
+    gate = new Promise((r) => (open = r));
+    return () => ((gate = null), open());
+  };
+  let plugin;
+  const call = async ([verb, name, , image], stdin) => {
+    const up = () => [...workspaces.values()].filter((x) => x.state !== "resting").length;
+    if (verb === "list") return { ok: true, images: w.images.map((i) => ({ ...i })), workspaces: [...workspaces.values()] };
+    if (verb === "get") return { ok: true, workspace: workspaces.get(name) ?? null };
+    if (verb === "room") return { ok: true, room: 1 - up() };
+    if (verb === "prepare") {
+      w.prepares++;
+      const refused = up() >= 1 && w.refusesAtOnce;
+      await gate;
+      if (refused || up() >= 1) return { ok: false, error: "this server has no room for another workspace" };
+      if (w.broken) return { ok: false, error: "the project could not be prepared" };
+      w.images.push({ name: image, setup: "true", failed });
+    }
+    if (verb === "make") workspaces.set(name, { name, image, state: "made" });
+    if (verb === "start") plugin.worker("online", JSON.parse(stdin).workerId);
+    if (verb === "rest") workspaces.get(name).state = "resting";
+    if (verb === "remove") workspaces.delete(name);
+    if (verb === "drop") w.images = w.images.filter((i) => i.name !== name);
+    return { ok: true };
+  };
+  plugin = createPlugin({
+    core: { worker() {}, addWorker() {}, linkState: () => "online" },
+    store: { getRun: () => null, getResult: () => null, liveRuns: () => [] },
+    gateway: { mintEnrol: () => ({ code: "c" }) },
+    provider: createOwnServerProvider({ call, box: "box-1" }),
+    now: () => w.time,
+    log: (level, msg) => w.logs.push(`${level} ${msg}`),
+    config: { machines: { url: "https://box.example", box: "box-1", releaseRoot: repo, stateFile: join(tmp(), "s.json"), settings: { projects: { p: { setup: "true" } }, maxMachines: Infinity, dailyUsd: Infinity } } },
+  });
+  t.after(() => plugin.stop());
+  w.plugin = plugin;
+  w.launch = () => plugin.prepare("p", { repoDir: repo });
+  w.task = (key) => plugin.machines.acquire({ runKey: key, projectId: "p", login: { token: "t" }, limitMs: HOUR });
+  w.ends = (key) => plugin.result({ key, git: { commits: 0, delivered: true, uncommitted: { count: 0, paths: [] } } });
+  w.refusals = () => w.logs.filter((l) => /has no room/.test(l) && l.startsWith("error")).length;
+  w.launch();
+  await until(() => w.images.length === 1);
+  await settled();
+  w.copy = w.images[0].name;
+  w.commit = () => {
+    writeFileSync(join(repo, "package-lock.json"), `{"v":${w.prepares}}`);
+    git("commit", "-qam", "d");
+  };
+  return w;
+}
+/** Enough for a build that is about to start, or to record its end, to have done so. */
+const settled = () => new Promise((r) => setTimeout(r, 500));
+
+/** The race: the launch asks for a rebuild and is given the old copy, and its task takes the only place before the rebuild does. */
+async function loses(w, key = "j:1") {
+  const release = w.hold();
+  assert.equal(w.launch().ready, true);
+  await until(() => w.prepares === 2);
+  await w.task(key);
+  release();
+  await until(() => w.refusals() === 1);
+  await settled();
+}
+
+test("a rebuild that found no room is made once the task's workspace rests, with no further launch", async (t) => {
+  const w = await oneRoom(t);
+  w.commit();
+  await loses(w);
+  assert.equal(w.prepares, 2, "not tried again while the task has the place");
+  await w.ends("j:1");
+  await until(() => w.images.some((i) => i.name !== w.copy));
+  await settled();
+  assert.equal(w.prepares, 3);
+});
+
+test("a rebuild that found no room is made once the task's workspace is removed", async (t) => {
+  const w = await oneRoom(t);
+  w.commit();
+  await loses(w);
+  await w.plugin.machines.remove("j:1", { whateverIsOnIt: true });
+  await until(() => w.images.some((i) => i.name !== w.copy));
+});
+
+test("a workspace freed before the refusal arrived is not missed", async (t) => {
+  const w = await oneRoom(t);
+  w.commit();
+  w.refusesAtOnce = true;
+  await w.task("j:1");
+  const release = w.hold();
+  w.launch();
+  await until(() => w.prepares === 2);
+  await w.ends("j:1");
+  release();
+  await until(() => w.images.some((i) => i.name !== w.copy));
+  assert.equal(w.prepares, 3);
+});
+
+test("a refusal for room does not hold up the next launch", async (t) => {
+  const w = await oneRoom(t);
+  w.commit();
+  await loses(w);
+  w.launch();
+  await until(() => w.prepares === 3);
+});
+
+test("a rebuild refused for another reason is not made when a workspace is freed, and waits 10 minutes as before", async (t) => {
+  const w = await oneRoom(t);
+  w.commit();
+  w.broken = true;
+  w.launch();
+  await until(() => w.logs.some((l) => /could not be prepared/.test(l)));
+  await settled();
+  await w.task("j:1");
+  await w.ends("j:1");
+  w.time += 10 * 60_000 - 1;
+  w.launch();
+  await settled();
+  assert.equal(w.prepares, 2);
+  w.time += 1;
+  w.launch();
+  await until(() => w.prepares === 3);
+});
+
+test("a failed install whose new try found no room is made once the workspace is free", async (t) => {
+  const w = await oneRoom(t, { failed: true });
+  w.time += 6 * HOUR;
+  const release = w.hold();
+  w.launch();
+  await until(() => w.prepares === 2);
+  await w.task("j:1");
+  release();
+  await until(() => w.refusals() === 1);
+  await settled();
+  assert.equal(w.prepares, 2);
+  await w.ends("j:1");
+  await until(() => w.prepares === 3 && w.images.length === 2);
+});
