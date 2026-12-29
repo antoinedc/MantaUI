@@ -184,12 +184,24 @@ export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_00
     }
   }
 
+  /** A model other than Claude is defined by a config file that arrived with the pack, read a moment later like a definition. */
+  async function knowsModel({ providerID, id }, directory, signal) {
+    for (const end = Date.now() + AGENT_WAIT_MS; ; await sleep(100)) {
+      const { data } = await call("GET", `/api/model?location%5Bdirectory%5D=${enc(directory)}`, { signal });
+      if (data.some((m) => m.providerID === providerID && m.id === id)) return;
+      if (Date.now() > end) throw new Error(`engine: it has no model "${providerID}/${id}"`);
+    }
+  }
+
   /** A session that already has this id is left as it is. */
   async function createSession({ id, directory, model, agent, ruleset, title }, { signal } = {}) {
     if (agent) await knowsAgent(agent, directory, signal);
+    const ref = modelRef(model);
+    // (Claude is built into the engine: its start waits for nothing more)
+    if (ref && ref.providerID !== "anthropic") await knowsModel(ref, directory, signal);
     await call("POST", "/api/session", {
       signal,
-      body: { id, location: { directory }, model: modelRef(model), ...(agent ? { agent } : {}), ...(ruleset ? { permissions: ruleset } : {}), ...(title ? { title } : {}) },
+      body: { id, location: { directory }, model: ref, ...(agent ? { agent } : {}), ...(ruleset ? { permissions: ruleset } : {}), ...(title ? { title } : {}) },
     });
     return id;
   }
