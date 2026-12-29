@@ -238,20 +238,26 @@ export function pinFrame(window, document, parent, kit, canvas) {
     if (show) ensureHost();
     clear();
     var results = [];
-    for (var i = 0; i < marks.length; i++) {
+    // a note made on the screen that shows is drawn last, so that another screen's on the same spot does not cover it
+    var order = [];
+    for (var k = 0; k < marks.length; k++) order.push(k);
+    if (views.length) order.sort(function (a, b) { return here(marks[a]) - here(marks[b]) || a - b; });
+    function here(x) { return x.screen && !kit.elsewhere(x.screen, views) ? 1 : 0; }
+    for (var o = 0; o < order.length; o++) {
+      var i = order[o];
       var m = marks[i];
       var hit = resolve(m);
       var unseen = views.length > 0 && !(hit.el && kit.showing(hit.el));
       if (unseen && m.screen && kit.elsewhere(m.screen, views)) {
-        results.push({ key: m.key, how: "away" });
+        results[i] = { key: m.key, how: "away" };
         continue;
       }
       if (!hit.el) {
-        results.push({ key: m.key, how: "none" });
+        results[i] = { key: m.key, how: "none" };
         continue;
       }
       var at = placeOf(m, hit);
-      results.push({ key: m.key, how: hit.how, x: round(at.x + 12), y: round(at.y + 12) });
+      results[i] = { key: m.key, how: hit.how, x: round(at.x + 12), y: round(at.y + 12) };
       if (!show || unseen) continue;
       var view = canvas ? canvas.clip(hit.el) : null;
       var seen = view ? inset(at.rect, view) : "";
@@ -494,6 +500,8 @@ export function pinFrame(window, document, parent, kit, canvas) {
   return {
     redraw: redraw,
     raise: raise,
+    /** Whether the person's notes are open: Esc is then the app's. */
+    open: function () { return show; },
     describe: describe,
     quoteOf: quoteOf,
     sim: sim,

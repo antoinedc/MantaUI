@@ -27,8 +27,12 @@ export function partsKit(window, document, locate) {
     if (isBoard(el) || svg(el) || !el.children.length || !el.parentElement) return false;
     for (var n = el.firstChild; n; n = n.nextSibling) if (n.nodeType === 3 && n.data.trim()) return false;
     var a = rect(el);
-    var b = rect(boardOf(el));
-    return Math.abs(a.left - b.left) <= 1 && Math.abs(a.top - b.top) <= 1 && Math.abs(a.right - b.right) <= 1 && Math.abs(a.bottom - b.bottom) <= 1;
+    var board = boardOf(el);
+    var b = rect(board);
+    // in the board's own pixels: a zoomed canvas must not change what a click selects
+    var k = board.offsetWidth ? b.width / board.offsetWidth : 1;
+    var near = 1.01 * k;
+    return Math.abs(a.left - b.left) <= near && Math.abs(a.top - b.top) <= near && Math.abs(a.right - b.right) <= near && Math.abs(a.bottom - b.bottom) <= near;
   }
   function passed(el) { return wrapper(el) || filler(el); }
   function isPart(el) {

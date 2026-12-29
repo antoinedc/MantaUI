@@ -11,7 +11,7 @@
 
 /* eslint-disable */
 export function canvasFrame(window, document, parent) {
-  var none = { pins: function () {}, ours: function () { return false; }, clip: function () { return null; }, reveal: function () {} };
+  var none = { pins: function () {}, tools: function () {}, ours: function () { return false; }, clip: function () { return null; }, reveal: function () {} };
   if (parent === window) return none;
 
   var NARROW = 760;
@@ -20,7 +20,6 @@ export function canvasFrame(window, document, parent) {
   var NAMEROOM = 28;
   var CONTROL = "a[href],area[href],button,input,select,textarea,label,summary,video,audio,canvas,[contenteditable],[draggable=true],[onclick],[tabindex],[role=button],[role=link],[role=tab],[role=slider]," +
     "[role=checkbox],[role=radio],[role=switch],[role=option],[role=menuitem],[role=textbox],[role=separator],[role=scrollbar]";
-  var TOOLS = ["use", "move", "hand", "text", "comment", "pen", "arrow", "box"];
 
   var cv = null; // the canvas element, while the boards are handled
   var plane = null;
@@ -31,7 +30,7 @@ export function canvasFrame(window, document, parent) {
   var full = null; // while Full size: what to put back
   var z = { x: 0, y: 0, s: 1 };
   var moved = false; // the person has panned or zoomed: stop refitting
-  var tool = "use";
+  var tools = null; // the toolbar and its glass (`tools.mjs`), when the served script has them
   var dark = false;
   var foot = 0;
   var heard = false;
@@ -146,6 +145,7 @@ export function canvasFrame(window, document, parent) {
       }
     }
     say();
+    if (tools) tools.draw();
   }
   function start(c, p, found) {
     cv = c;
@@ -229,6 +229,7 @@ export function canvasFrame(window, document, parent) {
     var gap = NAMEROOM;
     var best = null;
     base.style(plane, "transform", "none");
+    var under = tools && tools.shown() ? 36 : 0; // more room below the boards, so that the toolbar covers none of them
     for (var pass = 0; pass < 2; pass++) {
       margins(gap);
       best = null;
@@ -236,7 +237,7 @@ export function canvasFrame(window, document, parent) {
         var width = widths[i] ? Math.round(widths[i]) + "px" : "max-content";
         base.style(plane, "width", width);
         var b = bounds(gap);
-        var s = Math.min((W - 24) / (b.r - b.l), (H - 48) / (b.b - b.t), FITZOOM);
+        var s = Math.min((W - 24) / (b.r - b.l), (H - 48 - under) / (b.b - b.t), FITZOOM);
         if (!best || s > best.s + 0.001) best = { s: s, width: width, b: b };
       }
       var need = Math.ceil(NAMEROOM / Math.max(best.s, 0.05));
@@ -245,9 +246,9 @@ export function canvasFrame(window, document, parent) {
     }
     base.style(plane, "width", best.width);
     var w = (best.b.r - best.b.l) * best.s, h = (best.b.b - best.b.t) * best.s;
-    var tall = full ? H : Math.min(H, Math.ceil(h) + 48);
+    var tall = full ? H : Math.min(H, Math.ceil(h) + 48 + under);
     if (!full) base.style(cv, "height", tall + "px");
-    z = { s: best.s, x: (W - w) / 2 - best.b.l * best.s, y: 8 + Math.max(0, (tall - 48 - h) / 2) - best.b.t * best.s };
+    z = { s: best.s, x: (W - w) / 2 - best.b.l * best.s, y: 8 + Math.max(0, (tall - 48 - under - h) / 2) - best.b.t * best.s };
     return true;
   }
   function dress(next) {
@@ -394,6 +395,7 @@ export function canvasFrame(window, document, parent) {
   }
   function redrawPins() {
     if (pinsApi) pinsApi.redraw();
+    if (tools) tools.draw();
   }
 
   // ---- moving
@@ -464,6 +466,7 @@ export function canvasFrame(window, document, parent) {
     layout();
     raise(overlay);
     if (pinsApi) pinsApi.raise(true);
+    if (tools) tools.draw(true);
   }
   function leaveFull() {
     if (!full) return;
@@ -480,12 +483,15 @@ export function canvasFrame(window, document, parent) {
       apply();
       raise(overlay);
     }
+    if (tools) tools.draw(true);
   }
 
   // ---- input
   function pathOf(e) { return typeof e.composedPath === "function" ? e.composedPath() : [e.target]; }
-  function ours(e) { return !!overlay && pathOf(e).indexOf(overlay) >= 0; }
-  function inCanvas(e) { return !!cv && pathOf(e).indexOf(cv) >= 0; }
+  function named(e) { return !!overlay && pathOf(e).indexOf(overlay) >= 0; }
+  function ours(e) { return named(e) || (!!tools && tools.ours(e)); }
+  // (the tools' glass lies over the canvas: what happens on it happens on the canvas)
+  function inCanvas(e) { return !!cv && (pathOf(e).indexOf(cv) >= 0 || (!!tools && tools.glass(e))); }
   function live() { return !!cv && !narrow; }
   function element(e) { var t = pathOf(e)[0]; return t && t.nodeType === 1 ? t : t && t.parentElement; }
   function control(el) {
@@ -518,8 +524,8 @@ export function canvasFrame(window, document, parent) {
     }
     if (e.button !== 0) return;
     var el = element(e);
-    var free = space || tool === "hand";
-    if (!free && (control(el) || onScrollbar(e, el))) return;
+    var free = space || (!!tools && tools.tool() === "hand");
+    if (!free && ((tools && tools.glass(e)) || control(el) || onScrollbar(e, el))) return;
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, zx: z.x, zy: z.y, free: free, moved: false };
     if (free) stopIt(e);
   }
@@ -572,7 +578,8 @@ export function canvasFrame(window, document, parent) {
     if (swallow) window.setTimeout(function () { swallow = false; }, 0);
   }
   function click(e) {
-    if (!swallow || !inCanvas(e)) return;
+    // (wherever it lands: Electron 126 sends the click of a drag that began on the tools' glass to <html>)
+    if (!swallow) return;
     swallow = false;
     stopIt(e);
   }
@@ -607,17 +614,17 @@ export function canvasFrame(window, document, parent) {
   }
   function engaged() {
     var a = document.activeElement;
-    return !!full || hovering || pressed || (!!a && a !== document.body && (a === overlay || cv.contains(a)));
+    return !!full || hovering || pressed || (!!tools && tools.focused()) || (!!a && a !== document.body && (a === overlay || cv.contains(a)));
   }
   function keyDown(e) {
     if (e.key === "Tab") tabbed = true;
-    if (!live() || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    if (!live() || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || (tools && tools.claims(e))) return;
     var el = element(e);
     // a name or the zoom figure has the focus: Enter and Space are its own
     if (typing(el) || !engaged()) return;
     // a focused control elsewhere on the page keeps its keys, wherever the pointer rests
     if (el && !cv.contains(el) && !el.contains(cv) && !ours(e)) return;
-    var on = ours(e) || control(el);
+    var on = (ours(e) && !(tools && tools.surface(e))) || control(el);
     if (e.code === "Space") {
       if (on && tabbed) return;
       stopIt(e);
@@ -650,7 +657,6 @@ export function canvasFrame(window, document, parent) {
     var t = e.data && typeof e.data === "object" ? e.data.mantaTools : null;
     if (!t || typeof t !== "object" || t.v !== 1) return;
     heard = true;
-    if (TOOLS.indexOf(t.tool) >= 0) tool = t.tool;
     var newDark = t.dark === true;
     var newFoot = typeof t.foot === "number" && t.foot >= 0 && t.foot <= 1000 ? t.foot : foot;
     var changed = newDark !== dark || newFoot !== foot;
@@ -704,6 +710,22 @@ export function canvasFrame(window, document, parent) {
   return {
     pins: function (api) { pinsApi = api; },
     ours: ours,
+    tools: function (api) { tools = api; },
+    info: function () { return { cv: cv, valid: valid && !!cv, narrow: narrow, full: !!full, boards: count }; },
+    refit: refit,
+    /** The toolbar came or went: fit again, unless the person has moved the view. */
+    relayout: function () { if (cv && !moved) layout(); },
+    /** The boards' names and the zoom figure above whatever was shown after them. */
+    raiseNames: function () { if (overlay && overlay.isConnected) raise(overlay); },
+    /** Which of them an event is on: a board (its name), "figure", or null. */
+    part: function (e) {
+      if (!named(e) || !shadow) return null;
+      var keyed = /^key/.test(e.type) || (e.type === "click" && e.detail === 0);
+      var el = keyed || !shadow.elementFromPoint ? shadow.activeElement : shadow.elementFromPoint(e.clientX, e.clientY);
+      if (el === figure) return keyed && e.type !== "click" ? null : "figure";
+      var i = names.indexOf(el);
+      return i >= 0 && !(keyed && e.type !== "click") ? boards[i] : null;
+    },
     /** Where a mark on `el` may be drawn: null = anywhere. */
     clip: function (el) {
       if (!cv || narrow) return null;
