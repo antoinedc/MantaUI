@@ -1,0 +1,106 @@
+// The route from a task's machine to its model: `{ domain, path, headers, config }`. `headers` holds every secret (the key and every
+// configured header) and goes only to whatever adds them outside the machine. `config` is the engine's config file there: no secret.
+// Built from what OpenCode really uses (`GET /api/model` and its stored credential), so a provider needs no block in the user's config.
+// Paths, headers and the precedence below were observed on OpenCode 2.6.7.
+import { lookup as dnsLookup } from "node:dns/promises";
+import { BlockList, isIP } from "node:net";
+
+export const PLACEHOLDER = "placeholder-replaced-at-the-edge";
+const PROVIDERS = "@opencode/ai/providers/";
+const chat = { path: () => "/chat/completions", header: "authorization" };
+const responses = { path: () => "/responses", header: "authorization" };
+const messages = { path: () => "/messages", header: "x-api-key" };
+/** `http`: the package would otherwise open a WebSocket, which no header rule matches. */
+const PACKAGES = {
+  "openai-compatible": chat,
+  "openai-compatible/responses": responses,
+  openai: { ...responses, http: true },
+  "openai/responses": { ...responses, http: true },
+  "openai/chat": { ...chat, http: true },
+  anthropic: messages,
+  "anthropic-compatible": messages,
+  google: { path: (id) => `/models/${id}:streamGenerateContent`, header: "x-goog-api-key" },
+  "google/interactions": { path: () => "/interactions", header: "x-goog-api-key" },
+  openrouter: chat,
+  groq: chat,
+  mistral: chat,
+  deepseek: chat,
+  "zai/chat": chat,
+  "moonshot/chat": chat,
+  xai: { ...responses, http: true },
+};
+
+const notPublic = new BlockList();
+for (const [net, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16]]) notPublic.addSubnet(net, bits);
+for (const [net, bits] of [["::", 127], ["fc00::", 7], ["fe80::", 10]]) notPublic.addSubnet(net, bits, "ipv6");
+
+async function publicUrl(baseURL, key, lookup) {
+  let url;
+  try {
+    url = new URL(baseURL);
+  } catch {
+    throw new Error("its provider has no usable base URL");
+  }
+  if (url.protocol !== "https:") throw new Error("its provider's base URL is not https");
+  if (url.port) throw new Error("its provider's base URL names a port");
+  if (url.username || url.password || url.search || url.hash || baseURL.includes(key)) throw new Error("its provider's base URL holds a key, a login or a query");
+  const host = url.hostname;
+  const local = isIP(host.replace(/^\[|\]$/g, "")) || !host.includes(".") || /\.(local|localhost|internal|ts\.net)\.?$/.test(host);
+  const addresses = local ? [] : await lookup(host, { all: true }).catch(() => []);
+  if (!addresses.length || addresses.some((a) => notPublic.check(a.address, a.family === 6 ? "ipv6" : "ipv4"))) throw new Error("its provider's address is not a public one");
+  return url;
+}
+
+const SECRET_NAME = /key|token|secret|auth|password|credential|header/i;
+const plainSettings = (settings) => Object.fromEntries(Object.entries(settings ?? {}).filter(([k]) => !SECRET_NAME.test(k) && k !== "baseURL"));
+const some = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && !(typeof v === "object" && v && !Object.keys(v).length)));
+
+/** The model as the machine's config defines it: an allowlist, without any `headers`. */
+function definitionOf(m) {
+  return some({
+    modelID: m.modelID,
+    name: m.name,
+    package: m.package,
+    capabilities: m.capabilities,
+    limit: m.limit,
+    compatibility: m.compatibility,
+    settings: plainSettings(m.settings),
+    body: m.body,
+    variants: m.variants?.map((v) => some({ id: v.id, settings: plainSettings(v.settings), body: v.body })),
+  });
+}
+
+/**
+ * `model`: { providerID, modelID, variant? } of the task. `models()` → `GET /api/model`'s data; `apiKey(providerID)` → the active
+ * stored key or ""; `oauthToken(providerID)` → the active account's token or "". Throws the one reason its task stays on the box.
+ */
+export async function resolveRoute(model, { models, apiKey, oauthToken, lookup = dnsLookup }) {
+  const { providerID, modelID, variant } = model;
+  const found = (await models()).find((m) => m.providerID === providerID && m.id === modelID);
+  if (!found) throw new Error(`OpenCode has no model ${providerID}/${modelID}`);
+  const name = String(found.package ?? "").replace(PROVIDERS, "");
+  const kind = String(found.package ?? "").startsWith(PROVIDERS) && Object.hasOwn(PACKAGES, name) ? PACKAGES[name] : null;
+  if (!kind) throw new Error(`its provider's package (${found.package}) can't be given to a machine`);
+  if (await oauthToken(providerID)) throw new Error("its provider is signed in with an account, not an API key");
+  // (the account's key wins over the config's)
+  const key = (await apiKey(providerID)) || found.settings?.apiKey;
+  if (!key) throw new Error("no API key of its provider can be read");
+  const url = await publicUrl(String(found.settings?.baseURL ?? ""), key, lookup);
+  const base = url.pathname.replace(/\/+$/, "");
+
+  const configured = { ...found.headers, ...found.variants?.find((v) => v.id === variant)?.headers };
+  const headers = Object.fromEntries(Object.entries(configured).map(([k, v]) => [k.toLowerCase(), String(v)]));
+  // (the key wins over a configured header of the same name)
+  headers[kind.header] = kind.header === "authorization" ? `Bearer ${key}` : key;
+  if (Object.values(headers).some((v) => !/^[\x20-\x7e]+$/.test(v))) throw new Error("its provider has a header or key that can't be sent");
+
+  const definition = definitionOf(found);
+  const settings = some({ baseURL: `${url.origin}${base}`, apiKey: PLACEHOLDER, transport: kind.http ? "http" : undefined });
+  const config = { providers: { [providerID]: { package: found.package, settings, models: { [modelID]: definition } } } };
+  // a secret copied into a setting or a body (short header values such as a client's name are in ordinary text too)
+  const text = JSON.stringify(definition);
+  if (text.includes(key) && key.length >= 8) throw new Error("its model's definition holds the key");
+  if (Object.values(configured).some((v) => String(v).length >= 8 && text.includes(String(v)))) throw new Error("its model's definition holds a header's value");
+
+  return { domain: url.hostname, path: `${base}${kind.path(found.modelID ?? modelID)}`, headers, config };
+}
