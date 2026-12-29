@@ -28,6 +28,7 @@ describe("notes kept on the box", () => {
     fail = null;
     vi.useFakeTimers();
     api.artifactsPageChangesWrite.mockClear();
+    api.artifactsPageChangesSent.mockClear();
   });
   afterEach(() => {
     resetNotesForTest();
