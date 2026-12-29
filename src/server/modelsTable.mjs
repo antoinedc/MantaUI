@@ -295,13 +295,20 @@ export function createModelsTable({
     });
   }
 
-  function setMain({ key, on } = {}) {
+  /** A serialized change to the row `key` names, refused when the model is gone or locked as deprecated. */
+  function changeRow(key, change) {
     return serialize(async () => {
       const config = await configGet();
       const models = await loadModels(config);
       const row = buildTableRows({ models, config }).find((r) => r.key === key);
       if (!row) return { ...UNKNOWN_MODEL_REPLY };
       if (row.deprecatedLocked) return fail("deprecated-locked", "Enable this deprecated model first.");
+      return change({ config, models, row });
+    });
+  }
+
+  function setMain({ key, on } = {}) {
+    return changeRow(key, async ({ config, row }) => {
       // There is always a default and it is Main-available, so the default itself can't be hidden.
       if (!on && row.isDefault) return { ...DEFAULT_REQUIRED_REPLY };
       const hidden = new Set(strList(config?.deactivatedMainModels));
@@ -314,12 +321,7 @@ export function createModelsTable({
   }
 
   function setSub({ key, on } = {}) {
-    return serialize(async () => {
-      const config = await configGet();
-      const models = await loadModels(config);
-      const row = buildTableRows({ models, config }).find((r) => r.key === key);
-      if (!row) return { ...UNKNOWN_MODEL_REPLY };
-      if (row.deprecatedLocked) return fail("deprecated-locked", "Enable this deprecated model first.");
+    return changeRow(key, async ({ config, models, row }) => {
       const off = new Set(strList(config?.deactivatedSubagents));
       if (on) off.delete(key);
       else off.add(key);
