@@ -571,6 +571,10 @@ test("slimJobRecord: a finished, confirmed record drops the opening prompt, and 
   const goes = terminalJob({ launchState: "running", ...heavy() });
   assert.deepEqual(slimJobRecord(goes).permission, goes.permission);
   assert.equal(slimJobRecord({ ...goes, onBox: true }).permission, undefined);
+  // (so may a read-only one, which has no worktree; a routine's own stays on the box)
+  const reads = terminalJob({ launchState: "running", ...heavy(), worktree: null, isolation: "none" });
+  assert.deepEqual(slimJobRecord(reads).permission, reads.permission);
+  assert.equal(slimJobRecord({ ...reads, routine: { routineId: "r", runId: "u" } }).permission, undefined);
   const rec = terminalJob({ launchState: "running", ...heavy(), worktree: null });
   const slim = slimJobRecord(rec);
   assert.equal(slim.permission, undefined);

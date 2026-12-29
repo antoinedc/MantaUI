@@ -224,6 +224,9 @@ test("an agent's definition is the box's block with its compiled prompt; missing
   assert.deepEqual(await agentDefinition("agent-dev", { readConfig }), { description: "Dev", mode: "all", permission: block.permission, prompt: "You are Dev.\n" });
   await assert.rejects(agentDefinition("agent-ops", { readConfig }), /no definition of "agent-ops"/);
   await assert.rejects(agentDefinition("agent-gone", { readConfig }), /compiled prompt of "agent-gone"/);
+  // the engine's own agent needs none; one this box gives a prompt still travels
+  assert.equal(await agentDefinition("build", { readConfig }), null);
+  assert.equal((await agentDefinition("build", { readConfig: async () => ({ agent: { build: { prompt: "Mine." } } }) })).prompt, "Mine.");
 });
 
 test("a question or permission request from a machine reaches the server once, from the stored event and not from the live one", async (t) => {

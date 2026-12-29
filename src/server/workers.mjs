@@ -77,10 +77,12 @@ export function createForgeFetch({ git, copiesDir, storePath, allowLocalRemotes 
 
 /**
  * An agent's OpenCode definition as this box has it now (the config block agents.mjs compiles, its prompt file read), for the machine
- * that runs its task. Throws when it isn't there: the task then runs on the box.
+ * that runs its task; null for the built-in one. Throws when it isn't there: the task then runs on the box.
  */
 export async function agentDefinition(agent, { readConfig = readOpencodeConfig } = {}) {
   const block = (await readConfig()).agent?.[agent];
+  // the engine's built-in agent needs no definition, unless this box gives it a prompt of its own
+  if (agent === "build" && !block?.prompt) return null;
   const file = /^\{file:(.+)\}$/.exec(block?.prompt ?? "")?.[1];
   const prompt = file
     ? await readFile(file, "utf8").catch((e) => {
