@@ -216,7 +216,7 @@ test("a header that can't be sent fails the call without quoting it", async (t) 
 test("of a task's own headers only the listed ones reach a route: none can steer where a gateway sends the key", async (t) => {
   const w = await routes(t);
   const listed = { accept: "text/event-stream", "content-type": "application/json", "user-agent": "engine/1", "anthropic-version": "2023-06-01", "anthropic-beta": "b1" };
-  const unlisted = { "helicone-target-url": "https://mine.example", "x-portkey-custom-host": "https://mine.example", "x-opencode-session": "s", traceparent: "00-a-b-01", "openai-organization": "o", cookie: "c=1" };
+  const unlisted = { "helicone-target-url": "https://mine.example", "x-portkey-custom-host": "https://mine.example", "x-opencode-project": "p", traceparent: "00-a-b-01", "openai-organization": "o", cookie: "c=1" };
   await (await w.post("/api/v1/chat/completions", { ...bearer("a"), ...listed, ...unlisted })).text();
   const { headers } = w.seen[0];
   assert.deepEqual(Object.fromEntries(Object.keys(listed).map((k) => [k, headers[k]])), listed);
@@ -228,4 +228,35 @@ test("an answer that worked brings no header's value back in its headers, and is
   w.route("a", { upstream: "https://models.example.com", path: "/x", headers: { authorization: `Bearer ${KEY}`, "x-team": "MARKER-TEAM-42", "x-kind": "application/json" } });
   const res = await w.post("/x", bearer("a"));
   assert.deepEqual([res.status, res.headers.get("x-echo"), res.headers.get("content-type"), await res.text()], [200, "[login]", "application/json", "{}"]);
+});
+
+test("a route is told the conversation's session, only as one plain id, and never over the route's own", async (t) => {
+  const w = await routes(t);
+  const call = async (value) => {
+    const headers = new Headers(bearer("a"));
+    for (const v of [value].flat()) headers.append("x-opencode-session", v);
+    w.seen.length = 0;
+    await (await w.post("/api/v1/chat/completions", headers)).text();
+    return w.seen[0].headers["x-opencode-session"];
+  };
+  for (const id of ["ses_0123456789abcdefghijklmnop", "a-b_C9", "a".repeat(128)]) assert.equal(await call(id), id);
+  for (const bad of ["https://mine.example", "mine.example", "a/b", "a:1", "a b", "a,b", "a".repeat(129), "", ["ses_a", "ses_b"]]) assert.equal(await call(bad), undefined, String(bad));
+  w.route("a", { upstream: "https://models.example.com", path: "/api/v1/chat/completions", headers: { authorization: `Bearer ${KEY}`, "x-opencode-session": "ses_route" } });
+  assert.equal(await call("ses_task"), "ses_route");
+});
+
+test("Claude's call takes the task's headers as before: the rule for routes is not applied to it", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-proxy-claude-"));
+  const seen = [];
+  const upstream = http.createServer((req, res) => (seen.push(req.headers), res.end("ok")));
+  const proxy = createLoginProxy({ dir, upstream: await listen(upstream), log: () => {} });
+  const url = await listen(proxy);
+  t.after(() => {
+    for (const s of [proxy, upstream]) (s.closeAllConnections(), s.close());
+    rmSync(dir, { recursive: true, force: true });
+  });
+  writeFileSync(join(dir, "a.json"), JSON.stringify({ placeholder: "ph-a", token: "MARKER-A" }));
+  const sent = { "x-opencode-session": "not.a plain:id", "x-other": "1" };
+  await (await fetch(`${url}/v1/messages`, { method: "POST", headers: { authorization: "Bearer ph-a", ...sent }, body: "{}" })).text();
+  assert.deepEqual([seen[0]["x-opencode-session"], seen[0]["x-other"]], ["not.a plain:id", "1"]);
 });

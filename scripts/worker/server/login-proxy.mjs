@@ -23,9 +23,16 @@ const digest = (s) => createHash("sha256").update(s).digest();
 /**
  * All a task's call may bring to a route, beside the route's own headers. Never more by default: some gateways take their
  * destination from a header, and the key would go there with the call. What OpenCode 2.6.7 sends besides these (traceparent, b3,
- * x-session-*, x-opencode-*, OpenRouter's http-referer and x-title) only traces or names the caller.
+ * x-session-*, the other x-opencode-*, OpenRouter's http-referer and x-title) only traces or names the caller.
  */
 const PASSED = ["accept", "content-type", "content-length", "user-agent", "anthropic-version", "anthropic-beta"];
+/**
+ * OpenCode Go refuses a model call without it, and its pay-as-you-go models cache by it
+ * (https://opencode.ai/docs/console/gateways/#sessions). Passed only as one plain id: nothing that could be read as an address.
+ * (A repeated header arrives joined with a comma.)
+ */
+const SESSION = "x-opencode-session";
+const PLAIN_ID = /^[A-Za-z0-9_-]{1,128}$/;
 /** An answer's headers that say how to read it: left as they are, also when a route's header has the same value. */
 const FRAMING = ["content-type", "content-length"];
 /** An error answer larger than this is not passed on: it can't be searched for the key. */
@@ -130,7 +137,8 @@ export function createLoginProxy({ dir, upstream = UPSTREAM, log = console.log, 
     }
     const to = routeTarget(entry.upstream);
     // `accept-encoding`: an error answer is searched for the key, which a packed one would hide
-    const headers = { ...Object.fromEntries(Object.entries(req.headers).filter(([k]) => PASSED.includes(k))), ...entry.headers, "accept-encoding": "identity" };
+    const own = Object.entries(req.headers).filter(([k, v]) => PASSED.includes(k) || (k === SESSION && PLAIN_ID.test(v)));
+    const headers = { ...Object.fromEntries(own), ...entry.headers, "accept-encoding": "identity" };
     forward(req, res, { request: send }, { protocol: "https:", hostname: to.hostname, port: 443, method: "POST", path: `${path}${query}`, headers, agent, lookup }, secretsOf(entry.headers));
   }
 
