@@ -10,8 +10,71 @@ Desktop and Server share one version number (`package.json`); iOS has its own
 
 ## Unreleased
 
+## 1.7.0 — Server + Desktop · iOS 1.6.0 — 2026-12-29
+
+<!-- highlights
+headline: What's new in Manta 1.7.0
+items:
+  - title: Your own servers
+    icon: zap
+    text: Add servers you own and Manta runs suitable tasks there, with the same tools, skills and files.
+    action: settings:servers
+  - title: Keep writing during a handoff
+    icon: message-square
+    text: Messages you send while a chat moves to a fresh session wait, then run in order.
+  - title: Mockups you can explore
+    icon: sparkles
+    text: Pan and zoom designs side by side, and notes you leave reopen the screen you wrote them on.
+-->
+
+Ships: Server `server-v1.7.0`, Desktop `mac-v1.7.0` / `win-v1.7.0`, iOS
+`ios-v1.6.0`, Website `web-v1.7.0` (publishes the server update manifest and
+website changes). Gateway unchanged.
+
+### Before you update
+- **Running work is interrupted.** The update restarts the server. Update when nothing important is running.
+- **Some older secrets must be saved again.** A secret saved from Manta's own chat for one project may no longer reach that project. If a task says it can't use one, save it again in that project's chat.
+- **Update the server along with the app.** The new Servers page and the handoff queue need both.
+
+### Your own servers and Freestyle
+- **Add your own servers.** Settings → Servers gives you a one-time command to run on a server; suitable tasks then run there. Removing a server warns you about running tasks and unsaved work.
+- **See and limit usage.** The same page shows what Freestyle machines cost and where their time goes, and lets you set how many tasks run at once, dollars a day and machines at once.
+- **Tasks work the same everywhere.** On another machine a task has the same instructions, skills, commands, attached files and secrets as on your server, limited to its own project's secrets and the shared ones.
+- **Fewer lost tasks.** Machines get longer to start, a task short of memory goes on, and commits on a rewritten branch come back.
+
+### Chats
+- **Keep writing during a handoff** on desktop and iPhone. A full chat now hands off by itself before it is compacted, when automatic handoff is on.
+- **A quieter progress line.** While the agent works you see one word and the token count; open it for the time, commands and failures.
+- **The project opens on the chat you last wrote in.**
+- **`@` only calls an agent at the start of a message.** Anywhere else it is plain text.
+- **Your typed answer is sent alone** when a question allows one choice.
+- **Fewer notifications.** Manta decides what is worth a push. Unanswered questions, reminders and problems that stop Manta still reach you.
+
+### Pages and mockups
+- Mockups with several designs open on a canvas you can pan, zoom and show full size.
+- Notes on a page are kept on your server, and a note reopens the screen it was made on.
+- A link that can't open says why.
+
+### Agents and routines
+- Choose an agent's model with the same picker as in chat, with a default effort and fast mode.
+- Tasks can search and read your shared knowledge.
+- Routines run even when their project has no open chat, and repeated failures show as one unread item.
+
+### iOS
+- **Pages open inside the app**, with their earlier versions.
+- **Project pages** show what is waiting, next and earlier, and each task opens with its details and actions.
+- **Browse a project's files**, preview them and share them.
+- **Files, pages and routines** made in a chat show as cards under the reply.
+- Images from outside addresses are no longer loaded in messages and files.
+
 ### Server
-- Conversations idle for two weeks are now stored compressed. Nothing is deleted; they open as before, sometimes a few seconds later.
+- Conversations idle for two weeks are stored compressed. Nothing is deleted; they open and search as before, sometimes a few seconds later.
+- One command that runs out of memory no longer stops all other work.
+- Several slow look-ups no longer freeze the server.
+
+### Security
+- Project secrets stay within their project, also in Manta's own chats.
+- The check that stops agents from publishing CI configuration changes can no longer be bypassed with rewritten git history.
 
 ## 1.6.1 — Server — 2026-12-26
 
