@@ -71,9 +71,7 @@ export function usePageCheck({ page, src, shownId, loaded, title }: { page: Arti
   useEffect(() => {
     if (waiting === null) return;
     giveBack();
-    // Taken from the app itself (a box being typed in), the window says so and they go straight back. No event says that a frame took them from another frame, so it is also looked at while the check runs.
-    const taken = () => setTimeout(giveBack, 0);
-    window.addEventListener("blur", taken);
+    // (no event says that a frame took the keys from another frame, so it is looked at while the check runs)
     const watch = setInterval(giveBack, 50);
     const timer = setTimeout(() => {
       giveBack();
@@ -81,7 +79,6 @@ export function usePageCheck({ page, src, shownId, loaded, title }: { page: Arti
       setRun(null);
     }, CHECK_WAIT_MS);
     return () => {
-      window.removeEventListener("blur", taken);
       clearInterval(watch);
       clearTimeout(timer);
     };
