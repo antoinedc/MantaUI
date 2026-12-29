@@ -191,3 +191,11 @@ test("a result names a saved state only when it is the one the box wrote", async
   await until(() => s.rig.results.length === 2);
   assert.equal(s.rig.results[1].git.kept, undefined);
 });
+
+test("a folder the code never came to has nothing to save", async (t) => {
+  const s = await setup(t);
+  const empty = join(s.rig.dir, "empty");
+  assert.deepEqual(await s.machine.keep({ ...s.ids, path: empty, baseSha: s.rig.baseSha }), { kept: null });
+  git(s.rig.dir, "init", "--quiet", empty);
+  assert.deepEqual(await s.machine.keep({ ...s.ids, path: empty, baseSha: s.rig.baseSha }), { kept: null });
+});

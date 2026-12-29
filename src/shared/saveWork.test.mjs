@@ -51,6 +51,13 @@ async function restore({ top, repo }, state) {
 }
 const read = (dir, path) => readFile(join(dir, path), "utf8");
 
+test("it imports only Node's own modules: the box sends the file to machines as it is", async () => {
+  const source = await readFile(new URL("./saveWork.mjs", import.meta.url), "utf8");
+  const imported = [...source.matchAll(/^import .* from "([^"]+)";$/gm)].map((m) => m[1]);
+  assert.ok(imported.length);
+  assert.deepEqual(imported.filter((m) => !m.startsWith("node:")), []);
+});
+
 test("nothing to save: a clean folder whose commits the box holds, ignored files aside", async (t) => {
   const s = await machine(t);
   await write(s.repo, "debug.log", "ignored\n");

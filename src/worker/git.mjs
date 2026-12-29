@@ -115,7 +115,7 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
   const fetchedTips = async () => (existsSync(copy) ? lines(copy, ["for-each-ref", "--format=%(objectname)", "refs/heads"]) : []);
 
   async function keep({ jobId, attempt, baseSha, path = repo, signal }) {
-    if (!existsSync(join(path, ".git"))) return { kept: null }; // the code never came
+    if (!existsSync(join(path, ".git")) || !(await revParse(path, "HEAD"))) return { kept: null }; // the code never came
     // what the run's repository on the box holds: a bundle may build on these, and on nothing else
     const onBox = [];
     for (const rev of [baseSha, markOf(jobId, attempt)]) {
