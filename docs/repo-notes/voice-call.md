@@ -30,12 +30,24 @@ Spec `docs/superpowers/specs/2026-12-27-voice-mode-v1.md`; code `src/server/voic
   isn't a record of those days goes by passages (matching paragraphs, 12,000 characters). One sender rule (`senderRule`) says which `user`
   rows are his, in the window and among search hits. Secrets are removed from each whole record before any cut. The call's last question
   and answer on the same project go along; that answer is not a source, and an objection never gets the same one again. The writer returns
-  `happened` and `open`; a draft the check refuses is "I couldn't look that up". Spoken: 400 characters, what is open keeping its room (`SAY_MAX`, the desk uses the same). Its OpenCode calls take the interactive lane.
-  Time: the window's read starts while the command is being chosen (`lookup.ahead`, for the project named, else the last talked about, else the
-  one on screen; used once, within 15 s), and the search of older conversations isn't waited for beyond 3.5 s once all else is read. The
-  writer is told his other projects' names: a source may speak of them, and their news is not this project's.
+  `happened`, `open` and `detail` (only what the first two leave out). Its OpenCode calls take the interactive lane.
+  Time (spec `2026-12-29-voice-fluid-calls.md`, step 5): every read that needs only the project (window, running work, open questions, the
+  tracker's list and events, the summary) starts while the command is being chosen (`lookup.ahead`, for the project named, else the last talked
+  about, else the one on screen; used once, within 15 s). Code then decides how much to read. A **simple** question doesn't wait for the search
+  of older conversations or for opened tasks and sends at most 24,000 characters: what runs and waits, the window's newest 16,000 whole, then
+  passages of the rest. It takes the **full** reading (the sizes above, opened tasks, the search, not waited beyond 3.5 s once all else is
+  read) when he objects, names a time from before what the simple reading holds whole (`earliestNamed`), uses a name the window doesn't hold,
+  or the window wasn't all read. One full retry follows "not found" (unless already read in full) or a refused spoken part. A writer call with
+  no whole reply in 35 s is made again; 3 writer calls at most per question. Only the call's signal stops a lookup.
+  What it resolves (once, after every check): `say`, at most `room` characters (180), without task, PR or commit numbers; `detail`, what the
+  words leave out; `full`, for the bar, the whole answer with its numbers then the writer's detail, at most 1,200. `happened` and `open` pass
+  the facts check together; a `detail` that fails is dropped. The `lookup` log line says `mode` and `attempts`. The writer is told his other projects' names: a source may speak of them, and their news is not this project's.
   The writer is Claude Sonnet 5.5 at `low` effort when the box lists it under the Summary model's provider, else the Summary model
   (`answerWriter`); a call with an effort that fails, other than by abort or timeout, is asked once without it.
+- **What moved** (`records.mjs`, `createRecords`, built in `wiring.mjs`): what was merged, finished, runs or waits, per project, from the
+  tracker, the work feed and local `git log` on the default branch (no fetch, no model, no OpenCode), with the sentences that say it in both
+  languages. No command uses it yet.
+- **The bar** (`src/renderer/voiceCall/`): a `pending` card may be `kind: "message"` (wire `voiceWire.mjs`), and a line keeps its line breaks.
 - **News** (`news.mjs`, spec §7): push.mjs offers each notification before sending it (`setNewsOffer`); `desk.offer` answers null with no
   live call, so nothing waits. Otherwise a send can take up to 30 s: don't await `fireNotify` where the caller has a shorter time limit.
   push.mjs alone takes waiting news back (its own question answered or withdrawn, never a newer notification), through an abort signal. A
@@ -45,5 +57,5 @@ Spec `docs/superpowers/specs/2026-12-27-voice-mode-v1.md`; code `src/server/voic
 - Paid scripts, key by `META_API_KEY_FILE` only: `scripts/voice/probe.mjs` (held replies and timings), `drive.mjs` (a call against a fake
   window), `chooser-eval.mjs` (the chooser test; run it after changing the chooser's rules or a command's description).
 - `scripts/voice/answer-eval.mjs` (paid: one writer call per question; run on the box): the real lookup over questions from a file outside the
-  repo, printing each answer and its times; `--sandbox` writes through a throwaway OpenCode on this checkout's Claude plugin and prints the model
+  repo, printing each answer, its reading mode, times and sizes; `--full` forces the full reading, for comparing; `--sandbox` writes through a throwaway OpenCode on this checkout's Claude plugin and prints the model
   and effort really sent. Its header says how.

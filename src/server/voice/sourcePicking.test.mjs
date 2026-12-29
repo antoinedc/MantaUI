@@ -176,14 +176,15 @@ test("the writer is told the order, what nothing new means, to state no count, a
   assert.match(r.prompts[0], /where things stand/i);
   assert.match(r.prompts[0], /nothing new.*does not undo/i);
   assert.match(r.prompts[0], /no count of your own/i);
-  assert.match(r.prompts[0], /at most 200 characters.*only when a list he asked for did not fit/i);
+  assert.match(r.prompts[0], /only what the two spoken fields leave out, at most 1000 characters, empty when they say it all/);
+  assert.match(r.prompts[0], /never repeat in "detail"/i);
 });
 
-test("the detail shown is at most 200 characters, cut between words; the lengths of prompt and reply are counted", async () => {
+test("the detail shown is at most 1,000 characters, cut between words; the lengths of prompt and reply are counted", async () => {
   let written;
-  const r = rig({ said: NORA, reply: (s) => (written = { found: true, happened: "Nora replied.", detail: "word ".repeat(80), sources: [s.at(-1).id] }) });
+  const r = rig({ said: NORA, reply: (s) => (written = { found: true, happened: "Nora replied.", detail: "word ".repeat(300), sources: [s.at(-1).id] }) });
   const out = await r.ask("Has Nora replied?", "Nora replied");
-  assert.ok(out.detail.length <= 200 && out.detail.endsWith("word"), out.detail);
+  assert.ok(out.detail.length <= 1000 && out.detail.length > 990 && out.detail.endsWith("word"), out.detail);
   assert.equal(out.stats.promptChars, r.prompts[0].length);
   assert.equal(out.stats.replyChars, JSON.stringify(written).length);
 });
@@ -258,17 +259,17 @@ test("secrets are removed before the cut in the newest chats, a task's reason, i
     },
     reply: repeat,
   });
-  const out = await r.ask("Has Nora replied?", "Nora replied");
+  const out = await r.ask("Has Nora replied?", "Nora replied", { again: true });
   assert.match(r.prompts[0], /Set it\./);
-  for (const text of [r.prompts[0], out.say, out.detail]) noPartOfThem(text);
+  for (const text of [r.prompts[0], out.say, out.detail, out.full]) noPartOfThem(text);
 });
 
 test("a number across the detail's cut is removed whole", async () => {
-  const detail = `${"word ".repeat(38)}06 12 34 56 78 and more`;
+  const detail = `${"word ".repeat(198)}06 12 34 56 78 and more`;
   const r = rig({ said: [[at(11, 9), "Nora's number is 06 12 34 56 78."]], over: { trackerItems: async () => ({ items: [] }) }, reply: (s) => ({ found: true, happened: "Nora replied.", detail, sources: [s[0].id] }) });
   const out = await r.ask("Has Nora replied?", "Nora replied");
   assert.doesNotMatch(out.detail, /06|12/);
-  assert.ok(out.detail.length <= 200, out.detail);
+  assert.ok(out.detail.length <= 1000, out.detail);
 });
 
 test("a name past character 1,500 of a record counts, and its paragraph is sent", async () => {

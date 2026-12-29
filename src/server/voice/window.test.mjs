@@ -242,7 +242,7 @@ test("only what is sent is checked for secrets", async () => {
     records: Array.from({ length: 250 }, (_, i) => record(`m${i}`, at(11, 10) + i * 60_000, `Turn ${i}. ${"word ".repeat(200)}`)),
     over: { redactor: () => ({ redact: async (text) => (checked.push(text), { text, unavailable: false }) }) },
   });
-  await r.ask("Anything?", "nothing");
+  await r.ask("Anything?", "nothing", { again: true });
   assert.ok(checked.length <= r.sources().length + 2, `${checked.length} checked for ${r.sources().length} sent`);
 });
 
@@ -296,10 +296,11 @@ test("it is asked without it only once, and not at all after an abort or a timeo
   const refused = rig({ records: NORA_ONE, over: withLow, reply: () => { throw Object.assign(new Error("no"), { status: 400 }); } });
   assert.equal((await refused.ask("Has Nora replied?", "Nora replied")).say, FAILED);
   assert.equal(refused.models.length, 2);
-  for (const name of ["AbortError", "TimeoutError"]) {
+  // an abort that isn't the question's ends it; a call that timed out is made again as it was
+  for (const [name, levels] of [["AbortError", ["low"]], ["TimeoutError", ["low", "low", "low"]]]) {
     const r = rig({ records: NORA_ONE, over: withLow, reply: () => { throw Object.assign(new Error("stop"), { name }); } });
     assert.equal((await r.ask("Has Nora replied?", "Nora replied")).say, FAILED);
-    assert.equal(r.models.length, 1, name);
+    assert.deepEqual(r.models.map((m) => m.variant), levels, name);
   }
   const controller = new AbortController();
   const stopped = rig({ records: NORA_ONE, over: withLow, reply: () => { controller.abort(); throw new Error("stopped"); } });
@@ -504,26 +505,26 @@ test("the writer is told from when the sources are whole, and nothing when the w
   assert.doesNotMatch(part.prompts[0], /only extracts/);
 });
 
-test("a long answer keeps what is still open within 400 spoken characters, and is not cut at a month's dot", async () => {
+test("a long answer keeps what is still open within 180 spoken characters, and is not cut at a month's dot", async () => {
   const open = "The review by Nora is still awaited.";
   const happened = `${"The export went live and was checked. ".repeat(8)}It was confirmed on déc. 12 by the team, and then once more by everyone who looked at it.`;
   const r = rig({ records: [record("m1", at(12, 8), `${happened} ${open}`)], reply: (s) => ({ found: true, happened, open, sources: [s[0].id] }) });
   const out = await r.ask("What was done?", "done");
-  assert.ok(out.say.length <= 400, `${out.say.length}`);
+  assert.ok(out.say.length <= 180, `${out.say.length}`);
   assert.ok(out.say.endsWith(open), out.say);
-  assert.ok(out.say.length > 300, out.say);
+  assert.ok(out.say.length > 130, out.say);
   // the last sentence that fits ends with the month's dot: the whole sentence goes, not its end
   assert.doesNotMatch(out.say, /confirmed/);
 });
 
 test("a long list of what was done is shortened at a comma, not left out", async () => {
-  const happened = `Here is what I have. Live: ${Array.from({ length: 30 }, (_, i) => `the ${"abcdefghijklmnopqrstuvwxyzabcd"[i]} page of the shop`).join(", ")}.`;
+  const happened = `Here is what I have. Live: ${Array.from({ length: 12 }, (_, i) => `the ${"abcdefghijkl"[i]} page of the shop`).join(", ")}.`;
   const r = rig({ records: [record("m1", at(12, 8), happened)], reply: (s) => ({ found: true, happened, open: "", sources: [s[0].id] }) });
   const { say } = await r.ask("What was done?", "done");
   assert.match(say, /^Here is what I have\. Live: the a page of the shop, .* page of the shop\.$/);
-  assert.ok(say.length > 300 && say.length <= 400, say);
+  assert.ok(say.length > 130 && say.length <= 180, say);
   // no list: a condition cut off at its comma would say something else
-  const but = `Paid. The transfers were sent${" to the owner".repeat(20)}, but ${"not the last one ".repeat(12)}.`;
+  const but = `Paid. The transfers were sent${" to the owner".repeat(8)}, but ${"not the last one ".repeat(5)}.`;
   const other = rig({ records: [record("m1", at(12, 8), but)], reply: (s) => ({ found: true, happened: but, open: "", sources: [s[0].id] }) });
   assert.equal((await other.ask("What was paid?", "paid")).say, "Paid.");
 });
