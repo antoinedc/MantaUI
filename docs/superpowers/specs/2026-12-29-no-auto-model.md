@@ -68,13 +68,13 @@ Its **first** pick follows the provider order below: the first provider with a m
 ### Hidden work: the user's provider order
 Covers every class in `TASK_CLASSES`: notes, curation, checks, grading. Not titles, handoffs or summaries (Summary model), nor anything a person or conversation created: those keep their named model and never switch.
 
-**The rule, as shown to the user:** "Manta goes down your list, stops at the first provider with a usable model strong enough for the job, and uses the least powerful one that is enough, the cheapest if several are."
+**The rule, as shown to the user:** "For each job, Manta uses the first provider in your list with a model of the right size. If none has one, it uses the next stronger model available."
 
 1. **Needs** come from the class: strength (`nano` light, `mid` standard, `deep` strong), `contextBudget`, and the models to avoid.
 2. **Candidates:** models the user ticked for background work (`listRoutableModels("sub")`), that write text, whose known context is at least 1.25 × the budget, and that `modelUsability` says can run now. A signed-out or used-up provider therefore has none and is passed over.
-3. **Strong enough:** `describeModel().tier` is at or above the need. A model the guide doesn't know counts as light, after known ones.
-4. **Inside the provider:** lowest sufficient strength; then lowest list price (`blendedPrice` of `shared/summaryModel.mjs`), unpriced last; then id. Standard work takes a standard model even when a stronger one is there.
-5. **No provider fits:** a class that isn't `strict` tries once more one strength lower, as it could before, and the result is marked `weaker`. Then, and at once for a strict class, the existing typed refusal: `no-healthy-endpoint` when health or limits removed every candidate, else `no-qualifying-model`. Never the default model.
+3. **Strong enough:** `describeModel().tier` is at or above the need. A model the guide doesn't know counts as light.
+4. **Order among the strong enough:** lowest sufficient strength, then the user's provider order, then inside a provider: known before unknown models, lowest list price (`blendedPrice` of `shared/summaryModel.mjs`) with unpriced last, then id. So the first provider with a right-sized model wins even when a lower one is cheaper. When no provider has a right-sized one the job still runs, on the smallest stronger strength available and the first provider that has it; it is never refused because only stronger models exist.
+5. **Nothing strong enough:** a class that isn't `strict` tries once more one strength lower, as it could before, and the result is marked `weaker`. Then, and at once for a strict class, the existing typed refusal: `no-healthy-endpoint` when health or limits removed every candidate, else `no-qualifying-model`. Never the default model.
 6. **"Different from the checked model":** `checkModel.mjs` keeps its two tries, first without the checked model, then with it.
 
 Kept around it: one retry on another model after a provider failure, one step up after an invalid answer, and the single last-resort health probe.
@@ -87,7 +87,7 @@ Kept around it: one retry on another model after a provider failure, one step up
 |---|---|---|
 | Applies to | everything unnamed | hidden work only |
 | Who ranks providers | Manta, from a live cost estimate | the user |
-| Inputs | presets, benchmark percentiles, quota pace, eco level, cache mix, reliability, latency | order, tick, usable now, strength, context, list price |
+| Inputs | presets, benchmark percentiles, quota pace, eco level, cache mix, reliability, latency | strength, order, tick, usable now, context, list price |
 | Same state, same answer | hard to predict | yes, one pure function |
 | Seen by the user | a log line | the model per kind of work, before and after it runs |
 
@@ -122,8 +122,8 @@ interface HiddenWorkRow {
   strength: "light" | "standard" | "strong";
   model: { key: string; name: string; providerID: string } | null; // null: nothing fits now
   weaker?: true;                   // one strength below the need
-  passedOver: { providerID: string; reason: ProviderOrderRow["state"] | "not-strong-enough" | "context" }[];
-  last?: { key: string; name: string; at: number }; // the model it last used
+  // providers higher in the order (all, when model is null); "only-stronger": its strong-enough usable models are stronger than the chosen one
+  passedOver: { providerID: string; reason: ProviderOrderRow["state"] | "not-strong-enough" | "only-stronger" | "context" }[];
 }
 // providers:order-save  { order: string[]; version?: string }
 type ProviderOrderSaveResult = { ok: true; version: string } | { ok: false; error: string; stale?: true };
@@ -132,7 +132,6 @@ type ProviderOrderSaveResult = { ok: true; version: string } | { ok: false; erro
 - `state` is `ready` when any ticked model can run. The list makes no network or model call.
 - Save refuses, writing nothing: an id that isn't connected, a duplicate or missing id ("The list of providers is incomplete. Reload and try again."), or an old `version` (`stale: true`, "The providers changed since you opened this. Reload and try again.").
 - After a save, publish `models.updated`; the page reads the list again.
-- `last` is kept in `statePath("hidden-work.json")`, one entry per kind, written when a model is resolved for a run, never for the preview.
 
 | `work` id | Name | Classes | Strength |
 |---|---|---|---|
@@ -204,7 +203,7 @@ A row is computed with the largest context of its classes. `upgrade-verify` runs
 7. Every row of §12 has a test that its launch names a model; a project routine with an agent passes the agent's model.
 8. No screen or tool text offers Auto for a model.
 
-9. Hidden work, table-driven on one pure function: order wins over price; standard work picks standard over strong; an at-limit or signed-out provider is passed over and named; unknown model only for light work; strict never goes weaker; nothing fits → typed refusal; a budget refusal does not change provider; same input, same answer.
+9. Hidden work, table-driven on one pure function: order wins over price among models of equal strength; standard work picks standard over strong; a provider with only stronger models is passed over (`only-stronger`) for a right-sized one lower down; with no right-sized model anywhere the smallest stronger one runs; an at-limit or signed-out provider is passed over and named; unknown model only for light work; strict never goes weaker; nothing fits → typed refusal; a budget refusal does not change provider; same input, same answer.
 10. Reordering changes no chat, task, agent, routine or Summary model. An old `version` is refused and nothing is written. Preview and next run agree when nothing changed.
 
 ## 10. Dev briefs, in order
@@ -272,9 +271,4 @@ Not launchers of ours: `adoptSubagentJob` (OpenCode already started it), `capabi
 ## 13. Answers and what is left
 - **Never-run routines (answered):** keep what unassigned routines run on; `ROUTINE_FALLBACKS` stands.
 - **Hidden checks (answered):** the best fit from what is available, in a provider order the user sets (§5).
-
-| Open question | Options | Recommended |
-|---|---|---|
-| The first provider has only a stronger, dearer model than the job needs. What then? | use it, the order wins / go on to the next provider with a right-sized one | the order wins: it is what the user set, and the screen shows the model |
-
-The spec builds the recommended answer. The other one swaps two sort keys in `hiddenWorkModel.mjs`: strength before provider.
+- **The first provider has only a stronger, dearer model than the job needs (answered):** go on to the next provider with a right-sized one.
