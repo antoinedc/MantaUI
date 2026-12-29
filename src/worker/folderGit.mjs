@@ -22,5 +22,7 @@ export function createFolderGit() {
       return { headSha, commits: Number(await git(path, "rev-list", "--count", `${baseSha}..${headSha}`)), delivered: true };
     },
     stranded: async () => [],
+    /** The folder is the box's and stays: nothing of it is sent. */
+    keep: async () => ({ kept: null }),
   };
 }

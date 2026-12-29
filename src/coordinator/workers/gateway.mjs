@@ -2,7 +2,7 @@
 //
 //   POST /worker/v1/enroll          a code that works once, for 10 minutes → the machine's own credential (only hashes are kept)
 //   GET  /worker/v1  (WebSocket)    the link: frames are checked, rate limited and handed to the coordinator core one at a time
-//   …/runs/:jobId/:attempt/…        base.bundle, work.bundle, skills.bundle, pack files: only for the run this credential holds now
+//   …/runs/:jobId/:attempt/…        base.bundle, work.bundle, kept.bundle, skills.bundle, pack files: only for the run this credential holds now
 //
 // Nothing here is started by importing it, and nothing is stored before a machine enrols. The unit that wires it gives the core
 // `transmit` and `close` from the returned object and calls `core.restore()` and, every second, `core.tick()`.
@@ -10,7 +10,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, open, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pipeline } from "node:stream/promises";
+import { finished, pipeline } from "node:stream/promises";
 import { WebSocketServer } from "ws";
 import { loadPages } from "../../server/servePage.mjs";
 import { outboxRoot } from "../../shared/paths.mjs";
@@ -32,6 +32,8 @@ export const GATEWAY_LIMITS = Object.freeze({
   requestsPerMinute: 1200, // a pack is one request per file, up to 500, and a machine may have to start over
   /** Per attempt, kept in the store (tool calls: tools.mjs): frames and uploads, questions, subagents. Over one: revoked. */
   attemptBytes: ATTEMPT_BYTES,
+  /** Of them, left for the frames: a saved state that would reach into it is refused (429) before it costs the credential. */
+  keptReserveBytes: 16 * 1048576,
   attemptAsks: 64,
   attemptChildren: 200,
   sendBufferBytes: 16 * 1048576,
@@ -42,7 +44,7 @@ export const GATEWAY_LIMITS = Object.freeze({
 const PREFIX = HTTP.link;
 /** An OpenCode session id. It names folders on the box, so a machine's own word is held to it. */
 const SESSION_ID = /^ses_[A-Za-z0-9]+$/;
-const RUN_PATH = /^\/worker\/v1\/runs\/([A-Za-z0-9_.-]{1,128})\/([1-9][0-9]{0,8})\/(base\.bundle|latest\.bundle|work\.bundle|skills\.bundle|engine\.log\.gz|secrets|(pack|attachments|files)\/([0-9a-f]{64}))$/;
+const RUN_PATH = /^\/worker\/v1\/runs\/([A-Za-z0-9_.-]{1,128})\/([1-9][0-9]{0,8})\/(base\.bundle|latest\.bundle|work\.bundle|kept\.bundle|skills\.bundle|engine\.log\.gz|secrets|(pack|attachments|files)\/([0-9a-f]{64}))$/;
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const secret = () => randomBytes(32).toString("base64url");
 const reply = (res, status, body, headers = {}) => {
@@ -218,6 +220,11 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
     );
   }
 
+  /** A result says a state is saved only when it is the one this box wrote for that run; any other claim is dropped. */
+  function heldAsSaved({ jobId, attempt, git }) {
+    if (git.kept && git.kept.sha !== store.getDelivered(`kept:${runKey({ jobId, attempt })}`)) delete git.kept;
+  }
+
   /** What a link had queued: the sound frames go to the core together, in their order, to be stored in one transaction. */
   function handle(link, texts) {
     if (link.held) return void link.held.push(...texts);
@@ -249,6 +256,7 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
           return revoke(workerId, over);
         }
         const type = g.frame.type;
+        if (type === "job.result") heldAsSaved(g.frame.body);
         const foreign = (type === "conv.event" || type === "conv.ask") && stranger(workerId, g.frame);
         if (foreign && type === "conv.event") {
           if (foreign.early) link.early.push({ frame: g.frame, sessionId: foreign.sessionId });
@@ -469,7 +477,7 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
     const key = runKey({ jobId, attempt: Number(attempt) });
     const { run, sentence } = standing(workerId, key);
     if (!run) return reply(res, 403, { error: sentence });
-    const upload = what === "work.bundle" || what === "engine.log.gz" || kind === "files";
+    const upload = what === "work.bundle" || what === "kept.bundle" || what === "engine.log.gz" || kind === "files";
     if (req.method !== (upload ? "PUT" : "GET")) return reply(res, 405, { error: "method not allowed" });
     if (what === "secrets") return sendSecrets(req, res, workerId, key, run);
     if (what === "skills.bundle") return sendSkills(req, res, run);
@@ -488,10 +496,20 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
     }
     const max = what === "engine.log.gz" ? logs.maxBytes : kind === "files" ? MAX_FILE_BYTES : MAX_BUNDLE_BYTES;
     if (Number(req.headers["content-length"] ?? 0) > max) return reply(res, 413, { error: "The upload is over the size limit." }, { connection: "close" });
+    // (the attempt's quota is for keeping a machine from filling the box; a saved state must not cost the credential)
+    const room = what === "kept.bundle" ? limits.attemptBytes - limits.keptReserveBytes - store.quota(key).bytes : Infinity;
+    if (Number(req.headers["content-length"] ?? 0) > room) {
+      // read to its end first (at most the size limit above): an answer that cuts the upload is one the machine may never see
+      const cut = setTimeout(() => req.destroy(), limits.uploadMs);
+      req.resume();
+      await finished(req).finally(() => clearTimeout(cut));
+      return reply(res, 429, { error: "This task has sent too much to save more." });
+    }
     const timer = setTimeout(() => req.destroy(), limits.uploadMs);
     const counted = (bytes) => count(workerId, key, bytes);
     try {
       if (kind === "files") reply(res, 200, await files.receive(key, sha256, req, counted));
+      else if (what === "kept.bundle") reply(res, 200, await bundles.keep(run.run.jobId, run, req, req.headers[HEAD_HEADER], () => Boolean(standing(workerId, key).run), counted, room));
       else if (what === "engine.log.gz") reply(res, 200, await logs.receive(run.key, req, counted));
       else reply(res, 200, await bundles.receive(run, req, req.headers[HEAD_HEADER], () => Boolean(standing(workerId, key).run), counted));
     } finally {

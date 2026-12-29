@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { createAgentPublisher, isSafeRemoteUrl, scrubCredentials } from "./agentPublish.mjs";
 import { createGitRunner } from "./gitExec.mjs";
+import { createSaveWork } from "../shared/saveWork.mjs";
 import { sh } from "./fixtures/gitShell.mjs";
 
 const commit = (cwd, file, text, msg = `edit ${file}`) => {
@@ -1153,6 +1154,21 @@ test("#540: a default-branch commit rewritten to move the comparison point, then
     assert.equal(r.ok, false, JSON.stringify(r));
     assert.equal(r.error, "ci_check_failed");
     nothingLeft(w);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("a saved reference of unsaved work (refs/manta/kept) is not on the remote after a publish", async () => {
+  const w = world();
+  try {
+    commit(w.job, "a.txt", "a\n", "Add a");
+    writeFileSync(join(w.job, "left.txt"), "unsaved\n");
+    const { saveAnyway } = createSaveWork({ git: createGitRunner(), addTimeoutMs: 60_000 });
+    assert.ok((await saveAnyway({ worktree: w.job, taskId: "job-1", savedAt: Date.now() })).sha);
+    assert.equal((await w.publisher.publish({ sessionID: "job" })).pushed, true);
+    assert.equal(sh(w.remote, "for-each-ref", "refs/manta"), "");
+    assert.ok(sh(w.owner, "for-each-ref", "refs/manta/kept"), "it is on the box");
   } finally {
     w.cleanup();
   }

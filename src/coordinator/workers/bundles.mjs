@@ -2,6 +2,7 @@
 // uploads is opened in a throwaway repository that only borrows the box's objects, checked there (object format, one head, history shared
 // with the run's base, nobody else's commits on the branch), and only then moves ONE ref, the run's own branch, by compare-and-set. That
 // branch follows the machine's, also when the machine rewrote its history.
+// What the task left in no commit of that branch (HTTP.kept) goes the same way, to a reference of the box: `refs/manta/kept/<jobId>`.
 // Every git command is the server's hardened runner (no hook, argv never parsed by a shell) in a child process.
 import { createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, open, rename, rm, writeFile } from "node:fs/promises";
@@ -9,6 +10,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGitRunner } from "../../server/gitExec.mjs";
 import { statePath } from "../../shared/paths.mjs";
+import { KEPT_REF_PREFIX } from "../../shared/saveWork.mjs";
 
 export const MAX_BUNDLE_BYTES = 200 * 1048576;
 /** Of the objects an upload brings, once unpacked: a small bundle can hold a huge file. */
@@ -291,6 +293,77 @@ export function createBundles({ store, repoDir, git = createGitRunner({ defaultT
     if ((await tryOut(repo, "symbolic-ref", "-q", ref)) !== null) refuse(409, "The task's branch points at another ref; it is not moved.");
   }
 
+  /** The upload written to a file in `dir`: at most `max` bytes, and `count(bytes)` is told how many came. */
+  async function upload(dir, stream, max, count) {
+    const file = join(dir, "work.bundle");
+    let bytes = 0;
+    await pipeline(stream, capped(max, (n) => (bytes = n)), createWriteStream(file, { mode: 0o600 }))
+      .catch((e) => (e instanceof BundleError ? Promise.reject(e) : refuse(400, "The upload was cut off.")))
+      .finally(() => count(bytes));
+    return file;
+  }
+
+  /** The one ref of a bundle file, taken into a quarantine as `refs/quarantine/head` and checked there. → { q, fetch } */
+  async function unpack(dir, repo, file, head, ref) {
+    const q = await quarantine(dir, repo);
+    const fetch = ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules"];
+    // big files are streamed to disk, never held in memory
+    if ((await tryOut(q, ...SAFE_TRANSFER, "-c", "core.bigFileThreshold=8m", ...fetch, file, `${ref}:refs/quarantine/head`)) === null) refuse(400, "The bundle is incomplete or damaged.");
+    if ((await unpackedBytes(q)) > maxUnpackedBytes) refuse(413, "The upload is too large once unpacked.");
+    if ((await out(q, "cat-file", "-t", "refs/quarantine/head")) !== "commit" || (await out(q, "rev-parse", "refs/quarantine/head")) !== head) refuse(409, "The bundle's head is not that commit.");
+    return { q, fetch };
+  }
+
+  /** The objects of `q` into the project, under no ref: the check of every object runs again as they arrive. */
+  async function takeIn(repo, q, fetch) {
+    if ((await tryOut(repo, ...SAFE_TRANSFER, ...fetch, "--no-write-fetch-head", "--no-auto-maintenance", q, "refs/quarantine/head")) === null)
+      refuse(400, "These commits hold objects git refuses (a damaged or unsafe object).");
+  }
+
+  /**
+   * Keep what a task left in no commit of its branch: one commit shaped like a stash (saveWork.mjs), checked like delivered work. The
+   * box names the reference and writes the last commit itself, with its own clock: the 30 days are counted from that date, and a
+   * machine's is not trusted. → { sha }. `room` is what the attempt may still send.
+   */
+  async function keep(jobId, run, stream, head, stillHolds, count = () => {}, room = Infinity) {
+    const { dir: repo, baseSha } = plan(run);
+    if (!SHA.test(head ?? "")) refuse(400, "The upload must name its head commit.");
+    const ref = `${KEPT_REF_PREFIX}${jobId}`;
+    if ((await tryOut(repo, "check-ref-format", ref)) === null) refuse(409, "This task's work can't be given a reference.");
+    return admit(run.key, () =>
+      scratch(async (dir) => {
+        const file = await upload(dir, stream, Math.min(maxBytes, room), count);
+        return inTurn(run.key, async () => {
+          const heads = await bundleHeads(file);
+          if (heads.length !== 1 || heads[0].ref !== ref || heads[0].sha !== head) refuse(409, "The bundle must hold exactly the task's saved work at the named head.");
+          const { q, fetch } = await unpack(dir, repo, file, head, ref);
+          const [, ...parents] = (await out(q, "rev-list", "--parents", "-n", "1", head)).split(" ");
+          if (parents.length !== 2 || !(await isAncestor(q, parents[0], parents[1]))) refuse(409, "That is not a saved state of a folder.");
+          if ((await tryOut(q, "merge-base", baseSha, parents[0])) === null) refuse(409, "These commits share no history with the commit the task started from.");
+          await takeIn(repo, q, fetch);
+
+          const named = /^branch: (.+)$/m.exec(await out(repo, "log", "-1", "--format=%B", head))?.[1];
+          const branch = named && !named.startsWith("-") && (await tryOut(repo, "check-ref-format", `refs/heads/${named}`)) !== null ? named : "HEAD";
+          const date = `@${Math.floor(now() / 1000)} +0000`;
+          const env = { GIT_AUTHOR_NAME: "Manta", GIT_AUTHOR_EMAIL: "manta@localhost", GIT_AUTHOR_DATE: date, GIT_COMMITTER_NAME: "Manta", GIT_COMMITTER_EMAIL: "manta@localhost", GIT_COMMITTER_DATE: date };
+          const args = ["commit-tree", `${head}^{tree}`, "-p", parents[0], "-p", parents[1], "-m", `unsaved work of task ${jobId}\n\nbranch: ${branch}`];
+          const sha = (await git(["-C", repo, ...args], { env })).stdout.trim();
+
+          if (!stillHolds()) refuse(403, "This machine no longer holds that task.");
+          const old = await tryOut(repo, "rev-parse", "--verify", "--quiet", ref);
+          // an earlier state that differs stays under a name of its own; the same one sent again does not
+          const shape = async (commit) => out(repo, "rev-parse", `${commit}^{tree}`, `${commit}^1`, `${commit}^2^{tree}`, `${commit}^2^@`);
+          if (old && (await shape(old)) !== (await shape(sha))) await out(repo, "update-ref", `${ref}.${old.slice(0, 12)}`, old);
+          const moved = await tryOut(repo, "update-ref", "--no-deref", ref, sha, old ?? "0".repeat(sha.length));
+          if (moved === null) refuse(409, "The task's saved work changed while this was on its way.");
+          store.tx(() => store.putDelivered(`kept:${run.key}`, sha));
+          log("info", `run ${run.key}: what the task left is saved`);
+          return { sha };
+        });
+      }),
+    );
+  }
+
   /**
    * Take the run's new commits. `stream` is the upload, `head` the commit the machine says it is at, `stillHolds` is asked again right
    * before the branch moves. → { headSha, commits }; `count(bytes)` is told what was uploaded.
@@ -300,16 +373,7 @@ export function createBundles({ store, repoDir, git = createGitRunner({ defaultT
     if (!SHA.test(head ?? "")) refuse(400, "The upload must name its head commit.");
     return admit(run.key, () =>
       scratch(async (dir) => {
-        const file = join(dir, "work.bundle");
-        let bytes = 0;
-        await pipeline(
-          stream,
-          capped(maxBytes, (n) => (bytes = n)),
-          createWriteStream(file, { mode: 0o600 }),
-        )
-          .catch((e) => (e instanceof BundleError ? Promise.reject(e) : refuse(400, "The upload was cut off.")))
-          .finally(() => count(bytes));
-
+        const file = await upload(dir, stream, maxBytes, count);
         return inTurn(run.key, () => apply(dir, file));
       }),
     );
@@ -317,21 +381,14 @@ export function createBundles({ store, repoDir, git = createGitRunner({ defaultT
     async function apply(dir, file) {
       const heads = await bundleHeads(file);
       if (heads.length !== 1 || ![ref, "HEAD"].includes(heads[0].ref) || heads[0].sha !== head) refuse(409, "The bundle must hold exactly the task's own branch at the named head.");
-      const q = await quarantine(dir, repo);
-      const fetch = ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules"];
-      // big files are streamed to disk, never held in memory
-      if ((await tryOut(q, ...SAFE_TRANSFER, "-c", "core.bigFileThreshold=8m", ...fetch, file, `${heads[0].ref}:refs/quarantine/head`)) === null) refuse(400, "The bundle is incomplete or damaged.");
-      if ((await unpackedBytes(q)) > maxUnpackedBytes) refuse(413, "The upload is too large once unpacked.");
-      if ((await out(q, "cat-file", "-t", "refs/quarantine/head")) !== "commit" || (await out(q, "rev-parse", "refs/quarantine/head")) !== head) refuse(409, "The bundle's head is not that commit.");
+      const { q, fetch } = await unpack(dir, repo, file, head, heads[0].ref);
 
       if ((await tryOut(q, "merge-base", baseSha, head)) === null) refuse(409, "These commits share no history with the commit the task started from.");
       // The machine may have rewritten its history: a tip this run started from or delivered is replaced. Any other holds somebody else's commits.
       const current = await tryOut(repo, "rev-parse", "--verify", "--quiet", ref);
       if (current && current !== baseSha && current !== store.getDelivered(run.key) && !(await isAncestor(q, current, head))) refuse(409, "The task's branch has commits these don't contain.");
       await guardBranch(repo, branch, ref);
-      // the objects first, under no ref: the check of every object runs again as they arrive
-      if ((await tryOut(repo, ...SAFE_TRANSFER, ...fetch, "--no-write-fetch-head", "--no-auto-maintenance", q, "refs/quarantine/head")) === null)
-        refuse(400, "These commits hold objects git refuses (a damaged or unsafe object).");
+      await takeIn(repo, q, fetch);
       if (!stillHolds()) refuse(403, "This machine no longer holds that task.");
       if (current !== head) {
         const moved = await tryOut(repo, "update-ref", "--no-deref", "-m", "manta: delivered by the task's machine", ref, head, current ?? "0".repeat(head.length));
@@ -344,5 +401,5 @@ export function createBundles({ store, repoDir, git = createGitRunner({ defaultT
     }
   }
 
-  return { base, latest, receive, checkProject };
+  return { base, latest, receive, keep, checkProject };
 }
