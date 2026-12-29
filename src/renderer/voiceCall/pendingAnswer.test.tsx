@@ -4,6 +4,8 @@ import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mount, type Harness } from "../testHarness";
 
+vi.mock("../platform", async (load) => ({ ...(await load<object>()), IS_MAC: true }));
+import { refreshVoiceStatus } from "./availability";
 import { ANSWER_DONE_MS, endCall, setCallDeps, startCall } from "./call";
 import { fakeCall } from "./fakeCall";
 import { VoiceBar } from "./VoiceBar";
@@ -80,6 +82,54 @@ describe("the answer card", () => {
     expect(card()!.textContent).toContain("Split");
     act(() => f.box({ t: "pending_done", id: "p1", outcome: "sent" }));
     expect(card()!.textContent).toContain("Goes in 4 seconds");
+  });
+});
+
+describe("the card of a message passed to a project's chat", () => {
+  const MESSAGE = { ...PENDING, kind: "message", text: "Archive the old invoices in Harbor" } as const;
+  const speak = async (language: "en" | "fr") => {
+    (window as unknown as { api: object }).api = { voiceStatus: () => Promise.resolve({ available: true, language }) };
+    await refreshVoiceStatus();
+  };
+  afterEach(() => speak("en"));
+
+  it.each([
+    ["en", "answer", "Your answer", "Goes in 4 seconds", "Don’t send", "Answered.", "Not sent. The question is still open."],
+    ["en", "message", "Your message", "Goes in 4 seconds", "Don’t send", "Sent.", "Not sent."],
+    ["fr", "answer", "Ta réponse", "Envoi dans 4 secondes", "Ne pas envoyer", "Répondu.", "Pas envoyé. La question reste ouverte."],
+    ["fr", "message", "Ton message", "Envoi dans 4 secondes", "Ne pas envoyer", "Envoyé.", "Pas envoyé."],
+  ] as const)("%s %s: its label, the one button, then what became of it", async (language, kind, label, waiting, stop, sent, notSent) => {
+    await speak(language);
+    const f = await bar();
+    for (const [outcome, said] of [["sent", sent], ["not_sent", notSent]] as const) {
+      act(() => f.box({ ...MESSAGE, kind }));
+      expect(card()!.getAttribute("aria-label")).toBe(label);
+      expect([...card()!.querySelectorAll("p")].map((p) => p.textContent)).toEqual(["Harbor", MESSAGE.text, waiting]);
+      expect([...card()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual([stop]);
+      act(() => f.box({ t: "pending_done", id: "p1", outcome }));
+      expect(card()!.querySelector(".voice-pending-state")!.textContent).toBe(said);
+      expect(announced()).toBe(said);
+      expect(card()!.querySelector("button")).toBeNull();
+    }
+  });
+
+  it("Don't send tells the box, and a failure shows the box's sentence", async () => {
+    const f = await bar();
+    act(() => f.box(MESSAGE));
+    act(() => button()!.click());
+    expect(f.ofType("dont_send")).toEqual([{ t: "dont_send", id: "p1" }]);
+    act(() => f.box({ t: "pending_done", id: "p1", outcome: "failed", message: "I don't know if it went. Check Harbor's chat." }));
+    expect(card()!.textContent).toContain("I don't know if it went. Check Harbor's chat.");
+  });
+});
+
+describe("the bar's line", () => {
+  it("is replaced, not added to, when the box says the same line again, and keeps its line breaks", async () => {
+    const f = await bar();
+    act(() => f.box({ t: "said", id: "s1", text: "Harbor merged the calendar fix." }));
+    const list = "Harbor merged the calendar fix.\nLantern finished the export task.";
+    act(() => f.box({ t: "said", id: "s1", text: list }));
+    expect(q(".voice-bar-line")!.textContent).toBe(list);
   });
 });
 
