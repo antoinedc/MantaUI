@@ -1082,6 +1082,25 @@ test("agent_trial_read pages the redacted transcript 20 000 characters at a time
   }
 });
 
+test("a call from a machine is held for no longer than it says, and never longer than the wait limit", async () => {
+  const f = await rig();
+  try {
+    f.w.outcome = "hang";
+    const waited = async (waitMs, mostMs, n) => {
+      const held = [];
+      const t = f.make({ waitMs, setTimeoutFn: (fn, ms) => (held.push(ms), setTimeout(fn, 0)) });
+      const { trialId } = await t.create({ ...f.input(), callID: `call_c${n}` });
+      held.length = 0;
+      assert.equal((await t.wait({ sessionID: "ses_child", messageID: "msg_w", callID: `call_w${n}`, trialId, ...(mostMs ? { mostMs } : {}) })).state, "running");
+      return held[0];
+    };
+    assert.equal(await waited(240_000, 45_000, 1), 45_000);
+    assert.equal(await waited(30, 45_000, 2), 30);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("wait returns after at most the wait limit with the cases as they are; a finished trial returns at once", async () => {
   const f = await rig();
   try {

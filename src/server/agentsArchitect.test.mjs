@@ -2393,6 +2393,21 @@ test("agent_propose is refused while the task has a question open, with a proces
   }
 });
 
+test("agent_propose is refused after a question that ends the task: `askedUser` alone doesn't say it was answered (a machine could go on after asking)", async () => {
+  const f = await proposeFixture();
+  try {
+    const mismatch = { researchSays: "The entry says to do B first.", matches: false, why: "The request asks for A instead.", basis: ["rl_subject"] };
+    f.w.jobs[0].askedUser = true;
+    f.w.jobs[0].decision = { questions: [{ question: "A or B?" }] };
+    assert.match((await propose(f, { fitCheck: mismatch })).error, /still open/);
+    assert.equal((await storeOrEmpty(f)).changes?.length ?? 0, 0);
+    delete f.w.jobs[0].decision; // the answer resumes the task without it
+    assert.equal((await propose(f, { fitCheck: mismatch })).ok, true);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 // ---- agent screens §5.1: a handoff into a project the specialist has no seat in seats it there ----
 
 test("a handoff into an unseated project creates the seat (added by handoff) and stamps the job; a second one stamps nothing; a refused or declined launch takes the seat back", async () => {

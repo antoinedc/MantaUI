@@ -15,12 +15,12 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { resourceSnapshot } from "../server/resourceSnapshot.mjs";
+import { TOOL_SCOPE } from "../server/toolScopes.mjs";
 import { FileRefusal } from "./files.mjs";
 
 const NO_SEAT = { seatId: null, live: true }; // the Claude add-on then uses its placeholder login, which the edge replaces
-/** A task's session is never a chat Manta leads, never the Architect, never handed off. */
+/** A task's session is never a chat Manta leads, never handed off. */
 const LOCAL = {
-  "GET /api/agents/tool-set": { keep: [] },
   "GET /api/agents/lead-brief": { text: "" },
   "GET /api/handoff/result-wake": { verdict: "run" },
   // the box's guard keeps a chat to its project's folders; this machine holds only the task's own, and an edit must not need the link
@@ -47,12 +47,14 @@ const FAILED = {
 
 const digest = (s) => createHash("sha256").update(s).digest();
 
-export function createLoopback({ token, core, conversationOf, rootConversation, flush, deliver, fetchCopy, prepareFile = async (_convId, _pathname, payload) => payload, secretFile = async () => { throw new Error("this worker keeps no secrets"); }, ulid, ready, log = () => {} }) {
+export function createLoopback({ token, core, conversationOf, rootConversation, flush, deliver, fetchCopy, prepareFile = async (_convId, _pathname, payload) => payload, architect = () => false, secretFile = async () => { throw new Error("this worker keeps no secrets"); }, ulid, ready, log = () => {} }) {
   async function answer(req) {
     if (token && !timingSafeEqual(digest(req.headers.authorization ?? ""), digest(`Bearer ${token}`))) return [401, { error: "unauthorized" }];
     const url = new URL(req.url, "http://127.0.0.1");
     const local = `${req.method} ${url.pathname}`;
     if (Object.hasOwn(LOCAL, local)) return [200, LOCAL[local]];
+    // which groups of Manta's tools the session keeps (src/server/toolScopes.mjs)
+    if (local === "GET /api/agents/tool-set") return [200, { keep: architect() ? [TOOL_SCOPE.architect] : [] }];
     if (local === "GET /api/resource-snapshot") {
       const snapshot = await resourceSnapshot({ directory: url.searchParams.get("directory") });
       return [snapshot.ok ? 200 : 400, snapshot];

@@ -1111,11 +1111,12 @@ export function createAgentTrials({
     const got = await bindTrial(input, "agent_trial_wait", ["trialId"]);
     if (got.error) return refuse(got.error);
     const t = got.trial;
+    const most = Number.isInteger(input.mostMs) && input.mostMs > 0 ? Math.min(waitMs, input.mostMs) : waitMs; // (a call from a machine is held for less)
     if (!t.settled && t.done) {
       let timer;
       await Promise.race([
         t.done,
-        new Promise((resolve) => (timer = setTimeoutFn(resolve, waitMs))), // (a pending request keeps the loop alive anyway)
+        new Promise((resolve) => (timer = setTimeoutFn(resolve, most))), // (a pending request keeps the loop alive anyway)
       ]);
       clearTimeoutFn(timer);
     }

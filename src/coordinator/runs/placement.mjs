@@ -10,7 +10,6 @@ function unsuitable(job) {
   if (job.onBox) return "the lead kept it on the box";
   if (!job.launch?.model) return "no model named";
   if (job.routine && !job.routine.mayLeave) return "a routine that was not cleared to leave the box";
-  if (job.architect) return "the Architect";
   return null;
 }
 

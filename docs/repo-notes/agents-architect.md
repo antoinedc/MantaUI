@@ -39,3 +39,15 @@ through `dispatchPrompt` (= `buildDispatchPrompt`), and `checkTrial` refuses a t
   --local --no-hardlinks` of a project with 889 MB of git data took 46–48 s and 926 MB of disk per run. The root disk had 4.0 GB free and a copy is refused below 3× the git data
   (2.7 GB), so a higher limit would turn queueing into "Not enough disk space" failures, or leave the root disk nearly full. Memory and CPU would allow ~4; disk allows 2.
 
+
+## The Architect's task may run on a machine (2026-12-29)
+
+- Placed like any other read-only task (`placement.mjs`): it goes when its folder is a project with a commit and nothing uncommitted. Started outside a project it has no commit, so it stays.
+- Its seven routes are in `ALLOWED` (`src/coordinator/workers/tools.mjs`, `architect: true`): only a run the box started as `agent-architect` passes, never a run whose rules
+  allow every tool. The session is written from the run, and `bindArchitect` checks the task's stamp again. Trials still run on the box.
+- On the machine the tool-set question is answered there (`src/worker/loopback.mjs`), from the run's agent. A worker that doesn't say it knows `architect` (`knows.mjs`) would take
+  these tools away, so it is not offered the run: the launch gives up and the box takes the task.
+- `agent_trial_wait` is held 45 s for a machine (4 minutes on the box): a tool call there is given up after 55 s.
+- **The machine writes its own conversation, so never rest a check of `propose` on it.** What `propose` relies on is the box's: the job and its stamp, the prompts of its rounds, the
+  text of the fetched sources and the recorded searches, the trials' results, the open questions. `askedUser` alone doesn't say the user answered: a task with a `decision` is refused.
+- An answer that leaves the box passes the secret scanner (`architectOffBox.mjs`): `agent_read` refuses an agent whose files hold a secret, `agent_propose` redacts.

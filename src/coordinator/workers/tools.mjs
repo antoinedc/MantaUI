@@ -4,6 +4,7 @@
 import { stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { outboxRoot } from "../../shared/paths.mjs";
+import { isArchitectRun } from "../../shared/workerProtocol/knows.mjs";
 import { fileArg } from "../../worker/toolFileArgs.mjs";
 import { ATTEMPT_BYTES, bucket } from "./limits.mjs";
 
@@ -14,6 +15,8 @@ const get = (args, extra = SESSION) => ({ method: "GET", args, ...extra });
 const post = (args, extra = SESSION) => ({ method: "POST", args, ...extra });
 const tracker = (args) => post([...CALL, ...args]);
 const research = (args) => post([...CALL, ...args]);
+/** Only a run of the Architect: the agent the box started it as (a routine's rules allow every tool by name). The server checks its task again. */
+const architect = (args, more) => ({ ...post([...CALL, ...args]), architect: true, ...more });
 
 export const ALLOWED = Object.freeze({
   "/api/progress": post(["label", "step", "total", "state", "detail", "milestone"]), // no `sinks`: the card only, never a notification
@@ -52,6 +55,13 @@ export const ALLOWED = Object.freeze({
   "/api/secrets": { ...get([]), tool: "secrets_list" },
   "/api/secrets/provide": { ...post(["key"]), tool: "secrets_provide" },
   "/api/agents/tool-set": get([]),
+  "/api/agents/read": architect(["agent"]),
+  "/api/agents/skills-installed": architect([]),
+  "/api/agents/propose": architect(["action", "draft", "summary", "evidence", "admission", "fitCheck", "problem", "trial", "agent", "baseHash", "skillSearch"]),
+  "/api/agents/trial": architect(["action", "agent", "baseHash", "draft", "cases"]),
+  "/api/agents/trial-wait": architect(["trialId"], { fixed: { mostMs: 45_000 } }), // (answers before the call here is given up)
+  "/api/agents/trial-read": architect(["trialId", "case", "offset"]),
+  "/api/model-list": { ...get([], { identity: [] }), architect: true }, // the models a draft may name (read-only)
   "/api/optimizer/policy": get([], { identity: ["sessionID", "directory"] }),
   "/api/optimizer/constraints": get([]),
   "/api/optimizer/prices": get([], { identity: [] }),
@@ -121,6 +131,7 @@ export function createToolHost({ store, forward, directoryOf = (run) => run.para
     const route = routeOf(pathname, method);
     if (!route) return refuseRoute(pathname);
     if (route.tool && !allows(run, route.tool)) return refusal(NOT_ITS_TOOL);
+    if (route.architect && !isArchitectRun(run.params)) return refusal(NOT_ITS_TOOL);
     // the answer would name a file only a worker that knows `secrets` brings to its machine (knows.mjs)
     if (route.tool === "secrets_provide" && !store.getWorker(run.workerId)?.knows?.includes("secrets")) return refusal(NO_SECRET_FILES);
 
@@ -134,6 +145,7 @@ export function createToolHost({ store, forward, directoryOf = (run) => run.para
     }
     const own = { sessionID: conv.conv.open.sessionId, directory: directoryOf(run) };
     for (const name of route.identity) args[name] = own[name];
+    Object.assign(args, route.fixed);
 
     // (a copy the box itself made for this conversation, as `media_save` answers with, is the box's own to read again)
     const inOwnOutbox = (p) => typeof p === "string" && isAbsolute(p) && dirname(resolve(p)) === join(outboxRoot(), own.sessionID);

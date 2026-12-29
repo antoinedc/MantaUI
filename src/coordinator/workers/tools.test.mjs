@@ -3,11 +3,11 @@ import test from "node:test";
 import { createSqliteStore } from "../store/sqliteStore.mjs";
 import { createToolHost } from "./tools.mjs";
 
-function setup({ status = "running", respond, limits, ruleset, knows = ["secrets"] } = {}) {
+function setup({ status = "running", respond, limits, ruleset, agent, knows = ["secrets"] } = {}) {
   const store = createSqliteStore(":memory:");
   store.tx(() => {
     store.putWorker({ id: "w1", knows });
-    store.putRun({ key: "j1:1", run: { status, holders: { 1: "w1" }, epoch: 1 }, params: { projectId: "proj-1", workdir: { localPath: "/box/proj" }, session: { ruleset } }, convId: "c1", workerId: "w1" });
+    store.putRun({ key: "j1:1", run: { status, holders: { 1: "w1" }, epoch: 1 }, params: { projectId: "proj-1", workdir: { localPath: "/box/proj" }, session: { ruleset, agent } }, convId: "c1", workerId: "w1" });
     store.putRun({ key: "j2:1", run: { status: "running", holders: { 1: "w2" }, epoch: 1 }, params: { projectId: "proj-2", workdir: {} }, convId: "c2", workerId: "w2" });
     store.putConv({ id: "c1", runKey: "j1:1", conv: { workerId: "w1", open: { sessionId: "ses_own", projectId: "proj-1", workdir: {} } } });
   });
@@ -199,4 +199,38 @@ test("a machine files its own run's routine report and memory, and no other; the
     assert.match((await call(method, path, {})).body.error, /routines/, `${method} ${path}`);
   }
   assert.equal(forwarded.length, 1);
+});
+
+const ARCHITECT_ROUTES = ["read", "skills-installed", "propose", "trial", "trial-wait", "trial-read"].map((r) => `/api/agents/${r}`);
+
+test("the Architect's tools work from its own run, as its own session; a wait is held for less than a call here may take", async () => {
+  const { call, forwarded } = setup({ agent: "agent-architect" });
+  for (const path of ARCHITECT_ROUTES) {
+    assert.equal((await call("POST", path, { messageID: "m", callID: "c", agent: "dev", trialId: "tr_1", sessionID: "ses_lead", mostMs: 900_000, by: "user" })).status, 200, path);
+  }
+  const own = { messageID: "m", callID: "c", sessionID: "ses_own" };
+  assert.deepEqual(forwarded.map((f) => f.payload), [
+    { ...own, agent: "dev" },
+    own,
+    { ...own, agent: "dev" },
+    { ...own, agent: "dev" },
+    { ...own, trialId: "tr_1", mostMs: 45_000 },
+    { ...own, trialId: "tr_1" },
+  ]);
+  await call("GET", "/api/model-list?sessionID=ses_lead", undefined);
+  assert.equal(forwarded.at(-1).path, "/api/model-list?");
+});
+
+test("no other run gets the Architect's tools, whatever its rules allow; the user's own agent routes stay closed to all", async () => {
+  for (const agent of [undefined, "agent-dev", "architect"]) {
+    const { call, forwarded } = setup({ agent, ruleset: [rule("*")] });
+    for (const path of ARCHITECT_ROUTES) assert.match((await call("POST", path, { messageID: "m", callID: "c" })).body.error, /no tool for that/, `${agent} ${path}`);
+    assert.match((await call("GET", "/api/model-list", undefined)).body.error, /no tool for that/);
+    assert.equal(forwarded.length, 0);
+  }
+  const { call, forwarded } = setup({ agent: "agent-architect", ruleset: [rule("*")] });
+  for (const path of ["/api/agents/change", "/api/agents/changes/ach_1/approve", "/api/agents/handoff", "/api/agents/start-task", "/api/autonomy"]) {
+    assert.match((await call("POST", path, {})).body.error, /controls the box/, path);
+  }
+  assert.equal(forwarded.length, 0);
 });

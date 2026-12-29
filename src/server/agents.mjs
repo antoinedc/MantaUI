@@ -6049,7 +6049,8 @@ export function createAgentsEngine({
     const bound = await bindArchitect(b, "agent_propose");
     if (bound.refused) return refuse(bound.refused);
     const { job, stamp } = bound;
-    if (hasOpenQuestion(job)) return refuse("Your question to the user is still open. Finish what doesn't depend on it; propose after the answer arrives.");
+    // (`decision`: a question that ends the task. The box stops the turn there; a machine could go on, on an `askedUser` nobody answered)
+    if (hasOpenQuestion(job) || job.decision) return refuse("Your question to the user is still open. Finish what doesn't depend on it; propose after the answer arrives.");
     const action = typeof raw.action === "string" ? raw.action : "";
     if (action !== "create" && action !== "update") return refuse('action must be "create" or "update"');
     if (!raw.draft || typeof raw.draft !== "object" || Array.isArray(raw.draft)) return refuse("The draft is missing");
