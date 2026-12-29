@@ -17,6 +17,7 @@ const KIND = "freestyle-task";
 const WORKER_HOME = "/home/manta-worker"; // made by scripts/worker/snapshot/provision.sh
 const PROFILE = `${WORKER_HOME}/.manta-worker/default`;
 const IN = "/root/manta-in";
+const SECRET_FILES = "/run/manta-secrets-manta-worker"; // manta-worker.service's RuntimeDirectory
 const PART_BYTES = 32 * 1048576;
 const MIN_STORAGE_GIB = 32;
 const LOGIN_TRIES = 3;
@@ -177,8 +178,10 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", hosts 
       const seconds = Math.ceil(forMs / 1000);
       await client.updateVm(id, { autoDeleteSeconds: seconds, ttlSeconds: Math.ceil(ageMs / 1000) + seconds + 6 * HOUR });
       expiring();
-      // Freestyle starts a paused machine again on traffic of any connection it holds open: the worker and its connections end first
-      if ((await client.getVm(id))?.state === "running") await client.exec(id, "systemctl stop manta-worker && ss -K -tn state established >/dev/null").catch(unsure);
+      // Freestyle starts a paused machine again on traffic of any connection it holds open: the worker and its connections end first.
+      // No secret file stays in the saved memory (the folder itself does, for the engine that is left running).
+      const forgetSecrets = `if [ -d ${SECRET_FILES} ]; then find ${SECRET_FILES} -mindepth 1 -delete; fi`;
+      if ((await client.getVm(id))?.state === "running") await client.exec(id, `systemctl stop manta-worker && ${forgetSecrets} && ss -K -tn state established >/dev/null`).catch(unsure);
       try {
         await client.pauseVm(id);
       } catch (e) {

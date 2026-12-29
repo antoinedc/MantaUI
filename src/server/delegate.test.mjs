@@ -566,8 +566,12 @@ const heavy = () => ({
   launch: { text: "Fix the bug\n\n---\nfooter", messageId: "msg_1", model: { providerID: "anthropic", modelID: "m" }, continuation: true },
 });
 
-test("slimJobRecord: a finished, confirmed record drops the child's creation rules and the opening prompt; the rest of what a continuation or a resume reads stays", () => {
-  const rec = terminalJob({ launchState: "running", ...heavy() });
+test("slimJobRecord: a finished, confirmed record drops the opening prompt, and the child's creation rules when no machine can be made from them; the rest stays", () => {
+  // (one with a worktree on a named model may go to a machine with its next round, which is made from these rules)
+  const goes = terminalJob({ launchState: "running", ...heavy() });
+  assert.deepEqual(slimJobRecord(goes).permission, goes.permission);
+  assert.equal(slimJobRecord({ ...goes, onBox: true }).permission, undefined);
+  const rec = terminalJob({ launchState: "running", ...heavy(), worktree: null });
   const slim = slimJobRecord(rec);
   assert.equal(slim.permission, undefined);
   assert.deepEqual(slim.launch, { messageId: "msg_1", model: { providerID: "anthropic", modelID: "m" }, continuation: true }, "which message belongs to which round stays");

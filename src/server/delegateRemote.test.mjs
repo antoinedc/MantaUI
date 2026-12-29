@@ -445,6 +445,21 @@ test("follow-up: a round on the same session through the machine; a fresh one is
   assert.equal(w.job(job.id).supersededBy, round.id);
 });
 
+/** The rules a task is created with are what its machine gets: a follow-up, even long after, must carry them too. */
+test("a follow-up after the store was tidied sends the machine the task's rules", async () => {
+  const w = world();
+  const job = await start(w);
+  const first = job.permission;
+  assert.ok(first.length > 0);
+  w.job(job.id).launch.model = { providerID: "anthropic", modelID: "claude-sonnet-4-6" }; // (only such a task goes to a machine)
+  await report(w, job);
+  await w.engine.sweep();
+  assert.equal(w.job(job.id).launch.text, undefined, "the sweep slimmed the record");
+  const res = await w.engine.continueJob(job.id, { prompt: "also the lexer", sessionID: PARENT });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(w.job(res.job.id).permission, first);
+});
+
 /** A result whose work is partly on the machine only: what follows it stays there. */
 const UNSAVED = { git: { ...result().git, uncommitted: { count: 1, paths: ["left.txt"] } } };
 
@@ -2063,6 +2078,17 @@ function cleanWorktree(w, job, { status = "" } = {}) {
   };
   w.engine = w.newEngine();
 }
+
+test("box round, then a machine round: the rules about the session's own files follow it to the new session", async () => {
+  const w = world();
+  const job = await ranOnTheBox(w);
+  const rule = (session) => ({ permission: "external_directory", pattern: `/home/u/handed/sessions/${session}/*`, action: "allow" });
+  w.job(job.id).permission = [...w.job(job.id).permission, rule(job.childSessionID)];
+  cleanWorktree(w, job);
+  const round = await follow(w, job.id);
+  assert.notEqual(round.childSessionID, job.childSessionID);
+  assert.deepEqual(round.permission.at(-1), rule(round.childSessionID));
+});
 
 test("box round, then a machine round: from the committed branch, on a new session that knows what was done", async () => {
   const w = world();

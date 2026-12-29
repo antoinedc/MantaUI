@@ -3041,14 +3041,14 @@ export async function compactJobsStore(deps = {}) {
 
 // What a record no longer needs once it has ended. Every field named here is read only while a record is LAUNCHING or paused (never by a
 // finished one), and a continued round's new record keeps its own copy of whatever it inherits:
-//   • `permission` — the ruleset the child session is CREATED with (launchDelegate); a finished record's child exists (a resume writes a
-//     recomputed one), and a continuation re-uses that child. It was the biggest field in the store (~11 KB a record, 81 distinct values).
 //   • `launch.text` — the opening prompt, resent only while the launch is unconfirmed (it repeats `prompt` and the task footer). `launch.messageId`
 //     / `continuation` / `model` stay: they say which message belongs to which round.
 // A record superseded by a confirmed successor is history, so it also drops what only a continuation or a resume of ITS OWN round could use
-// (`basePermission`, `projectPatterns`, `autonomyPolicy` — the successor inherited its own copies) and the progress strip.
+// (`permission`, `basePermission`, `projectPatterns`, `autonomyPolicy` — the successor inherited its own copies) and the progress strip.
+// `permission` is the biggest field in the store (~11 KB a record), but a record whose next round may run on a machine keeps it
+// (`mayUseAMachine`): that machine is made from it, its Manta tools and its "Never" rules included.
 // `prompt` and `result` stay: they are the round's own text (the learner and the cards read them).
-const SUPERSEDED_DROPS = ["basePermission", "projectPatterns", "autonomyPolicy", "activity"];
+const SUPERSEDED_DROPS = ["permission", "basePermission", "projectPatterns", "autonomyPolicy", "activity"];
 
 /**
  * The slim form of a record, or the SAME object when there is nothing to drop. Pure; idempotent.
@@ -3057,7 +3057,8 @@ const SUPERSEDED_DROPS = ["basePermission", "projectPatterns", "autonomyPolicy",
  */
 export function slimJobRecord(j, superseded = false) {
   if (!j || typeof j !== "object" || !isTerminal(j) || j.launchState !== "running") return j;
-  const dropKeys = ["permission", "requeue", ...(superseded ? SUPERSEDED_DROPS : [])].filter((k) => j[k] !== undefined);
+  const mayUseAMachine = offBox(j) || (!!j.worktree && !!j.launch?.model && !j.onBox);
+  const dropKeys = [...(mayUseAMachine ? [] : ["permission"]), "requeue", ...(superseded ? SUPERSEDED_DROPS : [])].filter((k) => j[k] !== undefined);
   const trimLaunch = j.launch && typeof j.launch === "object" && (j.launch.text !== undefined || j.launch.restore !== undefined);
   if (dropKeys.length === 0 && !trimLaunch) return j;
   const out = { ...j };
@@ -9341,6 +9342,8 @@ async function roundToMachine(job, old, input, deps) {
     (j) => ({
       place: placeFor({ ...j, place }, sessionId),
       childSessionID: sessionId,
+      // (its rules about its own session's files name that session)
+      ...(j.permission ? { permission: j.permission.map((r) => ({ ...r, pattern: String(r.pattern).replaceAll(old.childSessionID, sessionId) })) } : {}),
       worktree: null,
       executionDirectory: j.requestTracking ? evidenceDirectory(root) : j.parentDirectory,
       endHead: tip,

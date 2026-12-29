@@ -24,11 +24,11 @@ Environment=COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 # the variables the project's root step wrote when the image was built
 EnvironmentFile=-/etc/manta-worker.env
 NoNewPrivileges=true
-# a task's secret files stay in memory only: a folder the system makes at each start, kept over a restart of the worker and
-# removed when it is stopped (src/worker/secrets.mjs)
+# a task's secret files stay in memory only (src/worker/secrets.mjs). The folder is kept over a stop as well: the engine is
+# left running (KillMode=process) and holds it, so a new one would be hidden from it. Manta's pause empties it (freestyle.mjs)
 RuntimeDirectory=manta-secrets-%N
 RuntimeDirectoryMode=0700
-RuntimeDirectoryPreserve=restart
+RuntimeDirectoryPreserve=yes
 BindPaths=/run/manta-secrets-%N:/home/manta-worker/.manta-secrets
 Restart=always
 # 3 = "worker not built into this release"
