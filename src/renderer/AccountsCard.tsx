@@ -138,6 +138,15 @@ export function declaredPriceLabel(
   return undefined;
 }
 
+// The control an older box (or a not-yet-read one) leaves a row with, from fields the card already reads. The one
+// deliberate exception to "the box decides": a degraded fallback, replaced by `accounts:row-states` whenever it answers.
+function fallbackControl(row: AccountRowModel, rawHealth?: string): "retry" | "disconnect" | "connect" | "none" {
+  if (rawHealth === "out-of-credit") return "retry";
+  if (row.className === "Custom") return "none";
+  if (row.connected && row.managedExternally) return "none";
+  return row.connected ? "disconnect" : "connect";
+}
+
 // ===== The one row component =====
 
 /** A custom endpoint's Refresh (a read-only model probe). On the row today; in the "Models and prices" fold with the work-modes switch on. */
