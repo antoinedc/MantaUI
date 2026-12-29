@@ -135,6 +135,22 @@ describe("checking a new version", () => {
     expect(document.activeElement).toBe(shownFrame());
   });
 
+  it("hands the keys back at once when the window says they left the app's own box", async () => {
+    await open([change(1)]);
+    await loadHidden();
+    const typed = document.body.appendChild(document.createElement("textarea"));
+    typed.focus();
+    await act(async () => void (await new Promise((ok) => setTimeout(ok, 120))));
+    vi.useFakeTimers();
+    hidden()!.focus();
+    expect(document.activeElement).toBe(hidden());
+    window.dispatchEvent(new Event("blur"));
+    await act(async () => void vi.advanceTimersByTime(1));
+    vi.useRealTimers();
+    expect(document.activeElement).toBe(typed);
+    typed.remove();
+  });
+
   it("drops a link request, a wrong seq and a malformed answer; stores the right one and says what became of it", async () => {
     answers = [{ n: 1, text: "The row sets its own width." }];
     await open([change(1)]);

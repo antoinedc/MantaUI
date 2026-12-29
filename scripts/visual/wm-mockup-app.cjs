@@ -43,7 +43,11 @@ async function openWindow(box, { check, out, search = "demo&desktop", width = 15
   const wc = win.webContents;
   wc.debugger.attach("1.3");
   const cdp = (m, p) => wc.debugger.sendCommand(m, p);
-  if (prepare) await prepare(cdp);
+  // (a command to a window that has no page yet is never answered)
+  if (prepare) {
+    await win.loadURL("about:blank");
+    await prepare(cdp);
+  }
   const BASE = box.BASE;
   await win.loadFile(path.join(ROOT, "out/renderer/index.html"), { search: `${search}&wmpages=${encodeURIComponent(BASE)}` });
   await wc.executeJavaScript(`localStorage.setItem("manta_server", ${JSON.stringify(BASE)})`);
@@ -110,7 +114,23 @@ async function openWindow(box, { check, out, search = "demo&desktop", width = 15
   const count = async () => { const h = await head(); const m = h.map((x) => /^(\d+) change/.exec(x)).find(Boolean); return m ? Number(m[1]) : 0; };
   const ink = () => inFrame(`${T}.querySelectorAll('.ink g').length`);
   const toolbar = () => inFrame(`!!document.querySelector('[data-manta-tools]')`);
-  return { win, wc, cdp, js, until, openPanel, frameOf, inFrame, say, tools, head, press, hints, shot, mouse, clickAt, R, el, inUi, T, tool, drag, key, type, now, headAt, realPress, count, ink, toolbar };
+  /** Select exactly `selector` with Move on: Ctrl + click goes to the deepest part there, Shift + Enter steps out to the one asked for. */
+  const pick = async (selector) => {
+    const at = await el(selector);
+    const same = () => inFrame(`(() => { const s = ${T}.querySelector('.sel'), e = document.querySelector(${JSON.stringify(selector)}); const x = s.getBoundingClientRect(), y = e.getBoundingClientRect(); return !s.hidden && Math.abs(x.left - y.left) < 2 && Math.abs(x.top - y.top) < 2 && Math.abs(x.width - y.width) < 2 && Math.abs(x.height - y.height) < 2; })()`);
+    await mouse("mouseMoved", at.x, at.y, { buttons: 0, button: "none", modifiers: 2 });
+    await mouse("mousePressed", at.x, at.y, { modifiers: 2 });
+    await mouse("mouseReleased", at.x, at.y, { modifiers: 2 });
+    await sleep(450);
+    for (let i = 0; i < 6; i++) {
+      if (await same()) return true;
+      for (const type of ["keyDown", "keyUp"]) await cdp("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, modifiers: 8 });
+      await sleep(300);
+    }
+    check(`(select) ${selector}`, false, await inFrame(`${T}.querySelector('.sname').textContent`));
+    return false;
+  };
+  return { win, wc, cdp, pick, js, until, openPanel, frameOf, inFrame, say, tools, head, press, hints, shot, mouse, clickAt, R, el, inUi, T, tool, drag, key, type, now, headAt, realPress, count, ink, toolbar };
 }
 
 module.exports = { P, ROOT, sleep, startBox, openWindow };

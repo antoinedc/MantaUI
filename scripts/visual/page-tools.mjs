@@ -510,6 +510,17 @@ for (const [label, extra, init] of [["mouse 1280", {}], ["dark 1280", { colorSch
   check(label + ": Shift + 1 fits everything", await t.frame.evaluate(() => { const s = document.querySelector("[data-manta-canvas]").getBoundingClientRect(); return [...document.querySelectorAll("[data-manta-board]")].every((b) => { const r = b.getBoundingClientRect(); return r.left >= s.left - 1 && r.right <= s.right + 1; }); }));
   await t.log(); await t.key("Escape");
   await one(t, label + ": Esc leaves the hand for Move", "tool", ["move", (m) => m.ask === "move"]);
+  // a selection smaller than a handle's target (a button on fitted boards) is still dragged by its middle
+  await t.send({ tool: "move" });
+  await pickPart(t, A + ".age");
+  const small = () => t.rect(A + ".age");
+  for (let i = 0; i < 12 && ((await small()).w >= 26 || (await small()).h >= 26); i++) { const s = await small(); await t.page.mouse.move(s.cx, s.cy); await t.page.keyboard.down("Control"); await t.page.mouse.wheel(0, 120); await t.page.keyboard.up("Control"); await t.wait(150); }
+  const tiny = await small();
+  const under = await inUi(t, `(root) => { const e = root.elementFromPoint(${tiny.cx}, ${tiny.cy}); return e ? e.getAttribute("data-h") || e.className.baseVal || e.className || e.localName : ""; }`);
+  check(label + ": the middle of a small selection moves it, no handle lies on it", tiny.w < 26 && tiny.h < 26 && under === "sel", `${Math.round(tiny.w)} x ${Math.round(tiny.h)}: ${under}`);
+  await inUi(t, (root) => root.querySelector(".surface").focus());
+  await t.key("Escape"); await t.key("Escape"); await t.key("Escape"); await t.key("Escape");
+  await t.key("Shift+Digit1");
   // Full size with a tool on: the app's button sends `do`
   p0 = await at();
   await t.send({ do: { seq: 1, kind: "full" } }); await t.wait(250);
@@ -710,7 +721,7 @@ for (const scheme of ["light", "dark"]) {
   const y1 = await scrollY();
   await swipe(row.x + row.w / 2, row.cy, row.x + row.w / 2, row.cy + row.h + 6);
   check(label + ": a finger drag moves the selected element, and the page stays", (await order()) === "api>docs-build>api-worker>more" && (await scrollY()) === y1, await order());
-  const handle = () => inUi(t, (root) => { const e = root.querySelector('[data-h="se"]'), r = e.getBoundingClientRect(), a = getComputedStyle(e, "::after"); return [r.left + r.width / 2, r.top + r.height / 2, r.width - 2 * parseFloat(a.left)]; });
+  const handle = () => inUi(t, (root) => { const e = root.querySelector('[data-h="se"]'), r = e.getBoundingClientRect(), a = getComputedStyle(e, "::after"); return [r.left + r.width / 2, r.top + r.height / 2, parseFloat(a.width)]; });
   const h = await handle();
   check(label + ": a handle is a 44 px target", h[2] >= 44, String(h[2]));
   const s0 = await ui(t, ".ssize").textContent();
