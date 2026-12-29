@@ -87,38 +87,55 @@ export function checkKit(window, document, parent, pins, kit, locate, parts) {
     var names = String(el.getAttribute("class") || "").split(/\s+/).filter(Boolean).sort();
     return (el.localName + names.map(function (c) { return "." + c; }).join("")).slice(0, 160);
   }
-  /**
-   * Whether the element that was not found is really gone, not reworded: its container is there, no part of its shape is left in its board, the container holds fewer
-   * of its tag than the stored path counted, and its words show nowhere in the board. The change says nothing of how many of its shape there were, so one of several
-   * alike is never told to be gone.
-   */
-  function fewer(target) {
+  /** Where a deleted part stood: its container, what shows in its board, and whether its own words are still there. Null when the container is not found. */
+  function around(target) {
     var a = target.anchor;
     var roots = target.board === null ? [document.body] : list("[" + BOARD + "]", document).filter(function (b) { return String(b.getAttribute(BOARD)).slice(0, 60) === target.board; });
     var cut = a.path.lastIndexOf(" > ");
-    var at = /:nth-of-type\((\d+)\)$/.exec(a.path);
     var boxes = cut < 0 ? roots : list(a.path.slice(0, cut), document);
-    if (!roots.length || boxes.length !== 1) return false;
+    if (!roots.length || boxes.length !== 1) return null;
     var box = boxes[0];
-    if (!locate.showing(box) || !roots.some(function (r) { return r.contains(box); })) return false;
+    if (!locate.showing(box) || !roots.some(function (r) { return r.contains(box); })) return null;
     var left = [];
     roots.forEach(function (r) { left = left.concat([r], list("*", r)); });
     left = left.filter(locate.showing);
-    var same = left.some(function (el) { return shapeOf(el) === target.shape || (a.text && collapse(el.innerText != null ? el.innerText : el.textContent).slice(0, 120) === a.text); });
-    // (a part wrapped on its own still counts as one of the container's)
-    var ofTag = Array.prototype.filter.call(box.children, function (el) {
-      while (el.localName !== a.tag && el.children.length === 1) el = el.children[0];
-      return el.localName === a.tag && locate.showing(el);
-    });
-    return !same && ofTag.length < (at ? Number(at[1]) : 1);
+    var worded = a.text && left.some(function (el) { return reads(el).slice(0, 120) === a.text; });
+    // (no `exact` in the quote of a part with words: several had them, and words still there say nothing)
+    var own = !!a.text && !!a.quote.exact;
+    var still = own && (worded || digits(reads(box)).indexOf(digits(a.text)) >= 0);
+    return { box: box, left: left, worded: worded, still: still };
   }
+  /**
+   * Whether the element that was not found is really gone, not reworded. Its container is there, and:
+   * - it was the only one of its shape there: no part of its shape is left in its board, the container holds fewer of its tag than the stored path counted, and its words show
+   *   nowhere in the board;
+   * - it was one of several (`target.alike`): the container holds fewer of them, by at least as many as the deletes there that may claim that drop (`claims`), and its words
+   *   show neither as a part of the board nor anywhere in the container, numbers aside. Where several had the same words, only the drop in number can tell.
+   */
+  function fewer(target, claims) {
+    var a = target.anchor;
+    var at = /:nth-of-type\((\d+)\)$/.exec(a.path);
+    var seen = around(target);
+    if (!seen) return false;
+    var box = seen.box;
+    if (target.alike > 1) {
+      var now = locate.alikeIn(box, a.tag, target.shape);
+      // none of its shape left while parts of its tag are: the list may only have been restyled
+      return !seen.still && now <= target.alike - claims && (now > 0 || !locate.partsIn(box, a.tag).length);
+    }
+    var same = seen.worded || seen.left.some(function (el) { return shapeOf(el) === target.shape; });
+    return !same && locate.partsIn(box, a.tag).length < (at ? Number(at[1]) : 1);
+  }
+  function reads(el) { return collapse(el.innerText != null ? el.innerText : el.textContent); }
+  function digits(s) { return s.replace(/\d+/g, "#"); }
+  /** The same container and shape: deletes that the one drop in number has to account for together. */
+  function listOf(target) { return JSON.stringify([target.board, target.anchor.path.slice(0, target.anchor.path.lastIndexOf(" > ")), target.shape]); }
 
-  function measure(job, renamed) {
-    var hit = find(job);
+  function measure(job, hit, claims, renamed) {
     var out = { id: job.id, how: hit.how };
     var edits = job.edits || {};
     if (!hit.el) {
-      if (edits.gone) out.fewer = fewer(job.target);
+      if (edits.gone) out.fewer = fewer(job.target, claims.get(listOf(job.target)));
       return out;
     }
     if (edits.size) out.size = sizeOf(hit.el);
@@ -168,10 +185,20 @@ export function checkKit(window, document, parent, pins, kit, locate, parts) {
         frames(guard(function () {
           if (stale()) return;
           locate.forget();
-          group.jobs.forEach(function (job) {
-            // on another screen than its own nothing is measured: whatever is there is not what was asked about
-            results.push(failed.length ? { id: job.id, how: "none", screenFailed: failed } : measure(job, renamed));
+          // on another screen than its own nothing is measured: whatever is there is not what was asked about
+          if (failed.length) {
+            group.jobs.forEach(function (job) { results.push({ id: job.id, how: "none", screenFailed: failed }); });
+            return step();
+          }
+          var hits = group.jobs.map(find);
+          // the deletes of each list that found nothing and whose words are gone: asked to delete two and left one fewer, neither is told to be gone
+          var claims = new window.Map();
+          group.jobs.forEach(function (job, i) {
+            if (!job.edits || !job.edits.gone || hits[i].el) return;
+            var seen = around(job.target);
+            if (seen && !seen.still) claims.set(listOf(job.target), (claims.get(listOf(job.target)) || 0) + 1);
           });
+          group.jobs.forEach(function (job, i) { results.push(measure(job, hits[i], claims, renamed)); });
           step();
         }));
       }), stale);

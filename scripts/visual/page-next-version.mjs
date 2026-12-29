@@ -255,7 +255,7 @@ check("the same build without the kept ids: nothing unmet reads as built", ["row
 const dropped = await measure("/one-less", { ...builds, keep: { ...builds.keep, "C.mini": id("one of two alike") }, drop: [...builds.drop, "C.row2", "C.go", "B.go"] });
 check("two identical elements, the id kept: built", dropped["one of two alike"].result === "built", JSON.stringify(dropped["one of two alike"]));
 check("delete of the only button of its kind: built", dropped["delete start C"].result === "built" && dropped["delete start B"].result === "built", JSON.stringify([dropped["delete start C"], dropped["delete start B"]]));
-check("delete of one row of three: not placed, never open or built", dropped["delete one row of three"].result === "gone", JSON.stringify(dropped["delete one row of three"]));
+check("delete of one row of three: built", dropped["delete one row of three"].result === "built", JSON.stringify(dropped["delete one row of three"]));
 
 const unset = await measure("/no-full", { ...builds, noFull: true });
 for (const n of ["banner taller (full)", "stop text (full)"]) check(`a screen that can't be set: ${n} is not placed and says which choice`, unset[n].result === "gone" && unset[n].found.screenFailed?.join() === "state" && unset[n].found.size === undefined, JSON.stringify(unset[n]));
@@ -278,6 +278,43 @@ check("…and the changes of the other screen are still checked", unset["meter t
   check("mixed screens: every change measured on its own", results.every((r) => r.how !== "none" && !r.screenFailed), JSON.stringify(results));
   check("mixed screens: each screen set once", presses.join() === "full,ready" || presses.join() === "full" || presses.length === 0, presses.join());
 }
+
+// ---------------------------------------------------------------- one of several alike: rows of a list, deleted with the real tools
+const FOUR = ["web-preview", "api-worker", "docs-build", "test-runner"];
+const rowsPage = (rows, twins) => `<!doctype html><html><head><meta charset="utf-8"><style>${css}</style></head><body><div data-manta-canvas><div class="plane"><article class="board" data-manta-board="Rows"><div class="scr">
+<ul class="rows names">${rows.map((r) => `<li class="row"><b>${r}</b><span class="st">Running</span></li>`).join("")}<li class="more">and more</li></ul>
+<ul class="rows twins">${twins.map((r) => `<li class="row"><b>${r}</b></li>`).join("")}</ul></div></article></div></div></body></html>`;
+const TWINS = ["Idle", "Idle", "Idle", "Idle"];
+pages.set("/rows", rowsPage(FOUR, TWINS));
+await page.evaluate(() => Object.assign(window.app, { changes: [], n: 0, ack: 0, tool: "use", views: [], boards: false }));
+frame = await load("/rows");
+await send({ tool: "move" });
+const row = (list, n) => `.${list} li:nth-child(${n})`;
+await edit("row 2", row("names", 2), keys("Delete"));
+await edit("row 3", row("names", 2 + 1), keys("Delete"));
+await edit("twin", row("twins", 2), keys("Delete"));
+const rowChanges = await page.evaluate(() => window.app.changes);
+const rowJobs = rowChanges.map((c) => ({ id: `chg_${hex(c.n)}00000000`, target: c.target, edits: c.edits }));
+check("rows: each change says how many there were, counted on the page as delivered", rowJobs.map((j) => j.target.alike).join() === "4,4,4" && rowJobs.every((j) => checkTarget(j.target).ok), rowJobs.map((j) => j.target.alike).join());
+const [two, three, twin] = rowJobs;
+const without = (...names) => FOUR.filter((r) => !names.includes(r));
+async function rowsAfter(name, which, rows, twins, expected) {
+  const url = `/rows-${pages.size}`;
+  pages.set(url, rowsPage(rows, twins));
+  const results = await page.evaluate(([u, j, v]) => window.runCheck(u, j, v), [url, which, two.target.view]);
+  const got = results.map((r, i) => outcomeOf({ edits: which[i].edits, draw: null }, r).result);
+  const ok = expected.every((e, i) => (e === "not built" ? got[i] !== "built" : got[i] === e));
+  console.log(`  ${name} | ${got.join(", ")}`);
+  check(`rows, ${name}: ${expected.join(", ")}`, ok && results.every((r) => checkFound(r).ok), JSON.stringify(results));
+}
+console.log("\nrows of a list\n  case | outcomes");
+await rowsAfter("one of four deleted", [two], without("api-worker"), TWINS, ["built"]);
+await rowsAfter("two of four deleted", [two, three], without("api-worker", "docs-build"), TWINS, ["built", "built"]);
+await rowsAfter("reworded, still four", [two], ["web-preview", "api-server", "docs-build", "test-runner"], TWINS, ["not built"]);
+await rowsAfter("one deleted and one added", [two], [...without("api-worker"), "cron"], TWINS, ["not built"]);
+await rowsAfter("two asked, one deleted and one reworded", [two, three], ["web-preview", "docs-site", "test-runner"], TWINS, ["not built", "not built"]);
+await rowsAfter("identical words, one deleted", [twin], FOUR, TWINS.slice(1), ["built"]);
+await rowsAfter("nothing deleted", rowJobs, FOUR, TWINS, ["not built", "not built", "not built"]);
 
 // ---------------------------------------------------------------- the markers of those changes on the visible v4
 pages.set("/v4-visible", mockup(builds));

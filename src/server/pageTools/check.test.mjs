@@ -109,9 +109,59 @@ test("delete: a part hidden on the page is not shown, so it is gone; a container
   assert.equal((await verdict(box, ".foot", { gone: true }, BOARD({ foot: "" }))).result, "gone");
 });
 
-test("delete: one of several alike is never told to be gone (the change doesn't say how many there were)", async () => {
-  const out = await verdict(BOARD(), "li:nth-of-type(3)", { gone: true }, BOARD({ rows: ["web-preview", "api-worker"] }));
-  assert.deepEqual([out.result, out.found.fewer], ["gone", false]);
+// ---- one of several alike: the change says how many there were (`target.alike`)
+
+const FOUR = ["web-preview", "api-worker", "docs-build", "test-runner"];
+const LIST = (rows, extra = "") => `<section data-manta-board="A"><ul>${rows.map((r) => `<li class="row">${r}</li>`).join("")}${extra}<li class="more">and more</li></ul></section>`;
+/** Delete these rows (1-based) of `before`, and what each reads on `after`. */
+async function deleted(before, nths, after) {
+  const jobs = nths.map((n, i) => job(before, `li:nth-of-type(${n})`, { gone: true }, i + 1));
+  const found = await page(after).check(jobs);
+  return found.map((f, i) => { assert.ok(checkFound(f).ok); return outcomeOf({ edits: jobs[i].edits, draw: null }, f).result; });
+}
+
+test("delete one row of four, or two as two changes: built", async () => {
+  assert.equal(job(LIST(FOUR), "li:nth-of-type(2)", { gone: true }).target.alike, 4);
+  assert.deepEqual(await deleted(LIST(FOUR), [2], LIST([FOUR[0], FOUR[2], FOUR[3]])), ["built"]);
+  assert.deepEqual(await deleted(LIST(FOUR), [2, 3], LIST([FOUR[0], FOUR[3]])), ["built", "built"]);
+});
+
+test("delete of a row: nothing deleted, reworded, or swapped for another is never built", async () => {
+  assert.deepEqual(await deleted(LIST(FOUR), [2], LIST(FOUR)), ["open"]);
+  assert.deepEqual(await deleted(LIST(FOUR), [2], LIST([FOUR[0], "api-server", FOUR[2], FOUR[3]])), ["gone"]);
+  assert.deepEqual(await deleted(LIST(FOUR), [2], LIST([FOUR[0], FOUR[2], FOUR[3], "new-one"])), ["gone"]);
+  // fewer rows, but the words are still in the list, only with another number or more words round them
+  assert.deepEqual(await deleted(LIST(["web 4 min", "api 11 min", "docs"]), [2], LIST(["api 12 min", "docs"])), ["gone"]);
+  assert.deepEqual(await deleted(LIST(FOUR), [2], LIST([FOUR[0], "api-worker (stopped)", FOUR[2]])), ["gone"]);
+});
+
+test("delete of two rows: one done and the other reworded decides neither; one done and the other untouched decides both", async () => {
+  assert.deepEqual(await deleted(LIST(FOUR), [2, 3], LIST([FOUR[0], "docs-site", FOUR[3]])), ["gone", "gone"]);
+  // (the engine finds the untouched one only while its neighbours read alike: here it is "not placed", never built)
+  assert.deepEqual(await deleted(LIST(FOUR), [2, 3], LIST([FOUR[0], FOUR[2], FOUR[3]])), ["built", "gone"]);
+});
+
+test("delete among rows with identical words: the drop in number decides", async () => {
+  const same = ["Idle", "Idle", "Idle", "Idle"];
+  assert.deepEqual(await deleted(LIST(same), [2], LIST(same.slice(1))), ["built"]);
+  assert.deepEqual(await deleted(LIST(same), [2], LIST(same)), ["gone"]);
+  assert.deepEqual(await deleted(LIST(same), [2, 3], LIST(same.slice(1))), ["gone", "gone"]);
+  assert.deepEqual(await deleted(LIST(same), [2, 3], LIST(same.slice(2))), ["built", "built"]);
+});
+
+test("delete of a row: a row that got another class still counts, and renamed rows are not deleted ones", async () => {
+  const same = ["Idle", "Idle", "Idle"];
+  assert.deepEqual(await deleted(LIST(same), [2], LIST(same).replace('class="row"', 'class="row active"')), ["gone"]);
+  assert.deepEqual(await deleted(LIST(same), [2], LIST(same).replaceAll('class="row"', 'class="item"')), ["gone"]);
+  // a list with a selected row: it counts when the part is described, so a plain one deleted is still told
+  assert.deepEqual(await deleted(LIST(same).replace('class="row"', 'class="row active"'), [2], LIST(same.slice(1)).replace('class="row"', 'class="row active"')), ["built"]);
+});
+
+test("delete of one of several alike without the count (an older change) is not decided", async () => {
+  const j = job(LIST(FOUR), "li:nth-of-type(2)", { gone: true });
+  delete j.target.alike;
+  const [found] = await page(LIST([FOUR[0], FOUR[2], FOUR[3]])).check([j]);
+  assert.equal(found.fewer, false);
 });
 
 test("an element that is gone: nothing is claimed for any edit", async () => {

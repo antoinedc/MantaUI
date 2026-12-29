@@ -294,6 +294,27 @@ export function locateKit(window, document, pins) {
     return { el: el, how: how };
   }
 
+  /**
+   * The parts of `el`'s shape in `box`: its showing children of a tag (one wrapped on its own counts as its wrapper's place) that carry every class of `shape`. A part that got a
+   * class of its own ("selected") is still one of them. A class with a dot in it is found piece by piece.
+   */
+  function partsIn(box, tag) {
+    return Array.prototype.filter.call(box.children, function (el) {
+      while (el.localName !== tag && el.children.length === 1) el = el.children[0];
+      return el.localName === tag && showing(el);
+    }).map(function (el) {
+      while (el.localName !== tag) el = el.children[0];
+      return el;
+    });
+  }
+  function alikeIn(box, tag, shape) {
+    var wanted = shape.slice(tag.length).split(".").filter(Boolean);
+    return partsIn(box, tag).filter(function (el) {
+      var has = shapeOf(el) + ".";
+      return wanted.every(function (name) { return has.indexOf("." + name + ".") >= 0; });
+    }).length;
+  }
+
   /** `el` as a `Target` (P1.3), or null when it could not be found again: the edit is then refused. */
   function describe(el) { return onDelivered(function () { return describeNow(el); }); }
   function describeNow(el) {
@@ -301,6 +322,8 @@ export function locateKit(window, document, pins) {
     var r = el.getBoundingClientRect();
     var a = pins.describe(el, r.left + r.width / 2, r.top + r.height / 2, true).anchor;
     var target = { anchor: a, name: nameOf(el).slice(0, 80), board: boardName(el), shape: shapeOf(el), screen: screenNow(), view: { w: window.innerWidth, h: window.innerHeight } };
+    var alike = el.parentElement ? alikeIn(el.parentElement, el.localName, target.shape) : 0;
+    if (alike) target.alike = alike;
     var others = lookalikes(el, target.board).filter(showing);
     if (!a.text) {
       a.quote = { exact: "", prefix: others.length ? rowMark(el, others) : surroundings(el)[0], suffix: others.length ? "+" : "" };
@@ -377,6 +400,6 @@ export function locateKit(window, document, pins) {
     return told;
   }
 
-  return { describe: describe, ref: ref, findRef: findRef, sig: sig, nameOf: nameOf, here: here, next: next, screen: screenNow, forget: forget, showing: showing, asDelivered: function (wrap) { onDelivered = wrap; } };
+  return { describe: describe, ref: ref, findRef: findRef, sig: sig, nameOf: nameOf, here: here, next: next, partsIn: partsIn, alikeIn: alikeIn, screen: screenNow, forget: forget, showing: showing, asDelivered: function (wrap) { onDelivered = wrap; } };
 }
 /* eslint-enable */

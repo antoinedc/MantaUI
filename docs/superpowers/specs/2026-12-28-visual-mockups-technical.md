@@ -140,7 +140,8 @@ type Target = {
   board: string | null,
   shape: string,              // tag + sorted class names, ≤ 160: tells one element from another on a redrawn screen
   screen: Record<string, string> | null,   // 1a's screen
-  view: { w: number, h: number }           // the frame's size when it was made
+  view: { w: number, h: number },          // the frame's size when it was made
+  alike?: number                           // parts of its tag and classes its container held, itself included, on the page as delivered
 };
 type Edits = {
   size?:  { from: { w, h }, to: { w?: number, h?: number } },           // CSS px, unzoomed; only the axes that changed
@@ -278,7 +279,12 @@ Several equal hits = not found. Better "couldn't be checked" than a wrong "built
 | Size | Each changed axis within 4 px, unzoomed |
 | Place | The container is found and holds the element, and its nearest neighbours *among the parts both versions have* (from `order`) are the asked ones. Container not found: not decided |
 | Text | The same words, spaces collapsed |
-| Gone | Not found by any rule, **and** its container is found with fewer parts of the same `shape` than on the old version. Otherwise not decided: a reworded button must not read as deleted |
+| Gone | Not found by any rule, its container is found, **and** (below). Otherwise not decided: a reworded button must not read as deleted |
+
+Gone, when it was the only one of its `shape` there (`alike` 1 or absent): no part of that `shape` is left in its board, the container holds fewer of its tag than
+its path counted, and no part of the board reads its words. When it was one of several (`alike` > 1): the container holds fewer parts of its tag and classes, by at
+least the number of such deletes there not yet accounted for; its words read neither as a part of the board nor anywhere in the container, numbers aside (where
+several had the same words, the drop alone decides); and restyling that leaves none of them while the tag remains decides nothing.
 
 `outcomeOf(change, found)` (shared, run by the box):
 
