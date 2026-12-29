@@ -10,7 +10,7 @@
 // No React rendering lives here; only createContext (a value factory) plus
 // pure helpers, so this stays cheap to import from anywhere.
 
-import { createContext, type ReactNode } from "react";
+import { createContext, type DragEvent, type ReactNode } from "react";
 import type {
   OpencodeMessage,
   OpencodeModel,
@@ -18,13 +18,6 @@ import type {
   QuestionRequest,
 } from "../shared/types";
 import { readModalities } from "../shared/modelGuide.mjs";
-// TokenUsage now lives in src/shared/types.ts (the single source — it also
-// types OpencodeMessageInfo.tokens, which killed the renderer's
-// `as unknown as { tokens?: TokenUsage }` casts, BET-733/L10). Re-exported here
-// so the existing renderer `import { TokenUsage } from "./chatShared"` call
-// sites are unchanged.
-export type { TokenUsage } from "../shared/types";
-
 // In-flight attachments tracked alongside the textarea content. Each chip
 // rendered above the input maps to one entry; `status` drives the chip
 // appearance (uploading spinner vs. ready vs. error).
@@ -235,21 +228,11 @@ export function modelInputModes(m: OpencodeModel | null): string[] {
   return readModalities(m?.capabilities?.input);
 }
 
-// Group a mime type into one of opencode's input modality buckets so we can
-// match against the model's capabilities. Important nuance for the
-// Anthropic family (and many others): a model declaring `input.text=true`
-// only means it accepts text content in `text` blocks — NOT that it accepts
-// `text/*` or `application/json` files as FilePart content blocks. Those
-// silently get the cryptic "media type X functionality not supported" from
-// the upstream API. So we treat text-ish files as "other" — caller refuses
-// them upfront. Image/PDF are the only mime classes that map to FilePart-
-// safe modes for the providers we've seen.
-export function mimeToInputMode(mime: string): "image" | "video" | "audio" | "pdf" | "other" {
-  if (mime.startsWith("image/")) return "image";
-  if (mime.startsWith("video/")) return "video";
-  if (mime.startsWith("audio/")) return "audio";
-  if (mime === "application/pdf") return "pdf";
-  return "other";
+/** Claims a drag event that carries files (no browser navigation to them); false for any other drag. */
+export function acceptFileDrag(e: DragEvent): boolean {
+  if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return false;
+  e.preventDefault();
+  return true;
 }
 
 // Array.findLast polyfill — ES2023, not in our ES2022 target. Returns the

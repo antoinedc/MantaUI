@@ -513,33 +513,6 @@ describe("useSseBus — interpreted frames (slice A2)", () => {
     });
   });
 
-  describe("stepEnded → live token snapshot", () => {
-    it("sets stepTokens", async () => {
-      await mountProbe();
-      await emit(frame("stepEnded", { messageID: "m", tokens: { input: 3, output: 12, reasoning: 1, cache: { read: 70, write: 4 } }, cost: 0.5 }));
-      expect(bus.stepTokens).toEqual({ input: 3, output: 12, reasoning: 1, cache: { read: 70, write: 4 }, cost: 0.5 });
-    });
-
-    it("an all-zero frame leaves the previous snapshot alone", async () => {
-      await mountProbe();
-      await emit(frame("stepEnded", { messageID: "m", tokens: { input: 3, output: 12, reasoning: 0, cache: { read: 0, write: 0 } } }));
-      await emit(frame("stepEnded", { messageID: "m2", tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } }));
-      expect(bus.stepTokens?.input).toBe(3);
-    });
-
-    it("the deployed V1 build's step-finish PART reaches the panel as a stepEnded snapshot", async () => {
-      await mountProbe();
-      await emitRaw({
-        type: "message.part.updated",
-        properties: {
-          sessionID: SID,
-          part: { id: "prt_sf", type: "step-finish", messageID: "msg_a", sessionID: SID, reason: "stop", cost: 0.25, tokens: { input: 5, output: 7, reasoning: 0, cache: { read: 69819, write: 177 } } },
-        },
-      });
-      expect(bus.stepTokens).toEqual({ input: 5, output: 7, reasoning: 0, cache: { read: 69819, write: 177 }, cost: 0.25 });
-    });
-  });
-
   it("planMode frame mirrors opencode's local agent switch into the composer chip", async () => {
     await mountProbe();
     await emit(frame("planMode", { on: true }));

@@ -31,6 +31,49 @@ const PROPS = {
   isActive: true,
 };
 
+/** useSseBus on its own, with every transcript dependency inert. */
+function useProbeBus(setPlanOn: (next: boolean) => void): SseBus {
+  const [, setMessages] = useState<OpencodeMessage[] | null>(null);
+  const childSessionIds = useRef<Set<string>>(new Set());
+  const childMessagesRef = useRef<Map<string, OpencodeMessage[]>>(new Map());
+  const expandedTasksRef = useRef<Set<string>>(new Set());
+  const childRefetchTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const isActiveRef = useRef<boolean>(true);
+  const refetchOwedWhileInactive = useRef<boolean>(false);
+  return useSseBus({
+    sessionId: "ses_test",
+    cwd: "/home/dev/projects/x",
+    setMessages,
+    setRefreshing: () => {},
+    scheduleRefetch: () => {},
+    fetchOpts: () => ({ view: true as const }),
+    spliceMessage: () => {},
+    scheduleChildRefetch: () => {},
+    childSessionIds,
+    childMessagesRef,
+    expandedTasksRef,
+    childRefetchTimers,
+    isActiveRef,
+    refetchOwedWhileInactive,
+    applyStreamFlush: () => 0,
+    setPlanOn,
+  });
+}
+
+/** A fresh mock box and store per test; whatever the test mounted in `h` is unmounted after it. */
+function mockBoxPerTest() {
+  const t = { h: null as Harness | null, bus: null as unknown as MockEventBus };
+  beforeEach(() => {
+    t.bus = installMockApi().bus;
+    resetStore();
+  });
+  afterEach(() => {
+    t.h?.unmount();
+    t.h = null;
+  });
+  return t;
+}
+
 describe("useSseBus via ChatPanel", () => {
   let bus: ReturnType<typeof installMockApi>["bus"];
   let h: ReturnType<typeof mount> | null = null;
@@ -437,31 +480,7 @@ describe("useSseBus running settle on turnComplete (BET-692)", () => {
   let bus: ReturnType<typeof installMockApi>["bus"];
 
   function RunningProbe() {
-    const [, setMessages] = useState<OpencodeMessage[] | null>(null);
-    const childSessionIds = useRef<Set<string>>(new Set());
-    const childMessagesRef = useRef<Map<string, OpencodeMessage[]>>(new Map());
-    const expandedTasksRef = useRef<Set<string>>(new Set());
-    const childRefetchTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-    const isActiveRef = useRef<boolean>(true);
-    const refetchOwedWhileInactive = useRef<boolean>(false);
-    const sse: SseBus = useSseBus({
-      sessionId: "ses_test",
-      cwd: "/home/dev/projects/x",
-      setMessages,
-      setRefreshing: () => {},
-      scheduleRefetch: () => {},
-      fetchOpts: () => ({ view: true as const }),
-      spliceMessage: () => {},
-      scheduleChildRefetch: () => {},
-      childSessionIds,
-      childMessagesRef,
-      expandedTasksRef,
-      childRefetchTimers,
-      isActiveRef,
-      refetchOwedWhileInactive,
-      applyStreamFlush: () => 0,
-      setPlanOn: () => {},
-    });
+    const sse = useProbeBus(() => {});
     probe = { running: sse.running };
     return <div data-testid="running-probe" />;
   }
@@ -613,31 +632,7 @@ describe("useSseBus plan-mode mirror (BET-973)", () => {
   });
 
   function PlanProbe() {
-    const [, setMessages] = useState<OpencodeMessage[] | null>(null);
-    const childSessionIds = useRef<Set<string>>(new Set());
-    const childMessagesRef = useRef<Map<string, OpencodeMessage[]>>(new Map());
-    const expandedTasksRef = useRef<Set<string>>(new Set());
-    const childRefetchTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-    const isActiveRef = useRef<boolean>(true);
-    const refetchOwedWhileInactive = useRef<boolean>(false);
-    useSseBus({
-      sessionId: "ses_test",
-      cwd: "/home/dev/projects/x",
-      setMessages,
-      setRefreshing: () => {},
-      scheduleRefetch: () => {},
-      fetchOpts: () => ({ view: true as const }),
-      spliceMessage: () => {},
-      scheduleChildRefetch: () => {},
-      childSessionIds,
-      childMessagesRef,
-      expandedTasksRef,
-      childRefetchTimers,
-      isActiveRef,
-      refetchOwedWhileInactive,
-      applyStreamFlush: () => 0,
-      setPlanOn: (next: boolean) => { planCalls?.push(next); },
-    });
+    useProbeBus((next) => { planCalls?.push(next); });
     return <div />;
   }
 
@@ -791,6 +786,15 @@ describe("the model a message is sent with (ChatPanel submit)", () => {
     expect(promptModelFor("hello")).toEqual(DEFAULT);
   });
 
+  it("/clear gives the new chat the model that last answered, not the default", async () => {
+    await mount_({
+      opencodeMessages: () => Promise.resolve(answered),
+      opencodeClearSession: () => Promise.resolve({ newSessionId: "ses_new" }),
+    });
+    await submitAsUser("/clear");
+    expect(api.calls.modelPrefsSet).toEqual([[{ sessionId: "ses_new", selection: LAST }]]);
+  });
+
   it("a saved model the box no longer lists keeps its name, and the box's refusal shows with the draft kept", async () => {
     const gone = { providerID: "openai", modelID: "gpt-gone" };
     await mount_({
@@ -806,19 +810,18 @@ describe("the model a message is sent with (ChatPanel submit)", () => {
   });
 });
 
+// ===== Stale "Aborted" banner clears when the next turn begins =====
+//
+// The box aborts a conversation asleep in a seat-limit retry and then resumes it
+// with "Keep going". The abort surfaces as a MessageAbortedError banner that
+// nothing used to clear, so it sat on screen while work continued.
+//
+// OpenCode V2 slice A2: the abort reaches the desktop as the box's `aborted`
+// frame (the interpreter drops it as an ERROR so iOS shows no banner, but
+// announces it separately). Raw V1 events below are replayed through the real
+// interpreter, so the whole path is exercised.
 describe("useSseBus aborted-error banner clears on the next turn", () => {
-  let bus: ReturnType<typeof installMockApi>["bus"];
-  let h: ReturnType<typeof mount> | null = null;
-
-  beforeEach(() => {
-    ({ bus } = installMockApi());
-    resetStore();
-  });
-
-  afterEach(() => {
-    h?.unmount();
-    h = null;
-  });
+  const t = mockBoxPerTest();
 
   const errorEv = (name: string, message: string) => ({
     type: "session.error",
@@ -832,55 +835,55 @@ describe("useSseBus aborted-error banner clears on the next turn", () => {
   });
 
   it("a user Stop (raw session.error MessageAbortedError) shows the Aborted banner, and the idle that follows keeps it", async () => {
-    h = mount(<ChatPanel {...PROPS} />);
-    await h.flush();
-    await emitAndFlush(bus, h, statusEv("busy"));
-    await emitAndFlush(bus, h, errorEv("MessageAbortedError", "The operation was aborted"));
-    expect(h.text()).toContain(ABORTED);
-    await emitAndFlush(bus, h, statusEv("idle"));
-    expect(h.text()).toContain(ABORTED);
+    t.h = mount(<ChatPanel {...PROPS} />);
+    await t.h.flush();
+    await emitAndFlush(t.bus, t.h, statusEv("busy"));
+    await emitAndFlush(t.bus, t.h, errorEv("MessageAbortedError", "The operation was aborted"));
+    expect(t.h.text()).toContain(ABORTED);
+    await emitAndFlush(t.bus, t.h, statusEv("idle"));
+    expect(t.h.text()).toContain(ABORTED);
   });
 
   it("MessageAbortedError shows the banner; a following busy clears it", async () => {
-    h = mount(<ChatPanel {...PROPS} />);
-    await h.flush();
+    t.h = mount(<ChatPanel {...PROPS} />);
+    await t.h.flush();
 
-    await emitStreamAndFlush(bus, h, abortFrame);
-    expect(h.text()).toContain(ABORTED);
+    await emitStreamAndFlush(t.bus, t.h, abortFrame);
+    expect(t.h.text()).toContain(ABORTED);
 
-    await emitAndFlush(bus, h, statusEv("busy"));
-    expect(h.text()).not.toContain(ABORTED);
+    await emitAndFlush(t.bus, t.h, statusEv("busy"));
+    expect(t.h.text()).not.toContain(ABORTED);
   });
 
   it("a following retry also clears it", async () => {
-    h = mount(<ChatPanel {...PROPS} />);
-    await h.flush();
+    t.h = mount(<ChatPanel {...PROPS} />);
+    await t.h.flush();
 
-    await emitStreamAndFlush(bus, h, abortFrame);
-    expect(h.text()).toContain(ABORTED);
+    await emitStreamAndFlush(t.bus, t.h, abortFrame);
+    expect(t.h.text()).toContain(ABORTED);
 
-    await emitAndFlush(bus, h, statusEv("retry"));
-    expect(h.text()).not.toContain(ABORTED);
+    await emitAndFlush(t.bus, t.h, statusEv("retry"));
+    expect(t.h.text()).not.toContain(ABORTED);
   });
 
   it("a non-abort error is NOT cleared by busy", async () => {
-    h = mount(<ChatPanel {...PROPS} />);
-    await h.flush();
+    t.h = mount(<ChatPanel {...PROPS} />);
+    await t.h.flush();
 
-    await emitAndFlush(bus, h, errorEv("ApiError", "Invalid token"));
-    expect(h.text()).toContain("Invalid token");
+    await emitAndFlush(t.bus, t.h, errorEv("ApiError", "Invalid token"));
+    expect(t.h.text()).toContain("Invalid token");
 
-    await emitAndFlush(bus, h, statusEv("busy"));
-    expect(h.text()).toContain("Invalid token");
+    await emitAndFlush(t.bus, t.h, statusEv("busy"));
+    expect(t.h.text()).toContain("Invalid token");
   });
 
   it("an abort banner replaced by a different error is no longer treated as an abort", async () => {
-    h = mount(<ChatPanel {...PROPS} />);
-    await h.flush();
+    t.h = mount(<ChatPanel {...PROPS} />);
+    await t.h.flush();
 
-    await emitStreamAndFlush(bus, h, abortFrame);
-    await emitAndFlush(bus, h, errorEv("ApiError", "Invalid token"));
-    await emitAndFlush(bus, h, statusEv("busy"));
-    expect(h.text()).toContain("Invalid token");
+    await emitStreamAndFlush(t.bus, t.h, abortFrame);
+    await emitAndFlush(t.bus, t.h, errorEv("ApiError", "Invalid token"));
+    await emitAndFlush(t.bus, t.h, statusEv("busy"));
+    expect(t.h.text()).toContain("Invalid token");
   });
 });

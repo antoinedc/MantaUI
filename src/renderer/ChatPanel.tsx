@@ -62,6 +62,7 @@ import {
   isUnknownChannelError,
 } from "./chatUtils";
 import {
+  acceptFileDrag,
   appendPromptHistory,
   makePermissionReplyHandler,
   makeQuestionReplyHandler,
@@ -643,7 +644,6 @@ export function ChatPanel({
     models,
     defaultModel,
     modelOverride,
-    sessionChoice,
     carriedChoice,
     activeModel,
     selectModel,
@@ -2404,7 +2404,7 @@ export function ChatPanel({
       setSendError(null);
       try {
         const cleared = await window.api.agentsClearChat({ slug: agentChat.slug, fromSessionId: sessionId });
-        setSessionChoice(cleared.sessionId, sessionChoice);
+        setSessionChoice(cleared.sessionId, carriedChoice);
         await refresh();
       } catch (e) {
         setSendError(String((e as Error)?.message ?? e));
@@ -2429,7 +2429,7 @@ export function ChatPanel({
       // /clear carries the session's model choice forward so the user doesn't
       // re-pick after every clear; plan mode state on top.
       if (cleared?.newSessionId) {
-        setSessionChoice(cleared.newSessionId, sessionChoice);
+        setSessionChoice(cleared.newSessionId, carriedChoice);
         if (planOn) {
           writePlanSaved(cleared.newSessionId, true);
         }
@@ -2438,7 +2438,7 @@ export function ChatPanel({
     } catch (e) {
       setSendError(String((e as Error)?.message ?? e));
     }
-  }, [agentChat, canStartNew, sessionId, tmuxSession, windowIndex, cwd, planOn, refresh, sessionChoice]);
+  }, [agentChat, canStartNew, sessionId, tmuxSession, windowIndex, cwd, planOn, refresh, carriedChoice]);
 
   // Current-value ref mirrors for `submit` — declared AFTER submit in this file
   // (the established commandsRef pattern), so submit reads these instead of
@@ -2677,21 +2677,18 @@ export function ChatPanel({
   // already suppresses default drag/drop on the window so the renderer
   // doesn't navigate to file:// — we only handle the panel-local case.
   const onPanelDragEnter = useCallback((e: React.DragEvent) => {
-    if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-    e.preventDefault();
+    if (!acceptFileDrag(e)) return;
     // Paused: nothing can be attached, so no "Drop to attach".
     if (pausedRef.current) return;
     dragDepth.current++;
     setDragHover(true);
   }, []);
   const onPanelDragOver = useCallback((e: React.DragEvent) => {
-    if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-    e.preventDefault();
+    if (!acceptFileDrag(e)) return;
     e.dataTransfer.dropEffect = pausedRef.current ? "none" : "copy";
   }, []);
   const onPanelDragLeave = useCallback((e: React.DragEvent) => {
-    if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-    e.preventDefault();
+    if (!acceptFileDrag(e)) return;
     // Nested-element crossing: only clear once the depth unwinds to zero
     // (leaving the panel, not crossing into a child).
     dragDepth.current = Math.max(0, dragDepth.current - 1);

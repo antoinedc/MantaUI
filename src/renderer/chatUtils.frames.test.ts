@@ -3,28 +3,8 @@
 // hooks/useSseBusFrames.test.tsx; this file pins the pieces that carry logic.
 
 import { describe, expect, it } from "vitest";
-import { createSidebarFrameHandler, stepTokensFromFrame } from "./chatUtils";
+import { createSidebarFrameHandler } from "./chatUtils";
 import type { StreamEnvelope } from "../shared/types";
-
-describe("stepTokensFromFrame", () => {
-  it("maps tokens + cost into the live stepTokens snapshot", () => {
-    expect(
-      stepTokensFromFrame({
-        tokens: { input: 3, output: 12, reasoning: 1, cache: { read: 70, write: 4 } },
-        cost: 0.5,
-      }),
-    ).toEqual({ input: 3, output: 12, reasoning: 1, cache: { read: 70, write: 4 }, cost: 0.5 });
-  });
-
-  it("defaults a missing cost to 0 (the raw handler did the same)", () => {
-    expect(stepTokensFromFrame({ tokens: { input: 1, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } })?.cost).toBe(0);
-  });
-
-  it("returns null for an all-zero frame — a step.ended with no usage must not blank the context pill", () => {
-    expect(stepTokensFromFrame({ tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } })).toBeNull();
-    expect(stepTokensFromFrame({})).toBeNull();
-  });
-});
 
 describe("createSidebarFrameHandler", () => {
   const frame = (sub: string, sessionId: string, payload: unknown): StreamEnvelope =>

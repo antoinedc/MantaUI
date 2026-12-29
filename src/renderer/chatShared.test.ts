@@ -10,7 +10,6 @@ import {
   pastVerbFor,
   presentVerbFor,
   guessMime,
-  mimeToInputMode,
   modelInputModes,
   modelSupportsAttachments,
   findLast,
@@ -95,21 +94,6 @@ describe("guessMime", () => {
     expect(guessMime("mystery.xyz")).toBe("application/octet-stream");
     expect(guessMime("Makefile")).toBe("application/octet-stream");
     expect(guessMime("")).toBe("application/octet-stream");
-  });
-});
-
-describe("mimeToInputMode", () => {
-  it("buckets by mime family", () => {
-    expect(mimeToInputMode("image/png")).toBe("image");
-    expect(mimeToInputMode("video/mp4")).toBe("video");
-    expect(mimeToInputMode("audio/mpeg")).toBe("audio");
-    expect(mimeToInputMode("application/pdf")).toBe("pdf");
-  });
-
-  it("treats text-ish mimes as 'other' (they can't be FilePart content)", () => {
-    expect(mimeToInputMode("text/plain")).toBe("other");
-    expect(mimeToInputMode("application/json")).toBe("other");
-    expect(mimeToInputMode("application/octet-stream")).toBe("other");
   });
 });
 

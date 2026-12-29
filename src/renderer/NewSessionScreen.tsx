@@ -83,6 +83,7 @@ import type {
 import {
   type Attachment,
   type ModelSelection,
+  acceptFileDrag,
   guessMime,
   resolveActiveModel,
 } from "./chatShared";
@@ -293,26 +294,22 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
   // upload, zero new staging, zero new data path — a pure drag affordance
   // layered on the existing attach code.
   const onDragEnter = (e: React.DragEvent) => {
-    if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-    e.preventDefault();
+    if (!acceptFileDrag(e)) return;
     dragDepth.current++;
     setDragHover(true);
   };
   const onDragOver = (e: React.DragEvent) => {
-    if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-    e.preventDefault();
+    if (!acceptFileDrag(e)) return;
     e.dataTransfer.dropEffect = "copy";
   };
   const onDragLeave = (e: React.DragEvent) => {
-    if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-    e.preventDefault();
+    if (!acceptFileDrag(e)) return;
     // Nested-element crossing: only clear once the depth unwinds to zero.
     dragDepth.current = Math.max(0, dragDepth.current - 1);
     if (dragDepth.current === 0) setDragHover(false);
   };
   const onDrop = (e: React.DragEvent) => {
-    if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-    e.preventDefault();
+    if (!acceptFileDrag(e)) return;
     dragDepth.current = 0;
     setDragHover(false);
     onFiles(e.dataTransfer.files);
