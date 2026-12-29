@@ -216,6 +216,7 @@ const projectReads = (readers, slug, range) => ({
 function sourceReaders(readers, reads, { slug, terms, names, redactor }) {
   const ofProject = async (sid) => (await readers.sessionProject(sid)) === slug;
   const seen = { newest: null };
+
   const sources = {
     async work(add) {
       const view = await reads.work();

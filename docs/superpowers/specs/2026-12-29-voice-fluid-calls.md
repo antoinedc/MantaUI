@@ -97,23 +97,20 @@ Accept:
 
 ### Step 5: faster
 - **Prepare during the choice.** The last 48 hours are already read then. So are, from now on, everything else that needs only the project: running work, open questions, the tracker's list and last events, the summary.
-- **Read less.** A question is simple unless he objects (`again`), names a time before the last 48 hours, or uses a name the window doesn't hold. Simple: don't wait for the search of older conversations or for opened tasks, and send at most 24,000 characters: the newest 16,000 whole, then matching passages of the rest of the window. If the writer answers "not found", the full reading of today runs, once.
-- **Write less.** `detail` holds only what the spoken words leave out, and is empty when they say it all. Code builds the bar's text from both, so nothing is written twice.
-- **Checks don't move.** Before anything is said: known sources, `unsupportedFacts`, secrets and private numbers, no repeat of an answer he refused. When the spoken part fails, the lookup is retried once in full, then says "I couldn't look that up." When only `detail` fails, it is dropped and the answer is said.
+- **Every question gets the full reading: passages picked by words miss what came later.** A short message that changes things often holds none of the question's words. Tried and dropped after the paid test of 29 Dec.
+- **Speak whole sentences, within 180 characters.** The first sentence of the answer, then what is still awaited, then more. A list too long keeps its whole items and ends in "and more on screen". The bar keeps today's text.
+- **Checks don't move.** Before anything is said: known sources, `unsupportedFacts`, secrets and private numbers, no repeat of an answer he refused. A refused reply is asked once more with the same sources, then the lookup says "I couldn't look that up." When only `detail` fails, it is dropped and the answer is said.
 
 | Median, end of words to first answer sound | Today | Expected | From |
 |---|---|---|---|
 | Choice | 1.7 s | 1.7 s | log |
-| Reading after the choice | 3.0 s | 0.6 s | target, **unmeasured** |
-| Whole answer written | 5.7 s | 3.0 s (2.4 to 4.2) | the 10 runs of today's call in 3.7: median 2.4 s, slowest two 4.2 s. 3.0 s is a judgement: a real question needs more thought than a made-up one |
+| Lookup (reading, then the whole answer written) | 4.95 s | about 4.4 s | paid test of 29 Dec; the gain from reading ahead (0.5 s) is a judgement |
 | Meta's first audio | about 0.9 s | 0.9 s | independent test, library entry of 26 Dec 2026 |
-| **Total** | **about 11.8 s** (10.9 s before sound) | **about 6.2 s** (5.6 to 7.4) | sum of the rows; medians don't add up exactly |
+| **Total, under the test's conditions** | **about 7.6 s** | **about 7.0 s** (6.3 to 7.5) | sum of the rows |
 
-**5 s doesn't hold.** Everything but the writing takes 3.2 s, which leaves 1.8 s to write; the fastest of the 10 runs took 2.0 s.
+Real calls on a busier box take longer (about 11.8 s was measured). **6.5 s isn't reached** (owner review `2026-12-29-owner-review-voice-t6.md`).
 
-Prompt: about 6,000 tokens for a simple question instead of about 30,000 (characters / 4), so a simple answer costs less than today's.
-
-Accept: median of `answerMs` at most 6,500 over at least 20 real project questions; on the same questions `answer-eval.mjs` shows no answer that was right before and is now wrong or missing.
+Accept: on the same 20 questions, 3 runs each, `answer-eval.mjs --ahead` shows no answer that is right on main and wrong, stale or missing here, no cut sentence, and a median lookup below main's. After release: median `answerMs` over at least 20 real questions.
 
 ## 3. Contracts
 
@@ -136,13 +133,13 @@ command.fallback = true              // the one command the desk runs for `no_su
 ```
 lookup({ …today's fields, room = 180 }) → { say, detail, full, found, stats, aborted? }
 ```
-It resolves once, when the whole answer is checked. `say` is what is spoken, at most `room`; `full` is for the bar: `say`, then `detail`, at most 1,200 characters. The command puts "Harbor: " in front and passes `room` = 180 minus its length. Both sides must work when the other isn't merged: no `full` means the bar shows `say` and `detail`.
+It resolves once, when the whole answer is checked. `say` is what is spoken: whole sentences within `room`, or a list cut between items; a first sentence longer than `room` that is no list is said whole up to 380, and a longer one is refused. `detail`: what the words leave out, then the writer's. `full` is for the bar: the whole answer with its numbers, then the writer's detail, at most 1,200 characters. The command puts "Harbor: " in front and passes `room` = 180 minus its length. Both sides must work when the other isn't merged: no `full` means the bar shows `say` and `detail`.
 
 Writer's reply, today's object with new limits:
 ```
 { "found": true, "happened": "The calendar fix is merged.", "open": "The export still waits for your answer.", "detail": "", "sources": ["s4", "s7"] }
 ```
-`happened` and `open` together fit `room`; `open` keeps its room first, as today. `detail`: at most 1,000 characters.
+`happened`: at most 240 characters, starting with one sentence of at most 100 that answers by itself. `open`: at most 120, starting with one of at most 60. `detail`: at most 200, almost always empty, only when a list he asked for did not fit. Spoken in this order: the first sentence of `happened`, the sentences of `open` that fit, more of `happened`.
 
 ### 3.3 Records (`records.mjs`; built by T2)
 ```
@@ -173,7 +170,7 @@ readers = { trackerEvents(slug, { from, to, kinds }), mergedCommits(slug, range)
 - `cut`: `null | "speech" | "typed" | "stop" | "ended"`; `endMs` is then the moment of the cut. No sound at all: both null.
 
 Added to `turn`: `answerMs` (first sound of the first `answer` or `partial`), `silenceMs` (longest gap without sound until then), `answered`: `full | partial | none`. The line is written when that sound starts, or when the turn or the call ends without one.
-Added to `lookup`: `mode: "simple" | "full"`, `attempts`, `late`, `undelivered`.
+Added to `lookup`: `attempts`, `retry` (why a refused reply was asked again, a code, else null), `late`, `undelivered`.
 Each line has numbers, codes and ids only. `turn` keeps his words and Manta's, as today.
 
 ### 3.5 Wire (`voiceWire.mjs`; built by T3, sent by T1)
@@ -240,7 +237,7 @@ npm registry and weekly downloads, read 29 Dec 2026.
 
 **Unapproved proposal, not to be built:** when the call ends before a late answer is ready, send it as a notification. Today's rule stands: the answer is lost with the call and logged. Recommendation: leave it out and count `undelivered` first.
 
-**If the median stays above 6.5 s after T6**, one gain is left: start writing from his own words while the command is still being chosen, about 1 s sooner. It pays for a writer call on every turn that turns out not to be a question, so the user decides. Not to be built before that.
+**The median is expected to stay above 6.5 s after T6.** Then, one gain is left: start writing from his own words while the command is still being chosen, about 1 s sooner. It pays for a writer call on every turn that turns out not to be a question, so the user decides. Not to be built before that.
 
 **Open product questions: none that block.** The rule for many projects (step 3) is a choice the user can override.
 
@@ -248,7 +245,7 @@ npm registry and weekly downloads, read 29 Dec 2026.
 
 The lead runs these on the box, after wave 2.
 1. Real sound: first word, and whether fillers annoy.
-2. `answerMs` median at most 6.5 s over 20 questions, read with `scripts/voice/times.mjs`; all projects within 6 s.
+2. `answerMs` median over at least 20 real project questions, read with `scripts/voice/times.mjs` (6.5 s is not expected, see step 5); all projects within 6 s.
 3. French: short answers, all projects, names pronounced, titles translated.
 4. Interrupting an answer, a filler and a late answer; Manta's own voice not taken for his.
 5. A real slow OpenCode: partial, then late answer. Never freeze the live service for this; the forced freeze is a test with fakes.
