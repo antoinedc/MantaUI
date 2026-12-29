@@ -176,6 +176,8 @@ test("the writer is told the order, what nothing new means, to state no count, a
   assert.match(r.prompts[0], /where things stand/i);
   assert.match(r.prompts[0], /nothing new.*does not undo/i);
   assert.match(r.prompts[0], /no count of your own/i);
+  assert.match(r.prompts[0], /first sentence.*names the things themselves/i);
+  assert.match(r.prompts[0], /only merged, that sentence says it is not live yet/i);
   assert.match(r.prompts[0], /at most 200 characters.*only when a list he asked for did not fit/i);
 });
 

@@ -447,6 +447,9 @@ test("a list too long keeps the whole items that fit; the sentences of what is o
   assert.equal(list.detail, "the customer export and Nora's search.");
   const french = await spoken("Fusionné : le calendrier, l'export des clients et la recherche de Nora.", "", { room: 60, language: "fr" });
   assert.equal(french.say, "Fusionné : le calendrier, et d'autres à l'écran.");
+  const makesRoom = await spoken("Merged today: the calendar fix, the customer export and Nora's search.", "Not live yet.", { room: 75 });
+  assert.equal(makesRoom.say, "Merged today: the calendar fix, and more on screen. Not live yet.");
+  assert.equal(makesRoom.detail, "the customer export and Nora's search.");
   const order = await spoken("The fix is merged. Nora checked the export with the whole team on Monday.", "Omar's answer is awaited.", { room: 60 });
   assert.equal(order.say, "The fix is merged. Omar's answer is awaited.");
   assert.equal(order.detail, "Nora checked the export with the whole team on Monday.");

@@ -43,6 +43,7 @@ const OPEN_MAX = 120;
 const DETAIL_MAX = 200; // and what is kept of its "detail"
 const HAPPENED_FIRST_MAX = 100; // of the first sentence of "happened", which answers by itself
 const OPEN_FIRST_MAX = 60;
+const OPEN_KEPT_MAX = 80; // of a first sentence of "open" that a list makes room for
 
 const realClock = { now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (t) => clearTimeout(t) };
 
@@ -449,6 +450,8 @@ function instruction({ name, others, question, words, previous, again, language,
     'Say who waits for whom. If he asks what is waiting for him or what he has to do, "happened" is that list, the most urgent first, and nothing that is already done.',
     reach ? `Before ${stamp(reach)} the sources are only extracts. If he asks about a time that starts earlier, say that you only have everything since then.` : "",
     `"happened" and "open" are spoken: short sentences, "happened" at most ${HAPPENED_MAX} characters and "open" at most ${OPEN_MAX}. "happened" starts with one sentence of at most ${HAPPENED_FIRST_MAX} characters that answers by itself, and "open" with one of at most ${OPEN_FIRST_MAX}. Leave task, pull request and commit numbers out of them.`,
+    'That first sentence is often all he hears, so it names the things themselves, the two or three that matter most when there are many. Never only a count, "several changes", "many things", "a few things wait for you" or "everything except what is in progress".',
+    'If he asks what is live and it is only merged, that sentence says it is not live yet, and names it.',
     'If the answer is "not yet", "happened" still says what was received or settled before.',
     "Times are said in his own time, the one of the source dates: never say UTC; when a text gives a time in UTC, say the local time a source gives, or only the day.",
     'If the sources don\'t answer the question, reply {"found": false, "happened": "", "open": "", "sources": []}. Never guess, and never answer a different question.',
@@ -568,6 +571,7 @@ export function withoutNumbers(text) {
  * words leave out. The one place that decides how much of an answer is said: whole sentences, or a list shortened between its items and
  * ending in `andMore`; no task, pull request or commit numbers, never e-mails, phone or account numbers (they are gone by now). First the
  * first sentence of `happened`, then the sentences of `open` that fit, then more of `happened`; `happened` is still said before `open`.
+ * A list that opens the answer gives up items for the first sentence of `open`: "not live yet" matters more than one more item.
  * A first sentence longer than the room is said alone and whole. `{ refused }` when there is nothing to say, or that sentence is too long.
  */
 function forSpeech({ happened, open, asOf, room, andMore }) {
@@ -579,10 +583,10 @@ function forSpeech({ happened, open, asOf, room, andMore }) {
   let used = 0; // of the room
   let listCut = false;
   /** Says the next sentence of `part`, or what fits of its list; false when nothing of it was said, or only a part. */
-  const next = (part, prefix = "") => {
+  const next = (part, prefix = "", keep = 0) => {
     const sentence = part.rest[0];
     const max = room - used - (used ? 1 : 0) - prefix.length;
-    const short = sentence.length > max ? shortList(sentence, max, andMore) : null;
+    const short = (sentence.length > max - keep && shortList(sentence, max - keep, andMore)) || (sentence.length > max && shortList(sentence, max, andMore));
     if (sentence.length > max && !short) return false;
     const said = `${prefix}${short ? short.said : sentence}`;
     used += said.length + (used ? 1 : 0);
@@ -591,7 +595,8 @@ function forSpeech({ happened, open, asOf, room, andMore }) {
     else part.rest.shift();
     return !short;
   };
-  if (!next(done, asOf)) {
+  const firstOpen = awaited.rest[0]?.length ?? 0;
+  if (!next(done, asOf, firstOpen && firstOpen <= OPEN_KEPT_MAX ? firstOpen + 1 : 0)) {
     if (done.said.length) listCut = true;
     else {
       const whole = `${asOf}${done.rest.shift()}`;
