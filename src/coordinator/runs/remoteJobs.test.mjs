@@ -828,3 +828,70 @@ test("a place both on its way and already counted there is one place", async () 
   const { sent } = await overlapping({ servers: [view("a", { maxTasks: 2 })], at: "submitting", taken: ["j1:1"] });
   assert.deepEqual(sent, ["a", "a"]);
 });
+
+// ---- a model other than Claude ----
+const ROUTE = { domain: "api.example.com", path: "/v1/chat/completions", headers: { "x-tenant": "tenant-secret-1", authorization: "Bearer key-secret-1" }, config: { providers: {} } };
+const OTHER = { providerID: "acme", modelID: "m1" };
+const followUp = (model = OTHER) => ({ ...job, launch: { model }, permission: [], place: { on: "machine", key: "j1:2" } });
+
+test("a route is submitted as it is, and its config goes with the pack", async () => {
+  const { remote, calls } = setup({}, { loginFor: async () => ROUTE, packFor: async () => ({ agent: "dev" }) });
+  assert.equal((await remote.nextRound(followUp(), { text: "again" })).accepted, true);
+  const sent = calls.find(([n]) => n === "submit")[1];
+  assert.deepEqual(sent.login, ROUTE);
+  assert.deepEqual(sent.packSources.config, ROUTE.config);
+});
+
+test("a route never reaches an own server: not the one holding the task, and not as a new place for it", async () => {
+  const servers = async () => [view("srv1")];
+  const open = { prepare: async () => ({ ready: true }), capacity: async () => ({ room: 1, machines: 0, spentUsd: 0 }) };
+  const held = setup({ ...open, holder: async () => "srv1" }, { loginFor: async () => ROUTE, servers });
+  assert.deepEqual(await held.remote.nextRound(followUp(), { text: "again" }), { accepted: false, why: "its model can't go to your own server" });
+  assert.equal(held.calls.some(([n]) => n === "submit"), false);
+  const free = setup({ ...open, holder: async () => null }, { loginFor: async () => ROUTE, servers });
+  assert.equal((await free.remote.nextRound(followUp(), { text: "again" })).accepted, true);
+  assert.equal("server" in free.calls.find(([n]) => n === "submit")[1], false);
+});
+
+test("a changed route, also to another provider, is sent whole; an unchanged one is not sent again", async () => {
+  let route = ROUTE;
+  let renew;
+  const sent = [];
+  const { remote } = setup({ login: async (l) => sent.push(l) }, { loginFor: async () => route, onLoginChange: (cb) => (renew = cb) });
+  await remote.nextRound(followUp(), { text: "again" });
+  await renew();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(sent, []);
+  route = { ...ROUTE, domain: "api.other.example", headers: { "x-api-key": "key-secret-2" } };
+  renew();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(sent, [{ key: "j1:2", ...route }]);
+});
+
+test("no header value of a route appears in the answer or the log", async () => {
+  const lines = [];
+  const echo = "tenant-secret-1 Bearer key-secret-1 key-secret-1";
+  for (const submit of [async () => ({ ok: false, code: "x", error: echo }), async () => Promise.reject(new Error(echo))]) {
+    const { remote } = setup({ submit }, { loginFor: async () => ROUTE, log: (l) => lines.push(l) });
+    const answer = await remote.nextRound(followUp(), { text: "again" });
+    assert.equal(answer.accepted, false);
+    lines.push(answer.why);
+  }
+  assert.match(lines.join(" "), /\[login\]/);
+  assert.doesNotMatch(lines.join(" "), /tenant-secret|key-secret/);
+});
+
+test("a model that can't go to a machine says its one reason", async () => {
+  const { remote } = setup({}, { loginFor: async () => Promise.reject(Object.assign(new Error("its provider is signed in with an account, not an API key"), { stays: true })) });
+  assert.deepEqual(await remote.nextRound(followUp(), { text: "again" }), { accepted: false, why: "its provider is signed in with an account, not an API key" });
+});
+
+test("a queued task whose model no machine can reach is not offered one", async () => {
+  const { remote } = setup({}, { loginFor: async () => Promise.reject(new Error("x")) });
+  assert.equal(await remote.room({ ...job, agent: "agent-dev", isolation: "worktree", launch: { model: OTHER } }), "no");
+});
+
+test("a queued task of another provider is offered a machine", async () => {
+  const { remote } = setup({ capacity: async () => ({ machines: 0, spentUsd: 0 }), prepare: async () => ({ ready: true }) }, { loginFor: async () => ROUTE });
+  assert.equal(await remote.room({ ...job, agent: "agent-dev", isolation: "worktree", launch: { model: OTHER } }), "yes");
+});

@@ -64,12 +64,16 @@ function machineDefinition({ prompt, ...meta }, home) {
   return `---\n${JSON.stringify(meta)}\n---\n${prompt}`.replace(homePath, MACHINE_HOME);
 }
 
-const redact = (message, token) => (token ? String(message).replaceAll(token, "[login]") : String(message));
+/** Takes the token, and every header value of a route (with and without its "Bearer "), out of a message. */
+const redact = (message, login) =>
+  [login?.token, ...Object.values(login?.headers ?? {}).flatMap((v) => [v, v.replace(/^\w+ /, "")])].reduce((m, secret) => (secret ? m.replaceAll(secret, "[login]") : m), String(message));
+/** Claude's login is the box's seat; every other model goes by a route of its own (`modelRoute.mjs`), to Freestyle only. */
+const isClaude = (model) => model.providerID === "anthropic";
 
 /**
  * deps: link (the link client), engine() → { remoteResult, remoteProgress, remoteWaiting, remoteUsage }, settings() → workers.json or
  * null, home (this box's), projectOf(directory) → slug, author(directory) → { name, email }, git(directory, args) → stdout,
- * loginFor(job, model) → { token }, onLoginChange(listener) (called when a login on the box was renewed), liveRuns() → the records of
+ * loginFor(job, model) → { token } for Claude, else a route (`modelRoute.mjs`), onLoginChange(listener) (called when a login on the box was renewed), liveRuns() → the records of
  * the running tasks on machines, packFor(job, slug) → packSources, the box's agent definition included (a throw: not sent),
  * question({ ask }) and conv(event) (the server's handlers of those two link events), keyOfSession(sessionId) → that task's newest `place.key`, or null,
  * servers() → the user's own servers as they are
@@ -113,21 +117,22 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
   }
 
   // ---- the logins of the live runs ----
-  /** key → { job, model, token: the last one its machine was given, want, sent, busy } */
+  /** key → { job, model, given: the last login its machine was given (as JSON), want, sent, busy } */
   const runs = new Map();
   const ended = new Set();
   const end = (key) => (ended.add(key), runs.delete(key));
-  const track = (key, job, model, token) => void (ended.has(key) || runs.set(key, { job, model, token, want: 0, sent: 0, busy: false }));
+  const track = (key, job, model, login) => void (ended.has(key) || runs.set(key, { job, model, given: JSON.stringify(login), want: 0, sent: 0, busy: false }));
 
   /** An unreadable login's own error may quote it: it is not passed on. */
   async function currentLogin(job, model) {
     let login;
     try {
       login = await loginFor(job, model);
-    } catch {
-      throw new Error("the login can't be read");
+    } catch (e) {
+      // (`stays`: why this model can't go to a machine, which names no secret)
+      throw new Error(e?.stays ? e.message : "the login can't be read");
     }
-    if (!login?.token) throw new Error("there is no login");
+    if (!login?.token && !login?.headers) throw new Error("there is no login");
     return login;
   }
 
@@ -139,19 +144,20 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     if (run.busy) return;
     run.busy = true;
     const live = () => runs.get(key) === run;
-    let token;
+    let login;
     while (live() && run.sent < run.want) {
       await retry(
         `run ${key}: its new login is not there yet`,
         async () => {
           const asked = run.want;
-          ({ token } = await currentLogin(run.job, run.model));
-          if (token !== run.token) await link.login({ key, token });
-          run.token = token;
+          login = await currentLogin(run.job, run.model);
+          const given = JSON.stringify(login);
+          if (given !== run.given) await link.login({ key, ...login });
+          run.given = given;
           run.sent = asked;
         },
         live,
-        (m) => redact(m, token),
+        (m) => redact(m, login),
       );
     }
     run.busy = false;
@@ -373,9 +379,10 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     const login = await currentLogin(job, model);
     const sources = await packFor(job, slug);
     const defined = sources?.definition ? { ...sources, definition: { name: agent, text: machineDefinition(sources.definition, home) } } : sources;
-    const packSources = defined && { ...defined, commands: true, attached: job.attachedFiles ?? [] };
+    // (a route's `config` is how the machine's engine knows the model: it holds no secret, and is scanned with the rest)
+    const packSources = defined && { ...defined, commands: true, attached: job.attachedFiles ?? [], ...(login.config ? { config: login.config } : {}) };
     if (late()) return { accepted: false, why: "no machine in time" };
-    track(job.place.key, job, model, login.token);
+    track(job.place.key, job, model, login);
     let res;
     // `refuse` tells the coordinator to keep a follow-up off that server
     if (own && !own.refuse) {
@@ -386,14 +393,14 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       res = await link.submit({ jobId, attempt, params, login, packSources, ...(own ? { server: own } : {}) });
     } catch (e) {
       attemptThere.end(false);
-      throw new Error(redact(e?.message ?? e, login.token));
+      throw new Error(redact(e?.message ?? e, login));
     } finally {
       if (own) placing.get(own.id)?.delete(job.place.key);
     }
     // (refused, or no room there: not a start that failed)
     if (!res.ok) attemptThere.server = null;
     else attemptThere.end(true);
-    if (!res.ok) return { accepted: false, why: redact(`${res.code}: ${res.error}`, login.token) };
+    if (!res.ok) return { accepted: false, why: redact(`${res.code}: ${res.error}`, login) };
     void renew(job.place.key); // it may have changed while the machine was being made or woken
     return { accepted: true, sessionId: job.childSessionID, fresh: res.fresh === true };
   }
@@ -431,13 +438,16 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     async room(job) {
       const s = settings();
       const slug = await projectOf(job.parentDirectory);
-      const own = await onServer(job, slug, true, await seen());
+      const model = job.launch?.model ?? { providerID: "anthropic" };
+      const own = isClaude(model) ? await onServer(job, slug, true, await seen()) : null;
       if (own?.on === "machine") return "yes";
       // (a full or silent server holds up no line: the task runs on the box)
       if (own && s?.enabled !== true) return "no";
-      const asTask = { ...job, launch: { model: job.launch?.model ?? { providerID: "anthropic" } }, continues: null };
+      const asTask = { ...job, launch: { model }, continues: null };
       const listed = placeRun(asTask, { settings: s, projectId: slug, snapshotReady: true, machines: 0, spentUsd: 0, baseExists: true });
       if (listed.on !== "machine") return "no";
+      // a model no machine can reach would be taken out of its line, and refused, on every pass
+      if (!isClaude(model) && !(await currentLogin(job, model).then(() => true, () => false))) return "no";
       // a launch waits for this answer
       const asked = Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory }), link.capacity(slug)]);
       const [{ ready }, capacity] = await within(asked, factsMs);
@@ -452,7 +462,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
         const slug = await projectOf(directory);
         const options = { model, agent, permission, baseSha: baseCommit, text: prompt };
         const asTask = { ...job, launch: { ...job.launch, model } };
-        const own = await onServer(asTask, slug, await commitHere(directory, baseCommit), await seen(), { claim: true });
+        const own = isClaude(model) ? await onServer(asTask, slug, await commitHere(directory, baseCommit), await seen(), { claim: true }) : null;
         if (own?.on === "machine") return sentTo(job, own, toServer(job, own.server, submit(job, slug, options, late, longer, there, own.server)));
         if (own && settings()?.enabled !== true) return { accepted: false, why: own.why };
         const listed = recipeOf(settings(), slug);
@@ -480,14 +490,16 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
         const views = await seen();
         // the follow-up is judged by whoever holds the task's workspace
         const holder = views.length ? await link.holder(runOf(job.place.key).jobId) : null;
+        const claude = isClaude(job.launch.model);
         if (holder && holder !== "freestyle") {
+          if (!claude) return { accepted: false, why: "its model can't go to your own server" };
           const view = views.find((v) => v.id === holder);
           if (!view) return { accepted: false, why: "its server was removed" };
           const why = takesFollowUp(view) ? null : view.reason === "not_isolated" ? UNSAFE_SERVER : `its server takes no task now (${view.reason ?? view.state})`;
           return submit(job, slug, options, late, longer, there, { ...thereOf(view), ...(why ? { refuse: why } : {}) });
         }
         // nobody holds it any more: placed as a new task would be
-        const own = holder ? null : await onServer(job, slug, await commitHere(directory, tip), views, { claim: true });
+        const own = holder || !claude ? null : await onServer(job, slug, await commitHere(directory, tip), views, { claim: true });
         if (own?.on === "machine") return sentTo(job, own, toServer(job, own.server, submit(job, slug, options, late, longer, there, own.server)));
         if (!recipeOf(settings(), slug)) return { accepted: false, why: own?.why ?? "the project is not listed" };
         return submit(job, slug, options, late, longer, there);

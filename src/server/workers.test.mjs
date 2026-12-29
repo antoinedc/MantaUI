@@ -636,3 +636,28 @@ test("a folder a machine names in an event moves no session to another project: 
     assert.ok(!notes.text.includes("B only"), why);
   }
 });
+
+test("a task of another provider is given the route of what OpenCode uses for it, not a Claude seat", async (t) => {
+  const dir = temp(t);
+  process.env.MANTA_OPENCODE_CONFIG = join(dir, "opencode.json");
+  t.after(() => delete process.env.MANTA_OPENCODE_CONFIG);
+  writeFileSync(process.env.MANTA_OPENCODE_CONFIG, JSON.stringify({ agent: { "agent-dev": { prompt: "Build it." } } }));
+  const sent = [];
+  const link = serverLink({ prepare: async () => ({ ready: true }), holder: async () => null, submit: async (s) => (sent.push(s), { ok: true }) });
+  const { workers } = await world(t, { settings: ON, start: () => link, git: async () => ({ stdout: "x" }) });
+  _setWorkerTestOverrides({
+    publicUrl: "https://box.example",
+    route: {
+      models: async () => [{ id: "m1", providerID: "acme", package: "@opencode/ai/providers/openai-compatible", settings: { baseURL: "https://api.example.com/v1" } }],
+      apiKey: async () => "key-secret-1",
+      oauthToken: async () => "",
+      lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+    },
+  });
+  workers.start();
+  const job = { id: "a", childSessionID: "ses_a", parentDirectory: dir, agent: "agent-dev", isolation: "worktree", launch: { model: { providerID: "acme", modelID: "m1" } }, permission: [], place: { on: "machine", key: "a:1" } };
+  const answer = await workers.remote().nextRound(job, { text: "again" });
+  assert.equal(answer.accepted, true, answer.why);
+  assert.deepEqual([sent[0].login.path, sent[0].login.headers], ["/v1/chat/completions", { authorization: "Bearer key-secret-1" }]);
+  assert.doesNotMatch(JSON.stringify([sent[0].params, sent[0].packSources.config]), /key-secret-1/);
+});
