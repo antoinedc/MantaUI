@@ -72,7 +72,7 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   or `start` opens its conversation, or `wait`/`needs` is said; never for a sub-line.
 - `read.mjs` `find` (`asks:find {sessionId} | {question}`, side chats capability `side-chats-1`): `{project, ask, title, messageId?}` (`title`: the surviving line's) or `null`
   (side chats off for that project, or nothing matches). By conversation: the line it is the working one of, through handoffs and merges; a
-  task's or main conversation is no line's. By question: the ask on the card's link. `messageId` only for a line done on the spot: where to
+  task's or main conversation is no line's. By question: the ask on the card's link, or the one whose work item (`held`) has that id. `messageId` only for a line done on the spot: where to
   open the main conversation. No model call, no transcript read.
 - `read.mjs`: the list's data (`runs[].sessionId` is a task's conversation, absent when unknown). State, first that applies: open question card (`needs`); ended (`done`/`earlier`); running; `needs`; a wait
   still due (`waiting`); last run didn't finish (`stopped`); tries used up (`needs`); else `waiting`. A working conversation with a
@@ -92,6 +92,9 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   is logged and never affects the merge. A merge made elsewhere while Manta isn't waiting on it is not recorded.
 - `questions.mjs`: an ask's question is one stored card, listed in its working and its main conversation, whichever conversation or task asked it. `ask_line` `answer` settles it with the
   recommended option (only alone in its call; never a card the box put up).
+  A question the tracker holds on an item tied to the line (`heldByAsk`) is no card and is never copied into one: the line's own
+  conversation draws the tracker's card from the Needs-you read (`AskLine.held`), the line counts as needing the user, `lines` lists it
+  without a card id, and `answer` refuses it. A line with no conversation of its own shows and counts none (it is on Home only).
 - `changes.mjs`: a turn of a working conversation, a task's new status or a card of a line publishes `asks.changed`; it watches the bus. The
   app also reads the list again after a reconnect. It also asks `ties.mjs` to tie.
 - `notes.mjs`: what the user writes in a line's conversation is noted in the main one (`askNote`, no turn). The note is for its agent only:

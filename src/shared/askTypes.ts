@@ -44,8 +44,10 @@ export interface AskLine {
   until?: number;
   /** When the ask last moved, in ms. Seeing a line doesn't move it. */
   movedAt: number;
-  /** The open question that makes the line `needs`. */
-  question?: { id: string; text: string };
+  /** The open question that makes the line `needs`. `held`: it is on a work item (`id` is the item's), answered on its card only. */
+  question?: { id: string; text: string; held?: true };
+  /** The work items of this line with a question that waits for the user (`NeedsYou.itemWaits[].waitId`): its conversation shows their cards. */
+  held?: string[];
   /** The user has seen it finished (stored on the box, so every device agrees). */
   seen: boolean;
   open: AskTarget;
@@ -83,7 +85,7 @@ export type AsksList =
       finishes: AskFinish[];
     };
 
-/** What `asks:find` is asked about: a conversation, or a question card. */
+/** What `asks:find` is asked about: a conversation, or a question: a card's id, or the id of the work item it is held on (`AskLine.held`). */
 export type AskFindInput = { sessionId: string } | { question: string };
 
 /** The line it belongs to. `asks:find` answers null where side chats are off for that project, or when nothing matches. */
