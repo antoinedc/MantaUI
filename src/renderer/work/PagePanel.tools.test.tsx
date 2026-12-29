@@ -134,6 +134,15 @@ describe("editing tools in the page panel", () => {
     expect(dialog().querySelector(".wm-pcomposer")).not.toBeNull();
   });
 
+  it("lists a draft from an older version under Made on v2, without a preview, and still sends it", async () => {
+    await act(async () => putNote(LINE, { n: 1, version: 2, on: "art_p2", anchor: target().anchor, target: target(), edits: { gone: true }, text: "", voices: [], sent: null }));
+    await open();
+    expect([...dialog().querySelectorAll(".wm-pn-sec")].map((e) => e.textContent)).toContain("Made on v2");
+    expect(last().changes).toEqual([]);
+    await press(byText(dialog().querySelector(".wm-pbar")!, /^Send$/));
+    expect((api.calls.artifactsSendFeedback as Array<[{ text: string }]>)[0][0].text).toContain("(written on v2)");
+  });
+
   it("switch off: the frame is told none and an edit does nothing", async () => {
     setPageTools(false);
     await open();
