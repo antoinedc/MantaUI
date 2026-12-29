@@ -149,4 +149,6 @@ test("delegate and delegate_send pass the ask and sub-line to the run", async (t
   assert.deepEqual(started[0].askRef, { ask: "ask_1", now: "Looking" });
   await registration.launch.delegate_send({ id: "job1", prompt: "Again", sessionID: "ses_chat", now: "Fixing" });
   assert.deepEqual(sent[0].input.askRef, { ask: undefined, now: "Fixing" });
+  // a full box keeps the round in line, where a machine can take it, instead of refusing it
+  assert.equal(sent[0].input.queueIfFull, true);
 });

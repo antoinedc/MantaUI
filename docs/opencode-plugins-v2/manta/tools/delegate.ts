@@ -289,6 +289,7 @@ export const createTools = (call = serverCall) => ({
         return `Sent your message to the running job "${args.id}". It reads it at its next step and goes on; its result will still arrive as a separate message. Do not report or guess it before then.${askNoteText(res)}`;
       }
       const id = res?.job?.id ?? "";
+      if (res?.queued === true) return queuedText(res.position, id) + effortText(res?.job?.effort, res?.effortNote) + askNoteText(res);
       return (
         `Sent another round to background job "${name}" (id ${id}). You do NOT have its\n` +
         "result yet — it will arrive as a separate message when this round finishes. Do\n" +
