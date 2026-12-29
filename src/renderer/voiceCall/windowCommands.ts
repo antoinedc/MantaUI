@@ -1,9 +1,9 @@
 // The window's side of the call's commands (spec §3, §5.2): `open_project`, `open_home`, `open_page`, `go_back`, done through the same functions the clicks use. App registers how (`setWindowHost`)
 // and tells what is on screen (`noteScreen`); a command answers ok only once the screen it asked for has been drawn. The page panel registers the same way for its notes (`show_note`, `leave_note`,
-// `send_notes`: `setPageHost`) and tells what they are (`notePageNotes`).
+// `send_notes`, and `show_on_mockup`: `setPageHost`) and tells what they are, and which version is on screen (`notePageNotes`).
 
 import type { ArtifactRow } from "../../shared/workTypes";
-import { NOTE_TEXT_MAX, NOTES_MAX, type DidCode, type Screen } from "../../shared/voiceWire.mjs";
+import { NOTE_TEXT_MAX, NOTES_MAX, type DidCode, type Screen, type ViewPress } from "../../shared/voiceWire.mjs";
 import { tabNeedsWindow, type WmView } from "../shell/wmView";
 import { voiceText } from "./availability";
 
@@ -28,14 +28,15 @@ export type WindowHost = {
   clearOverlays(): void;
 };
 
-/** What the page panel does with its notes. */
+/** What the page panel does with its notes and, on a mockup, with the page's own controls. */
 export type PageHost = {
+  press(id: string, press: ViewPress, ageMs: number): Promise<DidResult>;
   show(which: string): Promise<DidResult>;
   leave(text: string): Promise<DidResult>;
   send(which: "all" | number[]): Promise<DidResult>;
 };
 
-export type PageOnScreen = Pick<NonNullable<Screen["page"]>, "current" | "notes">;
+export type PageOnScreen = Pick<NonNullable<Screen["page"]>, "current" | "notes" | "shown">;
 
 export const BACK_MAX = 20;
 /** Under the box's 5 s, so that a late screen is reported as a failure and not as nothing. */
@@ -174,6 +175,14 @@ async function showQuestion(key: string): Promise<DidResult> {
   return { ok: true };
 }
 
+/** `{ kind: "value", choice, value }` or `{ kind: "action", action }`, or null. */
+function viewPress(v: unknown): ViewPress | null {
+  const p = v as { kind?: unknown; choice?: unknown; value?: unknown; action?: unknown } | null | undefined;
+  if (p?.kind === "value" && typeof p.choice === "string" && typeof p.value === "string") return { kind: p.kind, choice: p.choice, value: p.value };
+  if (p?.kind === "action" && typeof p.action === "string") return { kind: p.kind, action: p.action };
+  return null;
+}
+
 async function onPage(act: (h: PageHost) => Promise<DidResult>): Promise<DidResult> {
   if (!place?.page) return failed(voiceText().noPageOpen);
   if (!pageHost) return failed(voiceText().pageNotReady);
@@ -181,7 +190,7 @@ async function onPage(act: (h: PageHost) => Promise<DidResult>): Promise<DidResu
 }
 
 export async function runWindowCommand(name: string, args: object): Promise<DidResult> {
-  const a = args as { id?: unknown; project?: unknown; row?: unknown; which?: unknown; text?: unknown };
+  const a = args as { id?: unknown; project?: unknown; row?: unknown; which?: unknown; text?: unknown; press?: unknown; ageMs?: unknown };
   switch (name) {
     case "open_project": {
       const slug = a.project;
@@ -218,6 +227,12 @@ export async function runWindowCommand(name: string, args: object): Promise<DidR
       return typeof a.id === "string" && a.id ? showQuestion(a.id) : failed(voiceText().noQuestion);
     case "show_note":
       return onPage((h) => h.show(String(a.which)));
+    case "show_on_mockup": {
+      const { id, ageMs } = a;
+      const press = viewPress(a.press);
+      if (typeof id !== "string" || !id || !press || typeof ageMs !== "number" || !Number.isFinite(ageMs) || ageMs < 0) return failed(voiceText().cannot);
+      return onPage((h) => h.press(id, press, ageMs));
+    }
     case "leave_note": {
       const text = typeof a.text === "string" ? a.text.trim() : "";
       if (!text) return failed(voiceText().noWords);
