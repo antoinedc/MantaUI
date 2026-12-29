@@ -5,13 +5,14 @@ import type { AskLine } from "../../shared/askTypes";
 import { StatusLogo } from "../work/StatusLogo";
 import { groupAsks, lineText, STATE_MARK, stateWords } from "./model";
 
-/** A group that stays closed until pressed, with how many lines it holds. */
-function ListFold({ label, children }: { label: string; children: ReactNode }) {
-  const [open, setOpen] = useState(false);
+/** A group that folds, with how many lines it holds. It follows `openByDefault` until pressed. */
+function ListFold({ label, openByDefault, children }: { label: string; openByDefault: boolean; children: ReactNode }) {
+  const [pressed, setPressed] = useState<boolean | null>(null);
+  const open = pressed ?? openByDefault;
   return (
     <>
       <h4>
-        <button type="button" className="asks-fold" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <button type="button" className="asks-fold" aria-expanded={open} onClick={() => setPressed(!open)}>
           {label}
           <ChevronRight size={12} aria-hidden />
         </button>
@@ -31,6 +32,8 @@ export function AskList({ asks, openId, onOpen, onSeen }: {
   const [show, setShow] = useState(false);
   const pane = useRef<HTMLElement>(null);
   const { groups, earlier } = groupAsks(asks);
+  const running = groups.some((g) => g.state === "running");
+  const waiting = groups.some((g) => g.state === "waiting");
   useEffect(() => setShow(false), [openId]);
 
   const unseen = asks.filter((a) => a.state === "done" && !a.seen).map((a) => a.id).join(" ");
@@ -87,7 +90,7 @@ export function AskList({ asks, openId, onOpen, onSeen }: {
         <div className="asks-scroll">
           {groups.map((g) =>
             g.folded ? (
-              <ListFold key={g.state} label={`${g.heading} · ${g.lines.length}`}>
+              <ListFold key={g.state} label={`${g.heading} · ${g.lines.length}`} openByDefault={!running}>
                 {g.lines.map(row)}
               </ListFold>
             ) : (
@@ -97,7 +100,7 @@ export function AskList({ asks, openId, onOpen, onSeen }: {
               </section>
             ),
           )}
-          {earlier.length > 0 && <ListFold label={`Done earlier · ${earlier.length}`}>{earlier.map(row)}</ListFold>}
+          {earlier.length > 0 && <ListFold label={`Done earlier · ${earlier.length}`} openByDefault={!running && !waiting}>{earlier.map(row)}</ListFold>}
         </div>
       </aside>
     </>

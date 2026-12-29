@@ -16,7 +16,7 @@ struct AskGroup: Equatable, Sendable {
     var heading: String
     /// The word after a number of lines in the group.
     var count: String
-    /// Closed until pressed.
+    /// It can be folded; `AskGroups.openByDefault` says how it starts.
     var folded: Bool
     var lines: [AskLine]
 
@@ -30,6 +30,14 @@ struct AskGroups: Equatable, Sendable {
     var earlier: [AskLine]
 
     var earlierTitle: String { "Done earlier · \(earlier.count)" }
+
+    /// The one folded group that is open until the person presses it: Waiting when nothing is running, "Done earlier"
+    /// when nothing waits either.
+    var openByDefault: AskState? {
+        let states = groups.map(\.state)
+        if states.contains(.running) { return nil }
+        return states.contains(.waiting) ? .waiting : .earlier
+    }
 }
 
 enum AskWords {

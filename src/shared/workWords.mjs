@@ -105,12 +105,12 @@ export function earlierLines(earlier, fmt = (ms) => defaultClockFormat(ms), { re
 
 /**
  * The name of a `provider/model` key as the client's model catalogue gives it (a Map, an object by key, or a list of `{ id | key, name }`). A task with no model
- * is on Auto. A key the catalogue doesn't know shows its model part as it is: no name is guessed.
+ * reads "Model not set". A key the catalogue doesn't know shows its model part as it is: no name is guessed.
  * @param {string | null | undefined} key
  * @param {Map<string, string> | Record<string, string> | Array<{ id?: string, key?: string, name: string }> | null} [catalogue]
  */
 export function modelLabel(key, catalogue = null) {
-  if (typeof key !== "string" || key === "") return "Auto";
+  if (typeof key !== "string" || key === "") return "Model not set";
   const named = catalogue instanceof Map ? catalogue.get(key)
     : Array.isArray(catalogue) ? catalogue.find((m) => (m.id ?? m.key) === key)?.name
     : catalogue?.[key];

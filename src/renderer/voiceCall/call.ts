@@ -2,7 +2,7 @@
 // shows. Moving the bar on screen never touches the audio. The box decides every word and action; this only carries sound, shows what it is told and runs the window commands.
 
 import { createElement, useSyncExternalStore } from "react";
-import { parseToWindow, VOICE_PROTOCOL, type CallState, type PendingOutcome, type Screen, type ToBox, type ToWindow } from "../../shared/voiceWire.mjs";
+import { parseToWindow, VOICE_PROTOCOL, type CallState, type PendingKind, type PendingOutcome, type Screen, type ToBox, type ToWindow } from "../../shared/voiceWire.mjs";
 import { useStore } from "../store";
 import { openAudio, type AudioHandlers, type AudioIo } from "./audio";
 import { voiceLanguage, voiceText } from "./availability";
@@ -15,14 +15,14 @@ const SILENT_BOX_MS = 15_000;
 /** How long the card of an answer stays after it says what became of it. */
 export const ANSWER_DONE_MS = 4000;
 
-/** An answer the box holds before it goes (`pending`); `outcome` null while it can still be stopped. */
-export type HeldAnswer = { id: string; title: string; text: string; outcome: PendingOutcome | null; message?: string };
+/** An answer or a message the box holds before it goes (`pending`); `outcome` null while it can still be stopped. */
+export type HeldAnswer = { id: string; kind: PendingKind; title: string; text: string; outcome: PendingOutcome | null; message?: string };
 
-/** What the card says became of an answer. */
+/** What the card says became of an answer or a message. */
 export function outcomeText(held: HeldAnswer, t = voiceText()): string {
   if (held.outcome === null) return t.goesIn;
-  if (held.outcome === "sent") return t.answered;
-  if (held.outcome === "not_sent") return t.notSentAnswer;
+  if (held.outcome === "sent") return held.kind === "message" ? t.messageSent : t.answered;
+  if (held.outcome === "not_sent") return held.kind === "message" ? t.messageNotSent : t.notSentAnswer;
   if (held.outcome === "needs_tap") return t.needsTap;
   return held.message ?? t.answerFailed;
 }
@@ -223,7 +223,7 @@ function receive(mine: Call, msg: ToWindow): void {
     }
     case "pending": {
       clearTimeout(mine.answerDone);
-      const pending: HeldAnswer = { id: msg.id, title: msg.title, text: msg.text, outcome: null };
+      const pending: HeldAnswer = { id: msg.id, kind: msg.kind ?? "answer", title: msg.title, text: msg.text, outcome: null };
       // the bar's live region says the card, once
       return set({ pending, announced: [msg.title, msg.text, voiceText().goesIn].filter(Boolean).join(". ") });
     }

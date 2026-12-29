@@ -75,6 +75,8 @@ struct ModelsTableRowWire: Decodable, Equatable, Sendable, Identifiable {
     var editable: Editable = Editable()
 
     var id: String { key }
+    /// Why this model can't be hidden from the picker: the box's own sentence for the default model.
+    var hideRefusal: String? { isDefault ? "Pick another default first." : nil }
 
     enum CodingKeys: String, CodingKey {
         case key, providerID, modelID, name, contextLabel, tier, description, searchText

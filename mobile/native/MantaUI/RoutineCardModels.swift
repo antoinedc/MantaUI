@@ -75,6 +75,8 @@ struct RoutineInfo: Decodable, Equatable, Sendable {
     var notify: String?
     var model: Model?
     var nextRunAt: Double?
+    /// The slug of the agent its runs use; nil for none.
+    var agent: String?
 }
 
 struct RoutineRunInfo: Decodable, Equatable, Sendable, Identifiable {
@@ -118,6 +120,14 @@ enum RoutineWords {
     }
 
     static func runNowFailed(_ reason: String) -> String { "Couldn't start the run — \(reason)" }
+
+    /// The routine sheet's model row. With an agent and no model of its own the routine runs on the
+    /// agent's model; the phone doesn't have that agent's name, so there is no row.
+    static func modelText(_ routine: RoutineInfo, catalogue: [String: String]) -> String? {
+        guard let model = routine.model else { return routine.agent == nil ? WorkWords.modelLabel(nil) : nil }
+        let name = WorkWords.modelLabel("\(model.providerID)/\(model.modelID)", catalogue: catalogue)
+        return model.variant.map { "\(name) · \($0)" } ?? name
+    }
 
     static func tellMe(_ notify: String?) -> String {
         switch notify {
