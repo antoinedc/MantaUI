@@ -1918,7 +1918,7 @@ private struct ChatScreenContent: View {
 
     private var stoppedCard: StoppedCard? {
         guard lineCards.stopped, !store.isBackgroundJobReadOnly else { return nil }
-        return StoppedCard(state: stoppedSend, disabled: store.handoffPaused, send: { text in
+        return StoppedCard(state: stoppedSend, disabled: store.handoffPaused || StoppedCard.isHeld(store.pendingPrompts), send: { text in
             let idle = !store.running
             followOwnSend()
             let problem = await store.sendReporting(
@@ -2034,13 +2034,17 @@ struct ChatSubagentScreen: View {
         self.subtitle = subtitle
         self.tokens = tokens
         self._path = path
-        _store = StateObject(wrappedValue: ChatSessionStore(
-            sessionId: childSessionId ?? "",
-            eventStore: eventStore,
-            api: api,
-            isReadOnly: true,
-            capabilities: capabilities
-        ))
+        _store = StateObject(wrappedValue: {
+            let store = ChatSessionStore(
+                sessionId: childSessionId ?? "",
+                eventStore: eventStore,
+                api: api,
+                isReadOnly: true,
+                capabilities: capabilities
+            )
+            store.hidesBriefs = isStep
+            return store
+        }())
     }
 
     /// Drives MessagingUI's `TiledView` scroll layer for the child transcript:
@@ -2066,7 +2070,8 @@ struct ChatSubagentScreen: View {
                         .background(tokens.canvas)
                 }
             }
-            .navigationTitle(subtitle.isEmpty ? title : "\(title) · \(subtitle)")
+            // A step's line already says how it went.
+            .navigationTitle(subtitle.isEmpty || isStep ? title : "\(title) · \(subtitle)")
             .navigationBarTitleDisplayMode(.inline)
             .mantaNavigationBarBackground(tokens)
             .accessibilityElement(children: .contain)
@@ -2139,6 +2144,8 @@ struct ChatSubagentScreen: View {
     /// A nested subagent tapped inside this screen's Activity sheet: dismiss the
     /// sheet, then push it as a full screen next to this one (from `onDismiss:`).
     private func openSubagent(_ agent: SubagentSession) {
+        var agent = agent
+        agent.isStep = isStep
         pendingPush = .subagent(agent)
         activityTarget = nil
     }

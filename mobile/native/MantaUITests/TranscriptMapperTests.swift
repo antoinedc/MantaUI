@@ -220,6 +220,56 @@ final class TranscriptMapperTests: XCTestCase {
         XCTAssertEqual(recent.last, "ask-run:job_20")
     }
 
+    func testAStepDrawsNoBriefAndItsOtherRowsKeepTheirIds() {
+        let blocks = map([user("u1", "Do this"), assistant("a1", parts: [text("a1", "First")]),
+                          user("u2", "Now that"), assistant("a2", parts: [text("a2", "Second")])])
+        let ids = uniqueTranscriptRows(blocks).filter { if case .user = $0.block { return false } else { return true } }
+        let step = uniqueTranscriptRows(ChatTranscriptMapper.withoutBriefs(blocks))
+        XCTAssertEqual(step.map(\.id), ids.map(\.id))
+        XCTAssertEqual(blocks.count - step.count, 2)
+    }
+
+    func testRunAgainStaysOffWhileItsMessageIsStillInTheChat() {
+        func held(_ text: String, _ state: PendingPrompt.State) -> [PendingPrompt] {
+            [PendingPrompt(id: "p", sessionId: "s", text: text, attachments: [], model: nil, mentions: nil, agent: nil,
+                           state: state)]
+        }
+        XCTAssertTrue(StoppedCard.isHeld(held("Run it again", .uncertain)))
+        XCTAssertTrue(StoppedCard.isHeld(held("Drop this one", .sending)))
+        XCTAssertFalse(StoppedCard.isHeld(held("Something else", .uncertain)))
+        XCTAssertFalse(StoppedCard.isHeld([]))
+    }
+
+    /// The questions change while the first read is running: both cards come.
+    @MainActor
+    func testNewQuestionsDuringAReadDontLeaveTheCardsOut() async {
+        func question(_ id: String) -> TaskQuestionView {
+            TaskQuestionView(id: id, project: "harbor", agentName: "Manta", taskName: nil,
+                             questions: [TaskQuestionView.Question(question: id, options: [], multiple: false)],
+                             state: "open", askedAt: 0, act: nil)
+        }
+        let read = NeedsYouRead(questions: [question("a"), question("b")])
+        let api = HomeAPI(
+            home: { throw MantaError.server("no") },
+            project: { WorkProject(project: $0, facts: SentenceFacts(), earlier: nil, now: []) },
+            needs: {
+                try await Task.sleep(for: .milliseconds(200))
+                return read
+            },
+            ready: { _ in [] }, send: { _ in nil }, dismiss: { _ in nil }, looked: { _, _ in },
+            question: { _ in throw MantaError.server("no") })
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cards = ConversationCards { project in
+            HomeModel(scope: project, sender: AnswerSender(outbox: VoiceOutbox(root: root), pairedBox: { "box" },
+                                                           connect: { _ in api }))
+        }
+        let first = Task { await cards.show(["a"], project: "harbor") }
+        try? await Task.sleep(for: .milliseconds(50))
+        first.cancel()
+        await cards.show(["a", "b"], project: "harbor")
+        XCTAssertEqual(Set(cards.model?.shownDecisions.map(\.key) ?? []).count, 2)
+    }
+
     func testOnlyTheArchitectsPillStaysInAMainChatWithSideChats() {
         func pill(_ id: String, architect: Bool) -> TranscriptBlock {
             .taskPill(TaskPill(id: id, title: "T", words: "done", tone: "ok", hasSession: false, architect: architect))

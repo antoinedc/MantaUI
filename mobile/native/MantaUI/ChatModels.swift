@@ -505,6 +505,22 @@ enum ChatTranscriptMapper {
 
     // MARK: Side chats
 
+    /// A step's transcript without what Manta told it: a brief must never read as the user's words. After the
+    /// replies are grouped, so every other row keeps its id.
+    static func withoutBriefs(_ blocks: [TranscriptBlock]) -> [TranscriptBlock] {
+        blocks.filter { block in
+            switch block {
+            case .user, .command: return false
+            case .file(let attachment):
+                switch attachment.kind {
+                case .userFiles, .voiceNote: return false
+                default: return true
+                }
+            default: return true
+            }
+        }
+    }
+
     /// The transcript with a side chat's steps in it, its task pills out, and the links of the rows that have one.
     /// No row that was there changes its block or id. `links` is by index into `blocks`.
     static func applyingAsks(

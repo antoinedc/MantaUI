@@ -341,12 +341,23 @@ final class ConversationCards: ObservableObject {
     /// The screen draws from this object: what changes in the model changes it.
     private var forwarding: AnyCancellable?
 
+    private let make: @MainActor (String) -> HomeModel
+
+    init(make: @escaping @MainActor (String) -> HomeModel = { HomeModel.live(scope: $0) }) {
+        self.make = make
+    }
+
+    /// The read outlives its caller: new ids must not cancel the one that is running, which the next waits for.
     func show(_ ids: Set<String>, project: String) async {
+        await Task { await read(ids, project: project) }.value
+    }
+
+    private func read(_ ids: Set<String>, project: String) async {
         if let model {
             model.showCards(ids)
             await model.load()
         } else if !ids.isEmpty {
-            let made = HomeModel.live(scope: project)
+            let made = make(project)
             made.showCards(ids)
             forwarding = made.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
             model = made
@@ -412,8 +423,7 @@ private struct ConversationCardSource: View {
             .onChange(of: transcript, initial: true) { _, value in cards.asks = value }
             .onChange(of: line.flatMap { shownLine($0) }?.state == .stopped, initial: true) { _, value in cards.stopped = value }
             .task { await asks.load() }
-            // Not tied to the task: new ids must not cancel the read that is running, which the next one waits for.
-            .task(id: ids) { await Task { await cards.show(ids, project: project) }.value }
+            .task(id: ids) { await cards.show(ids, project: project) }
             .modifier(WorkRefresh(eventStore: eventStore) { await cards.model?.load() })
     }
 }
@@ -606,6 +616,15 @@ struct StoppedCard: View {
     let send: @MainActor (String) async -> String?
     let tokens: Tokens
 
+    static let runAgain = "Run it again"
+    static let drop = "Drop this one"
+
+    /// One of the two is still in the chat, perhaps arrived: its own "tap to retry" sends it again safely, a second
+    /// press would send another.
+    static func isHeld(_ prompts: [PendingPrompt]) -> Bool {
+        prompts.contains { $0.text == runAgain || $0.text == drop }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.spacing.sp2) {
             Text("It stopped here")
@@ -623,9 +642,9 @@ struct StoppedCard: View {
             }
             HStack(spacing: Metrics.spacing.sp2) {
                 HomeSecondaryButton(title: "Run again", tokens: tokens, disabled: off) {
-                    state.press("Run it again", send: send)
+                    state.press(Self.runAgain, send: send)
                 }
-                Button("Drop") { state.press("Drop this one", send: send) }
+                Button("Drop") { state.press(Self.drop, send: send) }
                     .font(.manta(size: Metrics.type.small))
                     .foregroundColor(tokens.tx2)
                     .frame(minHeight: 44)

@@ -188,6 +188,8 @@ final class ChatSessionStore: ObservableObject {
     @Published private(set) var rows: [TranscriptRow] = []
     /// What side chats add to this conversation; nil: nothing (off, or an older box).
     private var asks: TranscriptAsks?
+    /// Set on a side chat's internal step (`ChatTranscriptMapper.withoutBriefs`).
+    var hidesBriefs = false
     /// The messages of the earlier parts shown above the live one.
     private var earlierMessages: [OpencodeMessage] = []
     @Published private(set) var running = false
@@ -1252,9 +1254,10 @@ final class ChatSessionStore: ObservableObject {
         }
         let earlier = ChatTranscriptMapper.resolvingTaskStatuses(earlierBlocks, context: taskContext)
         // Tool runs are told by one line per finished reply, never drawn on their own (ReplySteps.swift).
-        let liveTranscript = ReplySteps.collapse(
+        let collapsed = ReplySteps.collapse(
             earlier + opening + tail.canonical + mediaTail + tail.blocks,
             running: running && !sendingNewTurn, make: replyStepsCache.steps(for:))
+        let liveTranscript = hidesBriefs ? ChatTranscriptMapper.withoutBriefs(collapsed) : collapsed
         // @Published fires on EVERY assignment, and this runs on every stream
         // frame: only publish a real change so the working line is not re-drawn
         // for nothing.
