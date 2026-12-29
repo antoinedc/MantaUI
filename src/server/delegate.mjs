@@ -1649,16 +1649,30 @@ async function carryEffort(model, effort, deps) {
   };
 }
 
-/** The ticks a launch's model is held to: the chat's when the box took the chat's own model for it (`chatModel`), else background work's. */
-const surfaceOf = (launch) => (launch?.chatModel === true ? "main" : "sub");
+/**
+ * The ticks a launch's model may pass on: the chat's when the box took the chat's own model for it (`chatModel: true`), either list when
+ * that chat is an agent's own (`chatModel: "agent"`: the model may be the agent's, chosen for background work), else background work's.
+ */
+const ticksOf = (launch) => (launch?.chatModel === "agent" ? ["main", "sub"] : launch?.chatModel ? ["main"] : ["sub"]);
+const chatModelMark = (agent) => (typeof agent === "string" && agent.startsWith(AGENT_PACKAGE_PREFIX) ? "agent" : true);
+
+/** A launch on its chat's own model, marked with whose chat that is. A chat that can't be read counts as an ordinary one. */
+async function withChatMark(input, deps) {
+  if (input?.chatModel !== true) return input;
+  const chat = await deps?.readSession?.(input.parentSessionID).catch(() => null);
+  return { ...input, chatModel: chatModelMark(chat?.session?.agent) };
+}
 
 /** The sentence refusing a saved model that is gone, unticked or signed out (spec no-auto-model §3); null when it can run. */
-async function unavailableModel(model, input, deps, surface = surfaceOf(input)) {
+async function unavailableModel(model, input, deps) {
   // free text is a new choice, checked against the ticks by `resolveNamedModel`
   const saved = typeof model === "string" ? parseModelString(model) : model;
   if (!saved?.providerID || !deps?.modelUnavailable) return null;
-  const name = await deps.modelUnavailable(saved, surface);
-  if (!name) return null;
+  let name;
+  for (const ticks of ticksOf(input)) {
+    name = await deps.modelUnavailable(saved, ticks);
+    if (!name) return null;
+  }
   const forWhat = input?.routine ? `the routine "${input.title ?? input.name ?? "this routine"}"` : (input?.agentName ?? "this task");
   return goneModel(name, forWhat);
 }
@@ -2174,7 +2188,8 @@ async function prepareWorktree({ input, name, parentDirectory, checkout, jobId }
  *        set; one that is gone, unticked or signed out refuses the launch by
  *        name before anything is created.
  *        `chatModel` — true when the box took the chat's own model because the
- *        caller named none (Inbox, forge rules): it is held to the chat ticks.
+ *        caller named none (Inbox, forge rules): it is held to the chat ticks,
+ *        or to either list when that chat is an agent's own.
  *        `subagent_type` — the job's declared role; it does not choose a model.
  *        `link` (BET-844) — the optional session link (at most one issue + one
  *        PR, `{issue?, pr?}` shape) a forge-triggered delegate carries so the
@@ -2207,6 +2222,7 @@ export async function startJob(input, deps = {}) {
 
   if (!input?.model) return { ok: false, code: "model_required", error: "Name the model this should run on." };
   // A saved model that stopped working fails the launch by name, before anything is created (never another model).
+  input = await withChatMark(input, deps);
   const gone = await unavailableModel(input.model, input, deps);
   if (gone) return { ok: false, code: "model_unusable", error: gone };
 
@@ -2219,8 +2235,8 @@ export async function startJob(input, deps = {}) {
   let catalog = [];
   try {
     // a list that isn't complete yet can't refuse a saved model (the box just started)
-    catalog = deps?.modelListSettlesInMs?.() > 0 ? [] : await listRoutableModels(surfaceOf(input), cfg, listModelsSafe);
-    if (!Array.isArray(catalog)) catalog = [];
+    const lists = deps?.modelListSettlesInMs?.() > 0 ? [] : await Promise.all(ticksOf(input).map((ticks) => listRoutableModels(ticks, cfg, listModelsSafe)));
+    catalog = [...new Map(lists.flat().map((m) => [`${m.providerID}/${m.id}`, m])).values()];
   } catch {
     catalog = [];
   }
@@ -8068,9 +8084,8 @@ export async function startCommandJob(input, deps = {}) {
     toDeliverModel(parentInfo.model?.providerID && parentInfo.model?.id ? { ...parentInfo.model, modelID: parentInfo.model.id } : null) ??
     toDeliverModel(await deps.chatModel?.(parentSessionID));
   if (!model) return { ok: false, error: "Name the model this should run on." };
-  // the chat's model, so held to the chat ticks; in an agent's own chat it may be the agent's, chosen for background work
-  let gone = await unavailableModel(model, { agentName: "this command" }, deps, "main");
-  if (gone && agent.startsWith(AGENT_PACKAGE_PREFIX)) gone = await unavailableModel(model, { agentName: "this command" }, deps, "sub");
+  const chatModel = chatModelMark(agent);
+  const gone = await unavailableModel(model, { agentName: "this command", chatModel }, deps);
   if (gone) return { ok: false, error: gone };
   const permissions = Array.isArray(parentInfo.permissions) ? parentInfo.permissions : [];
   const name = commandDisplayName(command, args);
@@ -8090,6 +8105,7 @@ export async function startCommandJob(input, deps = {}) {
       prompt: name,
       model: modelString,
       requestedModel: modelString,
+      chatModel,
       parentSessionID,
       parentDirectory,
       childSessionID: mintSessionId(),
@@ -8382,7 +8398,7 @@ function askedFieldsOf({ input, prompt, name, jobId, tracked, requestedModel }) 
     ...(typeof input?.projectKey === "string" && input.projectKey ? { projectKey: input.projectKey } : {}),
     model: requestedModel ?? null,
     requestedModel: requestedModel ?? null,
-    ...(input?.chatModel === true ? { chatModel: true } : {}),
+    ...(input?.chatModel ? { chatModel: input.chatModel } : {}),
     ...(input?.effort ? { effort: input.effort } : {}),
   };
 }

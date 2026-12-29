@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, sinkFakes, worldMaps, quietReadFakes } from "./fixtures/delegateWorldFakes.mjs";
-import { forgeLaunch, startJob, startQueued, reconcileV2Jobs, retryPendingDeliveries, continueJob, resumeJob, startSweeper, sweepDelegateJobs, deleteJob, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, CAP_ERROR, QUEUE_MAX_WAIT_MS, queuePositionOf, countsTowardCap } from "./delegate.mjs";
+import { forgeLaunch, startJob, startCommandJob, startQueued, reconcileV2Jobs, retryPendingDeliveries, continueJob, resumeJob, startSweeper, sweepDelegateJobs, deleteJob, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, CAP_ERROR, QUEUE_MAX_WAIT_MS, queuePositionOf, countsTowardCap } from "./delegate.mjs";
 import { takesBoxSlot } from "../shared/jobLimit.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createRequestDelivery } from "./requests/delivery.mjs";
@@ -1870,6 +1870,14 @@ test("a task on the chat's own model is held to the chat ticks, any other to the
   assert.equal(plain.ok, true, plain.error);
 });
 
+/** Ends the task's round well and sends it another. */
+async function nextRound(w, from, extra = {}) {
+  Object.assign(w.job(from), { status: "done", finishedAt: T0, completionDelivery: "delivered" });
+  w.deps.listActiveIds = async () => [];
+  w.sessions.get(w.job(from).childSessionID).outcome = "succeeded";
+  return continueJob(from, { prompt: `after ${from}`, sessionID: PARENT, requestedBy: "manta", ...extra }, w.deps);
+}
+
 test("a task on the chat's own model keeps to the chat ticks while it waits and in later rounds, until a round names a model", async () => {
   const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const model = chatInput().model;
@@ -1878,21 +1886,55 @@ test("a task on the chat's own model keeps to the chat ticks while it waits and 
   await stopJob(w.jobs[0].id, w.deps);
   await until(() => w.calls.send.length === 1);
   assert.deepEqual([...new Set(asked)], ["main"]);
-  const end = (jobId) => Object.assign(w.job(jobId), { status: "done", finishedAt: T0, completionDelivery: "delivered" });
-  const nextRound = async (from, extra = {}) => {
-    end(from);
-    const child = w.job(from).childSessionID;
-    w.deps.listActiveIds = async () => [];
-    w.sessions.get(child).outcome = "succeeded";
-    const res = await continueJob(from, { prompt: `after ${from}`, sessionID: PARENT, requestedBy: "manta", ...extra }, w.deps);
+  const next = async (from, extra) => {
+    const res = await nextRound(w, from, extra);
     assert.equal(res.ok, true, res.error);
     return res.job.id;
   };
-  const second = await nextRound(id);
+  const second = await next(id);
   assert.equal(w.job(second).chatModel, true);
   w.deps.listModels = async () => [{ providerID: "anthropic", id: "claude-haiku-4-5", name: "Claude Haiku 4.5", status: "active" }];
-  const third = await nextRound(second, { model: "anthropic/claude-haiku-4-5" });
+  const third = await next(second, { model: "anthropic/claude-haiku-4-5" });
   assert.equal(w.job(third).chatModel, undefined, "a named model is a choice for background work");
+});
+
+test("a task on the model of an agent's own chat passes on either ticks: at launch, after waiting and in later rounds", async () => {
+  for (const on of ["main", "sub", "neither"]) {
+    const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
+    Object.assign(w.sessions.get(PARENT), { agent: "agent-dev" });
+    // (the list itself is ticked the same way as the saved model's check)
+    const key = "anthropic/claude-haiku-4-5";
+    w.deps.configGet = async () => ({ ...(on !== "main" ? { deactivatedMainModels: [key] } : {}), ...(on !== "sub" ? { deactivatedSubagents: [key] } : {}) });
+    w.deps.listModels = async () => [{ providerID: "anthropic", id: "claude-haiku-4-5", name: "Claude Haiku 4.5", status: "active" }];
+    tickedFor(w, on);
+    const started = await startJob(forgeLaunch(chatInput({ model: undefined }), chatInput().model), w.deps);
+    if (on === "neither") {
+      assert.match(started.error, GONE);
+      continue;
+    }
+    assert.equal(started.ok, true, started.error);
+    await stopJob(w.jobs[0].id, w.deps);
+    await until(() => w.calls.send.length === 1);
+    const res = await nextRound(w, started.job.id);
+    assert.equal(res.ok, true, res.error);
+  }
+});
+
+test("a follow-up of a background command is held to the ticks the command was", async () => {
+  const followUp = async (on, agent) => {
+    const w = world();
+    Object.assign(w.sessions.get(PARENT), { agent, model: { providerID: "anthropic", id: "claude-haiku-4-5" } });
+    w.deps.runCommandOnChild = async () => {};
+    tickedFor(w, on);
+    const started = await startCommandJob({ parentSessionID: PARENT, command: "review", arguments: "" }, w.deps);
+    assert.equal(started.ok, true, started.error);
+    tickedFor(w, on);
+    return nextRound(w, w.jobs.at(-1).id);
+  };
+  for (const [on, agent] of [["main", "build"], ["main", "agent-dev"], ["sub", "agent-dev"]]) {
+    const res = await followUp(on, agent);
+    assert.equal(res.ok, true, `${on} ${agent}: ${res.error}`);
+  }
 });
 
 test("a follow-up round whose model is gone is refused by name, and nothing is sent", async () => {

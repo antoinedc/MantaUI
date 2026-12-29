@@ -52,7 +52,7 @@ Never switch. Check at start with the same `modelUsability`.
 - **At its limit**: existing limit handling (`providerLimits`, recovery card with reset time) applies. A queued task keeps its place and model.
 - **Chats**: the send is refused with that sentence in the existing send-error banner; the draft stays; the existing picker is the remedy.
 - Settings pages show the saved name even when unavailable, not blank.
-- **Which ticks:** a model is held to the ticks of the place it was chosen in. The chat's own model (a message, a command, the Inbox row, a forge rule) is held to the chat ticks, and stays so while the task waits and in its later rounds until a round names a model. Everything else is held to the background ticks. An agent's own chat passes on either.
+- **Which ticks:** a model is held to the ticks of the place it was chosen in. The chat's own model (a message, a command, the Inbox row, a forge rule) is held to the chat ticks, and stays so while the task waits and in its later rounds until a round names a model. Everything else is held to the background ticks. In an agent's own chat, the message, the command and any task on that chat's model pass on either.
 - A box-made failure keeps the routine enabled.
 
 ## 4. Chats and the default
