@@ -271,7 +271,10 @@ describe("a question card no line shows", () => {
     expect(texts('.asks-row[data-state="needs"] .asks-title')).toEqual(["Price list import", line("ask_0a1b2c3d4e5f").title]);
     const row = document.querySelector('[data-ask-row="sq_1"]')!;
     expect(row.querySelector(".asks-sub")!.textContent).toBe("Which price wins?");
+    const sought = vi.fn();
+    window.addEventListener("manta-scroll-to-question", (e) => sought((e as CustomEvent).detail), { once: true });
     fireEvent.click(row);
+    expect(sought).toHaveBeenCalledWith({ sessionId: "ses_main", questionId: "sq_1" });
     expect(showCard).toHaveBeenCalledWith("harbor", { sessionId: "ses_main" });
     // answered, withdrawn or lapsed: the next read has no card
     list = EXAMPLE_ASKS_LIST;
