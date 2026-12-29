@@ -45,7 +45,7 @@ if (log) {
     const gave = /\[requests\] gave up attributing (intent|answer) for \S+ (.*?);/.exec(line);
     const failed = /\[requests\] (intent|answer) attribution failed for \S+ \(attempt \d+\): (.*)$/.exec(line);
     // The provider's own wording can hold anything: only this feature's fixed sentences are printed.
-    const reason = failed && (/(timed out|couldn't (?:read|validate|verify) [\w' ]+|needs clarification|too large to track)/.exec(failed[2])?.[1] ?? "other (provider or network)");
+    const reason = failed && (/(timed out|couldn't (?:read|validate|verify) [\w' ]*\w|needs clarification|too large to track)/.exec(failed[2])?.[1] ?? "other (provider or network)");
     const key = gave ? `${gave[1]}: GAVE UP ${gave[2].startsWith("as") ? "(too large)" : "after five tries"}` : failed ? `${failed[1]}: ${reason}${failed[2].includes("quote not in the text") ? " (quote not in the text)" : ""}` : null;
     if (key) counts[key] = (counts[key] ?? 0) + 1;
   }
