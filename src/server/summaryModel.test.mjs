@@ -156,6 +156,12 @@ test("a pick made while the list may be partial is used but not saved, and is de
   assert.equal(w.cfg.summaryModel.modelID, "gpt-4o-mini");
 });
 
+test("a model of a provider outside the order (nobody signed in) is never the first pick", async () => {
+  const w = world({ models: [CHEAP], order: [] });
+  assert.equal((await w.api.status()).state, "unset");
+  assert.equal(w.writes.length, 0);
+});
+
 test("the first provider with no capable model is passed over", async () => {
   const unknown = model("zzz", "mystery-1");
   const w = world({ models: [unknown, SONNET], order: ["zzz", "anthropic"] });

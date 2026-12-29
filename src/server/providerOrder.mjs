@@ -75,6 +75,7 @@ function candidateOf(row) {
 /**
  * @param {object} deps
  * @param {() => Promise<{all: any[], connected: string[], unavailable?: boolean}>} deps.getProviders
+ * @param {() => Promise<string[]>} deps.userProviderIds  the connected providers the user set up; rejects when unreadable
  * @param {() => Promise<any[]>} deps.readRows  modelChoice.mjs `readRows`: the ticked models with usability and list price
  * @param {() => Promise<any>} deps.configGet
  * @param {(patch: object) => Promise<any>} deps.configUpdate
@@ -92,7 +93,7 @@ export function createProviderOrder(deps) {
     if (providers.unavailable) throw new Error("provider list unavailable");
     const subscriptions = await deps.subscriptionIds();
     const order = effectiveOrder({
-      connected: providers.connected ?? [],
+      connected: await deps.userProviderIds(),
       stored: storedOrder(config),
       subscriptions,
       defaultProvider: config?.defaultModel?.providerID ?? null,
@@ -105,10 +106,13 @@ export function createProviderOrder(deps) {
     return (await read(await deps.configGet())).order;
   }
 
+  /** The ticked models of the providers in the order: one nobody set up (OpenCode's free models) isn't in it and gets no work. */
+  const candidatesIn = async (order) => (await deps.readRows()).filter((row) => order.includes(row.providerID)).map(candidateOf);
+
   /** What the pure rule needs, for a real run. */
   async function inputs() {
     const { order } = await read(await deps.configGet());
-    return { order, candidates: (await deps.readRows()).map(candidateOf) };
+    return { order, candidates: await candidatesIn(order) };
   }
 
   function billingOf(id, subscriptions) {
@@ -124,7 +128,7 @@ export function createProviderOrder(deps) {
       const config = await deps.configGet();
       custom = storedOrder(config).length > 0;
       const { providers, subscriptions, order } = await read(config);
-      const candidates = (await deps.readRows()).map(candidateOf);
+      const candidates = await candidatesIn(order);
       const rows = order.map((id) => {
         const own = candidates.filter((c) => c.providerID === id);
         const state = providerState(own);

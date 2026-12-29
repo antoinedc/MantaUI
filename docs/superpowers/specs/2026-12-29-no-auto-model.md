@@ -97,6 +97,7 @@ Reused: `describeModel`, `listRoutableModels`, `modelUsability`, `resolveListPri
 - **Never set:** subscriptions first (flat fee), then the others; in each group the default model's provider first, then by id. Computed, not saved, so it stays right as providers change.
 - **Newly connected:** last, once an order is saved. **Disconnected:** not listed; its id is kept, and moves to the end at the next save.
 - **One provider:** a list of one; the rule works the same.
+- **Nobody signed in:** OpenCode's built-in provider serves free models without a sign-in. Until the user has a sign-in or key for it, it is not connected: not listed, given no hidden work, never the Summary model's first pick, never the saved default.
 - One row per provider id: a Claude plan and a Claude key share one, and several accounts inside it stay with the existing balancing.
 - **Old clients** never call this and lose nothing. A new desktop on an older box gets an unknown-channel error and doesn't draw the section. iPhone has no screen for it.
 

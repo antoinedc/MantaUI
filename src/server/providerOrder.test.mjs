@@ -13,6 +13,7 @@ function world({ config = {}, connected = ["zeta", "anthropic", "openai"], subsc
   const w = {
     config: { ...config },
     connected: [...connected],
+    anonymous: [],
     models: [model("anthropic", "claude-haiku-4"), model("anthropic", "claude-sonnet-4"), model("openai", "claude-sonnet-4"), model("zeta", "claude-opus-4")],
     limited: [],
     writes: [],
@@ -26,6 +27,7 @@ function world({ config = {}, connected = ["zeta", "anthropic", "openai"], subsc
   });
   w.api = createProviderOrder({
     getProviders: async () => ({ connected: w.connected, all: [{ id: "anthropic", name: "Anthropic" }], unavailable: w.down }),
+    userProviderIds: async () => w.connected.filter((id) => !w.anonymous.includes(id)),
     readRows: choice.readRows,
     configGet: async () => ({ ...w.config }),
     configUpdate: async (patch) => {
@@ -71,6 +73,17 @@ test("list: the effective order with read-only facts, and what each kind of work
     ],
   });
   assert.equal(w.writes.length, 0);
+});
+
+test("a provider nobody set up is not listed and gets no work, until someone signs in to it", async () => {
+  const w = world();
+  w.anonymous = ["zeta"];
+  const out = await w.api.list();
+  assert.deepEqual(out.providers.map((p) => p.id), ["openai", "anthropic"]);
+  assert.equal(out.work.find((r) => r.id === "rules").model, null, "zeta has the only strong model");
+  assert.ok((await w.api.inputs()).candidates.every((c) => c.providerID !== "zeta"));
+  w.anonymous = [];
+  assert.equal((await w.api.list()).work.find((r) => r.id === "rules").model.providerID, "zeta");
 });
 
 test("every task class has a row, except the upgrade's one test turn", () => {

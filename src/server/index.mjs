@@ -727,6 +727,7 @@ async function connectedSubscriptionIds() {
 // down, so both reach each other at call time.
 const providerOrder = createProviderOrder({
   getProviders: oc.getProviders,
+  userProviderIds: () => oc.getUserSetUpProviderIds(),
   readRows: () => modelChoice.readRows(),
   configGet: () => local.configGet(),
   configUpdate: async (patch) => {
