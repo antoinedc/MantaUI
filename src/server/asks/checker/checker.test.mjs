@@ -266,7 +266,7 @@ test("8. five turns in a row make one call; the same event twice and a restart m
   await w.tick();
   const line = w.line();
   w.task(line);
-  w.answer = answer("needs", { action: "Choose a price" });
+  w.answer = answer("needs", { action: "Sign in to the price tool" });
   for (let i = 0; i < 5; i++) await w.turn();
   await w.tick(1000);
   assert.equal(w.asked().length, 0, "not while the line is still busy with events");
@@ -303,6 +303,134 @@ test("9. an open question or a live task: no call", async (t) => {
   await w.turn();
   await w.tick(3 * HOUR);
   assert.equal(w.asked().length, 0);
+});
+
+test("a decision the model would write under Needs you goes back to its conversation, which asks it with a card", async (t) => {
+  const w = checked(t);
+  const line = w.line();
+  w.task(line);
+  w.answer = answer("needs", { action: "Approve the gift card design" });
+  await w.tick();
+  assert.equal(w.row(line).needs_text, null);
+  assert.equal(w.pickUps().length, 1);
+  assert.match(w.pickUps()[0].text, /on no card: ask it with a question card/);
+});
+
+test("a line with an open card isn't picked up", async (t) => {
+  const w = checked(t);
+  const line = w.line();
+  w.cards.q1 = { state: "open", questions: [{ question: "Which sender?" }] };
+  w.tie("card", "q1", line);
+  w.ahead = 3 * HOUR;
+  await w.side.work.sweep();
+  await w.tick();
+  assert.deepEqual([w.asked().length, w.pickUps().length, w.row(line).picks ?? 0], [0, 0, 0]);
+});
+
+/** A line the main conversation leads, earlier messages answered, whose "needs" is a decision; `others` are due beside it. */
+function sentBack(t, others = []) {
+  const w = checked(t);
+  const rest = others.map((title) => w.line(title));
+  const line = w.line();
+  w.task(line);
+  w.session("ses_main").records.push({ type: "idle", time: { created: Date.now() } });
+  w.answer = ({ instruction }) => (instruction.includes("# THE LINE\nGift cards")
+    ? answer("needs", { action: "Approve the gift card design" }) : nobody("other"));
+  return { w, line, rest };
+}
+
+/** The main conversation's reply to the newest pick-up raises one card, as the box records it. */
+async function asksCard(w, ref = "q1") {
+  w.session("ses_main").records.push({ id: `msg_card_${ref}`, type: "assistant", finish: "stop", time: { created: Date.now() } });
+  w.cards[ref] = { state: "open", questions: [{ question: "Which design?" }] };
+  await w.engine.link({ kind: "card", ref, fromSession: "ses_main" });
+  await w.turn();
+}
+
+const listed = async (w, line) => (await w.side.asksRead.list(PROJECT)).asks.find((a) => a.id === line);
+/** The poller's round, hours later. */
+const hoursLater = async (w, hours) => {
+  w.ahead += hours * HOUR;
+  await w.side.work.sweep();
+  await w.tick();
+};
+
+test("the card asked after a send-back to the main conversation is its line's, which then waits for the answer", async (t) => {
+  const { w, line } = sentBack(t);
+  await w.tick();
+  assert.equal(w.pickUps().length, 1);
+  await asksCard(w);
+  await w.engine.link({ kind: "delivery", ref: "rcpt_after", fromSession: "ses_main" });
+  await w.turn();
+  assert.equal(w.asks.link("card", "q1").ask_id, line);
+  assert.equal(w.asks.link("delivery", "rcpt_after").ask_id, "", "only a card goes by a pick-up's lines");
+  assert.equal((await listed(w, line)).question.id, "q1");
+  await hoursLater(w, 2.1);
+  await hoursLater(w, 2.1);
+  assert.equal(w.pickUps().length, 1);
+  assert.equal(w.row(line).gave_up, null);
+
+  const message = w.says("The second one", "ses_main", { tell: false });
+  w.cards.q1 = { ...w.cards.q1, state: "answered", delivering: { messageID: message } };
+  await w.engine.cardAnswer({ sessionId: "ses_main", messageId: message, cardAnswer: true });
+  const after = await listed(w, line);
+  assert.deepEqual([after.state === "needs", after.question], [false, undefined]);
+});
+
+test("a line sent back for a card goes in a message of its own; another due line gets the next one", async (t) => {
+  const { w, line, rest: [other] } = sentBack(t, ["Order emails"]);
+  await w.tick();
+  assert.equal(w.pickUps().length, 1);
+  assert.ok(w.pickUps()[0].text.includes(line) && !w.pickUps()[0].text.includes(other));
+  await asksCard(w);
+  assert.equal(w.asks.link("card", "q1").ask_id, line);
+  w.session("ses_main").records.push({ type: "idle", time: { created: Date.now() } });
+  await hoursLater(w, 2.1);
+  assert.equal(w.pickUps().length, 2);
+  assert.ok(w.pickUps()[1].text.includes(other) && !w.pickUps()[1].text.includes(line));
+});
+
+test("its second try goes alone too", async (t) => {
+  const { w, line, rest: [other] } = sentBack(t, ["Order emails"]);
+  await w.tick();
+  w.session("ses_main").records.push({ type: "idle", time: { created: Date.now() } });
+  await hoursLater(w, 2.1);
+  const second = w.pickUps()[1].text;
+  assert.ok(second.includes(line) && !second.includes(other));
+  await asksCard(w);
+  assert.equal(w.asks.link("card", "q1").ask_id, line);
+});
+
+test("a card that two named lines leave tied to neither holds both until it is answered", async (t) => {
+  const w = checked(t);
+  const lines = [w.line("Gift cards"), w.line("Order emails")];
+  w.session("ses_main").records.push({ type: "idle", time: { created: Date.now() } });
+  w.answer = nobody("other");
+  await hoursLater(w, 2.1);
+  assert.equal(w.pickUps().length, 1);
+  for (const id of lines) assert.ok(w.pickUps()[0].text.includes(id), id);
+  await asksCard(w);
+  w.session("ses_main").records.push({ type: "idle", time: { created: Date.now() } });
+  await hoursLater(w, 2.1);
+  await hoursLater(w, 2.1);
+  assert.equal(w.asks.link("card", "q1").ask_id, "");
+  assert.equal(w.pickUps().length, 1);
+  assert.deepEqual(lines.map((id) => w.row(id).gave_up), [null, null]);
+
+  w.cards.q1 = { ...w.cards.q1, state: "answered" };
+  await hoursLater(w, 2.1);
+  assert.equal(w.pickUps().length, 2);
+  for (const id of lines) assert.ok(w.pickUps()[1].text.includes(id), id);
+});
+
+test("an unlinked card of another main conversation holds nothing here", async (t) => {
+  const w = checked(t);
+  w.line();
+  w.cards.q9 = { state: "open", questions: [{ question: "Which sender?" }] };
+  w.asks.putLink({ kind: "card", ref: "q9", askId: "", fromSession: "ses_other", how: "none", at: Date.now() });
+  w.ahead = 2.1 * HOUR;
+  await w.side.work.sweep();
+  assert.equal(w.pickUps().length, 1);
 });
 
 const waitFor = (w, line, { ref = null, until = null }) =>
@@ -387,7 +515,7 @@ test("a line is not called again within 10 minutes, except after a merge", async
   const w = checked(t);
   const line = w.line();
   w.task(line, { commit: SHA });
-  w.answer = answer("needs", { action: "Choose a price" });
+  w.answer = answer("needs", { action: "Sign in to the price tool" });
   await w.tick();
   w.task(line);
   await w.turn();

@@ -98,13 +98,16 @@ export function createTies({ store, lineProjects, timeline, publish, askOfSessio
 
   /**
    * The lines of the messages a reply answers and of the task results that started it, counted together. Every post that started it must
-   * lead to a line: what one without a known line set off may be about any.
+   * lead to a line: what one without a known line set off may be about any. For a question card only, a pick-up leads to the lines it names.
    */
-  function byReply(reply, on) {
+  function byReply(reply, on, kind) {
     const ids = reply.inputs.map((m) => m.id);
     if (ids.some(unsettled)) return { found: [] };
     const answered = lines(ids.flatMap((id) => store.tiedTo(id)), on);
-    const started = reply.started.map((r) => ofRuns([r.metadata?.manta?.jobId].filter(Boolean), on));
+    const started = reply.started.map(({ metadata }) => {
+      const m = metadata?.manta;
+      return kind === "card" && m?.kind === "pick-up" ? lines(m.lines ?? [], on) : ofRuns([m?.jobId].filter(Boolean), on);
+    });
     if (started.some((found) => !found.length)) return { found: [] };
     return { found: [...new Set([...answered, ...started.flat()])], how: answered.length ? "message" : "result" };
   }
@@ -162,7 +165,7 @@ export function createTies({ store, lineProjects, timeline, publish, askOfSessio
         let hit = row.kind === "merge" ? (byMergedWork(row, on) ?? byWork(row, on)) : null;
         if (!hit) {
           const reply = replyAt(records, row.at);
-          if (reply) hit = byReply(reply, on);
+          if (reply) hit = byReply(reply, on, row.kind);
         }
         if (hit?.found.length !== 1 || !takes(row, hit.found[0])) continue;
         if (hit.how === "result" && !carries(row, hit, on, jobs)) continue;
