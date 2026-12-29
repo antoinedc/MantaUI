@@ -593,8 +593,8 @@ export function buildJobPrompt({ prompt, worktree, branch, baseLine = "", ceilin
     (readOnly && !canRun
       ? ""
       : "If a command you started in the background is still running when your turn ends, you are not done yet: you are woken when it ends,\n" +
-        "and your last message then is your result. After an hour of waiting, what still runs is stopped and you get one turn to commit\n" +
-        "your work and say what is unverified; then your task ends. Give a server\n" +
+        "and your last message then is your result. After an hour of waiting, what still runs is stopped and you get one last turn to save your\n" +
+        "work and say what is unverified; then your task ends. Give a server\n" +
         "a timeout, or stop it before you finish.\n\n");
   // a specialist's task (Agents Phase 3): what needs the user's go-ahead and what is not allowed
   const autonomySection = typeof autonomy === "string" && autonomy.trim() ? `${autonomy.trim()}\n\n` : "";
