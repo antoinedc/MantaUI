@@ -201,7 +201,10 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
   /** Claude: the newest login of the seat that serves the task's conversation on this box. Any other model: its route from here. */
   async function loginFor(job, model) {
     if (model.providerID !== "anthropic") {
-      return resolveRoute(model, { models: () => listOpencodeModels(), apiKey: readProviderApiKeyOrThrow, oauthToken: readProviderOAuthToken, chatgpt: () => chatgptLogin(job, model), ...testOverrides.route });
+      const list = testOverrides.listModels ?? listOpencodeModels;
+      // (as the task's folder has it, which the machine's engine works in; and as the box has it outside any project)
+      const models = { models: () => list({ directory: job.parentDirectory }), outsideModels: () => list({ directory: homedir() }) };
+      return resolveRoute(model, { ...models, apiKey: readProviderApiKeyOrThrow, oauthToken: readProviderOAuthToken, chatgpt: () => chatgptLogin(job, model), ...testOverrides.route });
     }
     const seat = await seats().resolve("claude", job.childSessionID, job.parentSessionID, { model: model.modelID });
     if (!seat.live && !seat.credentialFile && seat.reason !== "no-seats") throw new Error("no seat can serve");

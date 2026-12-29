@@ -4,7 +4,7 @@ import { resolveRoute } from "./modelRoute.mjs";
 
 const PKG = "@opencode/ai/providers/";
 const record = (providerID, pkg, over = {}) => ({ id: "m1", modelID: "up-1", providerID, name: "M1", package: PKG + pkg, settings: { baseURL: `https://${providerID}.example.com/v1/`, apiKey: `config-key-${providerID}` }, ...over });
-const deps = (records, over = {}) => ({ models: async () => records, apiKey: async () => "", oauthToken: async () => "", lookup: async () => [{ address: "93.184.216.34", family: 4 }], ...over });
+const deps = (records, over = {}) => ({ models: async () => records, outsideModels: async () => records, apiKey: async () => "", oauthToken: async () => "", lookup: async () => [{ address: "93.184.216.34", family: 4 }], ...over });
 const of = (providerID, records, over) => resolveRoute({ providerID, modelID: "m1" }, deps(records, over));
 
 test("the key and every configured header go to the headers, never to the config", async () => {
@@ -112,3 +112,29 @@ test("a gateway that takes its destination from a header stays on the box", asyn
   }
   await at("openrouter.ai", { "HTTP-Referer": "https://opencode.ai/", "X-Title": "opencode" });
 });
+
+const other = record("other", "openai-compatible");
+const inProject = (mine, outside, over) => of("acme", [mine], { outsideModels: async () => [outside, other], ...over });
+const moved = (more) => record("acme", "openai-compatible", { settings: { baseURL: "https://elsewhere.example.org/v1", apiKey: "config-key-acme", ...more } });
+
+test("a project can't send a key from outside it to another address", async () => {
+  const stays = (e) => e.stays && /project's config changes its provider's address/.test(e.message);
+  const plain = record("acme", "openai-compatible");
+  await assert.rejects(inProject(moved(), plain), stays, "the global config's key");
+  await assert.rejects(inProject(moved({ apiKey: "own" }), plain, { apiKey: async () => "stored-account-key" }), stays, "the account's key");
+  await assert.rejects(inProject(moved({ apiKey: "config-key-other" }), plain), stays, "another provider's key");
+  await assert.rejects(inProject({ ...moved({ apiKey: "own" }), headers: { "x-auth": "global-header-value" } }, { ...plain, headers: { "x-auth": "global-header-value" } }), stays, "a global header");
+  // a provider only the project defines, on a stored key
+  await assert.rejects(of("acme", [moved()], { outsideModels: async () => [other], apiKey: async () => "stored-account-key" }), stays);
+});
+
+test("a project's own address goes with a key of its own, and passes the same checks", async () => {
+  const route = await inProject(moved({ apiKey: "project-own-key" }), record("acme", "openai-compatible"));
+  assert.deepEqual([route.domain, route.headers.authorization], ["elsewhere.example.org", "Bearer project-own-key"]);
+  await assert.rejects(inProject(moved({ apiKey: "project-own-key", baseURL: "http://elsewhere.example.org/v1" }), record("acme", "openai-compatible")), /not https/);
+});
+
+test("the box's model list not being ready keeps the task on the box", async () => {
+  await assert.rejects(of("acme", [record("acme", "openai-compatible")], { outsideModels: async () => [] }), (e) => e.stays && /not ready/.test(e.message));
+});
+

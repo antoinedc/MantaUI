@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttp } from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import ts from "typescript";
@@ -643,12 +643,13 @@ test("a task of another provider is given the route of what OpenCode uses for it
   t.after(() => delete process.env.MANTA_OPENCODE_CONFIG);
   writeFileSync(process.env.MANTA_OPENCODE_CONFIG, JSON.stringify({ agent: { "agent-dev": { prompt: "Build it." } } }));
   const sent = [];
+  const folders = [];
   const link = serverLink({ prepare: async () => ({ ready: true }), holder: async () => null, submit: async (s) => (sent.push(s), { ok: true }) });
   const { workers } = await world(t, { settings: ON, start: () => link, git: async () => ({ stdout: "x" }) });
   _setWorkerTestOverrides({
     publicUrl: "https://box.example",
+    listModels: async ({ directory }) => (folders.push(directory), [{ id: "m1", providerID: "acme", package: "@opencode/ai/providers/openai-compatible", settings: { baseURL: "https://api.example.com/v1" } }]),
     route: {
-      models: async () => [{ id: "m1", providerID: "acme", package: "@opencode/ai/providers/openai-compatible", settings: { baseURL: "https://api.example.com/v1" } }],
       apiKey: async () => "key-secret-1",
       oauthToken: async () => "",
       lookup: async () => [{ address: "93.184.216.34", family: 4 }],
@@ -658,6 +659,7 @@ test("a task of another provider is given the route of what OpenCode uses for it
   const job = { id: "a", childSessionID: "ses_a", parentDirectory: dir, agent: "agent-dev", isolation: "worktree", launch: { model: { providerID: "acme", modelID: "m1" } }, permission: [], place: { on: "machine", key: "a:1" } };
   const answer = await workers.remote().nextRound(job, { text: "again" });
   assert.equal(answer.accepted, true, answer.why);
+  assert.deepEqual(folders.slice(0, 2).sort(), [dir, homedir()].sort(), "the task's folder, and no project's");
   assert.deepEqual([sent[0].login.path, sent[0].login.headers], ["/v1/chat/completions", { authorization: "Bearer key-secret-1" }]);
   assert.doesNotMatch(JSON.stringify([sent[0].params, sent[0].packSources.config]), /key-secret-1/);
 });
@@ -675,7 +677,8 @@ test("a ChatGPT task's route carries the login of the seat serving it, and a ren
   _setWorkerTestOverrides({
     publicUrl: "https://box.example",
     liveCodex: async () => ({ access, accountId: "acct-1" }),
-    route: { models: async () => [{ id: "m1", providerID: "openai", package: "@opencode/ai/providers/openai/responses", settings: {} }], apiKey: async () => "", oauthToken: async () => access },
+    listModels: async () => [{ id: "m1", providerID: "openai", package: "@opencode/ai/providers/openai/responses", settings: {} }],
+    route: { apiKey: async () => "", oauthToken: async () => access },
   });
   workers.start();
   const job = { id: "a", childSessionID: "ses_a", parentDirectory: dir, agent: "agent-dev", isolation: "worktree", launch: { model: { providerID: "openai", modelID: "m1" } }, permission: [], place: { on: "machine", key: "a:1" } };

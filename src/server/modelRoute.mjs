@@ -121,11 +121,27 @@ function chatgptRoute(found, modelID, login) {
 }
 
 /**
- * `model`: { providerID, modelID, variant? } of the task. `models()` → `GET /api/model`'s data; `apiKey(providerID)` → the active
+ * Does the project's config send something of the box's own (the account's key, a key or a header value of the global config) to
+ * an address the box's config doesn't give that provider? `outside`: the models as they are without a project.
+ */
+function movedByProject(found, stored, key, outside) {
+  if (!outside.length) throw stays("the box's model list is not ready");
+  const same = outside.filter((m) => m.providerID === found.providerID);
+  const exact = same.find((m) => m.id === found.id);
+  const addresses = (exact ? [exact] : same).map((m) => m.settings?.baseURL);
+  if (addresses.includes(found.settings?.baseURL)) return false;
+  const keys = new Set(outside.map((m) => m.settings?.apiKey));
+  const values = new Set(same.flatMap((m) => Object.values(m.headers ?? {})));
+  return Boolean(stored) || keys.has(key) || Object.values(found.headers ?? {}).some((v) => String(v).length >= 8 && values.has(v));
+}
+
+/**
+ * `model`: { providerID, modelID, variant? } of the task. `models()` → `GET /api/model`'s data for the task's folder;
+ * `outsideModels()` → the same for no project's folder (what the box's own config says); `apiKey(providerID)` → the active
  * stored key or ""; `oauthToken(providerID)` → the active account's token or ""; `chatgpt()` → the ChatGPT login that serves the task,
  * { access, accountId }, or null. Throws the one reason its task stays on the box.
  */
-export async function resolveRoute(model, { models, apiKey, oauthToken, chatgpt, lookup = dnsLookup }) {
+export async function resolveRoute(model, { models, outsideModels, apiKey, oauthToken, chatgpt, lookup = dnsLookup }) {
   const { providerID, modelID, variant } = model;
   const found = (await models()).find((m) => m.providerID === providerID && m.id === modelID);
   if (!found) throw stays(`OpenCode has no model ${providerID}/${modelID}`);
@@ -135,8 +151,10 @@ export async function resolveRoute(model, { models, apiKey, oauthToken, chatgpt,
   if (providerID === "openai" && (await oauthToken(providerID))) return chatgptRoute(found, modelID, await chatgpt?.());
   if (await oauthToken(providerID)) throw stays("its provider is signed in with an account, not an API key");
   // (the account's key wins over the config's)
-  const key = (await apiKey(providerID)) || found.settings?.apiKey;
+  const stored = await apiKey(providerID);
+  const key = stored || found.settings?.apiKey;
   if (!key) throw stays("no API key of its provider can be read");
+  if (movedByProject(found, stored, key, await outsideModels())) throw stays("its project's config changes its provider's address, and its key is not the project's own");
   const url = await publicUrl(String(found.settings?.baseURL ?? ""), key, lookup);
   const base = url.pathname.replace(/\/+$/, "");
 
