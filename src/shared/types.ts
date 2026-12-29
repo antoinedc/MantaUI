@@ -4016,8 +4016,7 @@ export type InputModality = string;
 // the provider's raw object-of-flags form and the canonical array form.
 // `readModalities` (src/shared/modelGuide.mjs) is the ONLY supported way to
 // read these two fields. `toolcall`/`reasoning`/`attachment` pass through as
-// booleans. `toolcall` matches the upstream opencode capability name (the
-// router's filterByConstraints checks `capabilities.toolcall`), so the box
+// booleans. `toolcall` matches the upstream opencode capability name, so the box
 // must NOT rename it to `tools` (BET-1228).
 export type OpencodeModelCapabilities = {
   toolcall?: boolean;
@@ -4040,9 +4039,7 @@ export type OpencodeModel = {
   limit?: { context: number | null; output?: number };
   // Price in $ per 1M tokens, as reported by the provider. Each field is
   // `number | undefined`: undefined (or a field absent from `cost`) means the
-  // price is UNKNOWN, which is deliberately distinct from 0 (free) — the
-  // router treats unknown as free but the distinction is load-bearing for a
-  // later issue in the routing epic (BET-1228).
+  // price is UNKNOWN, which is deliberately distinct from 0 (free) (BET-1228).
   cost?: {
     input?: number; // $ per 1M input tokens
     output?: number; // $ per 1M output tokens

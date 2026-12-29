@@ -391,8 +391,7 @@ type State = {
   alwaysShowUsage: boolean;
   // BET-1343: master switch for the Manta Optimizer. Default OFF — with it
   // off (the default) the optimizer changes nothing. Rides the generic
-  // configUpdate path like every other AppConfig-back flag. It does NOT gate
-  // Automatic Manta Routing (that stays per-conversation). See
+  // configUpdate path like every other AppConfig-back flag. See
   // AppConfig.optimizerEnabled.
   optimizerEnabled: boolean;
   // BET-782: ids of session-header status items the user has permanently

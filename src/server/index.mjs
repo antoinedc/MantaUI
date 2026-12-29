@@ -3258,7 +3258,7 @@ const agentTrials = createAgentTrials({
   },
   scanSymlinks: scanTrialSymlinks,
   redact: (text) => trialScanner.redact(text),
-  // the independent grader of every finished run (a strength from the router, another model than the Architect round's and the run's when there is one)
+  // the independent grader of every finished run (picked by strength, another model than the Architect round's and the run's when there is one)
   grade: (a) => gradeRun({ run: oc.runSynchronousSession, resolveModel: resolveCheckModel, directory: homedir(), ...a }),
   // "Trial running · case 2 of 3" on the Architect's task card while a case runs; cleared when the trial ends
   progress: (jobId, label) => delegateEngine.setJobLabel(jobId, label, { clearPrefix: TRIAL_PROGRESS_PREFIX }),
@@ -3295,7 +3295,7 @@ const checkupSummaries = createCheckupSummaries({
   scanner: trialScanner,
   store: createClusterStore({ path: statePath("agents", ".checkup-summaries.json") }),
 });
-// The independent checks (script, routine change, learned rule) ask the router for a strength over the models ticked in Settings → Subagents
+// The independent checks (script, routine change, learned rule) ask for a strength over the models ticked in Settings → Subagents
 const resolveCheckModel = createCheckModelResolver({ resolveForClass: (taskClass, opts) => resolveModelForClass(taskClass, { configGet: () => local.configGet(), ...opts }) });
 // the knowledge layer's own `## Briefing` of a project (what it is), "" when it has none: Fleet's summary writer and the team check-up read it
 const readProjectBriefing = async (slug) => {

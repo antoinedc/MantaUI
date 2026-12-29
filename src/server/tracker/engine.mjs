@@ -1982,7 +1982,7 @@ export function createTrackerEngine({
   const isStale = (e) => e instanceof RequestError && e.code === "STALE";
   const withSeq = (i) => ({ ...i, seq: lastSeq(i.id), due: i.sort_due_at });
 
-  // The background budget said wait (the model was already resolved, so each try costs a router call): one answer pauses every sort and chase call.
+  // The background budget said wait (the model was already resolved, so each try costs a model lookup): one answer pauses every sort and chase call.
   const budgetPaused = () => (batchBackoff.get("budget") ?? 0) > now();
   function budgetSaidWait(what, project, answer) {
     batchBackoff.set("budget", now() + BUDGET_RETRY_MS);
