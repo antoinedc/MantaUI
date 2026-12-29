@@ -23,6 +23,7 @@ import { mapProjects, openStoreReader } from "../coordinator/store/readers.mjs";
 import { ARCHIVE_TASKS } from "./historyArchiveTasks.mjs";
 import { statusLineOf } from "./sessionLine.mjs";
 import { mapTimeline } from "../shared/opencodeV2.mjs";
+import { NOTE_FILE, splitAttachedFiles, splitNoteFile } from "../shared/attachedFiles.mjs";
 import { sandboxTimeSteps, sandboxTimeSummary } from "./sandboxTime/task.mjs";
 
 export const WINDOW_TOKEN = "/*RANGE*/";
@@ -882,4 +883,34 @@ function forkUsesKeptFiles(db, { sessionId }) {
   return forks.some((f) => f.fork_session_id === sessionId || !!names.get(f.id, `/kept/${sessionId}/`));
 }
 
-export const TASKS = { forkUsesKeptFiles, sessionLastLines, ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerSessions, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, projectWindow, topicSessionFacts, topicUnitMessages, topicHistory, sandboxTime: sandboxTimeSummary, sandboxTimeSteps, ...ARCHIVE_TASKS };
+/**
+ * The paths of the files under `root` that the user's messages of these sessions record as attached: a `file://` source, or a line
+ * of the attached-files note (in the text, or the note file of a slash command). Newest first; `complete:false` past `budgetMs`.
+ * @returns {{ paths: string[], complete: boolean }}
+ */
+function attachedPaths(db, { sessionIds = [], root, budgetMs = 2_000 }) {
+  const deadlineAt = Date.now() + intOr(budgetMs, 2_000);
+  const rows = db.prepare("SELECT id, instr(data, ?) > 0 OR instr(data, ?) > 0 AS hit FROM session_message WHERE session_id = ? AND type = 'user' ORDER BY seq DESC");
+  // only the note file's bytes are read out: an attached file's own stay in the database
+  const message = db.prepare(
+    `SELECT json_extract(data, '$.text') AS text,
+       (SELECT json_group_array(json_object('name', json_extract(f.value, '$.name'), 'uri', json_extract(f.value, '$.source.uri'),
+          'data', CASE WHEN json_extract(f.value, '$.name') = ? THEN json_extract(f.value, '$.data') END)) FROM json_each(m.data, '$.files') f) AS files
+     FROM session_message m WHERE id = ?`,
+  );
+  const paths = new Set();
+  for (const sid of sessionIds) {
+    for (const r of rows.iterate(root, NOTE_FILE, sid)) {
+      if (Date.now() >= deadlineAt) return { paths: [...paths], complete: false };
+      if (!r.hit) continue;
+      const m = message.get(NOTE_FILE, r.id);
+      const { files, saved } = splitNoteFile(JSON.parse(m.files));
+      for (const f of [...splitAttachedFiles(m.text).files, ...saved]) paths.add(f.path);
+      // the server attaches a file of this computer as `file://<path>`, unencoded
+      for (const f of files) if (f.uri?.startsWith("file://")) paths.add(f.uri.slice("file://".length));
+    }
+  }
+  return { paths: [...paths], complete: true };
+}
+
+export const TASKS = { attachedPaths, forkUsesKeptFiles, sessionLastLines, ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerSessions, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, projectWindow, topicSessionFacts, topicUnitMessages, topicHistory, sandboxTime: sandboxTimeSummary, sandboxTimeSteps, ...ARCHIVE_TASKS };

@@ -1643,7 +1643,7 @@ export function createLandedCheck({ recheckMs = 60_000 } = {}) {
  * @param {(edits:any)=>Promise<{ok:boolean,changed?:boolean,error?:string}>} deps.editConfig  providers.editConfig
  * @param {()=>Promise<{ok:boolean,error?:string}>} deps.reload  reloadOpencodeConfig
  * @param {object} deps.oc              { listMessages, createSession, sessionExists?, readSession }
- * @param {object} deps.delegate        { startJob, startJobWithApproval, continueJob, loadRecordsStrict }
+ * @param {object} deps.delegate        { startJob, startJobWithApproval, continueJob, loadRecordsStrict, attachedInChat }
  * @param {object} deps.tmux            { listProjects, newWindow, newSession }
  * @param {object} [deps.registry]      { identify(directory) → { slug } | null }
  * @param {(sessionID:string, directory:string)=>Promise<{directory:string,slug:string|null,canonicalId:string|null}|null>} [deps.chatOrigin]  where a conversation
@@ -3676,8 +3676,11 @@ export function createAgentsEngine({
         projectKey = ""; // a folder that can't be identified is compared by its path
       }
     }
+    // files the user attached here and the brief names by path go with the task (a follow-up: delegate.continueJob does it)
+    const attachedFiles = (await delegate.attachedInChat?.(b.brief, b.sessionID)) ?? [];
     const job = {
       prompt: buildDispatchPrompt({ text: b.brief.trim(), seat, learned, excerpt }) + archCtx,
+      ...(attachedFiles.length ? { attachedFiles } : {}),
       // the brief as the lead wrote it, without the chat excerpt and project notes around the prompt: what a duplicate launch is recognised by
       taskBrief: b.brief.trim(),
       ...(projectKey ? { projectKey } : {}),
