@@ -47,6 +47,7 @@ through `dispatchPrompt` (= `buildDispatchPrompt`), and `checkTrial` refuses a t
   allow every tool. The session is written from the run, and `bindArchitect` checks the task's stamp again. Trials still run on the box.
 - On the machine the tool-set question is answered there (`src/worker/loopback.mjs`), from the run's agent. A worker that doesn't say it knows `architect` (`knows.mjs`) would take
   these tools away, so it is not offered the run: the launch gives up and the box takes the task.
+- A machine learns only about its task's own project. A trial asked from one (`t.fromMachine`: the run's record, or `workers.authorizes(req)`; never the body) runs cases only in that project, with no seat fallback, no shared knowledge and no `webfetch`; `agent_read` then returns only the learned rules for every project and for that one.
 - `agent_trial_wait` is held 45 s for a machine (4 minutes on the box): a tool call there is given up after 55 s.
 - **The machine writes its own conversation, so never rest a check of `propose` on it.** What `propose` relies on is the box's: the job and its stamp, the prompts of its rounds, the
   text of the fetched sources and the recorded searches, the trials' results, the open questions. `askedUser` alone doesn't say the user answered: a task with a `decision` is refused.

@@ -50,6 +50,7 @@ import { WORKTREE_AGENT_GRANTS, CAP_ERROR, ALREADY_RUNNING, rootJobOf, countsTow
 import { renderRunningWork } from "./runningWork.mjs";
 import { jobEventsOf, recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
 import { jobModelOf } from "./jobModel.mjs";
+import { onMachine } from "../shared/jobPlace.mjs";
 import { BOX_ID } from "./knowledge/identity.mjs";
 import { foldersUsed } from "./workedFolders.mjs";
 import { rateText } from "./agentTrialGrader.mjs";
@@ -9120,10 +9121,12 @@ export function createAgentsEngine({
    * `agent_read`: the Architect reads one team agent's files — `agent.md`, every file under its `skills/`, and its brief for the project
    * the Architect's own task is in. Bound to the Architect's live call like every Architect tool; read-only. It goes through the same safe
    * snapshot as a change record (`readSpace`: no links, the usual size caps), so nothing else under the agents folder (the agent's own
-   * workspace, other projects' briefs, learned rules, change records, trial results) can be named or read through it.
+   * workspace, other projects' briefs, learned rules, change records, trial results) can be named or read through it. A run on a
+   * machine (its record, or `server.fromMachine`: the server's own word, never the request's) gets only the learned rules for every
+   * project and for its task's own.
    * `{ ok, agent: { slug, name, hash, agentMd }, skills: [{ path, text }], skipped: [path], seat: { project, name, brief } | null, learned: [{ id, scope, rule, quote, inferred }] }` or `{ ok: false, error }`.
    */
-  async function agentRead(input) {
+  async function agentRead(input, server = {}) {
     const str = (k) => (typeof input?.[k] === "string" ? input[k] : "");
     const raw = {};
     if (input && typeof input === "object" && Object.hasOwn(input, "agent")) raw.agent = input.agent;
@@ -9151,7 +9154,9 @@ export function createAgentsEngine({
       const seat = project ? { project: project.slug, name: project.name, brief: await seatForProject({ dir: folderOf(slug) }, project.slug) } : null;
       // learned preferences with their ids (an `lr_` fold names one): data from the user's corrections, one clean line each
       const clean = (t, n) => learnedWsNorm(t).replace(/\u0060/g, "").slice(0, n);
-      const learned = entry.info.role === "lead" ? [] : (await learnedRules(slug)).filter((r) => !r.archived).map((r) => ({ id: r.id, scope: r.scope === ALL_SCOPE ? "every project" : r.scope, rule: clean(r.rule, 600), quote: clean(r.quote ?? "", 200), inferred: r.whyIsInferred === true }));
+      const fromMachine = server.fromMachine === true || onMachine(bound.job);
+      const toldHere = (r) => !r.archived && (!fromMachine || r.scope === ALL_SCOPE || r.scope === project?.slug);
+      const learned = entry.info.role === "lead" ? [] : (await learnedRules(slug)).filter(toldHere).map((r) => ({ id: r.id, scope: r.scope === ALL_SCOPE ? "every project" : r.scope, rule: clean(r.rule, 600), quote: clean(r.quote ?? "", 200), inferred: r.whyIsInferred === true }));
       return { ok: true, agent: { slug, name: entry.info.name, hash: snap.hash, agentMd: snap.text }, skills, skipped, seat, learned };
     } catch (e) {
       log.warn?.(`[agents] couldn't read @${slug} for the Architect: ${e?.message ?? e}`);
