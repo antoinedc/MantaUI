@@ -752,3 +752,71 @@ test("a workspace never started is given its new times and no service", async (t
   assert.equal((await w.call("wake a --limit-ms 70000 --keep-ms 5000")).state, "made");
   assert.ok(!unitFile(w, "a"));
 });
+
+// ---- a model route in place of the Claude login ----
+
+const KEY = "MARKER-KEY-MARKER-KEY";
+const ROUTE = { domain: "models.example.com", path: "/api/v1/chat/completions", headers: { authorization: `Bearer ${KEY}`, "chatgpt-account-id": "MARKER-ACCOUNT" }, provider: "acme", base: "/api/v1" };
+const loginFileOf = (w, name = "a") => JSON.parse(readFileSync(join(w.paths.run, `${name}.json`), "utf8"));
+const engineConfig = (w, name = "a") => {
+  const line = w.dropIn(name).split("\n").find((l) => l.startsWith('Environment="OPENCODE_CONFIG_CONTENT='));
+  return line && JSON.parse(JSON.parse(line.slice("Environment=".length).replaceAll("%%", "%")).slice("OPENCODE_CONFIG_CONTENT=".length));
+};
+
+test("a route's key goes to the proxy's file only; the engine is pointed at the proxy with the workspace's own placeholder", async (t) => {
+  const w = world(t);
+  await w.make();
+  await w.make("b");
+  await w.call("login a", JSON.stringify(ROUTE));
+  const { placeholder, ...route } = loginFileOf(w);
+  assert.deepEqual(route, { upstream: "https://models.example.com", path: ROUTE.path, headers: ROUTE.headers });
+  await w.call("start a", ENROL);
+  assert.deepEqual(engineConfig(w), { providers: { acme: { settings: { baseURL: "http://127.0.0.1:8790/api/v1", apiKey: "{file:/home/manta-worker/.manta-model-key}" } } } });
+  // written as the workspace's user, into its own home; another workspace has another
+  assert.ok(w.inputs.includes(placeholder));
+  await w.call("login b", JSON.stringify(ROUTE));
+  assert.notEqual(loginFileOf(w, "b").placeholder, placeholder);
+  // no key in an argument, a unit or a record; no placeholder in a unit, which anyone on the server can read
+  const written = [w.calls.join("\n"), w.dropIn("a"), readFileSync(join(w.paths.state, "workspaces/a.json"), "utf8"), w.inputs.join("\n")].join("\n");
+  assert.doesNotMatch(written, /MARKER-(KEY|ACCOUNT)/);
+  assert.ok(!w.dropIn("a").includes(placeholder));
+  assert.deepEqual((await w.call("list")).knows, ["commands", "routes"]);
+});
+
+test("a follow-up may change between Claude and a route, also in a workspace kept from an older release", async (t) => {
+  const w = world(t);
+  await w.make();
+  await w.call("login a", "MARKER-TOKEN\n");
+  await w.call("start a", ENROL);
+  assert.equal(engineConfig(w), undefined);
+  await w.call("rest a --for-ms 9000");
+  const record = join(w.paths.state, "workspaces/a.json");
+  const { modelKey, ...older } = JSON.parse(readFileSync(record, "utf8"));
+  assert.equal(modelKey, true);
+  writeFileSync(record, JSON.stringify(older));
+  w.inputs.length = 0;
+  await w.call("login a", JSON.stringify(ROUTE));
+  await w.call("wake a --limit-ms 60000 --keep-ms 5000");
+  assert.equal(engineConfig(w).providers.acme.settings.baseURL, "http://127.0.0.1:8790/api/v1");
+  assert.deepEqual(w.inputs, [loginFileOf(w).placeholder]);
+  await w.call("rest a --for-ms 9000");
+  await w.call("login a", "MARKER-TOKEN\n");
+  await w.call("wake a --limit-ms 60000 --keep-ms 5000");
+  assert.equal(engineConfig(w), undefined);
+  assert.equal(loginFileOf(w).token, "MARKER-TOKEN");
+});
+
+test("a route with anything but a public name, a plain path and sendable headers is refused without quoting it", async (t) => {
+  const w = world(t);
+  await w.make();
+  const bad = [
+    { domain: "localhost" }, { domain: "127.0.0.1" }, { domain: "a.example.com:8443" }, { domain: "u@example.com" },
+    { path: "v1" }, { path: "/a/../b" }, { path: "/a b" }, { base: "/x\ny" }, { provider: "{env:HOME}" },
+    { headers: {} }, { headers: { authorization: `Bearer ${KEY}\r\nx: y` } }, { headers: { "bad header": KEY } },
+  ];
+  for (const change of bad) {
+    await assert.rejects(w.call("login a", JSON.stringify({ ...ROUTE, ...change })), (e) => e.message === "the model route can't be used", JSON.stringify(change));
+  }
+  await assert.rejects(w.call("login a", `{"headers":"${KEY}`), (e) => !e.message.includes("MARKER"));
+  assert.ok(!existsSync(join(w.paths.run, "a.json")));
+});

@@ -1,6 +1,6 @@
 // OpenCode V1 named tool exports. For a standalone copy, see INSTALL.md.
 import { tool } from "@opencode-ai/plugin";
-import { createTools, ASK_DESCRIPTION, BASE_DESCRIPTION, EFFORT_DESCRIPTION, NOW_DESCRIPTION } from "../opencode-plugins-v2/manta/tools/delegate.ts";
+import { createTools, ASK_DESCRIPTION, BASE_DESCRIPTION, ON_BOX_DESCRIPTION, EFFORT_DESCRIPTION, NOW_DESCRIPTION } from "../opencode-plugins-v2/manta/tools/delegate.ts";
 import { call, serverUrl } from "../opencode-plugins-v2/manta/lib/server.ts";
 import { requestFields } from "./request-fields";
 
@@ -77,6 +77,7 @@ export const delegate = tool({
       .optional()
       .describe("Optional: the tracker item (its id or #number) this job is for. Without one the box files an item from the job's title; give new work a title that names the deliverable."),
     base: z.string().optional().describe(BASE_DESCRIPTION),
+    onBox: z.boolean().optional().describe(ON_BOX_DESCRIPTION),
     ...requestFields(),
     ...askFields,
   },
@@ -104,6 +105,7 @@ export const delegate_send = tool({
         "The message. For a running job: what to change or answer, in a few plain sentences. For a finished one: what the job should do in " +
           "this round; it keeps its earlier context, but state the new task, paths and constraints explicitly.",
       ),
+    onBox: z.boolean().optional().describe(`${ON_BOX_DESCRIPTION} Counts when the message starts another round; a running job is only steered.`),
     ...requestFields(),
     ...askFields,
   },

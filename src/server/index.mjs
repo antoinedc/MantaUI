@@ -21,7 +21,9 @@ import { fileURLToPath } from "node:url";
 import { dirname, join, extname, normalize, basename, relative } from "node:path";
 import { homedir } from "node:os";
 import { pipeline } from "node:stream/promises";
-import { uploadRoot, statePath, agentReposRoot, secretsRoot, SECRETS_DIRNAME } from "../shared/paths.mjs";
+import { uploadRoot, statePath, agentReposRoot, hiddenRoot, STATE_DIRNAME, secretsRoot, SECRETS_DIRNAME } from "../shared/paths.mjs";
+import { setUpSecretsLock } from "./secretsMove.mjs";
+import { createSecretFiles } from "./secretFilesRoute.mjs";
 import { WebSocketServer } from "ws";
 import { createCounterfactualStore, validateCounterfactualReport, isLegacyReport } from "./optimizer/counterfactual.mjs";
 import { createOptimizerSummary } from "./optimizer/summary.mjs";
@@ -964,6 +966,10 @@ promptDelivery.startStaleSweep();
 const opencodeService = createOpencodeService();
 // What the rest of this module needs read from disk is read HERE, before any boot work (recoveries, pollers) is started: a
 // top-level `await` further down lets that work run while the constants below it don't exist yet. Add none there.
+// Secret files move out of commands' reach (secretsMove.mjs) before anything below reads one; then the password leaves the
+// opencode unit. A failure is logged and the box runs as before.
+const secretsLocked = await setUpSecretsLock({ payloadRoot: PROJECT_ROOT });
+await opencodeService.protectPassword({ locked: secretsLocked }).catch((e) => console.warn(`[secrets-lock] the OpenCode password is still in its service file: ${e?.message ?? e}`));
 const boxAuth = await ensureAuth();
 const SERVER_VERSION = await readServerVersion(PROJECT_ROOT);
 const bootConfig = await local.configGet();
@@ -1046,7 +1052,7 @@ await moveSharedSignIn();
 // Temp files of an interrupted atomic store write (a crash, or a full disk before writeJsonAtomic cleaned up after itself) are never
 // reused; remove the ones left in the state folder, any store's, once per boot. A file under 10 minutes old is kept (a write in flight).
 {
-  const leftovers = (await removeStaleTempFilesIn(statePath())) + (await removeStaleTempFilesIn(statePath("handoff-records")));
+  const leftovers = (await removeStaleTempFilesIn(statePath())) + (await removeStaleTempFilesIn(join(hiddenRoot(), STATE_DIRNAME))) + (await removeStaleTempFilesIn(statePath("handoff-records")));
   if (leftovers > 0) console.log(`[state] removed ${leftovers} leftover temp file(s) of interrupted store writes`);
 }
 
@@ -2387,8 +2393,9 @@ forgeRulesEngine = createRulesEngine({
       { permission: "edit", pattern: "**" },
       { permission: "webfetch", pattern: "**" },
     ]);
+    // onBox: a rule's job may be asked for a pull request, and a machine has no forge sign-in
     return delegateEngine.startJob(
-      forgeLaunch({ prompt, parentSessionID: owner.parentSessionID, parentDirectory: cwd, permission, link }, await chatModelOf(owner.parentSessionID)),
+      forgeLaunch({ prompt, parentSessionID: owner.parentSessionID, parentDirectory: cwd, permission, link, onBox: true }, await chatModelOf(owner.parentSessionID)),
     );
   },
   // not awaited: a forge gives its webhook 10 s, and a notification said in a voice call can take 30
@@ -4353,6 +4360,7 @@ const secretAccess = createSecretAccess({
   taskOfRun: async (runKey) => ((await delegateEngine.loadRecordsStrict()) ?? []).findLast((j) => j.status === "running" && machineRunKey(j) === runKey) ?? null,
   taskProject: (job) => agentsEngine.taskProject(job),
 });
+const secretFiles = createSecretFiles({ access: secretAccess, hidden: hiddenRoot() });
 // A task's copies of its project's secrets go once it no longer runs.
 const sweepTaskSecrets = () =>
   secretAccess
@@ -6702,6 +6710,22 @@ const handleRequest = async (req, res) => {
     return;
   }
 
+  // ---------- What a command's lock lets it open (secretFilesRoute.mjs) ----------
+  // POST /api/agent/secret-files  body {sessionID} → {checked, files}          (the launcher, before each command)
+  if (path === "/api/agent/secret-files") {
+    try {
+      if (req.method !== "POST") {
+        respondJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      respondJson(res, 200, await secretFiles(await readJsonBody(req)));
+    } catch (e) {
+      // class-2 (BET-1460): asked by the launcher only; without an answer it falls back to the saved one.
+      respondJson(res, 500, { error: String(e?.message ?? e) });
+    }
+    return;
+  }
+
   // ---------- Writing files stays in the chat's project (projectLock.mjs) ----------
   // POST /api/agent/write-check  body {sessionID, paths} → {refuse: string|null}       (the plugin, before edit / write / patch)
   const lockCall = matchProjectLockPath(path);
@@ -6739,7 +6763,7 @@ const handleRequest = async (req, res) => {
         const sessionID = body?.sessionID;
         const copy = workers.fileOf(req); // a task's machine: the upload stands for the file in its folder
         const sessionDir = copy ? dirname(copy) : await oc.getSessionDirectory(sessionID);
-        const ref = (loadAuthFile(DEFAULT_AUTH_PATH) ?? {}).box_id ?? "";
+        const ref = (loadAuthFile(statePath("auth.json")) ?? {}).box_id ?? "";
         const result = await publishPlanBundle(
           { sessionID, file: copy ?? body?.file, sessionDir, ref },
           { ...BUS_PUBLISH_DEPS, baseUrl, owners: workers.pageOwners(req) },

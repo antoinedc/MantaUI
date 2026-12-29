@@ -31,6 +31,65 @@ test("a session is made only once the engine knows its agent: a definition that 
   assert.deepEqual(asked, [...Array(3).fill("agent /api/agent?location[directory]=/work"), "session"]);
 });
 
+test("a session of another provider's model waits until the engine lists it; Claude's asks nothing", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-engine-"));
+  const asked = [];
+  let lists = 0;
+  const server = createServer((req, res) => {
+    const path = req.url.split("?")[0];
+    if (path === "/api/model") asked.push("model"), lists++;
+    if (path === "/api/session") asked.push("session");
+    res.end(JSON.stringify(path === "/api/model" ? { data: lists < 3 ? [] : [{ providerID: "acme", id: "m/1" }] } : {}));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => (server.closeAllConnections(), server.close(), rmSync(dir, { recursive: true, force: true })));
+  const binary = join(dir, "opencode");
+  writeFileSync(binary, "#!/bin/sh\necho 1.0.0\n");
+  chmodSync(binary, 0o755);
+  mkdirSync(join(dir, ".local", "state", "opencode"), { recursive: true });
+  writeFileSync(join(dir, ".local", "state", "opencode", "service.json"), JSON.stringify({ url: `http://127.0.0.1:${server.address().port}`, pid: process.pid, password: "p" }));
+  const engine = createEngine({ binary, env: { HOME: dir }, cwd: dir, logFile: join(dir, "log") });
+  assert.equal(await engine.attach(), true);
+  await engine.createSession({ id: "ses_1", directory: "/work", model: "acme/m/1#high" });
+  assert.deepEqual(asked.splice(0), ["model", "model", "model", "session"]);
+  await engine.createSession({ id: "ses_2", directory: "/work", model: "anthropic/claude-x" });
+  assert.deepEqual(asked, ["session"]);
+});
+
+test("only a ChatGPT plan's model gets the placeholder login, once; another route removes it", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-engine-"));
+  let baseURL = "https://chatgpt.com/backend-api/codex";
+  let creds = [];
+  const changes = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      const path = req.url.split("?")[0];
+      if (req.method === "POST" && path === "/api/credential") changes.push(JSON.parse(body)), (creds = [{ id: "cred_1", integrationID: "openai", label: JSON.parse(body).label }]);
+      if (req.method === "DELETE") changes.push(path), (creds = []);
+      res.end(JSON.stringify(path === "/api/model" ? { data: [{ providerID: "openai", id: "g", settings: { baseURL } }] } : path === "/api/credential" ? { data: creds } : {}));
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => (server.closeAllConnections(), server.close(), rmSync(dir, { recursive: true, force: true })));
+  const binary = join(dir, "opencode");
+  writeFileSync(binary, "#!/bin/sh\necho 1.0.0\n");
+  chmodSync(binary, 0o755);
+  mkdirSync(join(dir, ".local", "state", "opencode"), { recursive: true });
+  writeFileSync(join(dir, ".local", "state", "opencode", "service.json"), JSON.stringify({ url: `http://127.0.0.1:${server.address().port}`, pid: process.pid, password: "p" }));
+  const engine = createEngine({ binary, env: { HOME: dir }, cwd: dir, logFile: join(dir, "log") });
+  await engine.attach();
+  const start = (id) => engine.createSession({ id, directory: "/work", model: "openai/g" });
+  await start("ses_1");
+  await start("ses_1");
+  assert.equal(changes.length, 1);
+  assert.deepEqual([changes[0].integrationID, changes[0].value.type, changes[0].value.access, changes[0].value.metadata], ["openai", "oauth", "placeholder-replaced-at-the-edge", { accountID: "placeholder-replaced-at-the-edge" }]);
+  baseURL = "https://api.openai.com/v1";
+  await start("ses_2");
+  assert.deepEqual(changes.slice(1), ["/api/credential/cred_1"]);
+});
+
 test("an engine that stops answering is still there until its process group is ended", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "manta-engine-"));
   let silent = false;

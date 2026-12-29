@@ -656,7 +656,7 @@ export function createEndpointHealth({
   }
 
   /**
-   * The endpoint states for buildRoutingServices' `services.endpointHealth`.
+   * The endpoint states the usability check reads (`services.endpointHealth`).
    */
   function endpointSnapshot() {
     const out = {};

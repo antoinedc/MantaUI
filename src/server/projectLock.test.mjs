@@ -2,9 +2,10 @@
 // real git repositories and worktrees; which project a session works on is a stand-in for agents.projectScope (its own tests:
 // agentsProjectScope.test.mjs). Expected values come from the brief: another real project's folder, its worktrees and Manta's own folders
 // are refused; the chat's own project and every other place are not.
+import { hiddenRoot } from "../shared/paths.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rename, rm, realpath, symlink } from "node:fs/promises";
+import { mkdtemp, mkdir, rename, rm, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -73,6 +74,16 @@ test("a write into another real project, its worktree or Manta's folders is refu
     assert.equal(await w.check(join(w.manta, "state", "x.json")), refused("Manta"));
     assert.equal(await w.check(join(w.home, ".config", "opencode", "opencode.jsonc")), refused("Manta"));
     assert.equal(await w.check(join(w.own, "a.txt"), join(w.other, "a.txt")), refused("other"), "one bad file of several");
+  }));
+
+test("a moved secret file and the saved answer, in the folder beside the home, are Manta's (#997)", () =>
+  withWorld(async (w) => {
+    const hidden = hiddenRoot(w.home);
+    await mkdir(join(hidden, ".manta"), { recursive: true });
+    await writeFile(join(hidden, ".manta", "auth.json"), "{}");
+    await symlink(join(hidden, ".manta", "auth.json"), join(w.manta, "auth.json"));
+    assert.equal(await w.check(join(w.manta, "auth.json")), refused("Manta"));
+    assert.equal(await w.check(join(hidden, "secret-access.json")), refused("Manta"));
   }));
 
 test("its own project, its worktree, shared places and a project that isn't real stay writable", () =>

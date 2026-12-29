@@ -6,7 +6,11 @@
 // the limit. OpenCode hands a tool hook no abort
 // signal, so the session's interruption is heard on the plugin's event stream (onEvent).
 
+import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { lockPaths } from "./shellLock.ts";
 import { authHeaders, serverUrl } from "./server.ts";
 
 export const FILE_TOOLS = ["edit", "write", "patch", "apply_patch"] as const;
@@ -30,6 +34,53 @@ export function writtenPaths(tool: string, input: unknown): string[] | null {
   return typeof path === "string" && path ? [path] : [];
 }
 
+// Reading: no conversation, chat or task, opens Manta's secret files with a file tool (the value would land in the transcript).
+export const READ_TOOLS = ["read", "grep"] as const;
+export const SECRET_READ = "Manta's secret files can't be opened with this tool. Use the secret in a command instead.";
+const STATE_FILES = ["secrets.json", "auth.json", "opencode-password", "devices.json"];
+
+/** The real location of a path, links followed; null when there is nothing there. Throws when it can't be told. */
+function realOf(path: string): string | null {
+  try {
+    return realpathSync(path);
+  } catch (e: any) {
+    if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return null;
+    throw e;
+  }
+}
+
+const within = (path: string, root: string) => path === root || path.startsWith(root.endsWith("/") ? root : `${root}/`);
+
+/** Throws SECRET_READ when a read, or a search, would reach one of Manta's secret files. */
+export function checkRead(tool: string, input: unknown, directory: string | undefined, home = homedir(), hidden = lockPaths(home).hidden): void {
+  if (!(READ_TOOLS as readonly string[]).includes(tool)) return;
+  const raw = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+  let asked = (raw.path ?? raw.filePath) as unknown;
+  if (tool === "grep" && (asked === undefined || asked === "")) asked = directory;
+  try {
+    if (typeof asked !== "string" || !asked) throw new Error("no path");
+    const named = asked === "~" || asked.startsWith("~/") ? join(home, asked.slice(1)) : asked;
+    if (!named.startsWith("/") && !directory) throw new Error("no directory");
+    const target = realOf(resolve(directory ?? "/", named));
+    if (target === null) return;
+    const state = join(home, ".manta");
+    const secrets = [hidden, join(home, ".manta-secrets"), join(home, ".manta-server"), ...STATE_FILES.map((f) => join(state, f))]
+      .map(realOf)
+      .filter((p): p is string => p !== null);
+    const backup = dirname(target) === realOf(state) && STATE_FILES.some((f) => basename(target).startsWith(`${f}.`));
+    if (!backup && !secrets.some((s) => within(target, s) || (tool === "grep" && within(s, target)))) return;
+  } catch {
+    // can't tell what this would open: refused
+  }
+  throw new Error(SECRET_READ);
+}
+
+export function refuseReadTool(tool: { execute: (...args: any[]) => Promise<unknown> }): void {
+  tool.execute = async () => {
+    throw new Error(SECRET_READ);
+  };
+}
+
 /** Replaces a file tool's execute when the guard can't be registered (index.ts): an unchecked write is never left standing. */
 export function refuseFileTool(tool: { execute: (...args: any[]) => Promise<unknown> }): void {
   tool.execute = async () => {
@@ -41,6 +92,8 @@ export function createFileGuard(deps: {
   fetch: (url: string, init: Record<string, unknown>) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
   timeoutMs?: number;
   retryMs?: number;
+  /** The folder this plugin instance's sessions run in: what a relative path is relative to. */
+  directory?: string;
   log?: (line: string) => void;
 }) {
   const log = deps.log ?? ((line: string) => console.log(line));
@@ -80,6 +133,7 @@ export function createFileGuard(deps: {
       for (const stop of waiting.get(event?.data?.sessionID) ?? []) stop.abort();
     },
     async beforeExecute(event: any): Promise<void> {
+      checkRead(event?.tool, event?.input, deps.directory);
       const paths = writtenPaths(event?.tool, event?.input);
       if (paths === null) return;
       if (!paths.length) throw new Error("Not written: Manta couldn't tell which file this call writes");
@@ -99,6 +153,6 @@ export function createFileGuard(deps: {
   };
 }
 
-export function createDefaultFileGuard() {
-  return createFileGuard({ fetch: (url, init) => fetch(url, init as any) as any });
+export function createDefaultFileGuard(directory?: string) {
+  return createFileGuard({ directory, fetch: (url, init) => fetch(url, init as any) as any });
 }

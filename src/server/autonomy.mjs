@@ -3,7 +3,7 @@
 // background task gets. Pure. The table itself (kinds, levels, modes, labels) is shared with the renderer.
 
 import { join } from "node:path";
-import { SERVER_ONLY_DIRNAME } from "../shared/paths.mjs";
+import { SERVER_ONLY_DIRNAME, hiddenRoot } from "../shared/paths.mjs";
 import {
   LEVELS,
   ACTION_KINDS,
@@ -314,11 +314,15 @@ const expandHome = (p, home) => (p === "~" ? home : p.startsWith("~/") ? join(ho
 
 /** The files a task must not read, search or write (absolute), and the directories it must not write (`edit`/`write` only). */
 function protectedPaths(home) {
+  // the moved files by their real place too (secretsMove.mjs): a check may follow the link. A task's allows stay on the old
+  // paths: OpenCode judges a path as it is named, not where a link leads (checked on 2.6.7).
+  const hidden = hiddenRoot(home);
   return {
     files: [
       ...PROTECTED_FILES.map((f) => join(home, ".manta", f)),
+      ...PROTECTED_FILES.map((f) => join(hidden, ".manta", f)),
     ],
-    trees: [join(home, ".manta-secrets"), join(home, SERVER_ONLY_DIRNAME), join(home, ".config", "opencode")],
+    trees: [join(home, ".manta-secrets"), join(home, SERVER_ONLY_DIRNAME), join(hidden, ".manta-secrets"), join(hidden, SERVER_ONLY_DIRNAME), join(hidden, ".manta"), join(home, ".config", "opencode")],
     writeTrees: [join(home, ".manta")],
   };
 }
@@ -894,8 +898,8 @@ export function actionLines({ toldActions, blockedActions, exceededActions, self
   return lines;
 }
 
-/** Manta's own folders: `~/.manta`, `~/.manta-secrets`, `~/.manta-server`, `~/.config/opencode`. */
-export const mantaFolders = (home) => [join(home, ".manta"), join(home, ".manta-secrets"), join(home, SERVER_ONLY_DIRNAME), join(home, ".config", "opencode")];
+/** Manta's own folders: `~/.manta`, `~/.manta-secrets`, `~/.manta-server`, `~/.config/opencode`, and the one beside the home the secret files moved to. */
+export const mantaFolders = (home) => [join(home, ".manta"), join(home, ".manta-secrets"), join(home, SERVER_ONLY_DIRNAME), join(home, ".config", "opencode"), hiddenRoot(home)];
 
 /** Is `path` inside one of Manta's own folders? */
 export function isInsideMantaFolders(path, home) {

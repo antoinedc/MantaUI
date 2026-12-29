@@ -89,6 +89,9 @@ peers/notify. Key facts:
   `secrets.mjs`). `window.api.secretsList/secretsSet/secretsDelete` wired across
   all 6 sites. **list returns metadata only**; the value travels renderer → box
   on set and never comes back.
+- **Where the files live on a Linux box with the lock** (`src/server/secretsMove.mjs`): in `.manta-<user>` beside the
+  home (`/home/.manta-<user>`, `/.manta-root` for root), with a link at each old path (`~/.manta-secrets`,
+  `~/.manta/secrets.json` and the like). On other boxes they stay in the home.
 - **Migration**: `scripts/migrate-secrets.mjs` consolidates secrets scattered in
   credential files (gh `hosts.yml`, `~/.aws/credentials`, `~/.netrc`,
   `~/.modal.toml`) into the store. LEAK-SAFE: it runs on the box, reads each
