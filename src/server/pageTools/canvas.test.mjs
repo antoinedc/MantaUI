@@ -344,7 +344,7 @@ test("a note whose screen could not be put back does not move the boards to a sp
   f.$("p").style.display = "none";
   f.drag(f.$("[data-manta-board]"), -2000, 0);
   const before = f.view();
-  f.send({ mantaPins: { mode: false, show: true, views: [{ name: "state", values: [["ok", ""], ["full", ""]] }], marks: [{ ...mark, screen: { state: "full" } }], reveal: { key: "note:1", seq: 1 } } });
+  f.send({ mantaPins: { mode: false, show: true, views: [{ name: "state", values: [["ok", ""], ["full", ""]] }], marks: [{ ...mark, state: "draft", screen: { state: "full" } }], reveal: { key: "note:1", seq: 1 } } });
   await wait();
   assert.equal(f.told.filter((m) => m.spot).at(-1).spot.failed[0], "state", "the note still opens, saying what could not be set");
   assert.deepEqual(f.view(), before);
