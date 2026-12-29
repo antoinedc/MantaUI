@@ -36,6 +36,16 @@ Spec `docs/superpowers/specs/2026-12-27-voice-mode-v1.md`; code `src/server/voic
   writer is told his other projects' names: a source may speak of them, and their news is not this project's.
   The writer is Claude Sonnet 5.5 at `low` effort when the box lists it under the Summary model's provider, else the Summary model
   (`answerWriter`); a call with an effort that fails, other than by abort or timeout, is asked once without it.
+- **A slow question** (`ask_project`): a partial answer from the box's records at 8 s, then the late answer, which settles by 120 s on the command's
+  own timer. A newer question leaves older lookups running; an objection stops the one it replaces.
+- **All projects** (`ask_all_projects`): answered from the box's records (`records.mjs`), no model. Chosen only when he says all or my projects, or
+  when no project is on screen or was just talked about.
+- **What no command does** (`pass_to_chat`, the `fallback` command; never offered to the model) goes to the project's chat in his own words, on the
+  card that sends unless stopped: a wrong `no_such_command` counts as harmful in the chooser test. After "Which project?", a bare project name sends
+  the first words alone, any other reply sends all his words, and a refusal opens no card. A message's 4 s start when Manta's sentence is heard out
+  or cut off (15 s after the card if neither happens); an answer's start with the card. A chat not open after 10 s gets nothing, and a message is
+  never sent again.
+- Answers and summaries of a project are spoken in at most 180 characters, without task or PR numbers; the bar shows the whole answer.
 - **News** (`news.mjs`, spec §7): push.mjs offers each notification before sending it (`setNewsOffer`); `desk.offer` answers null with no
   live call, so nothing waits. Otherwise a send can take up to 30 s: don't await `fireNotify` where the caller has a shorter time limit.
   push.mjs alone takes waiting news back (its own question answered or withdrawn, never a newer notification), through an abort signal. A

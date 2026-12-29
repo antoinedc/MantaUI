@@ -20,7 +20,7 @@ export type HeldAnswer = { id: string; kind: PendingKind; title: string; text: s
 
 /** What the card says became of an answer or a message. */
 export function outcomeText(held: HeldAnswer, t = voiceText()): string {
-  if (held.outcome === null) return t.goesIn;
+  if (held.outcome === null) return held.kind === "message" ? t.messageGoesIn : t.goesIn;
   if (held.outcome === "sent") return held.kind === "message" ? t.messageSent : t.answered;
   if (held.outcome === "not_sent") return held.kind === "message" ? t.messageNotSent : t.notSentAnswer;
   if (held.outcome === "needs_tap") return t.needsTap;
@@ -225,7 +225,7 @@ function receive(mine: Call, msg: ToWindow): void {
       clearTimeout(mine.answerDone);
       const pending: HeldAnswer = { id: msg.id, kind: msg.kind ?? "answer", title: msg.title, text: msg.text, outcome: null };
       // the bar's live region says the card, once
-      return set({ pending, announced: [msg.title, msg.text, voiceText().goesIn].filter(Boolean).join(". ") });
+      return set({ pending, announced: [msg.title, msg.text, outcomeText(pending)].filter(Boolean).join(". ") });
     }
     case "pending_done": {
       if (view.pending?.id !== msg.id) return;
