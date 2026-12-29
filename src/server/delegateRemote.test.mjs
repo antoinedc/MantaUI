@@ -1374,12 +1374,12 @@ const CLAUDE = "anthropic/claude-sonnet-4-6";
 const MODELS = [{ providerID: "anthropic", id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" }, { providerID: "openai", id: "gpt-5", name: "GPT-5" }];
 
 /** The real coordinator side over a fake link: the user's own server, and Freestyle when `freestyle`. `machines.room`: the server's places. */
-function realRemote({ freestyle = false } = {}) {
+function realRemote({ freestyle = false, limits = { machines: 0 } } = {}) {
   const machines = { room: 0, submits: [], answers: [], prepared: [] };
   const remote = createRemoteJobs({
     link: {
       prepare: async (p) => (machines.prepared.push(p.server?.id ?? "freestyle"), { ready: true }),
-      capacity: async () => ({ room: machines.room, machines: 0, spentUsd: 0 }),
+      capacity: async () => ({ room: machines.room, machines: limits.machines, spentUsd: 0 }),
       submit: async (s) => (machines.submits.push(s), { ok: true, fresh: true }),
       holder: async () => null,
     },
@@ -2866,4 +2866,24 @@ test("notes test: a sandbox round's row exists before the machine is asked, and 
   assert.ok(row().ended_at);
   assert.equal(row().usd, 0.5);
   assert.equal(row().tokens, 15);
+});
+
+test("box full: with Freestyle full, a waiting task of another provider does not hold back a Claude task from a free own server, and starts later", async () => {
+  const limits = { machines: 3 };
+  const { w, machines } = fullRealBox({ freestyle: true, limits });
+  machines.room = 0; // (both wait first)
+  const gpt = await ask(w, other(1, { model: "openai/gpt-5", agent: "agent-dev" }));
+  const claude = await ask(w, other(2, { model: CLAUDE, agent: "agent-dev" }));
+  machines.room = 1;
+  await w.engine.startQueued();
+  await settled();
+  assert.equal(w.job(claude.job.id).place?.on, "machine");
+  assert.equal(w.job(gpt.job.id).status, "queued");
+  assert.deepEqual(machines.submits.map((s) => [s.params.session.model, s.server?.id]), [[CLAUDE, "srv1"]]);
+  limits.machines = 0;
+  machines.room = 0;
+  await w.engine.startQueued();
+  await settled();
+  assert.equal(w.job(gpt.job.id).place?.on, "machine", "a place on Freestyle freed");
+  assert.deepEqual(machines.submits.map((s) => s.params.session.model), [CLAUDE, "openai/gpt-5"]);
 });

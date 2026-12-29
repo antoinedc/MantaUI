@@ -447,7 +447,8 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       const s = settings();
       const slug = await projectOf(job.parentDirectory);
       const model = job.launch?.model ?? { providerID: "anthropic" };
-      const own = isClaude(model) ? await onServer(job, slug, true, await seen()) : null;
+      const views = await seen();
+      const own = isClaude(model) ? await onServer(job, slug, true, views) : null;
       if (own?.on === "machine") return "yes";
       // (a full or silent server holds up no line: the task runs on the box)
       if (own && s?.enabled !== true) return "no";
@@ -460,7 +461,11 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       const asked = Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory }), link.capacity(slug)]);
       const [{ ready }, capacity] = await within(asked, factsMs);
       // "full" holds the whole line: not when only this project's machine is too large for what is left of the day
-      if (!underLimits(capacity, s)) return underLimits(await within(link.capacity(), factsMs), s) ? "no" : "full";
+      if (!underLimits(capacity, s)) {
+        // (another provider's task can't use an own server: it must not stop the line before a Claude task that can)
+        if (!isClaude(model) && views.length) return "no";
+        return underLimits(await within(link.capacity(), factsMs), s) ? "no" : "full";
+      }
       return ready ? "yes" : "no";
     },
 
