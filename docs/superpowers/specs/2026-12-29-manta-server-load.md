@@ -1,6 +1,6 @@
 # Manta server load on a busy box: two fixes (2026-12-29)
 
-Read at `dd17fe04` (main). Since the live `f0e1ecdd5`, the search index, the knowledge folder and `ocSource.mjs` are unchanged; `opencode.mjs` changed (its diff was not reviewed).
+Read at `dd17fe04` (main). Every file the two fixes change, except `index.mjs` (not compared), is the same as on the live `f0e1ecdd5`; `opencode.mjs` changed only in its model and provider reads.
 **P** = proven (live measurement or code), **I** = inferred. No code was run for this spec.
 
 **Choice: (1) pace the search index's re-read of history; (2) stop two request loops that ask OpenCode the same thing again and again.** No new setting, control or step.
@@ -10,7 +10,7 @@ Read at `dd17fe04` (main). Since the live `f0e1ecdd5`, the search index, the kno
 | # | Cause | Proven | Inferred |
 |---|---|---|---|
 | 1 | The history re-read never slows down. `syncOnce` (`transcriptIndex.mjs`) uses the 2 s gap whenever a pass indexed or removed anything, and every pass reads both new rows and a history slice | Code; 43 passes in 9 min; writer thread 25% of a core | Its share of the disk reads. A cycle is about 1 h 45: 43 passes covered 7 h 06 of history, the index spans about 84 h, so about 510 passes of 12.6 s |
-| 2a | Running command output is read again 250 ms after each answer (`streamInterp.mjs` `startShellPoll`), also when silent, over the 20,000-character display cap or unwatched. Its timer starts inside the event handler, so it counts as `event-pump` | Code. The 22 Dec review measured 420-709 such reads a minute | It is most of today's 241 a minute: 250 + 312 ms per read is 107 a minute per command, so 2-3 running commands explain it all |
+| 2a | Running command output is read again 250 ms after each answer (`streamInterp.mjs`, `startShellPoll`), also when silent, over the 20,000-character display cap or unwatched. Its timer starts inside the event handler, so it counts as `event-pump` | Code. The 22 Dec review measured 420-709 such reads a minute | It is most of today's 241 a minute: 250 + 312 ms per read is 107 a minute per command, so 2-3 running commands explain it all |
 | 2b | Knowledge capture, once the budget refuses, still reads one session record per waiting conversation **every minute**. `captureOnce` (`capture.mjs`) checks exclusion before budget, and a conversation already in catch-up stays "dirty" with no retry time | Code | That this is most of the 140 a minute. The short 121 ms mean fits single-record reads. Live check A settles it |
 | 3 | `(none)` is every request made outside a named source: REST routes under `/api` (which include the checks before agent commands) and bare timers. Only pollers, `/rpc`, the event pump, reconnects and a few named sweeps set a name | Code | Which routes dominate |
 | 4 | Main thread at 45%, spread thin | Two profiles | Not traced to triggers here. Fix 2 removes some answer handling; the size is unknown |
@@ -58,7 +58,7 @@ Read at `dd17fe04` (main). Since the live `f0e1ecdd5`, the search index, the kno
 4. An excluded conversation is never read for content, whatever the budget says.
 5. Two different `/api` routes are counted under two names.
 
-**Expected (I):** `event-pump` 241 to about 40-105 a minute (18-46 per running command). `knowledge` 140 to under 20, if check A confirms 2b. Together about 250-320 of 750 requests a minute, 35-45%. Shorter queues should shorten the checks before agent commands; by how much is not predictable from this data.
+**Expected (I):** `event-pump` 241 to about 40-105 a minute (18-46 per running command). `knowledge` 140 to under 20, if check A confirms 2b. Together about 255-320 of 750 requests a minute, 34-43%. Shorter queues should shorten the checks before agent commands; by how much is not predictable from this data.
 
 ## Order and measuring
 Build fix 2 first (small, and it targets what the user feels), then fix 1. They share no code. Compare 30 min before and after each, with a similar number of running tasks:
