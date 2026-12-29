@@ -46,8 +46,8 @@ something in it, and never to open a page or go back.
 ```
 - Two rules added: a request to *change the design* is never `show_on_mockup`; when the question just asked is the mockup question (2.6 `mockupWhich`), a reply that names something to show is `show_on_mockup`.
 - **"Don't show…" in code**, in `checkChoice`, for this command only: a negation *on the showing verb* in his newest words gives `{ kind: "unclear", question: mockupWhich, drop: true }`, so the refused words aren't carried on.
-  - English: `don't | dont | do not | never | not`, optional `please | ever | me | want | to`, then a showing verb (show, see, press, click, switch, open, put, set, go, use, display). French: `ne | n'`, optional pronouns or article, a showing verb (montre, affiche, mets, passe, appuie, clique, veux, va), or that verb, optional `moi | le | la | les`, then `pas | jamais`. Also newest words that *start* with `not`, `pas` or `surtout pas`.
-  - **Not every negation.** "Montre quand ça ne marche pas" and "show the screen where there's no server" are ordinary ways to ask for an error or empty screen, and must press. This is why the existing count of negations isn't reused.
+  - English: `don't | dont | do not | never`, optional `please | ever | me | want | to`, then a showing verb (show, see, press, click, switch, open, put, set, go, use, display). French: `ne | n'`, optional pronouns or article, a showing verb (montre, affiche, mets, passe, appuie, clique, veux), or that verb, optional `moi | le | la | les`, then `pas | jamais`. Also newest words that *start* with `not`, `pas` or `surtout pas`.
+  - **Not every negation.** "Montre quand ça ne marche pas", "montre-moi quand ça ne va pas", "show the screen where there's no server" and "show it when it's not open" are ordinary ways to ask for an error or empty screen, and must press. This is why the existing count of negations isn't reused, and why a bare "not" and "va" are not in the lists: a trial of the pattern on 16 phrases blocked the second and the last of these with them in.
 - **Labels must not come back through the history.** Manta's last sentences are sent to the first choice as earlier exchanges. Every outcome of this command therefore sets `remember: "(about the open mockup)"`, and `mockupWhich` holds no label. Without this, §9's main rule is broken from the second request on.
 
 ### 2.3 Second choice (new `src/server/voice/mockup.mjs`)
@@ -86,7 +86,7 @@ did ok:true  data: { verdict, choice? }      ok:false code "failed": the page or
 2. A text being typed in place → `typing` (`tools` gains `typing()`).
 3. An action's `when`: each named choice must be on that value (`kit.screen`), else `needs` with the first one that isn't.
 4. Press. A choice: `kit.press`, as when a note reopens its screen. An action: new `kit.act`, same check: a marked button without a value, enabled and *showing*; result named and already seen → `already`; none named → only "something changed outside it". For an action whose result belongs to a choice, no other result of that choice may show.
-5. `done` or `already`: the result must be in sight. Boards moved away → `canvas.refit()` and look again; still out → `not-done`. No boards: scroll to it when it is wholly outside the window.
+5. `done` or `already`: the result must be in sight. Boards moved away → `canvas.refit()` and look again; still out → `not-done`. No boards, or boards stacked on a narrow window: scroll to it when it is wholly outside the window.
 `nothing` (no such control now) is reported as `gone`.
 
 *Decision:* a mockup that changes its own screen by a timer is not "changed since". Refusing there would make voice never work on it, and the press sets the screen anyway.
@@ -163,7 +163,7 @@ No new dependency. No outside search: each need is covered by code on main, and 
 |---|---|
 | The first choice gets no page label | V2 `mockup.test`: a page whose every label is a unique marker; switch once, ask once unclearly, then speak again; no marker in any first-choice request body, and `mockupHasControls` is a boolean |
 | Second choice: stored id, none or unclear | V2 `mockup.test`: unknown id, a label as id, extra key, two calls, text only → `unclear`, no `do` sent |
-| "Don't show…" presses nothing | V2 `chooser.test` in both languages with the model answering `show_on_mockup`; no second request, no `do`. And the two phrases of 2.2 that must press |
+| "Don't show…" presses nothing | V2 `chooser.test` in both languages with the model answering `show_on_mockup`; no second request, no `do`. And the four phrases of 2.2 that must press |
 | Wired to nothing → "not done"; no result → weaker | V1 on a real page script; V2 for the sentence of every verdict, in both languages |
 | Refused when the page changed or while typing | V1: used since, reloaded since, another version, comment with words, text in place. V2: `ageMs` counts from the end of his words |
 | Delay measured and written down | Section 6 |
@@ -223,7 +223,7 @@ To know:
 > **Forbidden:** the renderer, `src/server/pageTools/`, `pageViewsScript.mjs`, `voiceWire.mjs`, `lookup.mjs`, `window.mjs`, `records.mjs`, `index.mjs`.
 > **Build:** the command as one entry in `commands.mjs`, no branch in the desk. About 30 chooser cases and 60 mockup cases, half French:
 > - natural phrasing, theme, size, an action, a reply to "What should the mockup show?";
-> - refusals, and the two phrases of 2.2 that must press;
+> - refusals, and the four phrases of 2.2 that must press;
 > - design changes ("make the title bigger") and notes, never `show_on_mockup`;
 > - "go back", "open the page", "send it" on a mockup, which keep today's commands;
 > - a document without controls;
