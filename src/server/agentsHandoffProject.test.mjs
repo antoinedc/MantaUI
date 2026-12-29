@@ -13,6 +13,8 @@ import { createDelegateEngine } from "./delegate.mjs";
 import { DEFAULT_MAX_RUNNING_JOBS } from "../shared/jobLimit.mjs";
 import { createSecretAccess } from "./secretAccess.mjs";
 import { createRemoteJobs } from "../coordinator/runs/remoteJobs.mjs";
+import { buildPack } from "../coordinator/workers/packs.mjs";
+import { createSecretScanner } from "./knowledge/secretScan.mjs";
 import { validateEntry, projectPatterns } from "./projectActions.mjs";
 import { createIdentityResolver, createProjectRegistry, emptyRegistry } from "./knowledge/identity.mjs";
 import { execGitRunner } from "./knowledge/testHelpers.mjs";
@@ -103,7 +105,7 @@ let seq = 0;
 function hCall(f, over = {}, sessionID = LEAD_SES) {
   const n = ++seq;
   const body = { sessionID, messageID: `msg_${n}`, callID: `call_${n}`, agent: "dev", title: "Brand board mockups", brief: "Make three brand directions.", ...over };
-  const input = Object.fromEntries(["agent", "title", "brief", "project", "continueJob", "topic", "item", "base"].filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
+  const input = Object.fromEntries(["agent", "title", "brief", "project", "continueJob", "topic", "item", "base", "model"].filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
   (f.world.messages[sessionID] ??= []).push({
     info: { id: body.messageID, role: "assistant", agent: "build", ...(body.parentID ? { parentID: body.parentID } : {}) },
     parts: [{ type: "tool", tool: "agent_handoff", callID: body.callID, state: { status: "running", input } }],
@@ -803,7 +805,7 @@ test("a handoff and its fix round pass the ask and sub-line to the task, and the
 // ---------------------------------------------------------------------------
 
 /** The coordinator side over a fake link: the user's Freestyle account, which takes the RONDA project's tasks. */
-function fakeMachines() {
+function fakeMachines({ packFor = async () => undefined } = {}) {
   const submits = [];
   const remote = createRemoteJobs({
     link: {
@@ -819,7 +821,7 @@ function fakeMachines() {
     author: async () => ({ name: "n", email: "e@x" }),
     git: async () => "",
     loginFor: async () => ({ token: "box-login" }),
-    packFor: async () => undefined,
+    packFor,
     log: () => {},
     onLoginChange: () => {},
     liveRuns: async () => [],
@@ -841,8 +843,7 @@ const SECRETS = [
  * A handoff to Dev in RONDA over the real agents and job engines. `trust`: the box's approval setting; `edit`: the grants the user
  * leaves on the approval card. → the fixture, the answer, the task's record and the rules that reached its session.
  */
-async function handedOff(t, { trust = true, machine = false, edit, before, deps = {} } = {}) {
-  const machines = fakeMachines();
+async function handedOff(t, { trust = true, machine = false, edit, before, deps = {}, machines = fakeMachines(), start } = {}) {
   const approvals = [];
   const holder = {};
   const f = await realFixture(
@@ -867,9 +868,8 @@ async function handedOff(t, { trust = true, machine = false, edit, before, deps 
   t.after(f.cleanup);
   before?.(f.d);
   const call = hCall(f, { project: RONDA, ...(machine ? { model: `${CLAUDE.providerID}/${CLAUDE.id}` } : {}) });
-  if (call.model) f.world.messages[LEAD_SES].at(-1).parts[0].state.input.model = call.model;
-  const res = await f.engine.handoff(call);
-  assert.equal(res.ok, true, JSON.stringify(res));
+  const res = start ? await start(f) : await f.engine.handoff(call);
+  if (!start) assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(approvals.length, trust ? 0 : 1, "the user is asked exactly when trust mode is off");
   const reached = () => {
     if (!machine) return f.d._rec.create.at(-1).permission.filter((r) => r.action === "allow").map((r) => r.permission);
@@ -955,6 +955,41 @@ for (const old of [false, true]) {
     await f.d.startQueued();
     for (const tool of SECRET_PERMISSIONS) assert.ok(reached().includes(tool), tool);
     assert.equal(job().secretTools, true);
+  });
+}
+
+// More skill files than a pack holds. The launch is the real one; the pack is built from what it sends the link, as the link
+// does (coordinator/link/client.mjs). `agent_handoff` carries no attached file: the user's @mention is the launch that does.
+for (const mention of [false, true]) {
+  test(`600 skill files don't push out a script or an attached file: ${mention ? "an @mention with a file" : "a handoff"}`, async (t) => {
+    let home;
+    const machines = fakeMachines({ packFor: async () => ({ home, agent: "dev", seat: `${MANTAUI}.md` }) });
+    const attached = ".manta-uploads/sample/notes/release-notes.txt";
+    const script = ".local/bin/sample-check";
+    const start = async (f) => {
+      home = f.home;
+      const put = async (path, text, mode) => {
+        await mkdir(join(home, path, ".."), { recursive: true });
+        await writeFile(join(home, path), text, { mode });
+      };
+      await writeMemory(f);
+      // an @mention names no model: the agent's own decides whether a machine takes the task
+      const agentFile = join(f.root, "dev", "agent.md");
+      await writeFile(agentFile, (await readFile(agentFile, "utf-8")).replace("---\n", `---\nmodel: ${CLAUDE.providerID}/${CLAUDE.id}\n`));
+      for (let i = 0; i < 600; i++) await put(`.claude/skills/s${String(i).padStart(3, "0")}/SKILL.md`, `skill ${i}\n`);
+      await put(script, "#!/bin/sh\necho checked\n", 0o755);
+      await put(attached, "Release notes.\n");
+      if (!mention) return f.engine.handoff(hCall(f, { project: RONDA, model: `${CLAUDE.providerID}/${CLAUDE.id}` }));
+      return f.engine.dispatch({ sessionId: PROJ_SES, directory: f.folders[MANTAUI], slug: "dev", text: "Check the notes.", attachedFiles: [join(home, attached)] });
+    };
+    await handedOff(t, { machine: true, machines, start });
+    assert.equal(machines.submits.length, 1, "the task runs on a machine");
+    const { pack, skipped } = await buildPack({ ...machines.submits[0].packSources, store: { tx: (fn) => fn(), putBlob: () => {} }, scanner: createSecretScanner({ secretValues: () => [] }), secretValues: () => [] });
+    const sent = new Set(pack.map((p) => p.path));
+    for (const path of [".manta/agents/dev/agent.md", `.manta/agents/dev/seats/${MANTAUI}.md`, script, ...(mention ? [attached] : [])]) assert.ok(sent.has(path), `${path} is sent`);
+    // the limit is as it was: skills take what is left of it
+    assert.equal(pack.length, 500);
+    assert.ok(skipped.length > 100 && skipped.every((s) => s.path.startsWith(".claude/skills/")), JSON.stringify(skipped.slice(0, 3)));
   });
 }
 
