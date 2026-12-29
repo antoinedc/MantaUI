@@ -30,6 +30,7 @@ export const createTools = (call = serverCall) => ({
       "When a page has a switcher (states, themes, widths), declare its controls: put `data-manta-control=\"<name>\"` on the <select>, or on each option button with `data-manta-value` (a single action button takes no value);",
       "put `data-manta-shows=\"<result>\"` on each <option> or button and `data-result=\"<result>\"` on the element that is then visible (names: a-z, 0-9, -).",
       "Only for options a script fills, controls a script draws, or a prerequisite, add `<script type=\"application/json\" id=\"manta-views\">{\"v\":1,\"choices\":{\"state\":{\"label\":\"State\",\"values\":{\"full\":{\"label\":\"Limit reached\",\"shows\":\"s-full\"}}}},\"actions\":{\"retry\":{\"when\":{\"state\":\"error\"},\"shows\":\"s-ok\"}}}</script>`. The answer lists what was read.",
+      "Two or more designs side by side: put each in an element with `data-manta-board=\"<name>\"`, all in one row element inside `<div data-manta-canvas>`, which gets no other styling; the row wraps by its own CSS. The answer says what was read.",
       "Diagrams: when what you explain has a fork, a loop, or three or more parts that talk to each other, draw one in the page without being asked (never for a simple answer). Write Mermaid text, one connected flow each, and draw it while authoring with",
       "`npx -y mermaid@13.0.0 render flow.mmd --format svg > wide.svg`: a wide drawing (`graph LR`, viewBox at most about 1200 wide) and a phone one (`graph TD`, at most 420; split per flow if wider). Paste the SVG inline, show the wide one only where it is drawn at 85% or more of its size and the phone one below that,",
       "set the tool's `--mermaid-*` variables on the wrapper from the page's own colours (light and dark), keep its font, give each <svg> an `aria-label` describing it, check it has no <script>, foreignObject, address or `id` attribute, and put no `data-feedback` on a diagram's boxes.",
@@ -64,7 +65,8 @@ export const createTools = (call = serverCall) => ({
       });
       const unsaid = result.noChanges ? ' The person sees no "what changed" for this version: pass `changes` next time.' : "";
       const controls = result.controls ? `\n${result.controls}` : "";
-      return `Delivered "${result.title ?? args.title}" (${result.id}). It is in the person's Ready list and the project's Artifacts.${unsaid} Mention it in one sentence.${controls}`;
+      const boards = result.boards ? `\n${result.boards}` : "";
+      return `Delivered "${result.title ?? args.title}" (${result.id}). It is in the person's Ready list and the project's Artifacts.${unsaid} Mention it in one sentence.${controls}${boards}`;
     },
   },
 } satisfies Record<string, ToolDef>);

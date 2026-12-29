@@ -11,6 +11,11 @@ export function viewsKit(window, document) {
   var STEP = 50;
   var busy = false;
 
+  /** A value as the box stored it (`pageViews.mjs` `clean`): control characters and any run of spaces, the non-breaking one included, are one space. */
+  function same(s) {
+    return String(s).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
+  }
+
   /** Can a person see it: in the document and not hidden by `display`, `visibility` or `opacity` (its own or an ancestor's). */
   function showing(el) {
     if (!el || !el.isConnected) return false;
@@ -46,6 +51,20 @@ export function viewsKit(window, document) {
     return true;
   }
 
+  /** More than one value of this choice names `result`: seeing it doesn't say which one is chosen. */
+  function shared(choice, result) {
+    var n = 0;
+    for (var i = 0; i < choice.values.length; i++) if (choice.values[i][1] === result) n++;
+    return n > 1;
+  }
+  /** `value` is what a person sees: its result alone, and, for a shared result, not another value on the control. */
+  function reached(choice, value, result) {
+    if (!alone(choice, result)) return false;
+    if (!shared(choice, result)) return true;
+    var own = held(choice.name);
+    return own === null || own === value;
+  }
+
   function members(name) {
     return document.querySelectorAll('[data-manta-control="' + name + '"]');
   }
@@ -60,9 +79,10 @@ export function viewsKit(window, document) {
     var all = members(name);
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
-      if (el.localName === "select") return el.value;
+      if (el.localName === "select") return same(el.value);
       var value = el.getAttribute("data-manta-value");
       if (value === null) continue;
+      value = same(value);
       var current = el.getAttribute("aria-current");
       if ((isRadio(el) && el.checked) || el.getAttribute("aria-pressed") === "true" || el.getAttribute("aria-checked") === "true" || el.getAttribute("aria-selected") === "true" || (current && current !== "false")) return value;
     }
@@ -87,14 +107,15 @@ export function viewsKit(window, document) {
     }
     return out;
   }
+  /** The control that offers `value`, and for a select the option's own value to set. */
   function controlFor(name, value) {
     var all = members(name);
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
       if (el.disabled) continue;
       if (el.localName === "select") {
-        for (var j = 0; j < el.options.length; j++) if (el.options[j].value === value && !el.options[j].disabled) return el;
-      } else if (pressable(el) && el.getAttribute("data-manta-value") === value) return el;
+        for (var j = 0; j < el.options.length; j++) if (same(el.options[j].value) === value && !el.options[j].disabled) return { el: el, raw: el.options[j].value };
+      } else if (pressable(el) && el.getAttribute("data-manta-value") !== null && same(el.getAttribute("data-manta-value")) === value) return { el: el };
     }
     return null;
   }
@@ -110,10 +131,11 @@ export function viewsKit(window, document) {
   function press(choice, value, say) {
     var result = resultOf(choice, value);
     if (result === null) return say("nothing");
-    if (result && alone(choice, result)) return say("already");
+    if (result && alone(choice, result) && !(shared(choice, result) && held(choice.name) !== value)) return say("already");
     if (!result && held(choice.name) === value) return say("selected");
-    var el = controlFor(choice.name, value);
-    if (!el) return say("nothing");
+    var found = controlFor(choice.name, value);
+    if (!found) return say("nothing");
+    var el = found.el;
     var changed = false;
     function note(records) {
       for (var i = 0; i < records.length; i++) if (!insideControl(records[i].target, choice.name)) changed = true;
@@ -123,7 +145,7 @@ export function viewsKit(window, document) {
     busy = true;
     try {
       if (el.localName === "select") {
-        el.value = value;
+        el.value = found.raw;
         el.dispatchEvent(new window.Event("input", { bubbles: true }));
         el.dispatchEvent(new window.Event("change", { bubbles: true }));
       } else el.click();
@@ -133,7 +155,7 @@ export function viewsKit(window, document) {
     var waited = 0;
     (function check() {
       if (watcher) note(watcher.takeRecords());
-      var ok = result ? alone(choice, result) : changed;
+      var ok = result ? reached(choice, value, result) : changed;
       if (!ok && waited < WAIT) {
         waited += STEP;
         return window.setTimeout(check, STEP);
@@ -158,7 +180,7 @@ export function viewsKit(window, document) {
           if (failed.indexOf(names[i]) >= 0 || !choice) continue;
           var result = resultOf(choice, wanted[names[i]]);
           var value = held(names[i]);
-          if (result ? !alone(choice, result) : value !== null && value !== wanted[names[i]]) failed.push(names[i]);
+          if (result ? !reached(choice, wanted[names[i]], result) : value !== null && value !== wanted[names[i]]) failed.push(names[i]);
         }
         return done(failed);
       }
@@ -175,6 +197,14 @@ export function viewsKit(window, document) {
     })();
   }
 
-  return { screen: screen, press: press, restore: restore, pressing: function () { return busy; } };
+  /** Is the page showing another screen than `wanted`: some declared choice of it is not (or can't be told to be) on the value it names. */
+  function elsewhere(wanted, views) {
+    var now = screen(views);
+    var names = Object.keys(wanted);
+    for (var i = 0; i < names.length; i++) if (byName(views, names[i]) && now[names[i]] !== wanted[names[i]]) return true;
+    return false;
+  }
+
+  return { screen: screen, press: press, restore: restore, showing: showing, elsewhere: elsewhere, pressing: function () { return busy; } };
 }
 /* eslint-enable */

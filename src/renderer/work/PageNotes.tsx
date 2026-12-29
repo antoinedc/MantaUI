@@ -10,7 +10,7 @@ import { MicButton, RecordingRow } from "../ComposerParts";
 import { useLiteVoice } from "../hooks/useLiteVoice";
 import type { PageFrameHandle } from "./PageFrame";
 import type { NoteVoice, PageNote } from "./pageNotesStore";
-import { noteState, type Groups, type Spot } from "./pageNotesView";
+import { noteState, screenWords, type Groups, type Spot } from "./pageNotesView";
 import type { Edit } from "./usePagePins";
 
 export const hasPopover = (): boolean => typeof HTMLElement !== "undefined" && Object.prototype.hasOwnProperty.call(HTMLElement.prototype, "popover");
@@ -28,6 +28,9 @@ const NOTE_W = 300;
 
 /** "Marked spot · headline", "Free pin · near “Skip for now”" or "Whole page". */
 export const spotTitle = (anchor: { id?: string; text: string } | null): string => (!anchor ? "Whole page" : anchor.id !== undefined ? `Marked spot · ${anchor.id}` : anchor.text ? `Free pin · near “${anchor.text.length > 36 ? `${anchor.text.slice(0, 36)}…` : anchor.text}”` : "Free pin");
+
+/** A note's row in the list: its spot, and the screen it was made on. */
+const rowTitle = (note: PageNote): string => `${spotTitle(note.anchor)}${note.screenNames ? ` · on ${screenWords(note.screenNames)}` : ""}`;
 
 /** The number on a marker, in its state's colour: hollow for a spot that waits, a check once resolved. A screen reader hears "Note 3" or "Spot 2", not a bare digit. */
 function Badge({ n, tone }: { n: number; tone: "ask" | "draft" | "sent" | "resolved" | "unplaced" }) {
@@ -223,7 +226,7 @@ export function NotesButton({ props, trigger, popRef, adding, listOpen, focusAdd
           )}
           <h3 className="wm-pn-sec">Your notes</h3>
           {groups.yours.length ? (
-            <ul className="wm-pn-ul">{groups.yours.map((n) => item(n, noteState(n, shown) === "draft" ? "draft" : "sent", `${spotTitle(n.anchor)}${n.sent ? " · sent" : ""}`))}</ul>
+            <ul className="wm-pn-ul">{groups.yours.map((n) => item(n, noteState(n, shown) === "draft" ? "draft" : "sent", `${rowTitle(n)}${n.sent ? " · sent" : ""}`))}</ul>
           ) : (
             <p className="wm-pn-empty">{asked > 0 ? "No notes yet. Answer a question below, or add a note anywhere." : "No notes yet."}</p>
           )}
@@ -258,7 +261,7 @@ export function NotesButton({ props, trigger, popRef, adding, listOpen, focusAdd
                     <Badge n={n.n} tone="unplaced" />
                     <span className="wm-pn-b">
                       <span className="wm-pn-w">
-                        {spotTitle(n.anchor)} · not in v{shown}
+                        {rowTitle(n)} · not in v{shown}
                       </span>
                       {n.text.trim() && <span className="wm-pn-tx">{n.text.trim()}</span>}
                       <VoiceChip voices={n.voices} />
@@ -280,7 +283,7 @@ export function NotesButton({ props, trigger, popRef, adding, listOpen, focusAdd
                   {hideEarlier ? "Show" : "Hide"}
                 </button>
               </h3>
-              {!hideEarlier && <ul className="wm-pn-ul">{groups.earlier.map((n) => item(n, noteState(n, shown) === "resolved" ? "resolved" : "sent", `${spotTitle(n.anchor)} · sent on v${n.sent?.version}`))}</ul>}
+              {!hideEarlier && <ul className="wm-pn-ul">{groups.earlier.map((n) => item(n, noteState(n, shown) === "resolved" ? "resolved" : "sent", `${rowTitle(n)} · sent on v${n.sent?.version}`))}</ul>}
             </>
           )}
         </div>
@@ -381,6 +384,11 @@ export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, unsa
           ×
         </button>
       </div>
+      {edit.lost && (
+        <p className="wm-pnote-meta" role="status">
+          Couldn’t switch the page back to {edit.lost}.
+        </p>
+      )}
       {ask && (
         <p className="wm-pnote-ask">
           <b>{asker} asks:</b> {ask}

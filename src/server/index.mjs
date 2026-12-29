@@ -1736,6 +1736,8 @@ const delegateEngine = createDelegateEngine({
   requestDelivery: requestDeliveryBridge,
   autonomyPolicy,
   projectActions,
+  // (`secretAccess` is built further down: called at a launch, never at construction)
+  projectSecretFiles: (task) => secretAccess.taskFiles(task),
   // which ask each run belongs to (src/server/asks, built further down), and the trial's quiet-ask log
   linkAsk: (input) => asksRef?.link(input),
   sweepAsks: async () => { if (asksRef) await lookForQuietAsks(); },
@@ -3579,7 +3581,7 @@ const sideChats = createSideChats({
   conversationWork,
   handle: requestsEngine.store.trackerHandle(), asks, oc, handoff: handoffEngine, delegate: delegateEngine, agents: agentsEngine,
   // read strictly: an unreadable question store must fail the list, not look like "no question"
-  promptOrigins, correlator: commandCorrelator, card: strictCard(taskQuestions), answerRecommended: (id, messageID) => taskQuestions.answerRecommended(id, messageID), runningSessions: () => sessionStatus.runningSessionIds(),
+  promptOrigins, correlator: commandCorrelator, card: strictCard(taskQuestions), answerRecommended: (id, messageID) => taskQuestions.answerRecommended(id, messageID), itemWaits: () => trackerEngine.fleetView({ only: "waits" }).waits, runningSessions: () => sessionStatus.runningSessionIds(),
   publish: BUS_PUBLISH_DEPS.publish, subscribe: (listener) => bus.subscribe(listener), readJsonBody: (req) => readJsonBody(req), respondJson,
   landed: agentsEngine.trackerHost.landed, rules: (project) => checkerRulesFor(project), // (built below; asked long after boot)
 });
@@ -4169,6 +4171,9 @@ const voice = createVoice({
   rpc: (channel, arg) => dispatch(rpcHandlers, channel, arg === undefined ? [] : [arg]),
   summaryOf: async (slug) => (await projectSummariesWriter?.viewAll())?.[slug]?.short ?? null,
   foldersOf: (slug) => agentsEngine.registeredFoldersOf(slug),
+  // an answer given in a call goes through the engines themselves, which lock it (voice mode §6)
+  answers: { question: (input) => agentsEngine.questionAnswer(input), itemWait: (input) => agentsEngine.itemWaitAnswer(input) },
+  classify: (id) => settleCapturedRef.current.classifyQuestion(id),
   // what a question about a project is answered from (voice/lookup.mjs): reads only, nothing that sends or wakes a conversation
   readers: {
     workProject: (slug) => workFeed.project({ project: slug }),
@@ -4202,6 +4207,7 @@ for (const signal of ["SIGTERM", "SIGINT"]) process.prependListener(signal, () =
 // Which project's secrets a conversation gets (the card's RPC channels, the agent's /api/secrets tools and secret_share).
 const secretAccess = createSecretAccess({
   projectScope: (sid) => agentsEngine.projectScope(sid),
+  taskScope: (task) => agentsEngine.taskScope(task),
   listWorkspaces: () => tmux.listProjects(),
   configGet: () => local.configGet(),
   registry: {

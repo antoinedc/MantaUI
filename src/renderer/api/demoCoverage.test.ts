@@ -93,6 +93,7 @@ export const DEMO_UNIMPLEMENTED = [
   "agentsTrackerItem",
   "agentsTrial",
   "agentsTrialTranscript",
+  "asksFind",
   "asksList",
   "asksSeen",
   "authClaim",

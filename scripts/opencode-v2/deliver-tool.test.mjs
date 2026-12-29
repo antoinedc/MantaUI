@@ -111,6 +111,14 @@ describe("the deliver tool", () => {
     assert.match(await deliver.execute({ kind: "page", title: "Mock", path: "mock.html" }, CTX), /Mention it in one sentence\.$/);
   });
 
+  test("relays the boards line after the controls, and tells the agent how to mark boards", async () => {
+    serveJson(200, { ok: true, id: "art_3", title: "Mock", controls: "Controls read from this page:", boards: 'Boards: "A", "B" on a canvas.' });
+    const read = await deliver.execute({ kind: "page", title: "Mock", path: "mock.html" }, CTX);
+    assert.match(read, /Mention it in one sentence\.\nControls read from this page:\nBoards: "A", "B" on a canvas\.$/);
+    assert.match(deliver.description, /data-manta-board="<name>"/);
+    assert.match(deliver.description, /<div data-manta-canvas>/);
+  });
+
   test("its description has the control declaration and the diagram recipe, with diagrams drawn unasked and their boxes left unmarked", () => {
     assert.match(deliver.description, /data-manta-control=.*data-manta-shows=.*data-result=.*id="manta-views"/);
     assert.match(deliver.description, /fork, a loop, or three or more parts that talk to each other, draw one .*without being asked/);

@@ -249,7 +249,7 @@ const NOT_PLAIN = new Set(["except", "but", "without", "sauf", "sans", "hormis",
 const RANGE = new Set(["to", "through", "thru", "until", "a", "jusqu'a", "jusqu'au"]);
 const AND = new Set(["and", "et"]);
 // after these, "one" is a number; after these, it is a pronoun
-const ONE_IS_A_NUMBER_AFTER = new Set(["note", "notes", "number", "numero", "n", "la"]);
+const ONE_IS_A_NUMBER_AFTER = new Set(["note", "notes", "number", "numero", "n", "la", "option", "choix", "choice", "answer", "reponse"]);
 const ONE_IS_A_PRONOUN_AFTER = new Set(["this", "that", "the"]);
 const COUNT_AFTER = new Set(["all", "the", "les", "tous", "toutes"]);
 const AROUND_A_BARE_ONE = new Set(["please", "number", "numero", "note", "yes", "yeah", "oui", "ok", "okay", "just", "juste", "la", "le", "s'", "il", "te", "plait"]);
@@ -390,6 +390,73 @@ function sendsWhatHeSaid(which, { latest, words, screen, leftNote, saidAll, plai
   return same([...new Set(meant)]);
 }
 
+// ---- an answer to the question shown, and what stops one that is about to go --------------------------------------------------------------
+
+const RECOMMEND = /^(?:recommend|recommand|suggest|sugger|conseil|preconis)/;
+const STOPPERS = new Set(["stop", "wait", "attends", "attendez"]);
+
+/**
+ * Do these words stop an answer held for 4 s? "only": they ask for nothing else; "some": they stop it and ask for more; null: they don't.
+ */
+export function stopsHold(text) {
+  const words = normalized(text);
+  if (!refusals(words) && !words.some((w) => STOPPERS.has(w))) return null;
+  return words.every((w) => DECLINE_ONLY.has(w) || STOPPERS.has(w) || w === "hold" || w === "on") ? "only" : "some";
+}
+
+// The words that only choose an option, besides its number. Any other word may be a question, a remark or a "wait", and then nothing is sent.
+const PLAIN_CHOICE = new Set([
+  ..."the option choice answer number take pick choose select go with for i i'll i'd let's prefer want would like please then so um uh well alright ok okay yes yeah yep sure that this".split(" "),
+  ..."le la l' les celle ce cette option reponse choix numero je j' prends prend prenons prenez choisis choisir prefere veux voudrais on part partons sur vais va vas y avec pour a oui ouais d' accord plutot alors donc bon ben euh s' il te merci reponds repondre".split(" "),
+  ..."thankyou cest silteplait svp stp answerthequestion".split(" "), // phrases read as one word (`asChoice`)
+]);
+// these say "the recommended one": plain only when that is the option
+const PLAIN_RECOMMENDED = new Set("you your que tu ta ton votre vous".split(" "));
+// "que recommandes-tu", "tu recommandes", "you recommend that" ask for the recommendation, also when written without a question mark; "celle que
+// tu recommandes" and "the one you recommend" choose it
+const ASKS_ADVICE = /\b(?:recomm[ae]nd|suggest|sugger|conseil|preconis)\w* (?:tu|vous|you)\b|(?<!\b(?:que|one|option|choice|that) )\b(?:tu|vous|you) (?:recomm[ae]nd|suggest|sugger|conseil|preconis)/;
+// "one second" holds a number and means "wait"
+const A_MOMENT = /\b(?:one|a|une) (?:sec|second|seconde)\b/;
+const asChoice = (words) => words.join(" ")
+  .replace(/\b(?:thank you|c' est|s' il (?:te|vous) plait|answer the question)\b/g, (phrase) => (phrase.startsWith("s'") ? "silteplait" : phrase.replace(/[ ']/g, "")));
+
+function isPlainChoice(latest, recommended) {
+  const phrased = asChoice(normalized(latest));
+  if (/[?？]/.test(latest) || A_MOMENT.test(phrased)) return false;
+  return phrased.split(" ").every((w) => PLAIN_CHOICE.has(w)
+    || PLAIN_NUMBER.has(w) || DIGITS.test(w)
+    || (recommended && (PLAIN_RECOMMENDED.has(w) || RECOMMEND.test(w))));
+}
+
+/** "Yes", "vas-y", "c'est bon": words that only agree. A question isn't one. */
+export const isClearYes = (text, language) => !/[?？]/.test(text) && clearYes(normalized(text), language);
+
+/**
+ * `answer_question`: the option goes only when his newest words name it (its number or place, or "recommended") and hold nothing but plain
+ * choosing words. Anything else, a question or a description of an option included, is asked back. With nothing shown, or a question that
+ * needs a tap, the command says so itself.
+ */
+function checkAnswer(choice, { latest, shown, t }) {
+  const newest = normalized(latest);
+  const ask = (question) => ({ kind: "unclear", question });
+  if (refusals(newest) > 0) return ask(t.whichOne);
+  if (!shown || shown.tap) return choice;
+  const said = readNumbers(latest, true);
+  const option = String(choice.args.option).trim().toLowerCase();
+  if (!isPlainChoice(latest, option === "recommended")) return ask(t.whichOne);
+  if (option === "recommended") {
+    const found = shown.options.some((o) => o.recommended || /\(recommended\)/i.test(o.label));
+    if (!found) return ask(t.noRecommended(shown.options.map((o) => o.label)));
+    if (ASKS_ADVICE.test(newest.join(" "))) return ask(t.whichOne);
+    return newest.some((w) => RECOMMEND.test(w)) && !said.named.length && !said.counts.length ? choice : ask(t.whichOne);
+  }
+  const count = shown.options.length;
+  const meant = [...new Set(said.named.map((x) => x.number ?? (x.place > 0 ? x.place : count)))];
+  const n = Number(option);
+  const matches = said.plain && !said.counts.length && meant.length === 1 && meant[0] === n && n >= 1 && n <= count;
+  return matches ? choice : ask(t.whichOne);
+}
+
 /**
  * The checks of section 4, on what the model chose. A failed one becomes `unclear`, and nothing runs.
  * `language`: the call's (chooses the sentences asked back). `words`: all the user's words of this request (with those of the question it answers); `latest`: the newest ones; `question`: the one
@@ -416,6 +483,7 @@ export function checkChoice(choice, { words, latest = words, question = null, pr
   const command = commands.find((c) => c.name === choice.name);
   const { args } = choice;
   const unclear = (question) => ({ kind: "unclear", question });
+  if (choice.name === "answer_question") return checkAnswer(choice, { latest, shown, t });
   // "Send it or not?" is answered once: unless his next words are a clear yes, they are judged on their own.
   const alone = answering && !clearYes(newest, language);
   const said = alone ? newest : normalized(words);
@@ -452,11 +520,5 @@ export function checkChoice(choice, { words, latest = words, question = null, pr
     }
   }
 
-  if (choice.name === "answer_question" && args.option === "recommended" && shown) {
-    const labels = shown.options.map((o) => o.label);
-    if (!labels.some((l) => /\(recommended\)/i.test(l))) {
-      return unclear(t.noRecommended(labels));
-    }
-  }
   return project ? { ...choice, args: { ...args, project } } : choice;
 }

@@ -3,7 +3,7 @@
 //
 //   - adding and the open list are local to the panel, and never both. The frame is told them and the marks whenever any changes and whenever the page has loaded; it answers with where it found each mark
 //     (`placement`). The markers are drawn while the list is open, while adding and while a note is open; the page's own clicks are off only while adding.
-//   - a pin (a real click while adding) opens the note being written at the spot. A click on a marked spot that already has a draft opens that draft. "Attach to a spot" turns the next pin into the new place of a note that was not placed.
+//   - a pin (a real click while adding) opens the note being written at the spot. A click on a marked spot that already has a draft made on the screen showing opens that draft. "Attach to a spot" turns the next pin into the new place of a note that was not placed.
 //   - a note on the whole page (left by voice) has no marker: it opens at the page's top. During a voice call `usePageVoice` lets the box show, leave and send notes through the same functions.
 //   - a jump from the Notes list asks the frame to scroll to the mark; the frame says where it is, and the note opens there. A note opened while the list was open goes back to the list when it is closed (not when
 //     a click elsewhere dismissed it).
@@ -18,8 +18,8 @@ import { notePageNotes, screenNotes, setPageHost, type DidResult, type PageHost 
 import { getSend } from "./pageDraftStore";
 import type { PageFrameHandle } from "./PageFrame";
 import { getPageNotes, getRetiredNumbers, getSentLine, patchNote, putNote, removeNote, subscribeNotes, type NoteVoice, type PageNote } from "./pageNotesStore";
-import { askKey, marksFor, nextNumber, noteGroups, noteKey, type Groups, type Spot } from "./pageNotesView";
-import type { FrameMessage, PinAnchor, Placement } from "./pagePins";
+import { askedSpots, askKey, frameViews, marksFor, nextNumber, noteGroups, noteKey, sameScreen, screenOfPin, screenWords, valueLabel, type Groups, type Spot } from "./pageNotesView";
+import type { FrameMessage, PinAnchor, Placement, Screen } from "./pagePins";
 import { sendPageNotes } from "./sendPageNotes";
 
 const NO_SPOTS: Spot[] = [];
@@ -37,6 +37,11 @@ export type Edit = {
   /** The note already made (a draft to change, or one that was sent: read-only); null for a new one. */
   note: PageNote | null;
   anchor: PinAnchor | null;
+  /** The screen the note was (or is being) made on. */
+  screen?: Screen;
+  screenNames?: string[];
+  /** What of that screen could not be switched back to, said in the popover. */
+  lost?: string;
   /** Where the spot is, in the frame's own pixels. */
   x: number;
   y: number;
@@ -58,7 +63,7 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
   const lineage = page?.lineage ?? "";
   const shown = page?.version ?? 0;
   const latest = page?.versions[0]?.version ?? shown;
-  const spots = page?.feedback ?? NO_SPOTS;
+  const spots = useMemo(() => askedSpots(page?.feedback ?? NO_SPOTS), [page?.feedback]);
   const notes = useSyncExternalStore(subscribeNotes, () => getPageNotes(lineage));
   const sentLine = useSyncExternalStore(subscribeNotes, () => getSentLine(lineage));
   const retired = useSyncExternalStore(subscribeNotes, () => getRetiredNumbers(lineage));
@@ -108,22 +113,27 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
   const marksJson = JSON.stringify(marks);
   const marksRef = useRef(marks);
   marksRef.current = marks;
+  const viewsJson = JSON.stringify(frameViews(page?.views));
+  const viewsRef = useRef(frameViews(page?.views));
+  viewsRef.current = frameViews(page?.views);
   const show = adding || listOpen || edit !== null;
   // the frame is told the mode, whether to draw and the marks whenever any changes, and once the page has loaded
   useEffect(() => {
     if (!loaded) return;
-    frameRef.current?.post({ mantaPins: { mode: adding, show, marks: marksRef.current, ...(reveal ? { reveal } : {}) } });
+    frameRef.current?.post({ mantaPins: { mode: adding, show, marks: marksRef.current, ...(viewsRef.current ? { views: viewsRef.current } : {}), ...(reveal ? { reveal } : {}) } });
     if (reveal) setReveal(null);
-  }, [frameRef, loaded, adding, show, marksJson, reveal]);
+  }, [frameRef, loaded, adding, show, marksJson, viewsJson, reveal]);
 
-  const live = useRef({ notes, spots, shown, attaching, adding, listOpen, edit, lineage, retired, placement });
-  live.current = { notes, spots, shown, attaching, adding, listOpen, edit, lineage, retired, placement };
+  const live = useRef({ notes, spots, shown, attaching, adding, listOpen, edit, lineage, retired, placement, views: page?.views });
+  live.current = { notes, spots, shown, attaching, adding, listOpen, edit, lineage, retired, placement, views: page?.views };
   /** The open note has words or a recording that are not added yet (the editor says). */
   const unsaved = useRef(false);
 
   const open = useCallback((e: Omit<Edit, "seq" | "fromList">) => {
     const now = live.current;
-    setEdit(made({ ...e, fromList: now.listOpen || now.edit?.fromList === true }));
+    // a note that exists has its own screen, wherever it is opened from
+    const screen = e.note ? { screen: e.note.screen, screenNames: e.note.screenNames } : {};
+    setEdit(made({ ...e, ...screen, fromList: now.listOpen || now.edit?.fromList === true }));
   }, []);
 
   const onFrame = useCallback(
@@ -138,28 +148,32 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
       }
       if (m.kind === "spot") {
         const note = now.notes.find((n) => noteKey(n.n) === m.key);
-        if (note) open({ note, anchor: note.anchor, x: m.x, y: m.y });
+        // only the choices this note's screen has: a page's other names are nothing
+        const lost = (m.failed ?? []).filter((name) => note?.screen?.[name] !== undefined).map((name) => valueLabel(now.views, name, note!.screen![name]));
+        if (note) open({ note, anchor: note.anchor, x: m.x, y: m.y, ...(lost.length ? { lost: screenWords(lost) } : {}) });
         return;
       }
       if (m.kind !== "pin") return;
       const pin = m.pin;
+      const seen = screenOfPin(pin.screen, now.views);
       // a pin: a click while adding, or a spot still waiting for its note asked for while the notes are open (its hollow marker, or its row). Any other is not acted on.
       if (!now.adding) {
         const waiting = pin.anchor.id !== undefined && now.spots.some((s) => s.id === pin.anchor.id) && !now.notes.some((n) => n.anchor?.id === pin.anchor.id);
-        if (waiting && (now.listOpen || now.edit)) open({ note: null, anchor: pin.anchor, x: pin.x, y: pin.y });
+        if (waiting && (now.listOpen || now.edit)) open({ note: null, anchor: pin.anchor, x: pin.x, y: pin.y, ...seen });
         return;
       }
       if (now.attaching !== null) {
-        patchNote(now.lineage, now.attaching, { anchor: pin.anchor, version: now.shown });
+        patchNote(now.lineage, now.attaching, { anchor: pin.anchor, version: now.shown, screen: seen.screen, screenNames: seen.screenNames });
         setAttaching(null);
         return;
       }
-      const draft = pin.anchor.id !== undefined ? now.notes.find((n) => n.anchor?.id === pin.anchor.id && !n.sent) : undefined;
+      // an unsent note reopens only on its own screen: elsewhere the same spot gets its own note, so words never go under another screen's name
+      const draft = pin.anchor.id !== undefined ? now.notes.find((n) => n.anchor?.id === pin.anchor.id && !n.sent && sameScreen(n.screen, seen.screen)) : undefined;
       if (draft) {
         open({ note: draft, anchor: draft.anchor, x: pin.x, y: pin.y });
         return;
       }
-      open({ note: null, anchor: pin.anchor, x: pin.x, y: pin.y });
+      open({ note: null, anchor: pin.anchor, x: pin.x, y: pin.y, ...seen });
     },
     [open],
   );
@@ -213,7 +227,8 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
       const current = edit.note ? live.current.notes.find((n) => n.n === edit.note!.n) : undefined;
       const draft = current && !current.sent ? current : undefined;
       const n = draft?.n ?? nextNumber(live.current.spots, live.current.notes, edit.anchor?.id, live.current.retired);
-      putNote(live.current.lineage, { n, version: draft?.version ?? live.current.shown, anchor: edit.anchor, text, voices, sent: null });
+      const { screen, screenNames } = draft ?? edit;
+      putNote(live.current.lineage, { n, version: draft?.version ?? live.current.shown, anchor: edit.anchor, ...(screen ? { screen, screenNames } : {}), text, voices, sent: null });
       closeEdit();
     },
     [edit, closeEdit],
@@ -261,7 +276,9 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
     const at = now.edit && (stored.find((x) => x.n === now.edit?.note?.n) ?? now.edit);
     const anchor = at ? at.anchor : null;
     const n = nextNumber(now.spots, stored, anchor?.id, getRetiredNumbers(now.lineage));
-    putNote(now.lineage, { n, version: now.shown, anchor, text, voices: [], sent: null });
+    // a note on that place was made on that place's screen
+    const screen = at?.screen ? { screen: at.screen, screenNames: at.screenNames } : {};
+    putNote(now.lineage, { n, version: now.shown, anchor, ...screen, text, voices: [], sent: null });
     return n;
   }, []);
 

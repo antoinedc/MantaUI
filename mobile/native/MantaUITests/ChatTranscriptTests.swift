@@ -590,6 +590,34 @@ final class ChatTranscriptTests: XCTestCase {
         XCTAssertEqual(out, [["x", "y"]])
     }
 
+    func testQuestionTypedAnswerReplacesLoneSingleChoice() {
+        let single = [q("Single", options: ["A", "B"])]
+        let kept = ChatQuestionAnswers.selectionAfterTyping(questions: single, selected: [0: [0]], customText: "typed")
+        XCTAssertEqual(kept, [:])
+        XCTAssertEqual(ChatQuestionAnswers.answers(questions: single, selected: kept, customText: "typed"), [["typed"]])
+        // Spaces are not an answer: nothing is cleared.
+        XCTAssertEqual(ChatQuestionAnswers.selectionAfterTyping(questions: single, selected: [0: [0]], customText: "  "), [0: [0]])
+
+        let multi = [q("Multi", options: ["x", "y"], multiple: true)]
+        let ticked = ChatQuestionAnswers.selectionAfterTyping(questions: multi, selected: [0: [1]], customText: "typed")
+        XCTAssertEqual(ChatQuestionAnswers.answers(questions: multi, selected: ticked, customText: "typed"), [["y", "typed"]])
+    }
+
+    func testQuestionTypingKeepsPicksWhenQuestionsShareTheBox() {
+        let questions = [q("Q1", options: ["A", "B"]), q("Q2", options: ["C", "D"])]
+        let kept = ChatQuestionAnswers.selectionAfterTyping(questions: questions, selected: [0: [0]], customText: "typed")
+        XCTAssertEqual(kept, [0: [0]])
+        XCTAssertEqual(ChatQuestionAnswers.answers(questions: questions, selected: kept, customText: "typed"), [["A", "typed"], ["typed"]])
+        XCTAssertTrue(ChatQuestionAnswers.sendsCustomText(questions: questions, selected: [0: [0], 1: [0]]))
+    }
+
+    func testQuestionOptionPickedAfterTypingIsSentAlone() {
+        let questions = [q("Single", options: ["A", "B"])]
+        XCTAssertEqual(ChatQuestionAnswers.answers(questions: questions, selected: [0: [1]], customText: "typed"), [["B"]])
+        XCTAssertFalse(ChatQuestionAnswers.sendsCustomText(questions: questions, selected: [0: [1]]))
+        XCTAssertTrue(ChatQuestionAnswers.sendsCustomText(questions: questions, selected: [:]))
+    }
+
     // MARK: - Stable step identity (BET-666)
     //
     // The diffing list treats a removed+reinserted row as a flash/jump at every

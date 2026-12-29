@@ -56,7 +56,7 @@ peers/notify. Key facts:
   `jobRules` (`src/server/autonomy.mjs`, last match wins) opens, for bash and for OpenCode's per-folder
   `external_directory` check, the shared files and the task's OWN session folder
   (`sessions/<child session id>/`, so the child id is minted BEFORE its rules, also on resume). Still denied:
-  other sessions' and the `projects/` folders, `..` / `//` / `./` detours, any write (edit/write tools and shell
+  other sessions' folders, other projects' files (its own project's are allowed one by one, as `secretAccess.taskFiles` lists them at launch and resume; one saved mid-run waits for the next resume), `..` / `//` / `./` detours, any write (edit/write tools and shell
   redirects / `rm` / `mv` / `cp` / `tee`…), and every file tool — a `read` would put the value in the transcript, so
   use `$(cat <path>)`. Those allows sit BEFORE the other protected / merge / kind denies, so a command that also
   touches `~/.manta/secrets.json`, `auth.json`, a merge or an Ask-level action still ends on a deny. Command-text

@@ -394,9 +394,6 @@ body { background: var(--panel); color: var(--tx1); font: 400 15px/var(--ui-lh) 
 .deck-h{display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap}
 .deck-h h1{font:600 17px/1.3 var(--font-sans);margin:0}
 .deck-h .sub{font:400 13px/1.4 var(--font-sans);color:var(--tx3)}
-.tabs{display:flex;gap:var(--sp-1);background:var(--fill);padding:var(--sp-1);border-radius:var(--r-md);margin-left:auto;flex-wrap:wrap}
-.tabs button{border:0;background:transparent;font:500 12px/1 var(--font-sans);color:var(--tx3);padding:var(--sp-2) var(--sp-3);border-radius:var(--r-sm);cursor:pointer}
-.tabs button.on{background:var(--card);color:var(--tx1);box-shadow:var(--shadow-sm)}
 .themeb{border:1px solid var(--border);background:var(--card);color:var(--tx2);font:500 12px/1 var(--font-sans);padding:var(--sp-2) var(--sp-3);border-radius:var(--r-md);cursor:pointer}
 .caption{font:400 13px/1.55 var(--font-sans);color:var(--tx3);margin:var(--sp-3) 0 0;max-width:110ch}
 .caption b{color:var(--tx1);font-weight:600}
@@ -758,8 +755,8 @@ body { background: var(--panel); color: var(--tx1); font: 400 15px/var(--ui-lh) 
 .report.flat{box-shadow:none}
 /* A — header segmented switch (SegmentedControl look) */
 .seg2{display:inline-flex;gap:2px;padding:2px;background:var(--fill);border-radius:var(--r-md);margin-left:var(--sp-3)}
-.seg2 span{padding:var(--sp-1) var(--sp-3);border-radius:var(--r-sm);font:500 12.5px/1.4 var(--font-sans);color:var(--tx3);cursor:pointer;display:inline-flex;gap:var(--sp-1);align-items:center}
-.seg2 span.on{background:var(--card);color:var(--tx1);box-shadow:var(--shadow-sm)}
+.seg2 button{border:0;background:transparent;padding:var(--sp-1) var(--sp-3);border-radius:var(--r-sm);font:500 12.5px/1.4 var(--font-sans);color:var(--tx3);cursor:pointer;display:inline-flex;gap:var(--sp-1);align-items:center}
+.seg2 button.on{background:var(--card);color:var(--tx1);box-shadow:var(--shadow-sm)}
 .seg2 i{font-style:normal;font:500 11px/1 var(--font-mono);color:var(--tx4)}
 .rpage{max-width:var(--measure);margin:0 auto;padding:var(--sp-8) var(--sp-6) var(--sp-12);display:flex;flex-direction:column;gap:var(--sp-4)}
 .rmeta{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap;font:400 12px/1.4 var(--font-sans);color:var(--tx3)}
@@ -787,8 +784,9 @@ body { background: var(--panel); color: var(--tx1); font: 400 15px/var(--ui-lh) 
 .sitem .t.q{color:var(--tx3);font-weight:400}
 .sitem .oc{padding:3px}
 .sread{overflow-y:auto;padding:var(--sp-6) var(--sp-8);display:flex;flex-direction:column;gap:var(--sp-4)}
-.sread-h{display:flex;align-items:center;gap:var(--sp-3)}
-.sread-h .m{font:400 12px/1.4 var(--font-sans);color:var(--tx3)}
+.sread-h{display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap}
+.sread-h .m{font:400 12px/1.4 var(--font-sans);color:var(--tx3);white-space:nowrap}
+.sread{min-width:0}
 .sread-h .r{margin-left:auto;display:flex;gap:var(--sp-2)}
 /* C — side sheet */
 .sheet-scrim{position:absolute;inset:0;background:rgb(0 0 0 / .18)}
@@ -799,6 +797,33 @@ body { background: var(--panel); color: var(--tx1); font: 400 15px/var(--ui-lh) 
 .sheet-h .r{margin-left:auto;display:flex;gap:var(--sp-1)}
 .sheet-b{flex:1;overflow-y:auto;padding:var(--sp-5);display:flex;flex-direction:column;gap:var(--sp-3)}
 .sheet-f{display:flex;align-items:center;gap:var(--sp-2);padding:var(--sp-3) var(--sp-5);border-top:1px solid var(--border-subtle);background:var(--panel);font:400 12px/1.4 var(--font-sans);color:var(--tx3)}
+/* ================= the four designs, as boards side by side (a wrapping row without a canvas script) ================= */
+.boards{display:flex;flex-wrap:wrap;gap:var(--sp-8);align-items:flex-start;margin-top:var(--sp-4)}
+.board{width:1040px;max-width:100%;min-width:0}
+.board .caption{margin:0;min-height:42px}
+.themeb{margin-left:auto}
+@media (max-width:759px){
+  .deck{padding:var(--sp-4) var(--sp-3) var(--sp-8)}
+  .board .caption{min-height:0}
+  .app{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);height:720px}
+  .mainpane{min-height:0}
+  .wrap{padding-inline:var(--sp-3)}
+  .rail{display:none}
+  .topb{height:auto;min-height:46px;flex-wrap:wrap;padding-block:var(--sp-2)}
+  .crumb{flex-wrap:wrap;white-space:normal;line-height:1.4}
+  .seg2{margin-left:0}
+  .page{padding:var(--sp-4) var(--sp-3)}
+  .cols{grid-template-columns:minmax(0,1fr)}
+  .split{grid-template-columns:minmax(0,1fr);overflow-y:auto}
+  .slist,.sread{overflow:visible}
+  .sread{padding:var(--sp-4) var(--sp-3)}
+  .sread-h .m{white-space:normal}
+  .modal{width:auto;margin-inline:var(--sp-3);align-self:flex-start;max-height:calc(100% - 140px);overflow-y:auto}
+  .sheet{width:100%}
+  .sheet-f,.modal-f{flex-wrap:wrap}
+  .runrow{grid-template-columns:64px minmax(0,1fr)}
+  .runrow .du,.runrow>div:nth-child(2){display:none}
+}
 </style></head><body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
 <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
@@ -842,18 +867,14 @@ body { background: var(--panel); color: var(--tx1); font: 400 15px/var(--ui-lh) 
   <div class="deck-h">
     <h1>Opening a run — three alternatives to the report modal</h1>
     <span class="sub">Same white report card in all three; what changes is the room around it</span>
-    <div class="tabs" id="tabs">
-      <button data-s="now">0 · Today</button>
-      <button data-s="a" class="on">A · Report page ★</button>
-      <button data-s="a2">A · Transcript tab</button>
-      <button data-s="b">B · Inbox split</button>
-      <button data-s="c">C · Side sheet</button>
-    </div>
-    <button class="themeb" id="theme">Dark theme</button>
+    <button class="themeb" id="theme" type="button">Dark theme</button>
   </div>
-  <p class="caption" id="cap"></p>
 
-  <div class="app">
+  <div data-manta-canvas>
+  <div class="boards">
+    <section class="board" data-manta-board="Today">
+      <p class="caption"><b>Today.</b> A 560px modal over the routine page: the report wraps early, has no previous/next, and the transcript is a separate screen.</p>
+      <div class="app">
     <aside class="rail">
       <div class="drag"><i></i><i></i><i></i></div>
       <div class="rail-h"><h2>Workspace</h2></div>
@@ -877,9 +898,7 @@ body { background: var(--panel); color: var(--tx1); font: 400 15px/var(--ui-lh) 
     </aside>
 
     <div class="mainpane">
-
-      <!-- ===================== 0. TODAY ===================== -->
-      <div class="screen" data-screen="now">
+      <div class="screen on">
         <div class="topb"><span class="crumb"><span class="mut">Routines</span><span class="slash">/</span>Daily analytics digest</span></div>
         <div class="scroll"><div class="page fade">
           <div class="hero"><span class="ricon"><svg class="ic"><use href="#i-chart"/></svg></span><div><h1>Daily analytics digest</h1></div></div>
@@ -895,12 +914,39 @@ body { background: var(--panel); color: var(--tx1); font: 400 15px/var(--ui-lh) 
           </div>
         </div>
       </div>
+    </div>
+      </div>
+    </section>
+    <section class="board" data-manta-board="A">
+      <p class="caption"><b>A · Report page (recommended).</b> The run opens as a page. The report is the default tab at reading width, with Transcript one click away in the header. ‹ › and close stay in the same header on both tabs; Follow up is in the card on Report and is the composer on Transcript.</p>
+      <div class="app">
+    <aside class="rail">
+      <div class="drag"><i></i><i></i><i></i></div>
+      <div class="rail-h"><h2>Workspace</h2></div>
+      <div class="rail-scroll">
+        <div class="nav">
+          <button class="navrow"><span class="dot ok"></span><span class="t">CTO</span></button>
+          <button class="navrow on"><svg class="ic s"><use href="#i-routine"/></svg><span class="t">Routines</span><span class="cnt-badge acc">2</span></button>
+        </div>
+        <div class="grp">
+          <div class="grp-h"><svg class="ic"><use href="#i-chev-d"/></svg>ronda</div>
+          <div class="srow"><span class="dot ok"></span><span class="t">Analytics review</span><span class="age">6m</span></div>
+          <div class="srow"><span class="dot"></span><span class="t">Onboarding emails</span><span class="age">2h</span></div>
+        </div>
+        <div class="grp">
+          <div class="grp-h"><svg class="ic"><use href="#i-chev-d"/></svg>better-ui</div>
+          <div class="srow"><span class="dot run"></span><span class="t">Deploy new billing service</span><span class="age">2m</span></div>
+          <div class="srow"><span class="dot"></span><span class="t">Refactor auth middleware</span><span class="age">1d</span></div>
+        </div>
+      </div>
+      <div class="rail-foot">Settings…</div>
+    </aside>
 
-      <!-- ===================== A. REPORT PAGE ===================== -->
-      <div class="screen on" data-screen="a">
+    <div class="mainpane">
+      <div class="screen on" data-result="a-report">
         <div class="topb">
           <span class="crumb"><span class="mut">Routines</span><span class="slash">/</span><span class="mut">Daily analytics digest</span><span class="slash">/</span>Thu 30 Oct · 9:02</span>
-          <div class="seg2"><span class="on">Report</span><span>Transcript <i>12</i></span></div>
+          <div class="seg2"><button type="button" class="on" aria-pressed="true" data-manta-control="run-tab" data-manta-value="report" data-manta-shows="a-report">Report</button><button type="button" aria-pressed="false" data-manta-control="run-tab" data-manta-value="transcript" data-manta-shows="a-transcript">Transcript <i>12</i></button></div>
           <span class="sp">
             <button class="btn ghost">‹ Wed</button><button class="btn ghost" disabled>Fri ›</button>
             <button class="iconbtn" title="Close"><svg class="ic"><use href="#i-x"/></svg></button>
@@ -936,12 +982,10 @@ body { background: var(--panel); color: var(--tx1); font: 400 15px/var(--ui-lh) 
           </div>
         </div>
       </div>
-
-      <!-- ===================== A2. TRANSCRIPT TAB ===================== -->
-      <div class="screen" data-screen="a2">
+      <div class="screen" data-result="a-transcript">
         <div class="topb">
           <span class="crumb"><span class="mut">Routines</span><span class="slash">/</span><span class="mut">Daily analytics digest</span><span class="slash">/</span>Thu 30 Oct · 9:02</span>
-          <div class="seg2"><span>Report</span><span class="on">Transcript <i>12</i></span></div>
+          <div class="seg2"><button type="button" aria-pressed="false" data-manta-control="run-tab" data-manta-value="report" data-manta-shows="a-report">Report</button><button type="button" class="on" aria-pressed="true" data-manta-control="run-tab" data-manta-value="transcript" data-manta-shows="a-transcript">Transcript <i>12</i></button></div>
           <span class="sp">
             <button class="btn ghost">‹ Wed</button><button class="btn ghost" disabled>Fri ›</button>
             <button class="iconbtn" title="Close"><svg class="ic"><use href="#i-x"/></svg></button>
@@ -965,9 +1009,36 @@ body { background: var(--panel); color: var(--tx1); font: 400 15px/var(--ui-lh) 
           <div class="metarow"><span class="spacer"></span><span class="comp-hint">Sending moves this run into the sidebar as a normal session</span></div>
         </div></div>
       </div>
+    </div>
+      </div>
+    </section>
+    <section class="board" data-manta-board="B">
+      <p class="caption"><b>B · Inbox split.</b> The routine's runs on the left and the selected report on the right. Built for skimming many runs; the transcript stays a separate screen.</p>
+      <div class="app">
+    <aside class="rail">
+      <div class="drag"><i></i><i></i><i></i></div>
+      <div class="rail-h"><h2>Workspace</h2></div>
+      <div class="rail-scroll">
+        <div class="nav">
+          <button class="navrow"><span class="dot ok"></span><span class="t">CTO</span></button>
+          <button class="navrow on"><svg class="ic s"><use href="#i-routine"/></svg><span class="t">Routines</span><span class="cnt-badge acc">2</span></button>
+        </div>
+        <div class="grp">
+          <div class="grp-h"><svg class="ic"><use href="#i-chev-d"/></svg>ronda</div>
+          <div class="srow"><span class="dot ok"></span><span class="t">Analytics review</span><span class="age">6m</span></div>
+          <div class="srow"><span class="dot"></span><span class="t">Onboarding emails</span><span class="age">2h</span></div>
+        </div>
+        <div class="grp">
+          <div class="grp-h"><svg class="ic"><use href="#i-chev-d"/></svg>better-ui</div>
+          <div class="srow"><span class="dot run"></span><span class="t">Deploy new billing service</span><span class="age">2m</span></div>
+          <div class="srow"><span class="dot"></span><span class="t">Refactor auth middleware</span><span class="age">1d</span></div>
+        </div>
+      </div>
+      <div class="rail-foot">Settings…</div>
+    </aside>
 
-      <!-- ===================== B. INBOX SPLIT ===================== -->
-      <div class="screen" data-screen="b">
+    <div class="mainpane">
+      <div class="screen on">
         <div class="topb"><span class="crumb"><span class="mut">Routines</span><span class="slash">/</span>Daily analytics digest</span>
           <span class="sp"><button class="btn"><svg class="ic"><use href="#i-pencil"/></svg>Edit</button><button class="btn pri"><svg class="ic"><use href="#i-play"/></svg>Run now</button></span></div>
         <div class="split">
@@ -1002,9 +1073,36 @@ body { background: var(--panel); color: var(--tx1); font: 400 15px/var(--ui-lh) 
           </div>
         </div>
       </div>
+    </div>
+      </div>
+    </section>
+    <section class="board" data-manta-board="C">
+      <p class="caption"><b>C · Side sheet.</b> A wide sheet anchored to the right edge over the run list. Roomier than the modal and keeps your place, but still an overlay.</p>
+      <div class="app">
+    <aside class="rail">
+      <div class="drag"><i></i><i></i><i></i></div>
+      <div class="rail-h"><h2>Workspace</h2></div>
+      <div class="rail-scroll">
+        <div class="nav">
+          <button class="navrow"><span class="dot ok"></span><span class="t">CTO</span></button>
+          <button class="navrow on"><svg class="ic s"><use href="#i-routine"/></svg><span class="t">Routines</span><span class="cnt-badge acc">2</span></button>
+        </div>
+        <div class="grp">
+          <div class="grp-h"><svg class="ic"><use href="#i-chev-d"/></svg>ronda</div>
+          <div class="srow"><span class="dot ok"></span><span class="t">Analytics review</span><span class="age">6m</span></div>
+          <div class="srow"><span class="dot"></span><span class="t">Onboarding emails</span><span class="age">2h</span></div>
+        </div>
+        <div class="grp">
+          <div class="grp-h"><svg class="ic"><use href="#i-chev-d"/></svg>better-ui</div>
+          <div class="srow"><span class="dot run"></span><span class="t">Deploy new billing service</span><span class="age">2m</span></div>
+          <div class="srow"><span class="dot"></span><span class="t">Refactor auth middleware</span><span class="age">1d</span></div>
+        </div>
+      </div>
+      <div class="rail-foot">Settings…</div>
+    </aside>
 
-      <!-- ===================== C. SIDE SHEET ===================== -->
-      <div class="screen" data-screen="c">
+    <div class="mainpane">
+      <div class="screen on">
         <div class="topb"><span class="crumb"><span class="mut">Routines</span><span class="slash">/</span>Daily analytics digest</span></div>
         <div class="scroll"><div class="page">
           <div class="hero"><span class="ricon"><svg class="ic"><use href="#i-chart"/></svg></span><div><h1>Daily analytics digest</h1><div class="facts"><span class="fact"><svg class="ic"><use href="#i-clock"/></svg>Weekdays at 9:00</span><span class="fact m"><svg class="ic"><use href="#i-folder"/></svg>~/projects/ronda</span></div></div></div>
@@ -1040,8 +1138,10 @@ body { background: var(--panel); color: var(--tx1); font: 400 15px/var(--ui-lh) 
           <div class="sheet-f"><svg class="ic s"><use href="#i-bell"/></svg>Notified you at 9:04<span class="spacer"></span><button class="btn">See full transcript</button><button class="btn pri">Follow up</button></div>
         </aside>
       </div>
-
     </div>
+      </div>
+    </section>
+  </div>
   </div>
 
   <div class="notes-spec">
@@ -1085,22 +1185,16 @@ body { background: var(--panel); color: var(--tx1); font: 400 15px/var(--ui-lh) 
 </div>
 
 <script>
-const caps = {
-  now: "<b>Today.</b> A 560px modal over the routine page: the report wraps early, has no previous/next, and the transcript is a separate screen.",
-  a: "<b>A · Report page (recommended).</b> The run opens as a page. The report is the default tab at reading width, with Transcript one click away in the header. ‹ › and close stay in the same header on both tabs; Follow up is in the card on Report and is the composer on Transcript.",
-  a2: "<b>A · Transcript tab.</b> Today's run view under the same header. The report isn't repeated at the end, just a pointer back. The composer offers follow-up directly.",
-  b: "<b>B · Inbox split.</b> The routine's runs on the left and the selected report on the right. Built for skimming many runs; the transcript stays a separate screen.",
-  c: "<b>C · Side sheet.</b> A wide sheet anchored to the right edge over the run list. Roomier than the modal and keeps your place, but still an overlay.",
-};
-const tabs = document.querySelectorAll("#tabs button");
-function go(s){
-  document.querySelectorAll(".screen").forEach(e=>e.classList.toggle("on", e.dataset.screen===s));
-  tabs.forEach(b=>b.classList.toggle("on", b.dataset.s===s));
-  document.getElementById("cap").innerHTML = caps[s];
-  history.replaceState(null,"","#"+s);
-}
-tabs.forEach(b=>b.addEventListener("click",()=>go(b.dataset.s)));
-go(location.hash.slice(1) in caps ? location.hash.slice(1) : "a");
+// A's Report / Transcript switch: it works inside its own board
+const boardA = document.querySelector('[data-manta-board="A"]');
+boardA.addEventListener("click", e => {
+  const tab = e.target.closest('[data-manta-control="run-tab"]');
+  if (!tab) return;
+  const shows = tab.dataset.mantaShows;
+  boardA.querySelectorAll(".screen").forEach(screen => screen.classList.toggle("on", screen.dataset.result === shows));
+  // the switch is drawn in both screens: the one now shown takes the focus the hidden one had
+  boardA.querySelector(`.screen.on [data-manta-control="run-tab"][data-manta-shows="${shows}"]`).focus({ preventScroll: true });
+});
 document.getElementById("theme").addEventListener("click",e=>{
   const h=document.documentElement; const d=h.dataset.theme==="dark";
   h.dataset.theme=d?"light":"dark"; e.target.textContent=d?"Dark theme":"Light theme";

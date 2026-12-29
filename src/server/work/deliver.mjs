@@ -18,7 +18,7 @@ import { mimeForName } from "../media.mjs";
 import { PAGE_MAX_BYTES, feedbackSpots, genPageId } from "./pageStore.mjs";
 import { ConfinedFileError, readConfinedFile } from "./confinedFile.mjs";
 import { researchLinkOf } from "./researchLink.mjs";
-import { readPageViews } from "./pageViews.mjs";
+import { parsedOnce, readPageBoards, readPageViews } from "./pageViews.mjs";
 
 export const DELIVER_KINDS = Object.freeze(["text", "report", "link", "file", "page"]);
 export const TITLE_MAX = 120;
@@ -29,8 +29,16 @@ export const PREVIEW_CHARS = 240;
 export const CHANGES_MAX = 300;
 const ARGS = ["kind", "title", "body", "url", "path", "for_user", "changes"];
 
-function declaredIn(html) {
-  try { return readPageViews(html); }
+function boardsIn(html, document) {
+  try { return readPageBoards(html, document); }
+  catch (e) {
+    console.warn("[deliver] couldn't read a page's boards:", e?.message ?? e);
+    return "Boards not read: the box couldn't read the page.";
+  }
+}
+
+function declaredIn(html, document) {
+  try { return readPageViews(html, document); }
   catch (e) {
     console.warn("[deliver] couldn't read a page's controls:", e?.message ?? e);
     return { views: null, report: "Controls read from this page: none. The page was delivered as a plain page.\nNot read: the box couldn't read the declaration" };
@@ -181,7 +189,7 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
       const who = await producer(ids, spec);
 
       const id = `art_${randomUUID()}`;
-      let payload, size = null, preview = null, expiresAt = null, wroteBody = false, pageId = null, controls = null;
+      let payload, size = null, preview = null, expiresAt = null, wroteBody = false, pageId = null, controls = null, boards = null;
       // a research result: a report or a page from a task that saved a library entry is linked to it (a text to paste is not one)
       const research = spec.kind === "report" || spec.kind === "page" ? await researchLinkFor(sessionID) : null;
       // a page a routine run delivers is drawn in that run's report (the run's own page); the routine's ONE Ready item stays its report, so the page is not "for you" as well
@@ -201,8 +209,10 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
         await writePage(pageId, html);
         size = html.length;
         // what the page says its own controls show, read once like the spots; a bad declaration is said to the agent and never stops the delivery
-        const declared = declaredIn(html);
+        const document = parsedOnce(html); // the two readers share one parse
+        const declared = declaredIn(html, document);
         controls = declared.report;
+        boards = boardsIn(html, document);
         payload = { pageId, size, feedback: feedbackSpots(html), ...(declared.views ? { views: declared.views } : {}), ...(research ? { research } : {}) };
       } else {
         const source = readFrom ? { real: readFrom, name: basename(spec.path) } : await fileInside(await folderOf(sessionID), spec.path);
@@ -236,7 +246,7 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
       if (!out.created) await discard();
       // a later version of a page with no `changes`: it is delivered, and the model is told (only a page's screen shows the text)
       const noChanges = spec.kind === "page" && !spec.changes && out.previous;
-      return { status: 200, body: { ok: true, id: out.row.id, title: out.row.title, ...(noChanges ? { noChanges: true } : {}), ...(controls ? { controls } : {}) } };
+      return { status: 200, body: { ok: true, id: out.row.id, title: out.row.title, ...(noChanges ? { noChanges: true } : {}), ...(controls ? { controls } : {}), ...(boards ? { boards } : {}) } };
     } catch (e) {
       if (e instanceof DeliverError) return { status: e.status, body: { error: e.message } };
       throw e;

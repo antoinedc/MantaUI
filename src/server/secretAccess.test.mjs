@@ -55,6 +55,10 @@ async function box(t, { secrets = [], workspaces = WORKSPACES, config = { projec
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = { secrets: structuredClone(secrets) };
   const access = createSecretAccess({
+    taskScope: async ({ project, parentDirectory }) => {
+      const slug = project?.slug ?? folders[parentDirectory];
+      return slug ? { kind: "project", project: slug } : { kind: "unreadable", error: "no" };
+    },
     projectScope: async (sid) => {
       const s = sessions[sid];
       if (!s || s.kind === "unreadable") return { kind: "unreadable", error: "no" };
@@ -540,4 +544,36 @@ test("another project's workspace spelled in other capitals doesn't get or overw
   }
   for (const sid of Object.keys(sessions)) await save(b.access, sid, "NORTH_TOKEN", "souths");
   assert.deepEqual(b.store.secrets[0], old("app", "NORTH_TOKEN", "v"));
+});
+
+test("the files a task is given at launch are the paths secret_provide then hands it (#997)", async (t) => {
+  const secrets = [
+    { ...old(ORCHARD, "DEPLOY", "v1"), registered: true },
+    { ...old(HARBOR, "DEPLOY", "v2"), id: "h", registered: true },
+    old("Orchard", "LEGACY", "v3"),
+    old("loose", "LOOSE", "v4"),
+    old("manta-agents", "AGENTS", "v5"), // #998: says nothing about whose it is
+    shared("GH", "v6"),
+  ];
+  // [the workspace its window goes in, the folder it was asked from, the project its record names, what it is given]
+  const launches = {
+    "from the project's workspace": ["Orchard", "/w/orchard-app", null, ["projects/Orchard/LEGACY", `projects/${ORCHARD}/DEPLOY`]],
+    // Manta's own chat (its folder is no project's) and the tracker with no window on the project's folder both land here
+    "from Manta's own chat": ["manta-agents", `${HOME}/.manta`, ORCHARD, [`projects/${ORCHARD}/DEPLOY`]],
+    "started by the tracker": ["manta-agents", "/w/orchard-app", null, [`projects/${ORCHARD}/DEPLOY`]],
+    "in another project's workspace": ["harbor", "/w/orchard-app", null, []],
+    "in a workspace of no project": ["loose", "/w/orchard-app", null, ["projects/loose/LOOSE"]],
+  };
+  for (const [how, [workspace, parentDirectory, slug, expected]] of Object.entries(launches)) {
+    const sessions = { ...SESSIONS, ses_new: { directory: "/w/new-job", slug: slug ?? ORCHARD, job: true } };
+    const workspaces = WORKSPACES.map((w) => (w.tmuxSession === workspace ? { ...w, windows: [...w.windows, win("ses_new", "/w/new-job")] } : w));
+    const b = await box(t, { secrets, sessions, workspaces });
+    const given = await b.access.taskFiles({ workspace, parentDirectory, project: slug ? { slug } : undefined });
+    assert.deepEqual(given.sort(), expected, how);
+    for (const key of ["DEPLOY", "LEGACY", "LOOSE", "AGENTS"]) {
+      const res = await b.access.provide({ key, sessionID: "ses_new", byDirectory: true });
+      const path = given.find((p) => p.endsWith(`/${key}`));
+      assert.equal(res.ok ? res.path : null, path ? join(b.dir, path) : null, `${how}: ${key}`);
+    }
+  }
 });

@@ -228,6 +228,10 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
     const line = (x) => ({ ...view(x.ask), sentences: x.sentences });
     // The user sees these cards here, whoever asked: a task the tracker started isn't in this conversation's own list of tasks.
     const open = caller.mine ? (await questions.openCards(caller.mine)).map((q) => ({ id: q.id, question: q.questions[0]?.question ?? "" })) : [];
+    // one held on a work item is no card: it has no card id, so none is given
+    for (const w of (caller.mine ? questions.heldByAsk().get(caller.mine) : null) ?? []) {
+      open.push({ item: `#${w.number}`, itemId: w.itemId, question: w.question || w.title, note: "held on a work item: the user answers it on its card; `answer` and question_withdraw don't work on it" });
+    }
     const commit = () => ({
       op: "lines",
       messages: readings.map(({ messageId, state, decided }) => {
@@ -370,7 +374,9 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
     const found = await Promise.all([...new Set(o.messages)].map((id) => work.named(id, caller.sessionID)));
     const no = (why) => refuse("invalid_input", `${why}. Ask the user. Nothing changed`, 409);
     const open = a.state === "dropped" ? [] : await questions.openCards(a.id);
-    if (open.length !== 1) no(open.length ? `${a.id} has ${open.length} open questions` : `${a.id} has no open question`);
+    const held = questions.heldByAsk().get(a.id)?.length ?? 0;
+    if (held && !open.length) no(`${a.id}'s question is held on a work item, which only the user's answer on its card settles`);
+    if (open.length + held !== 1) no(open.length ? `${a.id} has ${open.length + held} open questions` : `${a.id} has no open question`);
     const [card] = open;
     // a message written before the question was asked can't be an answer to it
     for (const m of found) if (m.at < card.askedAt) no(`${m.messageId} was written before that question was asked`);

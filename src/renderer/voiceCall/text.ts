@@ -38,6 +38,14 @@ const en = {
   noteDidNotOpen: "The note didn’t open.",
   sendBusy: "A send is already going out.",
   sendFailed: (message: string) => message,
+  answerLabel: "Your answer",
+  goesIn: "Goes in 4 seconds",
+  dontSend: "Don’t send",
+  answered: "Answered.",
+  notSentAnswer: "Not sent. The question is still open.",
+  needsTap: "This one needs a tap.",
+  answerFailed: "That didn’t work.",
+  noQuestion: "That question is no longer there.",
 };
 
 export type VoiceText = typeof en;
@@ -83,6 +91,14 @@ const fr: VoiceText = {
   noteDidNotOpen: "La note ne s’est pas ouverte.",
   sendBusy: "Un envoi est déjà en cours.",
   sendFailed: () => "L’envoi a échoué.",
+  answerLabel: "Ta réponse",
+  goesIn: "Envoi dans 4 secondes",
+  dontSend: "Ne pas envoyer",
+  answered: "Répondu.",
+  notSentAnswer: "Pas envoyé. La question reste ouverte.",
+  needsTap: "Pour celle-là, il faut appuyer à l’écran.",
+  answerFailed: "Ça n’a pas marché.",
+  noQuestion: "Cette question n’est plus là.",
 };
 
 export const VOICE_TEXT: Record<VoiceLanguage, VoiceText> = { en, fr };

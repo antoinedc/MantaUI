@@ -15,6 +15,7 @@ import { resetDraftsForTest } from "./pageDraftStore";
 import { getPageNotes, markSent, putNote, resetNotesForTest, type PageNote } from "./pageNotesStore";
 import { closeArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
+import { getPageNotesOnScreen } from "../voiceCall/windowCommands";
 import { boxMocks, installPageShims, byText, dialog, frame, NOW, opener, presser, rowOf, type, URLS, SENT, type N } from "./pagePanelTestKit";
 
 const voiceCalls = vi.hoisted(() => ({ args: [] as Array<Record<string, unknown>> }));
@@ -28,7 +29,7 @@ vi.mock("./instruct", async (importOriginal) => ({ ...(await importOriginal<type
 let popoverShown: HTMLElement[] = [];
 beforeAll(() => installPageShims((el) => popoverShown.push(el)));
 
-const SPOTS = [{ id: "headline", ask: "Does this headline say what Envie does?" }, { id: "steps", ask: "Are these the right five steps?" }, { id: "cta" }];
+const SPOTS = [{ id: "headline", ask: "Does this headline say what Envie does?" }, { id: "steps", ask: "Are these the right five steps?" }, { id: "cta", ask: "Right button?" }];
 const versions = (n: number) => Array.from({ length: n }, (_, i) => n - i).map((v) => ({ id: `art_p${v}`, version: v, createdAt: rowOf(v as N).createdAt }));
 const got = (n: N, latest: N = 3, feedback = SPOTS): ArtifactGet => ({
   row: rowOf(n), context: null, availability: "available",
@@ -614,8 +615,8 @@ describe("pinned feedback in the page panel", () => {
       expect(setPageCommentMode).toHaveBeenLastCalledWith(true);
       const told = setPageCommentMode.mock.invocationCallOrder[0];
       const posted = (frame().contentWindow!.postMessage as unknown as { mock: { invocationCallOrder: number[]; calls: unknown[][] } }).mock;
-      expect(posted.calls.findIndex((c) => (c[0] as { mantaPins: { mode: boolean } }).mantaPins.mode === true)).toBeGreaterThanOrEqual(0);
-      expect(told).toBeLessThan(posted.invocationCallOrder[posted.calls.findIndex((c) => (c[0] as { mantaPins: { mode: boolean } }).mantaPins.mode === true)]);
+      expect(posted.calls.findIndex((c) => (c[0] as { mantaPins?: { mode: boolean } }).mantaPins?.mode === true)).toBeGreaterThanOrEqual(0);
+      expect(told).toBeLessThan(posted.invocationCallOrder[posted.calls.findIndex((c) => (c[0] as { mantaPins?: { mode: boolean } }).mantaPins?.mode === true)]);
       await done();
       expect(setPageCommentMode).toHaveBeenLastCalledWith(false);
       await startAdding();
@@ -643,7 +644,9 @@ describe("pinned feedback in the page panel", () => {
       await commenting();
       await fromFrame({ open: "https://example.com/setup" });
       expect(openPageLink).not.toHaveBeenCalled();
-      expect(useStore.getState().appToasts.map((t) => String(t.message))).toEqual(["The page asked to open a link while you were adding a note, so it was blocked."]);
+      // in the panel: a toast would be held until the panel closed
+      expect([...dialog().querySelectorAll('[role="alert"]')].map((e) => e.textContent)).toContain("The page asked to open a link while you were adding a note, so it was blocked.");
+      expect(useStore.getState().appToasts).toEqual([]);
       await done();
       await fromFrame({ open: "https://example.com/setup" });
       expect(openPageLink).toHaveBeenCalledExactlyOnceWith("https://example.com/setup");
@@ -1061,6 +1064,123 @@ describe("pinned feedback in the page panel", () => {
       await commenting();
       await addNote(freePin(), "A secret opinion.");
       expect(JSON.stringify(said)).not.toContain("A secret opinion.");
+    });
+  });
+
+  describe("notes keep their screen (step 1b)", () => {
+    const VIEWS = {
+      choices: [{ name: "state", label: "State", values: [{ value: "ok", label: "Usual case", shows: "s-ok" }, { value: "full", label: "Sandbox limit reached", shows: "s-full" }] }],
+      actions: [],
+    };
+    const declared = (n: N): ArtifactGet => ({ ...got(n), page: { ...got(n).page!, views: VIEWS } });
+    const openPage = async () => {
+      await mountPanel({ artifactsGet: ({ id }: { id: string }) => Promise.resolve(declared(Number(id.slice(-1)) as N)) });
+      await show();
+      await loadFrame();
+      await startAdding();
+    };
+    const screenPin = (screen: Record<string, string>) => ({ pin: { ...freePin().pin, screen } });
+    const rows = () => [...notesList().querySelectorAll(".wm-pn-w")].map((e) => e.textContent);
+    const openList2 = async () => {
+      await done();
+      await openList();
+    };
+
+    it("the frame is told the choices, and a note keeps the screen it was made on: listed, marked and sent with its words", async () => {
+      await openPage();
+      expect((lastPins() as { views?: unknown }).views).toEqual([{ name: "state", values: [["ok", "s-ok"], ["full", "s-full"]] }]);
+      await addNote(screenPin({ state: "full" }), "Make it calmer");
+      expect(getPageNotes("lin_onboarding")[0]).toMatchObject({ screen: { state: "full" } });
+      expect(lastPins().marks.at(-1)).toMatchObject({ screen: { state: "full" } });
+      await openList2();
+      expect(rows()[0]).toBe("Free pin · near “Skip for now” · on “Sandbox limit reached”");
+      expect(getPageNotesOnScreen()!.notes).toEqual([{ n: 4, text: "Make it calmer", sent: false }]);
+      await press(sendBtn());
+      expect((api.calls.artifactsSendFeedback![0] as [{ text: string }])[0].text).toContain('   screen: "Sandbox limit reached"');
+    });
+
+    it("a screen the page made up is dropped, and the note is kept without one", async () => {
+      await openPage();
+      await addNote(screenPin({ state: "nope" }), "x");
+      expect(getPageNotes("lin_onboarding")[0].screen).toBeUndefined();
+    });
+
+    it("a page that declares nothing is told no choices and its rows read as before", async () => {
+      await commenting();
+      expect("views" in lastPins()).toBe(false);
+      await addNote(screenPin({ state: "full" }), "x");
+      await openList2();
+      expect(rows()[0]).toBe("Free pin · near “Skip for now”");
+    });
+
+    it("changing a draft keeps its screen", async () => {
+      await openPage();
+      await addNote(screenPin({ state: "full" }), "first words");
+      await openList2();
+      await press(byText(notesList(), /first words/));
+      await fromFrame({ spot: { key: "note:4", x: 5, y: 5 } });
+      await type(editor()!.querySelector("textarea")!, "second words");
+      await press(byText(editor()!, /^Update note$/));
+      expect(getPageNotes("lin_onboarding")[0]).toMatchObject({ text: "second words", screen: { state: "full" }, screenNames: ["Sandbox limit reached"] });
+    });
+
+    it("an unsent note on a spot reopens only on the screen it was made on: on another screen the same spot gets its own note, and both are sent under their own screen", async () => {
+      await openPage();
+      const spotOn = (state: string) => ({ pin: { ...headlinePin().pin, screen: { state } } });
+      await addNote(spotOn("full"), "Words for the limit");
+      await fromFrame(spotOn("ok"));
+      expect(editor()!.querySelector("textarea")!.value).toBe("");
+      await type(editor()!.querySelector("textarea")!, "Words for the usual case");
+      await press(byText(editor()!, /^Add note$/));
+      expect(getPageNotes("lin_onboarding")).toMatchObject([
+        { n: 1, text: "Words for the limit", screen: { state: "full" }, screenNames: ["Sandbox limit reached"] },
+        { n: 4, text: "Words for the usual case", screen: { state: "ok" }, screenNames: ["Usual case"] },
+      ]);
+      // each screen reopens its own
+      await fromFrame(spotOn("full"));
+      expect(editor()!.querySelector("textarea")!.value).toBe("Words for the limit");
+      await press(editor()!.querySelector<HTMLElement>('button[aria-label="Close"]')!);
+      await fromFrame(spotOn("ok"));
+      expect(editor()!.querySelector("textarea")!.value).toBe("Words for the usual case");
+      await press(editor()!.querySelector<HTMLElement>('button[aria-label="Close"]')!);
+      await done();
+      await press(sendBtn());
+      const sent = (api.calls.artifactsSendFeedback![0] as [{ text: string }])[0].text;
+      expect(sent).toMatch(/screen: "Sandbox limit reached"(\n   .*)*\n   Note: Words for the limit\n/);
+      expect(sent).toMatch(/screen: "Usual case"(\n   .*)*\n   Note: Words for the usual case/);
+    });
+
+    it("a note on another screen is listed with the others and its row reopens it; a choice that could not be set is named and the note still opens", async () => {
+      await openPage();
+      await addNote(screenPin({ state: "full" }), "up there");
+      await openList2();
+      await fromFrame({ placed: { results: [{ key: "note:4", how: "away" }] } });
+      expect(headings()).not.toContain("Not placed");
+      await press(byText(notesList(), /up there/));
+      expect(pinsSaid().filter((m) => m.reveal).pop()!.reveal).toMatchObject({ key: "note:4" });
+      await fromFrame({ spot: { key: "note:4", x: 5, y: 5, failed: ["state", "made-up"] } });
+      expect(editor()!.querySelector("textarea")!.value).toBe("up there");
+      expect(editor()!.querySelector("[role=status]")!.textContent).toBe("Couldn’t switch the page back to “Sandbox limit reached”.");
+    });
+
+    it("attaching a note to another spot takes that spot's screen", async () => {
+      await openPage();
+      act(() => putNote("lin_onboarding", { n: 9, version: 3, anchor: null, text: "whole", voices: [], sent: null }));
+      await openList2();
+      await press(byText(notesList(), /^Attach to a spot$/));
+      await fromFrame(screenPin({ state: "ok" }));
+      expect(getPageNotes("lin_onboarding")[0]).toMatchObject({ screen: { state: "ok" }, screenNames: ["Usual case"] });
+    });
+
+    it("a marked spot without a question has no row", async () => {
+      feedback = [...SPOTS, { id: "bare" }] as typeof SPOTS;
+      await mountPanel();
+      await show();
+      await loadFrame();
+      await startAdding();
+      await openList2();
+      expect(notesList().textContent).not.toContain("bare");
+      expect(lastPins().marks.map((m) => m.key)).toEqual(["ask:headline", "ask:steps", "ask:cta"]);
     });
   });
 });
