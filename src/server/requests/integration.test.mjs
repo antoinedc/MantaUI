@@ -362,3 +362,42 @@ test("a conversation with more than 20 requests keeps classifying: the model is 
   assert.equal(answered.tracking.state, "current", answered.tracking.message ?? "");
   assert.equal(answered.requests.find((r) => r.source.span.userMessageId === `m${total}`).currentAnswer.finding, text);
 });
+
+test("a verbatim quote with miscounted offsets still records the request and its answer, at the offsets of the quoted words", async (t) => {
+  const first = "Looked at the files.", second = `Done 😀.\n${F1}\nAnything else?`;
+  // the reply comes wrapped in a code fence, and the finding is in the answer's second part
+  const fenced = (value) => "```JSON\r\n" + JSON.stringify(value) + "\r\n```";
+  const w = world(t, { generate: async (p) => fenced(p.source.userMessageId
+    ? { v: 1, intents: [{ kind: "new", span: { start: 3, end: 9, quote: CSV }, requestId: null, title: "CSV", reason: "r", resolvesIntakeId: null }] }
+    : { v: 1, answers: [{ request: p.requests[0].request, requestRevision: 1, findings: [{ partId: p.source.parts[1].partId, start: 0, end: F1.length, quote: F1 }], receiptIds: [], coverage: "answer" }], unassignedReceiptIds: [] }) });
+  await w.service.track("lead");
+  await w.handlers["opencode:prompt"]({ sessionId: "lead", text: `Hello. ${CSV}`, messageID: "h1" }); await w.deliver("h1");
+  w.time += 100;
+  w.rows.set("lead", [...w.rows.get("lead"), { info: { id: "a1", role: "assistant", time: { created: w.time, completed: w.time + 1 } }, parts: [{ id: "a1:first", type: "text", text: first }, { id: "a1:second", type: "text", text: second }] }]);
+  await w.service.observeRaw({ type: "session.execution.succeeded", data: { sessionID: "lead" } });
+  const read = await w.handlers["requests:conversation"]({ sessionId: "lead" });
+  assert.deepEqual(read.requests.map((r) => [r.source.span.start, r.source.span.end, r.source.span.quote]), [[7, 7 + CSV.length, CSV]]);
+  assert.equal(read.requests[0].currentAnswer?.finding, F1);
+  assert.deepEqual(w.errors, []);
+});
+
+test("the attribution-failed line gives the question's size, the model, its seconds and whether the quote is missing from the text", async (t) => {
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  const span = (start, end, quote) => ({ kind: "new", span: { start, end, quote }, requestId: null, title: "t", reason: "r", resolvesIntakeId: null });
+  let intents;
+  const w = world(t, { generate: async () => { clock += 4_200; return JSON.stringify({ v: 1, intents }); } });
+  await w.service.track("lead");
+  const failure = async (id) => {
+    w.errors.length = 0;
+    await w.handlers["opencode:prompt"]({ sessionId: "lead", text: CSV, messageID: id }); await w.deliver(id);
+    return w.errors.map((e) => e.join(" ")).find((line) => line.startsWith(`[requests] intent attribution failed for ${id} `));
+  };
+  const details = () => `${(Buffer.byteLength(JSON.stringify(w.modelPackets.at(-1))) / 1024).toFixed(1)} KB, 4.2 s, fixture/scripted`;
+  const start = (id) => `[requests] intent attribution failed for ${id} (attempt 1): invalid_input Tracking couldn't verify the source spans`;
+
+  intents = [span(0, 8, "A reworded secret")];
+  assert.equal(await failure("h1"), `${start("h1")} (${details()}, quote not in the text)`);
+  intents = [span(0, 20, CSV.slice(0, 20)), span(11, CSV.length, CSV.slice(11))];
+  assert.equal(await failure("h2"), `${start("h2")} (${details()})`, "two overlapping asks: the quotes are all there");
+});

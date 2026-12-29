@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkedPacket, extractionInstruction, parseExtraction } from "./extraction.mjs";
 import { semanticCases } from "./fixtures/semantic.cases.mjs";
+import { locateQuotes } from "./engine.mjs";
 
 test("accepts one whole fenced JSON reply while rejecting extra prose and invalid content", () => {
   const packet = checkedPacket("intent", semanticCases.find((c) => c.id === "new-mockup").input);
@@ -59,4 +60,15 @@ test("project label: the packet lists the known projects; an unknown slug become
   assert.equal(parseExtraction("intent", ask(), p).intents[0].project, undefined, "an older output without a label stays valid");
   assert.throws(() => parseExtraction("intent", ask(["tenanture-1b2c3d4e5f"]), p), "one project per ask, not a list");
   assert.throws(() => checkedPacket("intent", { ...c.input, projects: [{ slug: "x", name: "y" }] }), { code: "invalid_input" });
+});
+
+test("miscounted offsets are recomputed from a verbatim quote; a quote that isn't in the text is still refused", () => {
+  const c = semanticCases.find((c) => c.id === "new-mockup"), text = "😀 ship it. Then ship it.";
+  const p = checkedPacket("intent", { ...c.input, source: { ...c.input.source, text } });
+  const reply = (start, end, quote) => JSON.stringify({ v: 1, intents: [{ kind: "new", span: { start, end, quote }, requestId: null, title: "Ship", reason: "r", resolvesIntakeId: null }] });
+  const span = (raw) => parseExtraction("intent", locateQuotes("intent", raw, p), p).intents[0].span;
+  assert.deepEqual(span(reply(0, 8, "ship it.")), { start: 3, end: 11, quote: "ship it." });
+  assert.deepEqual(span(reply(15, 23, "ship it.")), { start: 17, end: 25, quote: "ship it." }, "a repeated quote: the occurrence nearest the claimed start");
+  assert.deepEqual(span(reply(3, 11, "ship it.")), { start: 3, end: 11, quote: "ship it." });
+  for (const bad of [reply(3, 11, "Ship it."), reply(3, 11, ""), "not json"]) assert.throws(() => span(bad), { code: "invalid_input" });
 });
