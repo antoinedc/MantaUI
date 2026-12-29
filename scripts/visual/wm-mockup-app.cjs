@@ -77,7 +77,9 @@ async function openWindow(box, { check, out, search = "demo&desktop", width = 15
   const openPanel = async () => {
     await until(`!!document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"]')`, "the page's row");
     await js(`document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"] .wm-aact button').click()`);
-    await until(`!!document.querySelector('${P}[open] iframe')`, "the panel opens");
+    // (a panel that doesn't open says what was there instead: no dialog is the app or the click, a dialog with words is what the box answered)
+    if (!(await until(`!!document.querySelector('${P}[open] iframe')`, "the panel opens")))
+      process.stdout.write(`[panel] ${await js(`JSON.stringify({ dialog: document.querySelector('${P}')?.textContent.slice(0, 300) ?? null, row: !!document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"]'), screen: document.body.innerText.slice(0, 300) })`)}\n`);
     await sleep(2000);
   };
   if (opened) await openPanel();
