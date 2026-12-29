@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTranscriptIndex, toEngineHits } from "./transcriptIndex.mjs";
 import { createFixtureDb, sqliteAvailable, withFixtureDb } from "./fixtures/opencodeV2DbFixture.mjs";
+import { createTranscriptSearchIndex } from "./knowledge/transcriptSearchIndex.mjs";
 
 let DatabaseSync = null;
 try {
@@ -241,4 +242,64 @@ test("searchTranscripts with withText passes it on and hands back each hit's tex
   assert.equal(workers[0].messages[0].args.withText, true);
   assert.deepEqual(r.hits, [{ sessionID: "s", messageID: "m", partID: "p", snippet: "x", at: 5, text: "all of it", role: "user" }]);
   await index.stop();
+});
+
+test("caught up with new rows on every pass: a pass every 30 s and history at most every 2 min", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: NOW });
+  const passes = [];
+  const { index } = host({
+    sync: (m) => {
+      passes.push(m.args.history !== false);
+      return { status: "ok", caughtUp: true, newFull: false, scanned: { parts: { indexed: 1, removed: 0 } } };
+    },
+  });
+  const turn = () => new Promise((r) => setImmediate(r));
+  index.start();
+  for (let ms = 0; ms <= 10 * 60_000; ms += 1000) {
+    t.mock.timers.tick(ms === 0 ? 0 : 1000);
+    await turn();
+    await turn();
+  }
+  await index.stop();
+  const history = passes.filter(Boolean).length;
+  assert.ok(passes.length >= 19 && passes.length <= 22, `about 20 passes, got ${passes.length}`);
+  assert.ok(history >= 5 && history <= 6, `5-6 history slices, got ${history}`);
+});
+
+test("a new index reaches the end of history at today's pace; 1,200 new rows are then taken without waiting 30 s between batches", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
+  const reply = (i) => ({ id: `m${i}`, sessionId: "s1", timeCreated: i, timeUpdated: i, data: { role: "assistant", time: { created: i, completed: i } } });
+  const part = (i) => ({ id: `p${i}`, messageId: `m${i}`, sessionId: "s1", timeCreated: i, timeUpdated: i, data: { type: "text", text: `word${i}x` } });
+  const range = Array.from({ length: 1100 }, (_, i) => i + 1);
+  const fixture = await createFixtureDb({ sessions: [SEED.sessions[0]], messages: range.map(reply), parts: range.map(part) });
+  const dir = mkdtempSync(join(tmpdir(), "manta-tindex-pace-"));
+  const real = createTranscriptSearchIndex({ path: join(dir, "i.sqlite") });
+  const asked = [];
+  const { index } = host({
+    sync: ({ args: { internalIds, ...args } }) => (asked.push(args.history), real.sync({ ...args, provenanceFilter: async () => internalIds })),
+  });
+  const pass = async () => (await index.syncOnce()).gapMs;
+  const total = async () => (await real.status()).counts.parts;
+  try {
+    await withFixtureDb(fixture, async () => {
+      assert.deepEqual([await pass(), await pass(), await pass()], [2000, 2000, 30_000]);
+      assert.equal(await total(), 1100, "the whole history is read");
+      assert.deepEqual(asked, [true, true, true]);
+
+      const db = new DatabaseSync(fixture.dbPath);
+      const insert = db.prepare("INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, 's1', 'user', ?, ?, ?, ?)");
+      for (let i = 2001; i <= 3200; i++) insert.run(`n${i}`, i, i, i, JSON.stringify({ text: `fresh${i}x`, time: { created: i } }));
+      db.close();
+      asked.length = 0;
+      assert.deepEqual([await pass(), await pass(), await pass()], [2000, 2000, 30_000]);
+      assert.equal(await total(), 2300);
+      assert.equal(asked[1], false, "the pass after a full batch reads only new rows");
+      assert.equal(asked[2], false);
+    });
+  } finally {
+    await index.stop();
+    real.close();
+    fixture.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

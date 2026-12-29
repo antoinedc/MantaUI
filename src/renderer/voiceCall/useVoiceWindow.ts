@@ -98,7 +98,10 @@ export function useVoiceWindow(args: Args): void {
 
 /** The wire's `Screen`. `conversationProject`: the project of the conversation on screen when no project page says. */
 export function screenOf(view: WmView, page: Place["page"], aside: boolean, conversationProject: string | null, onPage: PageOnScreen | null = null): Screen {
-  if (page) return { view: "page", project: page.project, page: { id: page.id, title: page.title, current: onPage?.current ?? null, notes: onPage?.notes ?? [] } };
+  if (page) {
+    const shown = onPage?.shown;
+    return { view: "page", project: page.project, page: { id: page.id, title: page.title, current: onPage?.current ?? null, notes: onPage?.notes ?? [], ...(shown ? { shown } : {}) } };
+  }
   if (aside) return { view: "other", project: null, page: null };
   if (view === null) return { view: "conversation", project: conversationProject, page: null };
   if (view.page === "home") return { view: "home", project: null, page: null };

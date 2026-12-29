@@ -1,0 +1,50 @@
+Asked through the app's own call path in Electron 31.7.7 at 6ba8e3f6 (wm-voice-press-electron.cjs's setup, with more.html, away.html and round 1's common.html).
+ms: from the box's request to the window's answer. SLOW a/b: the page's thread blocked a ms out of every b.
+
+PROBE PAGE top first {"verdict":"already","ms":8} visible then true visible 1.2 s later true pressed -
+PROBE PAGE top second {"verdict":"already","ms":11} pressed - scrollX/Y [0,0]
+PROBE PAGE slide first {"verdict":"already","ms":131} visible then true visible 1.2 s later false pressed -
+PROBE PAGE slide second {"verdict":"already","ms":116} pressed - scrollX/Y [0,0]
+PROBE PAGE move first {"verdict":"done","ms":191} visible then false visible 1.2 s later true pressed move
+PROBE PAGE move second {"verdict":"already","ms":11} pressed move scrollX/Y [0,0]
+PROBE PAGE grid first {"verdict":"done","ms":252} visible then true visible 1.2 s later true pressed grid
+PROBE PAGE grid second {"verdict":"already","ms":15} pressed grid scrollX/Y [0,0]
+PROBE PAGE side first {"verdict":"already","ms":126} visible then true visible 1.2 s later false pressed -
+PROBE PAGE side second {"verdict":"already","ms":120} pressed - scrollX/Y [182,0]
+PROBE PAGE modal first {"verdict":"done","ms":16} visible then true visible 1.2 s later true pressed modal
+PROBE PAGE modal second {"verdict":"already","ms":6} pressed modal scrollX/Y [0,0]
+PROBE PAGE dead {"verdict":"not-done","ms":772} dead
+PROBE SLOW 120/150 dead {"verdict":"not-done","ms":977} pressed dead
+PROBE SLOW 120/150 acc {"verdict":"done","ms":526} pressed acc
+PROBE SLOW 120/150 toast {"verdict":"done","ms":227} pressed toast
+PROBE SLOW 300/320 dead {"verdict":"not-done","ms":1401} pressed dead
+PROBE SLOW 300/320 acc {"verdict":"done","ms":1086} pressed acc
+PROBE SLOW 300/320 toast {"verdict":"done","ms":446} pressed toast
+PROBE SLOW 700/720 dead {"verdict":"not-done","ms":921} pressed dead
+PROBE SLOW 700/720 acc {"verdict":"done","ms":181} pressed acc
+PROBE SLOW 700/720 toast {"verdict":"done","ms":125} pressed toast
+PROBE AWAY stale {"verdict":"stale","ms":6} moved false hits 
+PROBE AWAY idle 3 s: moved false
+PROBE AWAY already {"verdict":"already","ms":136} back to fitted true
+PROBE ZOOMED already {"verdict":"already","ms":11} moved false
+PROBE ZOOMED press b {"verdict":"done","ms":16} moved false
+PROBE ZOOMED no button {"verdict":"gone","ms":111} moved false hits b
+PROBE AWAY no button {"verdict":"gone","ms":136} moved true hits -
+PROBE WINDOW hide hidden {"verdict":"failed: The page didn’t answer.","ms":2293} pressed while away - after it came back acc visible true
+PROBE WINDOW minimize visible {"verdict":"done","ms":190} pressed while away acc after it came back acc visible true
+
+== the same pages with finding 1's fix, on a throwaway copy ==
+
+PROBE PAGE top first {"verdict":"already","ms":6} visible then true visible 1.2 s later true pressed -
+PROBE PAGE top second {"verdict":"already","ms":5} pressed - scrollX/Y [0,0]
+PROBE PAGE slide first {"verdict":"done","ms":171} visible then false visible 1.2 s later true pressed slide
+PROBE PAGE slide second {"verdict":"already","ms":6} pressed slide scrollX/Y [0,0]
+PROBE PAGE move first {"verdict":"done","ms":196} visible then false visible 1.2 s later true pressed move
+PROBE PAGE move second {"verdict":"already","ms":5} pressed move scrollX/Y [0,0]
+PROBE PAGE grid first {"verdict":"done","ms":256} visible then true visible 1.2 s later true pressed grid
+PROBE PAGE grid second {"verdict":"already","ms":6} pressed grid scrollX/Y [0,0]
+PROBE PAGE side first {"verdict":"done","ms":116} visible then true visible 1.2 s later true pressed side
+PROBE PAGE side second {"verdict":"already","ms":10} pressed side scrollX/Y [0,0]
+PROBE PAGE modal first {"verdict":"done","ms":10} visible then true visible 1.2 s later true pressed modal
+PROBE PAGE modal second {"verdict":"already","ms":6} pressed modal scrollX/Y [0,0]
+PROBE PAGE dead {"verdict":"not-done","ms":741} dead

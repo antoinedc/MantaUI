@@ -8,8 +8,14 @@ export type Screen = {
     current: number | null;
     /** newest 30, text ≤ 200 */
     notes: { n: number; text: string; sent: boolean }[];
+    /** The version on screen, once its document has loaded; `controls`: it declares a choice or an action. */
+    shown?: { id: string; controls: boolean };
   };
 };
+
+export type ViewVerdict = "done" | "changed" | "not-done" | "already" | "selected" | "needs" | "gone" | "stale" | "typing";
+/** What one press on a mockup asks: a value of a declared choice, or a declared action. */
+export type ViewPress = { kind: "value"; choice: string; value: string } | { kind: "action"; action: string };
 
 export type DidCode = "not_found" | "nothing_there" | "ambiguous" | "failed";
 export type CallState = "listening" | "thinking" | "speaking";
@@ -50,6 +56,8 @@ export const MAX_PAYLOAD_BYTES: number;
 export const TEXT_MAX: number;
 export const NOTES_MAX: number;
 export const NOTE_TEXT_MAX: number;
+export const SHOWN_ID_MAX: number;
+export const VIEW_VERDICTS: readonly ViewVerdict[];
 export const HELLO_MS: number;
 export const DID_MS: number;
 export const SEND_NOTES_DID_MS: number;
