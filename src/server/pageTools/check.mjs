@@ -83,10 +83,6 @@ export function checkKit(window, document, parent, pins, kit, locate, parts) {
 
   // ---- a delete
 
-  function shapeOf(el) {
-    var names = String(el.getAttribute("class") || "").split(/\s+/).filter(Boolean).sort();
-    return (el.localName + names.map(function (c) { return "." + c; }).join("")).slice(0, 160);
-  }
   /** Where a deleted part stood: its container, what shows in its board, and whether its own words are still there. Null when the container is not found. */
   function around(target) {
     var a = target.anchor;
@@ -123,7 +119,7 @@ export function checkKit(window, document, parent, pins, kit, locate, parts) {
       // none of its shape left while parts of its tag are: the list may only have been restyled
       return !seen.still && now <= target.alike - claims && (now > 0 || !locate.partsIn(box, a.tag).length);
     }
-    var same = seen.worded || seen.left.some(function (el) { return shapeOf(el) === target.shape; });
+    var same = seen.worded || seen.left.some(function (el) { return locate.shapeOf(el) === target.shape; });
     return !same && locate.partsIn(box, a.tag).length < (at ? Number(at[1]) : 1);
   }
   function reads(el) { return collapse(el.innerText != null ? el.innerText : el.textContent); }

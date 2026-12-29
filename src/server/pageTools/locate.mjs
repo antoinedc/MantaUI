@@ -400,6 +400,6 @@ export function locateKit(window, document, pins) {
     return told;
   }
 
-  return { describe: describe, ref: ref, findRef: findRef, sig: sig, nameOf: nameOf, here: here, next: next, partsIn: partsIn, alikeIn: alikeIn, screen: screenNow, forget: forget, showing: showing, asDelivered: function (wrap) { onDelivered = wrap; } };
+  return { describe: describe, ref: ref, findRef: findRef, sig: sig, nameOf: nameOf, here: here, next: next, partsIn: partsIn, alikeIn: alikeIn, shapeOf: shapeOf, screen: screenNow, forget: forget, showing: showing, asDelivered: function (wrap) { onDelivered = wrap; } };
 }
 /* eslint-enable */
