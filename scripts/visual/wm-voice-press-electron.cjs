@@ -56,6 +56,21 @@ const BOARDS = `<!doctype html><html><head><meta charset="utf-8"><title>Boards</
 <script>document.getElementById("state").addEventListener("change", (e) => { for (const p of document.querySelectorAll("[data-result]")) p.hidden = p.dataset.result !== "s-" + e.target.value; });</script>
 </body></html>`;
 
+// a result folded away inside a board, and a drawer parked beside a box that only clips: both opened by their own button
+const FOLDED = `<!doctype html><html><head><meta charset="utf-8"><title>Folded</title><style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 0; padding: 16px; background: #fff; color: #1b2433 }
+  .row { display: flex; gap: 40px } section { width: 520px; height: 420px; border: 1px solid #d6dbe4; border-radius: 10px; padding: 16px; box-sizing: border-box }
+  .acc { max-height: 0; overflow: hidden; transition: max-height .25s } .acc.on { max-height: 200px }
+  .frame { position: relative; overflow: hidden; height: 200px; border: 1px solid #d6dbe4 }
+  .drawer { position: absolute; top: 0; right: 0; bottom: 0; width: 200px; background: #eef; transform: translateX(100%); transition: transform .25s } .drawer.on { transform: none }
+</style></head><body>
+<div data-manta-canvas><div class="row">
+<section data-manta-board="One"><button data-manta-control="more" data-manta-shows="r-more">More</button><div class="acc" data-result="r-more"><p>The folded details</p></div></section>
+<section data-manta-board="Two"><p>The second design</p><button data-manta-control="side" data-manta-shows="r-side">Side</button><div class="frame"><div class="drawer" data-result="r-side">The drawer</div></div></section>
+</div></div>
+<script>window.hits = []; for (const b of document.querySelectorAll("button")) b.onclick = () => { hits.push(b.dataset.mantaControl); document.querySelector('[data-result="r-' + b.dataset.mantaControl + '"]').classList.add("on"); };</script>
+</body></html>`;
+
 // before any script of the app: a box that says voice is available, and a stand-in for the call's socket
 const TRAP = `(() => {
   // (the app installs window.api itself, writable, and says so)
@@ -101,6 +116,11 @@ app.whenReady().then(async () => {
   };
   const mockup = await pageOf("5".repeat(64), fs.readFileSync(path.join(ROOT, "docs/screens/servers/freestyle-mockup.html"), "utf8"));
   const boards = await pageOf("6".repeat(64), BOARDS);
+  // the two pages of the owner review that asked for "showing" to mean visible
+  const evidence = (name) => fs.readFileSync(path.join(ROOT, "docs/reviews/evidence/mockups-by-voice-v1-2026-12-29", name), "utf8");
+  const common = await pageOf("7".repeat(64), evidence("common.html"));
+  const rooted = await pageOf("8".repeat(64), evidence("boards.html"));
+  const folded = await pageOf("9".repeat(64), FOLDED);
 
   const win = new BrowserWindow({ show: true, width: 1500, height: 940, webPreferences: { sandbox: false, contextIsolation: true, preload: path.join(ROOT, "out/preload/index.mjs") } });
   const wc = win.webContents;
@@ -253,6 +273,54 @@ app.whenReady().then(async () => {
   const still = await inFrame(`document.getElementById("words").textContent`);
   check("the edit's preview is still there after a press", after === "done" && kept === "Other words" && still === "Other words", JSON.stringify({ after, kept, still }));
   await shot("boards-preview");
+
+  // ---- "showing" is visible: results folded away, parked off the window, moving in, or below a box's edge ----
+  /** Is the middle of this element what a person would hit there: not clipped, not off the window. */
+  const onScreen = (selector) => inFrame(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); const r = e.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return r.width * r.height > 0 && !!hit && e.contains(hit); })()`);
+  const action = (name) => ({ kind: "action", action: name });
+  const hits = () => inFrame(`window.hits.join()`);
+  await open(common);
+  const dead = await ask(action("dead"));
+  check("a dead button on a folded panel: not done", dead === "not-done" && (await hits()) === "dead", dead);
+  const OPENED = [["acc", "a folding panel"], ["dr", "a drawer off the window"], ["toast", "a message that slides in"], ["sc", "the bottom of a scrolling box"]];
+  for (const [name, what] of OPENED) {
+    const first = await ask(action(name));
+    await sleep(400);
+    const visible = await onScreen(`[data-result="r-${name}"]`);
+    check(`${what}: pressed, done, and visible`, first === "done" && visible, JSON.stringify({ first, visible }));
+    await shot(`visible-${name}`);
+    const before = await hits();
+    const second = await ask(action(name));
+    check(`${what}, asked again: already, nothing pressed`, second === "already" && (await hits()) === before, JSON.stringify({ second, hits: await hits() }));
+  }
+
+  await open(folded);
+  const away = () => inFrame(`document.querySelector('[data-manta-board="One"]').getBoundingClientRect().right < document.querySelector("[data-manta-canvas]").getBoundingClientRect().left`);
+  await dragAway();
+  check("the boards are dragged away", await away());
+  const more = await ask(action("more"), 500);
+  await sleep(400);
+  check("a folded panel inside a board dragged away: done and visible", more === "done" && !(await away()) && (await onScreen('[data-result="r-more"]')), more);
+  await shot("visible-folded-board");
+  const side = await ask(action("side"));
+  await sleep(400);
+  const scrolled = await inFrame(`document.querySelector(".frame").scrollLeft`);
+  check("a drawer beside a box that only clips: pressed for, not scrolled to", side === "done" && (await hits()) === "more,side" && scrolled === 0 && (await onScreen(".drawer")), JSON.stringify({ side, scrolled }));
+  await shot("visible-drawer");
+
+  await open(rooted);
+  await js(`document.querySelector('${P} .wm-pfull').click()`);
+  await sleep(900);
+  const spot = await spotOf(`document.querySelector('[data-manta-board="One"]')`);
+  const fitted = await inFrame(`document.querySelector(".row").style.transform`);
+  await mouse("mouseWheel", spot.x, spot.y, { deltaX: 0, deltaY: -60, modifiers: 2 });
+  await sleep(900);
+  const planeView = () => inFrame(`JSON.stringify([document.querySelector(".row").style.transform, document.querySelector("[data-manta-canvas]").matches(":popover-open")])`);
+  const mine = await planeView();
+  const whole = await ask(value("state", "full"));
+  await sleep(300);
+  check("Full size, result on the element around the boards: done, his zoom unchanged", whole === "done" && mine.includes("true") && !mine.includes(fitted) && (await planeView()) === mine, JSON.stringify({ whole, mine, after: await planeView() }));
+  await shot("visible-full-size");
 
   server.close();
   clearTimeout(watchdog);
