@@ -427,7 +427,7 @@ export function toolsKit(window, document, parent, canvas) {
       "*{box-sizing:border-box;margin:0;padding:0;font-family:system-ui,sans-serif}[hidden]{display:none!important}" +
       ".surface{position:fixed;left:0;top:0;width:0;height:0;outline:none}" +
       ".glass{position:fixed;pointer-events:auto;touch-action:pan-y pinch-zoom}[data-tool=hand] .glass{cursor:grab;touch-action:none}[data-tool=text] .glass{cursor:text}[data-tool=comment] .glass{cursor:copy}" +
-      "[data-tool=pen] .glass,[data-tool=arrow] .glass,[data-tool=box] .glass{cursor:crosshair;touch-action:none}.surface:focus-visible .glass{outline:2px solid var(--a);outline-offset:-2px}" +
+      "[data-tool=pen] .glass,[data-tool=arrow] .glass,[data-tool=box] .glass{cursor:crosshair;touch-action:none}.surface:not([data-pointer]):focus-visible .glass{outline:2px solid var(--a);outline-offset:-2px}" +
       ".ink{position:fixed;left:0;top:0;width:100vw;height:100vh;overflow:hidden;pointer-events:none}.ink g{color:var(--ink)}.ink path{fill:none}.ink .line{stroke:currentColor;stroke-width:2.5;vector-effect:non-scaling-stroke;stroke-linecap:round;stroke-linejoin:round}" +
       ".ink .fillink{fill:currentColor}.ink .hit{stroke:transparent;stroke-width:14;vector-effect:non-scaling-stroke}.ink [data-key]{pointer-events:visiblePainted}.ink .on{filter:drop-shadow(0 0 3px var(--a))}" +
       ".hov,.sel{position:fixed;pointer-events:none;border:1.5px solid var(--a)}[data-tool=move] .sel{pointer-events:auto;touch-action:none;cursor:grab}.drop{position:fixed;pointer-events:none;border-radius:2px;background:var(--a);box-shadow:0 0 0 2px var(--card)}" +
@@ -731,6 +731,7 @@ export function toolsKit(window, document, parent, canvas) {
     var t = effective();
     if (t === "use" || e.button !== 0) return;
     e.preventDefault();
+    ui.surface.setAttribute("data-pointer", ""); // no ring round the canvas for a press; a key brings it back
     ui.surface.focus({ preventScroll: true });
     var g = { id: e.pointerId, x: e.clientX, y: e.clientY, started: false };
     var handle = node && node.getAttribute("data-h");
@@ -870,6 +871,7 @@ export function toolsKit(window, document, parent, canvas) {
     var key = e.key;
     var low = key.length === 1 ? key.toLowerCase() : key;
     var surface = node === ui.surface;
+    ui.surface.removeAttribute("data-pointer");
     var bar = node && node.closest && node.closest(".tb");
     if (mod && !e.altKey && (low === "z" || low === "y") && on() && mockup()) {
       e.preventDefault();

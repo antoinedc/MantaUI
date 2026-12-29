@@ -529,6 +529,17 @@ for (const [label, extra, init] of [["mouse 1280", {}], ["dark 1280", { colorSch
   await t.context.close();
 }
 
+// a first press on a page nothing has been focused on yet
+{
+  const t = await open({ viewport: { width: 1280, height: 900 } }, "/example");
+  await t.send({ can: "all", tool: "move" });
+  const r = await t.rect(A + ".go"); await t.click(r.cx, r.cy);
+  check("a press draws no ring round the canvas", await inUi(t, (root) => getComputedStyle(root.querySelector(".glass")).outlineStyle === "none"));
+  await t.key("Tab");
+  check("and a key brings the ring back", await inUi(t, (root) => getComputedStyle(root.querySelector(".glass")).outlineStyle !== "none"));
+  await t.context.close();
+}
+
 // keyboard.mjs: no pointer, reduced motion
 {
   const t = await open({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" }, "/example");
