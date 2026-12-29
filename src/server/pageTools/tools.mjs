@@ -330,7 +330,7 @@ export function toolsKit(window, document, parent, canvas) {
     var had = editsOf(el).text;
     deps.layer.pause();
     var nodes = Array.prototype.slice.call(el.childNodes);
-    edit = { el: el, s: s, was: el.textContent, from: had ? had.from : el.textContent, nodes: nodes, data: nodes.map(function (n) { return n.data; }), attr: el.getAttribute("contenteditable") };
+    edit = { el: el, s: s, was: el.textContent, from: had ? had.from : el.textContent, nodes: nodes, data: nodes.map(function (n) { return n.data; }), attr: el.getAttribute("contenteditable"), styled: el.hasAttribute("style") };
     el.setAttribute("contenteditable", "plaintext-only");
     if (el.contentEditable !== "plaintext-only") el.contentEditable = "true";
     hovered = null;
@@ -356,6 +356,8 @@ export function toolsKit(window, document, parent, canvas) {
     var typed = e.el.textContent; // read before anything takes the previews back
     if (e.attr === null) e.el.removeAttribute("contenteditable");
     else e.el.setAttribute("contenteditable", e.attr);
+    // typing can leave an empty `style` on the element (Chromium, seen by touch): the page gets back what it had
+    if (!e.styled && e.el.getAttribute("style") === "") e.el.removeAttribute("style");
     var s = window.getSelection();
     if (s) s.removeAllRanges();
     // the element's own text nodes, as they were: the layer takes its writes back from them

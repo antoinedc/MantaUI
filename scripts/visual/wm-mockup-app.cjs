@@ -55,6 +55,8 @@ async function openWindow(box, { check, out, search = "demo&desktop", width = 15
     check(`(waiting) ${what}`, false, "timed out");
     return false;
   };
+  // the app first: its own `window.api` has to be there before the box's answers replace some of it
+  await until(opened ? `!!document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"]')` : `!!window.api?.artifactsGet && !!document.querySelector('#root > *')`, "the app");
   await js(`(() => {
     const rpc = async (c, a) => { const r = await fetch(${JSON.stringify(BASE)} + "/" + c, { method: "POST", body: JSON.stringify([a]) }); const j = await r.json(); if (!r.ok) throw Object.assign(new Error(j.error), { status: r.status }); return j; };
     window.__rpc = rpc; window.__sent = []; window.__hints = new Set(); window.__changedArtifacts = new Set(); window.__artifact = ${JSON.stringify(artifact())};
