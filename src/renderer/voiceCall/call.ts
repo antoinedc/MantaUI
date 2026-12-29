@@ -2,7 +2,7 @@
 // shows. Moving the bar on screen never touches the audio. The box decides every word and action; this only carries sound, shows what it is told and runs the window commands.
 
 import { createElement, useSyncExternalStore } from "react";
-import { parseToWindow, VOICE_PROTOCOL, type CallState, type Screen, type ToBox, type ToWindow } from "../../shared/voiceWire.mjs";
+import { parseToWindow, VOICE_PROTOCOL, type CallState, type PendingOutcome, type Screen, type ToBox, type ToWindow } from "../../shared/voiceWire.mjs";
 import { useStore } from "../store";
 import { openAudio, type AudioHandlers, type AudioIo } from "./audio";
 import { voiceLanguage, voiceText } from "./availability";
@@ -12,6 +12,20 @@ import { runWindowCommand, type DidResult } from "./windowCommands";
 export const LOST_MESSAGE = VOICE_TEXT.en.lost;
 // The box says something at least every 5 s. A network that goes away without closing the socket shows only as silence.
 const SILENT_BOX_MS = 15_000;
+/** How long the card of an answer stays after it says what became of it. */
+export const ANSWER_DONE_MS = 4000;
+
+/** An answer the box holds before it goes (`pending`); `outcome` null while it can still be stopped. */
+export type HeldAnswer = { id: string; title: string; text: string; outcome: PendingOutcome | null; message?: string };
+
+/** What the card says became of an answer. */
+export function outcomeText(held: HeldAnswer, t = voiceText()): string {
+  if (held.outcome === null) return t.goesIn;
+  if (held.outcome === "sent") return t.answered;
+  if (held.outcome === "not_sent") return t.notSentAnswer;
+  if (held.outcome === "needs_tap") return t.needsTap;
+  return held.message ?? t.answerFailed;
+}
 
 export type CallView = {
   phase: "idle" | "connecting" | "live";
@@ -23,9 +37,10 @@ export type CallView = {
   announced: string;
   typing: boolean;
   draft: string;
+  pending: HeldAnswer | null;
 };
 
-const IDLE: CallView = { phase: "idle", state: "listening", muted: false, line: "", announced: "", typing: false, draft: "" };
+const IDLE: CallView = { phase: "idle", state: "listening", muted: false, line: "", announced: "", typing: false, draft: "", pending: null };
 
 export type VoiceSocket = {
   binaryType: string;
@@ -80,7 +95,7 @@ export const useInCall = (): boolean => useSyncExternalStore(subscribe, () => vi
 // What the window shows, told to the box in `hello` and again on each change.
 let screen: Screen = { view: "other", project: null, page: null };
 
-type Call = { socket: VoiceSocket | null; audio: AudioIo | null; done: Set<string>; typed: number; barFocus: boolean; silent?: ReturnType<typeof setTimeout> };
+type Call = { socket: VoiceSocket | null; audio: AudioIo | null; done: Set<string>; typed: number; barFocus: boolean; silent?: ReturnType<typeof setTimeout>; answerDone?: ReturnType<typeof setTimeout> };
 let call: Call | null = null;
 
 /** True once per call: the bar takes the focus when Talk opens it, not when it only moves to another panel. */
@@ -111,6 +126,7 @@ function finish(message?: string, tone: "error" | "info" = "error"): void {
   if (!ended) return;
   call = null;
   clearTimeout(ended.silent);
+  clearTimeout(ended.answerDone);
   ended.audio?.close();
   if (ended.socket) {
     ended.socket.onopen = ended.socket.onmessage = ended.socket.onclose = ended.socket.onerror = null;
@@ -205,9 +221,28 @@ function receive(mine: Call, msg: ToWindow): void {
       const notice = msg.code === "silence" || msg.code === "limit" || msg.code === "taken_over";
       return finish(quiet ? undefined : msg.message, notice ? "info" : "error");
     }
+    case "pending": {
+      clearTimeout(mine.answerDone);
+      const pending: HeldAnswer = { id: msg.id, title: msg.title, text: msg.text, outcome: null };
+      // the bar's live region says the card, once
+      return set({ pending, announced: [msg.title, msg.text, voiceText().goesIn].filter(Boolean).join(". ") });
+    }
+    case "pending_done": {
+      if (view.pending?.id !== msg.id) return;
+      const pending: HeldAnswer = { ...view.pending, outcome: msg.outcome, message: msg.message };
+      set({ pending, announced: outcomeText(pending) });
+      clearTimeout(mine.answerDone);
+      mine.answerDone = setTimeout(() => set({ pending: null }), ANSWER_DONE_MS);
+      return;
+    }
     default:
-      return; // `pending` / `pending_done`: the answer card belongs to a later delivery
+      return;
   }
+}
+
+/** Don't send: the box holds the answer, so the box is told; the card changes when it says what became of it. */
+export function dontSend(): void {
+  if (view.pending && view.pending.outcome === null) send({ t: "dont_send", id: view.pending.id });
 }
 
 /** End: tells the box, and releases everything at once without waiting for it. */

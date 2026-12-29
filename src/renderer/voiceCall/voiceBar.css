@@ -10,6 +10,11 @@
 .voice-bar-btn[aria-expanded="true"] { border-color: var(--accent); }
 .voice-bar-btn:disabled { opacity: 0.5; cursor: default; }
 .voice-bar-btn:focus-visible, .voice-bar-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.voice-pending { flex: 1 0 100%; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--line2); border-radius: 8px; background: var(--canvas); }
+.voice-pending-words { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+.voice-pending-words > p { margin: 0; line-height: 1.5; }
+.voice-pending-project, .voice-pending-state { color: var(--tx3); }
+.voice-pending-answer { font-weight: 600; max-height: 4.5em; overflow-y: auto; }
 .voice-bar-input { flex: 1 0 100%; box-sizing: border-box; min-height: 32px; padding: 4px 10px; border: 1px solid var(--line2); border-radius: 8px; background: var(--canvas); color: inherit; font: inherit; }
 
 /* In a side panel the bar is its foot: the panel is a column while it holds one, and the bar stays at the bottom while the text scrolls. */
