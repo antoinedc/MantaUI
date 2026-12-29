@@ -193,7 +193,11 @@ app.whenReady().then(async () => {
     check("and the next Esc returns to Move", (await now()) === "move" && (await panelOpen()), `tool ${await now()}, panel ${await panelOpen()}`);
     // a list open while something is selected: one Esc does one thing
     await realPress("6 changes");
-    const pa = await el(`${A} h2`); await clickAt(pa.x, pa.y);
+    // (on a part the open list doesn't cover)
+    const free = await a.js(`(() => { const r = document.querySelector('${P} dialog.wm-pnotes').getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; })()`);
+    let pa = null;
+    for (const s of [`${A} h2`, `${A} p`, `${B} h2`, `${A} button`, `${B} p`]) { const p = await el(s); if (p && p.w && !(p.x >= free.l && p.x <= free.r && p.y >= free.t && p.y <= free.b)) { pa = p; break; } }
+    await clickAt(pa.x, pa.y);
     const picked = () => a.inFrame(`(() => { const s = ${T}.querySelector('.sname'); return s.hidden ? '' : s.textContent; })()`);
     const one = await picked();
     check("something is selected with the list open", !!one && (await list()), one);

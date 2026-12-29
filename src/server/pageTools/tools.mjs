@@ -987,6 +987,8 @@ export function toolsKit(window, document, parent, canvas) {
       return stopIt(e);
     }
     if (!mine(e)) {
+      // (the focus can rest on nothing, e.g. when the app gives it back: Esc steps out from there too)
+      if (e.type === "keydown" && e.key === "Escape" && !e.isComposing && e.isTrusted && e.target === document.body && opened !== undefined && effective() !== "use") { stopIt(e); return escape(e); }
       // undo and redo also work when nothing has the focus
       if (e.type === "keydown" && (e.ctrlKey || e.metaKey) && e.target === document.body && effective() !== "use") keys(e, null);
       return;

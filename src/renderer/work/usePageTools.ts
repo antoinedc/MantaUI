@@ -249,7 +249,7 @@ export function usePageTools({ frameRef, loaded, src, page, shownId, foot }: { f
 
   // null: nothing can be being typed, so there is nothing to wait for. False: the words could not be kept, and the panel says why.
   const settle =
-    mockup && tool !== "use"
+    mockup && (tool === "move" || tool === "text") // (only these two type in place)
       ? async (): Promise<boolean> => {
           await boards.settle();
           const lost = performance.now() - unkept.current < JUST_REFUSED_MS;

@@ -35,7 +35,7 @@ const APP = `<!doctype html><html><head><meta name="viewport" content="width=dev
 <iframe sandbox="allow-scripts" id="f"></iframe><script>
 var f=document.getElementById("f");
 window.app={tool:"use",can:"all",ack:0,changes:[],log:[],answer:true,n:0,open:false};
-// (as the app does on a mockup: the marks are always drawn, and `open` says whether a comment or the list is)
+// (as the app does on a mockup: the marks are always drawn, and "open" says whether a comment or the list is)
 app.pins=function(){if(app.boards)f.contentWindow.postMessage({mantaPins:{mode:false,show:true,open:app.open,marks:[]}},"*")};
 app.send=function(over){Object.assign(app,over||{});app.pins();f.contentWindow.postMessage({mantaTools:{v:1,tool:app.tool,can:app.can,latest:4,dark:false,foot:0,ack:app.ack,changes:app.changes,views:[],do:app.do}},"*")};
 function merge(a,b){var o=Object.assign({},a);for(var k in b){if(b[k]===null)delete o[k];else o[k]=b[k]}return o}
@@ -118,7 +118,7 @@ async function open(options, url = "/page") {
 
 /** The gesture gave exactly this one message (and perhaps asked for a tool), and it passes the shared checks. */
 async function one(t, name, kind, also) {
-  const log = (await t.log()).filter((m) => !(kind !== "tool" && m.tool));
+  const log = (await t.log()).filter((m) => !(kind !== "tool" && m.tool) && m.settled === undefined);
   const m = log[0]?.[kind];
   check(`${name}: exactly one ${kind}`, log.length === 1 && !!m, JSON.stringify(log).slice(0, 300));
   if (!m) return null;
@@ -641,6 +641,8 @@ for (const [label, extra, init] of [["mouse 1280", {}], ["dark 1280", { colorSch
     await t.send({ tool: "text" });
     const r = await t.rect(A + ".foot"); await t.click(r.cx, r.cy); await t.page.keyboard.type(words); await t.log();
     await act(); await t.wait();
+    const sent = await t.page.evaluate(() => window.app.log.map((m) => Object.keys(m)[0]).join());
+    check(name + ": the words come first", sent === "edit" || sent === "edit,settled", sent);
     await one(t, name, "edit", ["the words", (m) => m.set.text.to === words]);
     check(name + ": nothing is left editable", await t.frame.evaluate(() => !document.querySelector("[contenteditable]")));
   };

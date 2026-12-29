@@ -27,6 +27,7 @@ describe("editing tools in the page panel", () => {
   let api: ReturnType<typeof installMockApi>["api"];
   let said: any[] = [];
   const main: boolean[] = [];
+  let over: Record<string, unknown> = {};
   beforeEach(() => {
     resetStore();
     resetBoxCapabilities();
@@ -35,6 +36,7 @@ describe("editing tools in the page panel", () => {
     resetHistoryForTest();
     setPageTools(true);
     main.length = 0;
+    over = {};
   });
   afterEach(() => {
     h?.unmount();
@@ -56,7 +58,7 @@ describe("editing tools in the page panel", () => {
   const bar = (label: string) => dialog().querySelector<HTMLButtonElement>(`.wm-pbar button[aria-label="${label}"]`);
   const notes = () => getPageNotes(LINE);
   const open = async (n: N = 3, boards = 2) => {
-    ({ api } = installMockApi({ artifactsGet: ({ id }: { id: string }) => Promise.resolve(got(Number(id.slice(-1)) as N)), ...boxMocks(new Set()) }));
+    ({ api } = installMockApi({ artifactsGet: ({ id }: { id: string }) => Promise.resolve(got(Number(id.slice(-1)) as N)), ...boxMocks(new Set()), ...over }));
     (window as any).__mantaPreload = { setPageCommentMode: async (on: boolean) => void main.push(on) };
     h = mount(<PagePanel />);
     await flush();
@@ -191,13 +193,17 @@ describe("editing tools in the page panel", () => {
   const asked = () => said.map((m) => m.mantaTools?.do).find((d) => d?.kind === "settle");
   const close = () => dialog().querySelector<HTMLButtonElement>(".wm-sheet-x")!;
   const shut = () => !dialog().open && dialog().querySelector("iframe") === null;
+  const sent = () => (api.calls.artifactsSendFeedback ?? []) as Array<[{ text: string }]>;
   const sendButton = () => byText(dialog().querySelector(".wm-pbar")!, /^Send$/);
-  /** Let `ms` pass with the clock faked from the press on. */
-  const silentFor = async (act_: () => Promise<void>, ms: number) => {
+  /** Press with the clock faked, then let each of `steps` ms pass, checking after it. */
+  const silent = async (el: HTMLElement, steps: Array<[ms: number, then: () => void]>) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     try {
-      await act_();
-      await act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+      await act(async () => void el.click());
+      for (const [ms, then] of steps) {
+        await act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+        then();
+      }
     } finally {
       vi.useRealTimers();
     }
@@ -205,24 +211,21 @@ describe("editing tools in the page panel", () => {
 
   it("Send waits for the words being typed and puts them in the message", async () => {
     await typing();
-    const sent = vi.spyOn(window.api, "artifactsSendFeedback");
     await press(sendButton());
     expect(asked()).toBeDefined();
-    expect(sent).not.toHaveBeenCalled();
+    expect(sent()).toHaveLength(0);
     await from(typed(2, "Typed title"));
     await from({ settled: asked().seq });
-    expect(sent).toHaveBeenCalledTimes(1);
-    expect(sent.mock.calls[0]![0].text).toContain("Typed title");
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]![0].text).toContain("Typed title");
   });
 
   it("Send goes on after 1 s when the page doesn't answer", async () => {
     await typing();
-    const sent = vi.spyOn(window.api, "artifactsSendFeedback");
-    await silentFor(async () => void (await act(async () => void sendButton()!.click())), 999);
-    expect(sent).not.toHaveBeenCalled();
-    await silentFor(async () => void (await act(async () => void sendButton()!.click())), 1000);
-    await flush();
-    expect(sent).toHaveBeenCalledTimes(1);
+    await silent(sendButton()!, [
+      [999, () => expect(sent()).toHaveLength(0)],
+      [1, () => expect(sent()).toHaveLength(1)],
+    ]);
   });
 
   it("× waits for the words being typed, then closes", async () => {
@@ -238,11 +241,13 @@ describe("editing tools in the page panel", () => {
 
   it("× closes after 1 s when the page doesn't answer, and at once with Use on", async () => {
     await typing();
-    await silentFor(async () => void (await act(async () => void close().click())), 1000 + 400);
-    expect(shut()).toBe(true);
-    closeArtifactPage();
+    await silent(close(), [
+      [999, () => expect(dialog().querySelector("iframe")).not.toBeNull()],
+      [1, () => expect(dialog().open).toBe(false)],
+    ]);
+    await act(async () => void closeArtifactPage());
     await flush();
-    await opener(flush)(rowOf(3));
+    await opener(flush)(rowOf(2));
     said = [];
     await press(close());
     expect(asked()).toBeUndefined();
@@ -261,10 +266,9 @@ describe("editing tools in the page panel", () => {
   });
 
   it("words that arrive after a newer version or a send stay as a change waiting; other edits are still refused", async () => {
-    await typing();
-    api.artifactsFeedbackTarget = () => Promise.resolve({ to: "task", running: false, agent: "a", agentName: "A", number: 1, project: "envie" });
     let done!: (v: unknown) => void;
-    api.artifactsSendFeedback = () => new Promise((r) => (done = r as never));
+    over.artifactsSendFeedback = () => new Promise((r) => (done = r));
+    await typing();
     await press(sendButton());
     await from({ settled: asked().seq });
     await from(typed(2, "Arrived late"));
