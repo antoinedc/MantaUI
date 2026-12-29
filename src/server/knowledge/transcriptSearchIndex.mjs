@@ -196,6 +196,11 @@ const REPLY_STATE_SQL = `SELECT id, session_id, type, time_updated,
   FROM session_message WHERE session_id = ? AND id = ?`;
 const REPLY_PARTS_SQL = `SELECT id, session_id, message_id, time_created AS t, time_updated, data
   FROM ${PART_SQL} p WHERE p.session_id = ? AND p.message_id = ?`;
+// OpenCode saves a reply when its first output arrives but dates it from the start of the request, so it can appear behind the
+// newest row already read. Recent messages (ids only, by the time index; the archive holds none) are compared with the index.
+const RECENT_KEYS_MS = 60 * 60_000;
+const RECENT_KEYS_SQL = `SELECT id, session_id, time_created AS t FROM main.session_message
+  WHERE time_created > ? AND type IN (${CONTENT_MESSAGE_TYPES.map((t) => `'${t}'`).join(",")})`;
 // The store's rows are stamped with their machine's time, so one that arrives late can be older than the newest already read.
 // What was written since the last pass (`time_updated`, this box's clock) is read by id too.
 const STORE_WRITTEN_SQL = `SELECT id, session_id, time_created AS t, time_updated AS u
@@ -266,7 +271,6 @@ export const _searchSql = () => ({ rank: rankSql(["indexed_evidence MATCH ?"], t
 // The two evidence deletes, as SQL the tests EXPLAIN: both must resolve to FTS rowid lookups.
 const DELETE_PART_EVIDENCE_SQL = "DELETE FROM indexed_evidence WHERE rowid IN (SELECT rid FROM evidence_rows WHERE part_id = ?)";
 const DELETE_EVICTED_EVIDENCE_SQL = "DELETE FROM indexed_evidence WHERE rowid IN (SELECT rid FROM evidence_rows WHERE part_id IN (SELECT part_id FROM temp.evict_parts))";
-export const _replySql = Object.freeze({ state: REPLY_STATE_SQL, parts: REPLY_PARTS_SQL });
 export const _evidenceDeleteSql = Object.freeze({ part: DELETE_PART_EVIDENCE_SQL, evicted: DELETE_EVICTED_EVIDENCE_SQL });
 
 function defaultIndexPath() {
@@ -872,7 +876,7 @@ export function createTranscriptSearchIndex(deps = {}) {
   }
 
   // The replies of one source to read by id: those listed as unfinished, and every message this pass's reads (or, for the store,
-  // its writes since the last pass) brought that is young enough to be one. Each one's state is read BEFORE its parts, so a reply
+  // its writes since the last pass; for OpenCode, the recent messages not indexed yet) brought that is young enough to be one. Each one's state is read BEFORE its parts, so a reply
   // that completes in between stays listed. `open`: [message id, session id, created], oldest first.
   function readReplies(src, key, read, floor, written = []) {
     const since = now() - TRANSCRIPT_SEARCH_INDEX_LIMITS.unfinishedMaxAgeMs;
@@ -1155,7 +1159,9 @@ export function createTranscriptSearchIndex(deps = {}) {
         const floor = evictionFloor(indexDb);
         const read = {};
         for (const name of Object.keys(STREAMS)) read[name] = await readStream(src, name, sweep, floor, batch, history);
-        const replies = readReplies(src, "unfinished", read, floor);
+        const known = indexDb.prepare("SELECT 1 FROM indexed_messages WHERE id = ?");
+        const unread = src.prepare(RECENT_KEYS_SQL).all(now() - RECENT_KEYS_MS).filter((r) => !known.get(r.id));
+        const replies = readReplies(src, "unfinished", read, floor, unread);
         machines = await readMachines(src, batch, history);
         indexDb.exec("BEGIN IMMEDIATE");
         // One source's rows into the index; → where its sweep goes on.

@@ -33,8 +33,8 @@ async function localSource(fixture) {
   };
   const data = ({ id: _i, type: _t, ...rest }) => JSON.stringify(rest);
   return {
-    add: (id, at, text, done) =>
-      run("INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, 's1', 'assistant', ?, ?, ?, ?)", id, seq++, at, at, data(record(id, at, text, done))),
+    add: (id, at, text, done, session = "s1") =>
+      run("INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, 'assistant', ?, ?, ?, ?)", id, session, seq++, at, at, data(record(id, at, text, done))),
     // no new date: only the content changes
     rewrite: (id, at, text, done) => run("UPDATE session_message SET data = ? WHERE id = ?", data(record(id, at, text, done)), id),
     remove: (id) => run("DELETE FROM session_message WHERE id = ?", id),
@@ -167,6 +167,24 @@ for (const kind of ["local", "store"]) {
       assert.equal(await found("oldword2x"), 0);
     }));
 }
+
+test("a reply saved after a newer message but dated from its request's start is found by the next pass, and gets its final text", { skip: !hasSqlite }, () =>
+  withSource("local", async ({ source, sync, newOnly, found, unfinished }) => {
+    source.add("msg_first", NOW - 60_000, "firstword");
+    await sync();
+    source.add("msg_other", NOW - 1000, "otherword", true, "s2");
+    await newOnly();
+    assert.equal(await found("otherword"), 1);
+    source.add("msg_slow", NOW - 9000, "halfword", false);
+    await newOnly();
+    assert.equal(await found("halfword"), 1);
+    assert.deepEqual(await unfinished(), ["msg_slow"]);
+    source.rewrite("msg_slow", NOW - 9000, "finalword", true);
+    const r = await newOnly();
+    assert.equal(await found("finalword"), 1);
+    assert.equal(await found("halfword"), 0);
+    assert.equal(r.sweep.cycle.part.t, Number.MAX_SAFE_INTEGER, "the walk through history did not move");
+  }));
 
 test("a reply that never completes is read again for 24 h, then left to the history read", { skip: !hasSqlite }, () =>
   withSource("local", async ({ source, sync, newOnly, later, unfinished }) => {
