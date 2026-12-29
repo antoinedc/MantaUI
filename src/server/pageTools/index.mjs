@@ -1,9 +1,15 @@
-// The one script the box adds, first in <head>, to a PAGE it serves to the app's frame: the declared controls (`pageViewsScript.mjs`), the mockup boards (`canvas.mjs`) and the pinned feedback
-// (`pinScript.mjs`), joined. Each is a self-contained function, stringified; the canvas is started before the pins so that its listeners are first in line.
+// The one script the box adds, first in <head>, to a PAGE it serves to the app's frame: the declared controls (`pageViewsScript.mjs`), the mockup boards (`canvas.mjs`), the toolbar and its gestures (`tools.mjs`, `ink.mjs`, on the editing engine `locate.mjs`, `layer.mjs`, `parts.mjs`) and the pinned feedback
+// (`pinScript.mjs`), joined. Each is a self-contained function, stringified; the canvas and the tools are started before the pins so that their listeners are first in line.
 
 import { pinFrame } from "../pinScript.mjs";
 import { viewsKit } from "../pageViewsScript.mjs";
 import { canvasFrame } from "./canvas.mjs";
+import { inkKit } from "./ink.mjs";
+import { layerKit } from "./layer.mjs";
+import { locateKit } from "./locate.mjs";
+import { partsKit } from "./parts.mjs";
+import { perfectFreehandKit } from "./perfectFreehand.mjs";
+import { toolsKit } from "./tools.mjs";
 
 /** A function's source without its whole-line comments and indentation. Only lines that START with a comment go, so no string or regular expression is touched. */
 export const stripped = (fn) => fn.toString()
@@ -12,4 +18,5 @@ export const stripped = (fn) => fn.toString()
   .replace(/^[ \t]+/gm, "")
   .replace(/\n{2,}/g, "\n");
 
-export const PAGE_TOOLS_SCRIPT = `<script>(function(window,document,parent){var canvas=(${stripped(canvasFrame)})(window,document,parent);var pins=(${stripped(pinFrame)})(window,document,parent,(${stripped(viewsKit)})(window,document),canvas);if(pins)canvas.pins(pins)})(window,document,parent);</script>`;
+// The order of the listeners is the order of who answers first: the canvas (a drag with Hand or Space), then the tools (every event on their pieces stops there), then the pins.
+export const PAGE_TOOLS_SCRIPT = `<script>(function(window,document,parent){var canvas=(${stripped(canvasFrame)})(window,document,parent);var tools=(${stripped(toolsKit)})(window,document,parent,canvas);var pins=(${stripped(pinFrame)})(window,document,parent,(${stripped(viewsKit)})(window,document),canvas);if(!pins)return;canvas.pins(pins);try{var locate=(${stripped(locateKit)})(window,document,pins);var parts=(${stripped(partsKit)})(window,document,locate);var stroke=(function(){/*! perfect-freehand 1.2.3 | MIT License | Copyright (c) 2021 Stephen Ruiz Ltd */\nreturn (${stripped(perfectFreehandKit)})()})();tools.start(pins,locate,(${stripped(layerKit)})(window,document,locate),parts,(${stripped(inkKit)})(window,document,locate,parts,stroke))}catch(x){parent.postMessage({fault:"redraws"},"*")}})(window,document,parent);</script>`;
