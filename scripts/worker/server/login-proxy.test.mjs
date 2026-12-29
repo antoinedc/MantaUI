@@ -239,7 +239,7 @@ test("a route is told the conversation's session, only as one plain id, and neve
     await (await w.post("/api/v1/chat/completions", headers)).text();
     return w.seen[0].headers["x-opencode-session"];
   };
-  for (const id of ["ses_0123456789abcdefghijklmnop", "a-b_C9", "a".repeat(128)]) assert.equal(await call(id), id);
+  for (const id of ["ses_0123456789abcdefghijklmnop", "a-b_C9", "a".repeat(68), "a".repeat(128)]) assert.equal(await call(id), id);
   for (const bad of ["https://mine.example", "mine.example", "a/b", "a:1", "a b", "a,b", "a".repeat(129), "", ["ses_a", "ses_b"]]) assert.equal(await call(bad), undefined, String(bad));
   w.route("a", { upstream: "https://models.example.com", path: "/api/v1/chat/completions", headers: { authorization: `Bearer ${KEY}`, "x-opencode-session": "ses_route" } });
   assert.equal(await call("ses_task"), "ses_route");

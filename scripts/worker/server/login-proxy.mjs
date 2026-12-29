@@ -22,8 +22,9 @@ const HOP = ["connection", "keep-alive", "proxy-authorization", "proxy-connectio
 const digest = (s) => createHash("sha256").update(s).digest();
 /**
  * All a task's call may bring to a route, beside the route's own headers. Never more by default: some gateways take their
- * destination from a header, and the key would go there with the call. What OpenCode 2.6.7 sends besides these (traceparent, b3,
- * x-session-*, the other x-opencode-*, OpenRouter's http-referer and x-title) only traces or names the caller.
+ * destination from a header, and the key would go there with the call. One more is passed under its own rule below: OpenCode's
+ * subscription models require it. The rest of what OpenCode 2.6.7 sends (traceparent, b3, x-session-*, the other x-opencode-*,
+ * OpenRouter's http-referer and x-title) stays here.
  */
 const PASSED = ["accept", "content-type", "content-length", "user-agent", "anthropic-version", "anthropic-beta"];
 /**
