@@ -925,7 +925,10 @@ test("with nothing owed, an unanswered question ends the call after a minute, an
   await c.say("hm");
   await c.clock.advance(3000);
   c.call.offer({ body: "Backup finished." }, { signal: new AbortController().signal, project: async () => null });
-  await c.clock.advance(25_000);
+  await c.clock.advance(15_000);
+  c.on().speechStart(); // a noise: what waits is looked at again
+  c.on().turnEnd({ turn: 99 });
+  await c.clock.advance(10_000);
   assert.deepEqual(c.spoken(), [QUESTION]);
   await c.clock.advance(35_000);
   assert.deepEqual(c.ends().map((e) => e.code), ["silence"]);
