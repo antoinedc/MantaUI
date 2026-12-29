@@ -4789,3 +4789,98 @@ test("agent: a headless run is sent on the model carrying the agent's default ef
   assert.equal("model" in wire, false);
   assert.equal("sendModel" in wire, false);
 });
+
+// ---- a run on a machine (plan any-task-any-place, step 3) -------------------
+const MACHINE = { place: { on: "machine", key: "j:1" } };
+const EDIT = { access: "edit", model: { providerID: "anthropic", modelID: "opus" } };
+/** An edit routine whose first run's task is on a machine. */
+async function machineRun(extra = {}) {
+  const out = await jobRun({ ...EDIT, ...extra });
+  Object.assign(out.w.jobsDb.get(out.w.run(out.run.id).jobId), MACHINE);
+  return out;
+}
+
+test("a machine run's opening text says to report needsBox; a box-only or read-only run's doesn't", async () => {
+  const { w, r } = await machineRun();
+  assert.match(w.startedJobs[0].prompt, /only on the box[^]*needsBox[^]*NEVER report "nothing"/);
+  assert.equal("onBox" in w.startedJobs[0], false);
+  await assert.rejects(w.engine.update(r.id, { onBox: "yes" }), /onBox must be true or false/);
+  for (const extra of [{ ...EDIT, onBox: true }, { access: "read" }]) {
+    const other = await jobRun(extra);
+    assert.doesNotMatch(other.w.startedJobs[0].prompt, /needsBox/);
+    assert.equal(other.w.startedJobs[0].onBox, extra.onBox);
+  }
+});
+
+test("a machine run files its report and memory, and says where its changes are", async () => {
+  const { w, r, run } = await machineRun();
+  await w.report(run.sessionID, { memory: "baseline 12" });
+  await w.endJob(run.id, { filesChanged: 2, branch: "routine-digest-abc" });
+  assert.equal(w.run(run.id).status, "done");
+  assert.equal(w.run(run.id).report.title, "Signups up 18%");
+  assert.equal(w.memory.get(r.id), "baseline 12");
+  assert.ok(w.run(run.id).notes.includes("Changes are on branch routine-digest-abc"));
+});
+
+test("needsBox: nothing is shown, the routine stays on the box, the run is done once more there even with the box full", async () => {
+  const { w, r, run } = await machineRun();
+  await w.report(run.sessionID, { outcome: "nothing", memory: "kept?" });
+  assert.deepEqual(await w.report(run.sessionID, { needsBox: "the orders database", memory: "not this" }), { ok: true, rerun: true });
+  assert.equal(w.routine(r.id).onBox, true);
+  assert.equal(w.run(run.id).report, null, "an earlier report is not shown while the task winds down");
+  await assert.rejects(w.report(run.sessionID, { outcome: "nothing" }), /done again on the box/);
+  assert.equal(w.memory.get(r.id), "kept?", "a needsBox report writes no memory");
+  w.jobQueued = true; // the box is full
+  const job = await w.endJob(run.id);
+  const first = w.run(run.id);
+  assert.deepEqual([first.status, first.report, first.readAt !== null], ["skipped", null, true]);
+  assert.match(first.notes[0], /Needed the box.*the orders database/);
+  assert.deepEqual(await w.engine.routineResult({ ...job }), { post: false });
+  assert.equal(w.runs(r.id).length, 2);
+  assert.equal(w.startedJobs.length, 2);
+  assert.equal(w.startedJobs[1].onBox, true);
+  assert.equal(w.startedJobs[1].queueIfFull, true);
+  assert.doesNotMatch(w.startedJobs[1].prompt, /needsBox/);
+  const again = w.runs(r.id)[1];
+  assert.equal(again.status, "running", "it waits for a slot");
+  await assert.rejects(w.report(again.sessionID, { needsBox: "still" }), /already on Manta's box/);
+  await w.report(again.sessionID, { outcome: "nothing" });
+  await w.endJob(again.id);
+  assert.equal(w.runs(r.id).length, 2, "exactly once");
+  await w.tickAt(at(9, 0, 10, 31));
+  assert.equal(w.startedJobs[2].onBox, true, "later runs stay");
+});
+
+test("needsBox: a task that then fails is still run on the box; one the user stopped is not", async () => {
+  for (const [status, runs] of [["failed", 2], ["stopped", 1]]) {
+    const { w, r, run } = await machineRun();
+    await w.report(run.sessionID, { needsBox: "a file" });
+    await w.endJob(run.id, { status, error: "boom" });
+    assert.equal(w.runs(r.id).length, runs, status);
+  }
+});
+
+test("needsBox: another session, or another routine's run, can't move a routine", async () => {
+  const { w, r, run } = await machineRun();
+  const other = await w.make({ ...EDIT, name: "Other" });
+  await assert.rejects(w.report("ses_nobody", { needsBox: "x" }), /only works inside a routine run/);
+  await w.report(run.sessionID, { needsBox: "x" });
+  assert.deepEqual([w.routine(r.id).onBox, w.routine(other.id).onBox], [true, undefined]);
+});
+
+test("needsBox from a failed run recovery still holds: it is closed there and run again on the box at once", async () => {
+  const closed = [];
+  const { w, r, run } = await machineRun();
+  const held = await jobRun(EDIT, { extra: { recovery: { holdsRun: () => true, closeRun: (id) => closed.push(id) } } });
+  Object.assign(held.w.jobsDb.get(held.w.run(held.run.id).jobId), MACHINE);
+  await held.w.endJob(held.run.id, { status: "failed", error: "boom" });
+  await held.w.report(held.run.sessionID, { needsBox: "a file" });
+  await held.w.engine.drain();
+  assert.deepEqual(closed, [held.run.id]);
+  assert.equal(held.w.run(held.run.id).status, "skipped");
+  assert.equal(held.w.startedJobs.at(-1).onBox, true);
+  // without recovery holding it, an ended run takes no needsBox
+  await w.endJob(run.id, { status: "failed", error: "boom" });
+  await assert.rejects(w.report(run.sessionID, { needsBox: "a file" }), /already finished/);
+  assert.equal(w.routine(r.id).onBox, undefined);
+});

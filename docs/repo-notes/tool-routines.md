@@ -65,6 +65,12 @@ to/from routines. Key facts:
   events never drive it (`rebuildIndex` skips it); the job's end does (`afterJobEnded` → `settleFromJob` → `settleJobRun`; `reconcileJobRun` is the
   safety net). The routine lane is still `routinesConcurrency` (the run holds it while its task may wait for a box slot). A run's worktree, session and
   branch belong to the job record (`disposeRun` leaves them). No project → the old headless path, unchanged.
+- **Runs on a machine** (plan `docs/reviews/2026-12-29-plan-any-task-any-place.md`, step 3). A run that edits (its own worktree) and runs as a named agent may be
+  given a machine like any task (`runs/placement.mjs`; on a server of the user's own no agent is needed). Read-only runs stay on the box. The only routine route open to a machine is
+  `POST /api/routines/report` (`workers/tools.mjs`), with the session written from the run. A routine has no lead to keep it on the box, so `routine_create` / `routine_update` take
+  `onBox` (stored on the routine, passed to each run's job), and a run that may leave is told in its opening text (`MAY_LEAVE_PROMPT`) to report `needsBox` (a reason) rather than
+  "nothing" for what it can't check. `needsBox` (refused unless the run's task is off this computer): no report, no memory, the routine is marked `onBox`, the run ends
+  `skipped` with the reason as its first note, and one new run is put in line (none if one already waits); it is done again whatever the task came to, unless the user stopped it.
 - **The findings card** (`decideCard`, inside the run's finishing transaction; `routineResult` is what the job engine asks in `deliverJobResult`):
   needs-action = a filed or synthesized `findings` report (or a task that ended "needs a decision") with at least one NEW item → one card
   (`Routine <name> found: <first> (+N more)`, `resume:true` so Manta's turn starts); otherwise the job ends `completionDelivery:"withheld"` and
@@ -94,7 +100,7 @@ to/from routines. Key facts:
   job carrying optional `routineId` + a one-shot `preamble` (its memory); moving back
   deletes the job. An orphaned moved routine (follow-up gone/disabled) is disabled by
   `tick` and listed in `RoutinesSummary.orphaned`, never silently re-routed.
-- **Plugin tools** `routine_create/list/update/run/delete/report` (create / update take `kind`, report takes `escalate`) live in
+- **Plugin tools** `routine_create/list/update/run/delete/report` (create / update take `kind` and `onBox`, report takes `escalate` and `needsBox`) live in
   `docs/opencode-plugins-v2/manta/tools/routines.ts` (V2-only; no V1 twin — listed in
   `V2_ONLY` in `scripts/opencode-v2/plugin-pack.test.mjs`).
 - Tests: `src/server/routines.test.mjs` (injected fakes; never live opencode/tmux).

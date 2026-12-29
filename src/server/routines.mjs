@@ -29,6 +29,7 @@ import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { permissionKeysFor, mintSessionId } from "./delegate.mjs";
 import { neverLimits } from "./autonomy.mjs";
 import { jobModelOf } from "./jobModel.mjs";
+import { offBox } from "../shared/jobPlace.mjs";
 import { buildReport, bytesOf, instructionFiles } from "./contextReport.mjs";
 import { checkLookbackDays } from "./checkupSummaries.mjs";
 import { artifactVerdict, isAlreadyOpen, isQuietWatchRun } from "./work/routineReports.mjs";
@@ -70,6 +71,7 @@ export const FULL_TEXT_NEWEST_RUNS = 3;
 const MEMORY_DIFF_KEEP_LINES = 3;
 const MEMORY_DIFF_LINE_CHARS = 200;
 export const MAX_REPORT_CALLS = 3;
+const NEEDS_BOX_CHARS = 400;
 /** A run with no agent: nothing to resolve (and no await, so a start with no agent takes the steps it always did). */
 const NO_AGENT = Object.freeze({ agentKey: null, seat: "", instructionsBytes: 0, unavailable: null });
 export const ITEMS_MAX = 20;
@@ -192,11 +194,21 @@ export const WATCH_PROMPT = [
   "",
 ];
 
+/** What a run that may be given a machine is told: a false "all clear" for something only the box has is the risk. */
+export const MAY_LEAVE_PROMPT = [
+  "## You may be running away from Manta's box",
+  "This run may be on a separate machine with only a checkout of the project (your task notes say where you work).",
+  "If anything the instructions need exists only on the box (a file that isn't in this checkout, a database, a local service, a login, a tool that isn't installed),",
+  'call `routine_report` with `needsBox` set to the reason. The routine then runs on the box, and this run is done again there.',
+  'NEVER report "nothing" or "all clear" for something you could not check. If `routine_report` has no `needsBox`, report "findings" and say what you could not check.',
+  "",
+];
+
 /**
  * The opening prompt of a run (spec §4.2) — pure. The memory block is DATA the model
  * wrote earlier, delimited and labelled so an instruction inside it is not obeyed.
  */
-export function buildRunPrompt(routine, memory, run) {
+export function buildRunPrompt(routine, memory, run, { mayLeave = false } = {}) {
   const when = run.startedAt ?? run.queuedAt;
   const mem = typeof memory === "string" && memory.trim() ? memory.trim().replaceAll("MEMORY>>>", "MEMORY>> >") : "(nothing yet — this is the first run)";
   return [
@@ -216,6 +228,7 @@ export function buildRunPrompt(routine, memory, run) {
     "",
     ...(run.unreadPrompt ? [...String(run.unreadPrompt).split("\n"), ""] : []),
     ...openItemsBlock(routine.openItems),
+    ...(mayLeave ? MAY_LEAVE_PROMPT : []),
     "## When you are done",
     "Call the `routine_report` tool exactly once, as your last action, with:",
     '- outcome: "findings" if anything deserves the user\'s attention, otherwise "nothing"',
@@ -886,6 +899,10 @@ function cleanInput(input, { partial, isDirectory, now }) {
   if (has("enabled")) {
     if (typeof input.enabled !== "boolean") throw bad("Enabled must be true or false.");
     out.enabled = input.enabled;
+  }
+  if (has("onBox")) {
+    if (typeof input.onBox !== "boolean") throw bad("onBox must be true or false.");
+    out.onBox = input.onBox;
   }
   if (has("createdFrom")) {
     const cf = input.createdFrom;
@@ -1636,6 +1653,7 @@ export function createRoutinesEngine(deps) {
         notify: rest.notify,
         rollUp: rest.rollUp,
         reportKind: rest.reportKind,
+        ...(rest.onBox ? { onBox: true } : {}),
         enabled,
         destination: { type: "new-session" },
         catchUpHours: rest.catchUpHours,
@@ -2154,7 +2172,9 @@ export function createRoutinesEngine(deps) {
         throw new Error(`Couldn't open the ${project.name ?? "project"} chat: ${humanError(e)}`);
       }
       await repairChatFolder(chat.sessionId, routine, project);
-      const openingText = buildOpeningText(buildRunPrompt(routine, run.memoryAtStart, run), { seat, unavailable });
+      // only a run with its own worktree can be given a machine (placement.mjs)
+      const mayLeave = routine.access === "edit" && !routine.onBox;
+      const openingText = buildOpeningText(buildRunPrompt(routine, run.memoryAtStart, run, { mayLeave }), { seat, unavailable });
       const jobId = `job_${randomBytes(16).toString("hex")}`;
       const saved = await patchRun(run.id, { agentKey, openingText, jobId, via: "job", projectSlug: project.slug, chat: { sessionId: chat.sessionId, chatName: chat.chatName ?? project.name ?? "project" } });
       if (!saved) return;
@@ -2170,6 +2190,7 @@ export function createRoutinesEngine(deps) {
         ...(agentKey ? { agent: agentKey } : {}),
         maxDurationMinutes: RUN_JOB_MINUTES,
         queueIfFull: true,
+        ...(routine.onBox ? { onBox: true } : {}),
         routine: { routineId: routine.id, runId: run.id },
         ...(routine.itemId ? { itemRef: { item: routine.itemId, project: null } } : {}), // the item the routine's runs are for (else the box keeps one item per routine)
         premint: { jobId, childSessionId: run.sessionID, launchMessageId: `msg_${randomBytes(16).toString("hex")}`, completionMessageId: `msg_${randomBytes(16).toString("hex")}` },
@@ -2594,6 +2615,16 @@ export function createRoutinesEngine(deps) {
    */
   function finalize(store, run, status, error, ctx = {}) {
     const t = now();
+    // a run that needed the box has no result: whatever its task came to, it is done again there ("cancelled": the person stopped it)
+    if (run.needsBox && status !== "cancelled") {
+      run.endedAt = t;
+      run.question = null;
+      delete run.phaseSince;
+      asks.delete(run.id);
+      if (ctx.tokens != null) run.tokens = ctx.tokens;
+      runAgainOnBox(store, run, t, ctx.touch);
+      return;
+    }
     run.status = status;
     run.error = error ?? null;
     run.endedAt = t;
@@ -2616,6 +2647,21 @@ export function createRoutinesEngine(deps) {
     if (ctx.keepWorktree && run.worktree) run.notes.push(`Changes are on branch ${run.worktree.branch}`);
   }
 
+  /** End `run` unshown and put its routine in line again (on the box: the routine says so), unless a run of it already waits. */
+  function runAgainOnBox(store, run, t, touch) {
+    run.status = "skipped";
+    run.report = null;
+    run.error = null;
+    run.endedAt ??= t;
+    run.readAt = t;
+    // (first: a skipped run's page shows its first note)
+    run.notes.unshift(`Needed the box, so it is run again there: ${run.needsBox}`);
+    const routine = store.routines.find((r) => r.id === run.routineId);
+    if (!routine || store.runs.some((r) => r.routineId === routine.id && r.status === "queued")) return;
+    const next = makeRun(store, routine, run.trigger, t, { projectName: run.projectName });
+    touch?.({ routineId: routine.id, runId: next.id });
+  }
+
   /** Terminal transition with its I/O: tokens + worktree state before, cleanup + notify + next dispatch after. */
   async function terminate(runId, status, error, { startup = null, notes = [], report = null, via = null } = {}) {
     const before = (await readStore()).runs.find((r) => r.id === runId);
@@ -2634,6 +2680,11 @@ export function createRoutinesEngine(deps) {
       if (job?.worktree && job.branch && !run.worktree) run.worktree = { path: job.worktree, branch: job.branch, baseSha: job.baseSha ?? "" };
       finalize(store, run, status, error, { tokens, notes, keepWorktree: (!!wt && !wt.clean) || (!!job?.worktree && (job.filesChanged ?? 0) > 0), touch, endedBlocked: job?.endedBlocked === true, ...(report ? { report } : {}) });
       const routine = store.routines.find((r) => r.id === run.routineId);
+      // a machine run has no worktree on the box: its changes are on the branch it sent back, or still on the machine
+      if (job && offBox(job) && !run.needsBox && (job.filesChanged ?? 0) > 0) {
+        const where = job.place.note ?? (job.branch ? `Changes are on branch ${job.branch}` : null);
+        if (where) run.notes.push(where);
+      }
       if (job) {
         if (job.contextReport && !run.contextReport) run.contextReport = job.contextReport;
         Object.assign(run, modelOfJob(job));
@@ -3085,7 +3136,44 @@ export function createRoutinesEngine(deps) {
     }
   }
 
-  async function report({ sessionID, outcome, title, summary: sum, body, memory, items, escalate } = {}) {
+  /**
+   * `needsBox`: this machine run needs something only the box has. Nothing of it is shown or remembered; the routine is marked `onBox`
+   * and the run is done once more, there. Refused for a run that is on the box already, so there is never a second rerun.
+   */
+  async function reportNeedsBox(sessionID, needsBox) {
+    const reason = typeof needsBox === "string" ? needsBox.trim() : "";
+    if (!reason || reason.length > NEEDS_BOX_CHARS) throw bad(`needsBox is the reason, in ${NEEDS_BOX_CHARS} characters at most`);
+    const before = (await readStore()).runs.find((r) => r.sessionID === sessionID);
+    if (!before) throw bad("routine_report only works inside a routine run");
+    const job = before.via === "job" ? await currentJob(before) : null;
+    if (!offBox(job)) {
+      throw bad('This run is already on Manta\'s box, so there is nowhere else to run it. File your report without needsBox: say what you could not check, with outcome "findings", never "nothing".');
+    }
+    let recovered = null;
+    await txn(async (store, touch) => {
+      const run = store.runs.find((r) => r.id === before.id);
+      const routine = run && store.routines.find((r) => r.id === run.routineId);
+      const recovering = !!run && stillRecovering(run);
+      if (!routine || (!isLive(run) && !recovering)) throw bad("this run has already finished");
+      routine.onBox = true;
+      routine.updatedAt = now();
+      run.needsBox = reason;
+      run.report = null;
+      if (recovering) {
+        runAgainOnBox(store, run, now(), touch);
+        recovered = run.id;
+      }
+      touch({ routineId: run.routineId, runId: run.id });
+    });
+    if (recovered) {
+      recovery.closeRun(recovered);
+      track(dispatch());
+    }
+    return { ok: true, rerun: true };
+  }
+
+  async function report({ sessionID, outcome, title, summary: sum, body, memory, items, escalate, needsBox } = {}) {
+    if (needsBox !== undefined && needsBox !== null && needsBox !== "") return reportNeedsBox(typeof sessionID === "string" ? sessionID : "", needsBox);
     let recovered = null; // the run a late report closes
     let late = null; // the report of a run that had already ended (within the grace window): its artifact is made again, as a newer version
     const answer = await txn(async (store, touch) => {
@@ -3094,6 +3182,7 @@ export function createRoutinesEngine(deps) {
       const t = now();
       const recovering = stillRecovering(run);
       const graceful = recovering || (isTerminal(run) && run.endedAt != null && t - run.endedAt < REPORT_GRACE_MS && run.status !== "skipped");
+      if (run.needsBox) throw bad("this run is done again on the box: there is nothing more to file here");
       if (!isLive(run) && !graceful) throw bad("this run has already finished");
       if (run.reportCount >= MAX_REPORT_CALLS) throw bad(`routine_report was already called ${MAX_REPORT_CALLS} times for this run`);
       if (outcome !== "findings" && outcome !== "nothing") throw bad('outcome must be "findings" or "nothing"');
