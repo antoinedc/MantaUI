@@ -1,9 +1,9 @@
 // When a line is checked (spec 2026-12-28-lines-sort-themselves §2.4) and the writing of what was found (§2.7). An event only names
 // candidates; `tick`, run by the asks sweep, looks at those that are ready. No timer of its own.
 import { isWaiting } from "../text.mjs";
-import { askOfSession } from "../work.mjs";
+import { askOfSession, checkKey as key } from "../work.mjs";
 import { buildPacket, hashOf, lineFamily } from "./packet.mjs";
-import { byRules, method as versionA } from "./method.mjs";
+import { NO_CARD, byRules, method as versionA } from "./method.mjs";
 
 const QUIET_MS = 60_000; // since the line's last event
 const APART_MS = 10 * 60_000; // between two calls for one line
@@ -13,7 +13,6 @@ export const CALLS_A_DAY = 150;
 const TRIES = 3; // per hash
 const URGENT = new Set(["merge", "answer", "date"]);
 const DAY_KEY = "ask:checkDay";
-const key = (id) => `ask:check:${id}`;
 
 export function createChecker({
   on, handle, store, work, factsOf, generate, modelFor, rules, lineProjects, thread, readMessage, replyOf, isRunning, listInbox, publish,
@@ -136,7 +135,8 @@ export function createChecker({
         : cleared;
       const changes = verdict.do !== "ask" || facts.needs || facts.wait;
       if (changes) store.update(a.id, patch);
-      keep(key(a.id), { ...record, hash: changes ? after(facts, patch) : hash, ...(verdict.do === "ask" ? { pick: verdict.reason } : {}) });
+      const pick = verdict.do === "ask" ? { pick: verdict.reason, ...(verdict.reason === NO_CARD ? { card: true } : {}) } : {};
+      keep(key(a.id), { ...record, hash: changes ? after(facts, patch) : hash, ...pick });
       return true;
     });
     if (!written) return false;

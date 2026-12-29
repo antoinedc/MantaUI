@@ -58,6 +58,9 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   Besides the operations above it has `{op:"wait", ask, what, until?}` (what the line waits for; `until` a date or date and time at least an
   hour ahead) and `{op:"needs", ask, what}` (the one action only the user can take). Same callers as `now`. Each replaces the other, and
   both are cleared when the line ends or reopens, gets a sub-line, or the user writes about it (added or written inside).
+  Every decision is asked with a question card, so `needs` is refused while the line has one open (or one held on its work item), and
+  when its sentence asks for a decision (`asksDecision`, text.mjs). The checker writes no such sentence either: it asks the line's
+  conversation through `pickUp`.
 - Only the line a subject belongs to answers it: a working conversation passes the rest on and says just where it went (`ASK_WORK_RULES`,
   `../agents.mjs`). The box does not enforce this.
 - `work.mjs`: the working conversations. One has no window: where no workspace holds its folder, its launches use the main conversation's. It works in the main conversation's folder; where that
@@ -65,7 +68,10 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
 - Picking up a line that stands still (`work.mjs`). `pickUp([{line, reason}])` asks each line's conversation to get it moving: its own, or
   ONE message per main conversation with all its lines, at most one every two hours, only while it is idle and no message of the project is
   being read. That message is posted as a task's result is: no app shows it, and what its reply launches is tied to no line (`ties.mjs`).
-  It leaves out a line with work, a question card or a prompt on its way, counts each try in the transaction that queues it, and
+  A pick-up into a main conversation names its lines in its metadata, and a line the checker sent back for a missing card goes in a
+  message of its own, so a card asked in that reply has one certain line.
+  It leaves out a line with work, a question card or a prompt on its way, and a line a main conversation leads while that conversation
+  (handed-off parts included) has an open card tied to no line (the "nothing has started" note leaves that one out too). It counts each try in the transaction that queues it, and
   hands a line whose conversation is gone to the user. The sweep is its safety net: an open line with no `needs` and no wait still due, after
   two hours without movement, then two hours later; 15 minutes after the second try it shows under Needs you ("Manta couldn't get this
   going"). A wait without `until` is looked at after 7 days. Tries start again only when the user writes about the line, a run is tied to it
@@ -81,7 +87,8 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   working conversations of open lines.
 - `ties.mjs`: what a main conversation makes names no line. `tieLoose(session)` fills the rows that hold none, when an untied task is
   announced and at each turn end, from the user messages that reply answers (`message`) and the task results that started it (`result`),
-  counted together. A line backed by results alone (`result`) was itself inferred, so it carries only to the same work (`carries`): a task on
+  counted together. For a question card only, a pick-up that started the reply counts as the lines it names; for everything else it
+  leads to no line. A line backed by results alone (`result`) was itself inferred, so it carries only to the same work (`carries`): a task on
   the same item as a task already on that line, started from its branch (`branchedFrom`, asked for by name), or whose brief names its branch (not a single
   plain word), commit, job id or session id; an item only when its own tasks are on that line and no other. The brief is what Manta wrote
   (`taskBrief ?? prompt` on the job record; with the record gone only the same item counts), never the stored prompt, which holds recent chat.
