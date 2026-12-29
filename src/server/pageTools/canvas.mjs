@@ -229,6 +229,7 @@ export function canvasFrame(window, document, parent) {
     var gap = NAMEROOM;
     var best = null;
     base.style(plane, "transform", "none");
+    var under = tools && tools.shown() ? 36 : 0; // more room below the boards, so that the toolbar covers none of them
     for (var pass = 0; pass < 2; pass++) {
       margins(gap);
       best = null;
@@ -236,7 +237,7 @@ export function canvasFrame(window, document, parent) {
         var width = widths[i] ? Math.round(widths[i]) + "px" : "max-content";
         base.style(plane, "width", width);
         var b = bounds(gap);
-        var s = Math.min((W - 24) / (b.r - b.l), (H - 48) / (b.b - b.t), FITZOOM);
+        var s = Math.min((W - 24) / (b.r - b.l), (H - 48 - under) / (b.b - b.t), FITZOOM);
         if (!best || s > best.s + 0.001) best = { s: s, width: width, b: b };
       }
       var need = Math.ceil(NAMEROOM / Math.max(best.s, 0.05));
@@ -245,9 +246,9 @@ export function canvasFrame(window, document, parent) {
     }
     base.style(plane, "width", best.width);
     var w = (best.b.r - best.b.l) * best.s, h = (best.b.b - best.b.t) * best.s;
-    var tall = full ? H : Math.min(H, Math.ceil(h) + 48);
+    var tall = full ? H : Math.min(H, Math.ceil(h) + 48 + under);
     if (!full) base.style(cv, "height", tall + "px");
-    z = { s: best.s, x: (W - w) / 2 - best.b.l * best.s, y: 8 + Math.max(0, (tall - 48 - h) / 2) - best.b.t * best.s };
+    z = { s: best.s, x: (W - w) / 2 - best.b.l * best.s, y: 8 + Math.max(0, (tall - 48 - under - h) / 2) - best.b.t * best.s };
     return true;
   }
   function dress(next) {
@@ -711,6 +712,8 @@ export function canvasFrame(window, document, parent) {
     tools: function (api) { tools = api; },
     info: function () { return { cv: cv, valid: valid && !!cv, narrow: narrow, full: !!full, boards: count }; },
     refit: refit,
+    /** The toolbar came or went: fit again, unless the person has moved the view. */
+    relayout: function () { if (cv && !moved) layout(); },
     /** The boards' names and the zoom figure above whatever was shown after them. */
     raiseNames: function () { if (overlay && overlay.isConnected) raise(overlay); },
     /** Which of them an event is on: a board (its name), "figure", or null. */

@@ -1034,7 +1034,10 @@ export function toolsKit(window, document, parent, canvas) {
     if (now !== "use" && was === "use" && focused && focused !== document.body && focused !== host && focused.blur && focused.closest("[data-manta-board]")) focused.blur();
     if (now !== was) { hovered = null; outside = false; }
     if (app.can === "none") close();
-    else if (!host) build();
+    else if (!host) {
+      build();
+      canvas.relayout();
+    }
     apply();
     if (host) {
       host.toggleAttribute("data-dark", app.dark);
@@ -1059,6 +1062,7 @@ export function toolsKit(window, document, parent, canvas) {
     host.remove();
     host = shadow = ui = null;
     deps.pins.raise(!!info().full);
+    canvas.relayout();
   }
 
   var handle = guard(event);
@@ -1067,6 +1071,7 @@ export function toolsKit(window, document, parent, canvas) {
   if (canvas.tools) canvas.tools({
     glass: function (e) { return mine(e) && !!shadow && !!targetOf(e) && targetOf(e).className === "glass"; },
     ours: mine,
+    shown: function () { return !!host; },
     surface: function (e) { return mine(e) && shadow.activeElement === ui.surface; },
     focused: function () { return !!host && document.activeElement === host; },
     tool: function () { return effective(); },

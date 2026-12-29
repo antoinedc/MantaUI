@@ -71,14 +71,16 @@ const EXAMPLE = `<!doctype html><html><head><meta charset="utf-8"><meta name="vi
 <div id="mbar"><button type="button" data-manta-control="state" data-manta-value="ready" data-manta-shows="ready" aria-pressed="true">Usual case</button> <button type="button" data-manta-control="state" data-manta-value="full" data-manta-shows="full" aria-pressed="false">Limit reached</button></div>
 <div data-manta-canvas><div class="plane">${["A", "B", "C"].map((n) => board("Board " + n)).join("")}</div></div>
 <script>document.getElementById("mbar").addEventListener("click",function(e){var v=e.target.dataset.mantaValue;if(!v)return;document.querySelectorAll("[data-result]").forEach(function(r){r.hidden=r.dataset.result!==v});document.querySelectorAll("#mbar button").forEach(function(b){b.setAttribute("aria-pressed",String(b.dataset.mantaValue===v))})})</script></body></html>`;
-const REAL = fs.readFileSync(new URL("../../docs/screens/servers/freestyle-mockup.html", import.meta.url), "utf8")
-  .replace('<div class="stage"><div class="frame">', '<div class="stage" data-manta-canvas><div><div class="frame" data-manta-board="Servers">')
-  .replace(/(<\/div>\s*<\/div>)(?![\s\S]*<div class="frame")(?=\s*<script)/, "$1</div>");
-
+// a real mockup of this repository, with its one screen declared a board
+const REAL = fs.readFileSync(new URL("../../docs/screens/servers/freestyle-mockup.html", import.meta.url), "utf8").replace('<div class="frame">', '<div class="frame" data-manta-board="Servers">');
+// the policy the box serves a page with (`src/server/artifactPages.mjs`): a locked frame, no network
+const CSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'";
+let requests = [];
 const server = http.createServer((req, res) => {
   const served = (html) => withPageScripts(html).replace("<head>", "<head>" + OPEN);
   const body = req.url === "/page" ? served(PAGE) : req.url === "/noboard" ? served(NOBOARD) : req.url === "/example" ? served(EXAMPLE) : req.url === "/real" ? served(REAL) : APP;
-  res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+  requests.push(req.url);
+  res.writeHead(200, { "content-type": "text/html; charset=utf-8", ...(body === APP ? {} : { "content-security-policy": CSP }) });
   res.end(body);
 });
 await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
@@ -382,6 +384,8 @@ for (const [label, extra, init] of [["mouse 1280", {}], ["dark 1280", { colorSch
   const dark = label.startsWith("dark");
   await t.send({ can: "all", tool: "use", dark });
   const orig = await snap(t);
+  await t.wait(200);
+  check(label + ": fitted, the toolbar lies over no board", await inUi(t, (root) => { const d = root.querySelector("[aria-label=Tools]").getBoundingClientRect(); return [...document.querySelectorAll("[data-manta-board]")].every((b) => b.getBoundingClientRect().bottom <= d.top); }));
   const go = await t.rect(A + ".go");
   check(label + ": one toolbar, Use pressed, every tool has a name", (await ui(t, "[aria-label=Tools]").count()) === 1 && (await ui(t, "button[aria-pressed=true]").count()) === 1 &&
     (await ui(t, "button[data-tool]").evaluateAll((l) => l.every((b) => b.getAttribute("aria-label") && b.dataset.tip))) && /· V/.test(await t.button("move").getAttribute("data-tip")));
@@ -598,6 +602,173 @@ for (const [label, extra, init] of [["mouse 1280", {}], ["dark 1280", { colorSch
   await t.key("Escape");
   check("keys: and Esc deselects it", (await SEL(t)) === "", await SEL(t));
   check("keys: no console message", t.errors.length === 0, t.errors.join("; "));
+  await t.context.close();
+}
+
+// phone.mjs: 390 wide, by finger, light and dark
+for (const scheme of ["light", "dark"]) {
+  const label = "phone " + scheme;
+  const t = await open({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2, colorScheme: scheme }, "/example");
+  const cdp = await t.context.newCDPSession(t.page);
+  const touch = (type, x, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y, id: 1 }] });
+  const swipe = async (x0, y0, x1, y1) => { await touch("touchStart", x0, y0); for (let i = 1; i <= 10; i++) { await touch("touchMove", x0 + ((x1 - x0) * i) / 10, y0 + ((y1 - y0) * i) / 10); await t.page.waitForTimeout(16); } await touch("touchEnd"); await t.wait(400); };
+  const mid = async (sel) => { await t.frame.locator(sel).first().evaluate((e) => e.scrollIntoView({ block: "center" })); await t.wait(250); return t.rect(sel); };
+  const tap = async (sel) => { const r = await mid(sel); await t.page.touchscreen.tap(r.cx, r.cy); await t.wait(350); };
+  const scrollY = () => t.frame.evaluate(() => window.scrollY);
+  await t.send({ can: "all", tool: "use", dark: scheme === "dark" });
+  const orig = await snap(t);
+  const buttons = await ui(t, "button[data-tool]:visible").evaluateAll((l) => l.map((b) => [b.dataset.tool, b.offsetWidth, b.offsetHeight]));
+  check(label + ": four tools, each a 44 px target; no hand, no draw", buttons.map((b) => b[0]).join() === "use,move,text,comment" && buttons.every((b) => b[1] >= 44 && b[2] >= 44), JSON.stringify(buttons));
+  check(label + ": no sideways overflow, no zoom figure; the boards stack", await t.frame.evaluate(() => { const r = [...document.querySelectorAll("[data-manta-board]")].map((b) => b.getBoundingClientRect()); const c = document.querySelector("[data-manta-canvas-ui]"); return document.documentElement.scrollWidth <= innerWidth && r[1].top >= r[0].bottom && r[2].top >= r[1].bottom && (!c || !document.querySelector("[data-manta-canvas]").style.transform); }));
+  await tap(A + ".go");
+  check(label + ": Use: a tap presses the mockup's button", (await t.frame.evaluate(() => window.started)) === 1);
+  await t.button("move").tap(); await t.wait(300);
+  await t.log();
+  const seen = [];
+  for (let i = 0; i < 4; i++) { await tap(A + ".row b"); seen.push((await SEL(t))); }
+  check(label + ": a tap selects the outer part, each further tap goes one level in", new Set(seen).size >= 3 && seen.every(Boolean) && /web-preview/.test(seen[3]), seen.join(" > "));
+  check(label + ": going in does not start typing by itself", await t.frame.evaluate(() => !document.querySelector("[contenteditable]")));
+  await tap(A + ".row b");
+  check(label + ": a tap on the selected text edits it in place", await t.frame.evaluate(() => document.activeElement.isContentEditable));
+  await t.page.keyboard.type("api");
+  await shot(t, "390-" + scheme + "-typing");
+  await t.button("move").tap(); await t.wait(400);
+  check(label + ": a tap on the toolbar keeps the text", (await t.frame.locator(A + ".row b").first().textContent()) === "api" && (await kept(t)) === 1);
+  const inSight = () => inUi(t, (root) => { const r = root.querySelector(".dock").getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth; });
+  const y0 = await scrollY(), had = await SEL(t);
+  await swipe(195, 600, 195, 420);
+  check(label + ": with Move on, a swipe still scrolls the page and leaves the selection", (await scrollY()) - y0 > 60 && (await SEL(t)) === had, `${(await scrollY()) - y0} ${had} / ${await SEL(t)}`);
+  check(label + ": the toolbar stays in sight while the boards scroll", await inSight());
+  await tap(A + ".row:nth-child(2) b");
+  check(label + ": once inside, a tap picks at that level", /api-worker/.test(await SEL(t)), await SEL(t));
+  const order = () => t.frame.evaluate((s) => [...document.querySelector(s).children].map((e) => e.querySelector("b")?.textContent || "more").join(">"), A + ".rows");
+  const row = await mid(A + ".row:nth-child(2)");
+  const y1 = await scrollY();
+  await swipe(row.x + row.w / 2, row.cy, row.x + row.w / 2, row.cy + row.h + 6);
+  check(label + ": a finger drag moves the selected element, and the page stays", (await order()) === "api>docs-build>api-worker>more" && (await scrollY()) === y1, await order());
+  const handle = () => inUi(t, (root) => { const e = root.querySelector('[data-h="se"]'), r = e.getBoundingClientRect(), a = getComputedStyle(e, "::after"); return [r.left + r.width / 2, r.top + r.height / 2, r.width - 2 * parseFloat(a.left)]; });
+  const h = await handle();
+  check(label + ": a handle is a 44 px target", h[2] >= 44, String(h[2]));
+  const s0 = await ui(t, ".ssize").textContent();
+  await swipe(h[0] + 8, h[1] + 8, h[0] - 40, h[1] + 26);
+  check(label + ": a finger drag on a corner resizes", (await ui(t, ".ssize").textContent()) !== s0, s0 + " => " + (await ui(t, ".ssize").textContent()));
+  await t.button("text").tap(); await t.wait(300);
+  await tap(B + ".title");
+  check(label + ": Text: one tap edits a text", await t.frame.evaluate(() => document.activeElement.classList.contains("title") && document.activeElement.isContentEditable));
+  await t.page.keyboard.type("Yours");
+  await t.button("comment").tap(); await t.wait(400);
+  check(label + ": switching tools keeps the text", (await t.frame.locator(B + ".title").textContent()) === "Yours");
+  await t.log();
+  await tap(B + ".foot");
+  await one(t, label + ": Comment by finger", "note", ["on an element", (m) => !!m.target]);
+  await shot(t, "390-" + scheme + "-comment");
+  await t.page.evaluate(() => { window.app.changes = []; }); await t.send({ tool: "use" }); await t.wait(400);
+  check(label + ": an empty list gives back the delivered page exactly", (await snap(t)) === orig);
+  await t.button("use").tap(); await t.wait(); await tap(A + ".go");
+  check(label + ": back on Use, the mockup works", (await t.frame.evaluate(() => window.started)) === 2);
+  check(label + ": no console message", t.errors.length === 0, t.errors.join("; "));
+  await t.context.close();
+}
+
+// locked-frame.mjs: one of each edit, in the box's locked frame (its sandbox and page policy), then taken back and given again; light and dark
+for (const scheme of ["light", "dark"]) {
+  const label = "frame " + scheme;
+  requests = [];
+  const t = await open({ viewport: { width: 1440, height: 1000 }, colorScheme: scheme }, "/example");
+  check(label + ": locked (no storage, no origin)", await t.frame.evaluate(() => { try { localStorage.x = 1; return false; } catch { return origin === "null"; } }));
+  await t.send({ can: "all", tool: "move", dark: scheme === "dark" });
+  const orig = await snap(t);
+  await pickPart(t, A + ".meter"); await t.key("Control+Shift+ArrowDown"); await t.key("ArrowDown"); await t.wait(350);
+  await pickPart(t, B + ".row:nth-child(3)");
+  const r = await t.rect(B + ".row:nth-child(3)"), above = await t.rect(B + ".row:nth-child(2)");
+  await t.page.mouse.move(r.cx, r.cy); await t.page.mouse.down(); await t.page.mouse.move(r.cx, r.cy - 8, { steps: 3 }); await t.page.mouse.move(r.cx, above.y + 6, { steps: 8 }); await t.page.mouse.up(); await t.wait(350);
+  check(label + ": a dragged row lands where the line showed", (await t.frame.evaluate((q) => [...document.querySelector(q).children].map((e) => e.querySelector("b")?.textContent || "more").join(">"), B + ".rows")) === "web-preview>docs-build>api-worker>more");
+  await pickPart(t, B + ".title"); await t.key("Enter"); await t.page.keyboard.type("Mine"); await t.key("Enter");
+  await t.wait(8200); // the sentence about the move goes: until then it lies over the foot of the boards
+  await pickPart(t, B + ".foot"); await t.key("Delete");
+  await t.send({ tool: "pen" });
+  const m = await t.rect('[data-manta-board="Board C"] .meter');
+  await t.page.mouse.move(m.cx - 40, m.cy); await t.page.mouse.down(); for (let i = 0; i <= 20; i++) await t.page.mouse.move(m.cx - 40 * Math.cos((i / 20) * 6.3), m.cy - 14 * Math.sin((i / 20) * 6.3)); await t.page.mouse.up(); await t.wait();
+  check(label + ": the pen draws with the library (a filled outline)", (await ui(t, ".ink [data-key] path.fillink").count()) === 1);
+  check(label + ": five changes, as the app keeps them", (await kept(t)) === 5, String(await kept(t)));
+  await t.wait(400);
+  const full = await snap(t);
+  const list = await t.page.evaluate(() => window.app.changes);
+  await t.page.evaluate(() => { window.app.changes = []; }); await t.send(); await t.wait(400);
+  check(label + ": taking all of it back gives the delivered page exactly", (await snap(t)) === orig);
+  await t.page.evaluate((l) => { window.app.changes = l; }, list); await t.send(); await t.wait(400);
+  check(label + ": the same list gives the same preview again", (await snap(t)) === full);
+  await t.send({ tool: "use" });
+  const go = await t.rect(A + ".go"); await t.click(go.cx, go.cy);
+  check(label + ": the mockup still works after edits", (await t.frame.evaluate(() => window.started)) === 1);
+  check(label + ": no request beyond the page", requests.join() === "/,/example", requests.join());
+  check(label + ": no console message", t.errors.length === 0, t.errors.join("; "));
+  await t.context.close();
+}
+
+// a real mockup of this repository with one board: a plain page, no Hand, no zoom figure
+{
+  const t = await open({ viewport: { width: 1440, height: 900 } }, "/real");
+  await t.send({ can: "all", tool: "use" });
+  const tools = await ui(t, "[aria-label=Tools] button").evaluateAll((l) => l.map((b) => b.dataset.tool));
+  check("real: no Hand with one board", tools.join() === "use,move,text,comment,draw", tools.join());
+  await t.send({ tool: "move" }); await t.log();
+  const h = await t.frame.evaluate(() => { const e = document.querySelector("[data-manta-board] h1, [data-manta-board] h2"); e.id = e.id || "first-heading"; return "#" + e.id; });
+  await pickPart(t, h); await t.key("Enter"); await t.page.keyboard.type("Machines"); await t.key("Enter");
+  await one(t, "real: a heading reworded", "edit", ["new words", (m) => m.set.text.to === "Machines"]);
+  await t.key("Delete");
+  await one(t, "real: and deleted", "edit", ["gone", (m) => m.set.gone === true]);
+  await t.send({ tool: "comment" }); await t.log(); await t.wait(8200);
+  const p = await t.frame.locator("[data-manta-board] p:visible").first(); await p.scrollIntoViewIfNeeded(); await t.wait(300);
+  const box = await p.boundingBox(), add = { x: box.x, cy: box.y + box.height / 2 };
+  await t.click(add.x + 10, add.cy);
+  await one(t, "real: a comment", "note", ["on an element", (m) => !!m.target]);
+  await shot(t, "1440-real");
+  check("real: no console message", t.errors.length === 0, t.errors.join("; "));
+  await t.context.close();
+}
+
+// §5 of the plan: composing, a text the page removes while it is typed, and contrast
+{
+  const t = await open({ viewport: { width: 1280, height: 900 } }, "/example");
+  await t.send({ can: "all", tool: "text" });
+  let r = await t.rect(A + ".title"); await t.click(r.cx, r.cy);
+  const cdp = await t.context.newCDPSession(t.page);
+  await cdp.send("Input.imeSetComposition", { text: "にほん", selectionStart: 3, selectionEnd: 3 });
+  await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 229 });
+  await t.wait();
+  check("composing: the Enter that ends a composition does not end the edit", await t.frame.evaluate(() => !!document.querySelector("[contenteditable]")));
+  await cdp.send("Input.insertText", { text: "日本" });
+  await t.log(); await t.key("Enter");
+  await one(t, "composing: then Enter keeps it", "edit", ["the composed words", (m) => m.set.text.to === "日本"]);
+  await t.send({ tool: "text" });
+  r = await t.rect(B + ".title"); await t.click(r.cx, r.cy); await t.page.keyboard.type("Half typed"); await t.log();
+  await t.frame.evaluate((q) => document.querySelector(q).remove(), B + ".title"); await t.wait(300);
+  await one(t, "the page removes the text being typed", "edit", ["the words are kept", (m) => m.set.text.to === "Half typed"]);
+  check("the page removes the text: nothing is left editable, no error", (await t.frame.evaluate(() => !document.querySelector("[contenteditable]"))) && t.errors.length === 0, t.errors.join("; "));
+  await t.context.close();
+}
+for (const scheme of ["light", "dark"]) {
+  const t = await open({ viewport: { width: 1280, height: 900 }, colorScheme: scheme }, "/example");
+  await t.send({ can: "all", tool: "move", dark: scheme === "dark" });
+  await pickPart(t, A + ".go"); for (let i = 0; i < 8; i++) await t.key("Control+ArrowUp");
+  await t.key("ArrowUp");
+  const low = await inUi(t, (root) => {
+    const rgb = (c) => c.match(/[\d.]+/g).map(Number);
+    const lum = (c) => { const [r, g, b] = rgb(c).slice(0, 3).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+    const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+    const bg = (e) => { for (; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; if (rgb(c)[3] !== 0) return c; } return "rgb(255,255,255)"; };
+    const out = [];
+    const add = (name, fg, back) => out.push([Math.round(ratio(fg, back) * 100) / 100, name]);
+    for (const [sel, name] of [[".sname", "name"], [".ssize", "size"], [".status", "status"]]) { const e = root.querySelector(sel); if (!e.hidden) add(name + (e.classList.contains("warn") ? " warning" : ""), getComputedStyle(e).color, bg(e)); }
+    for (const b of root.querySelectorAll("[aria-label=Tools] button")) {
+      // an icon is held to the same figure as text here
+      add(b.dataset.tool + (b.getAttribute("aria-pressed") === "true" ? " pressed" : ""), getComputedStyle(b).color, bg(b));
+      const tip = getComputedStyle(b, "::after"); add(b.dataset.tool + " tip", tip.color, tip.backgroundColor);
+    }
+    return out.sort((a, b) => a[0] - b[0]);
+  });
+  check(scheme + ": contrast of the tools' words and icons is 4.5 or more", low.length > 10 && low[0][0] >= 4.5, JSON.stringify(low.slice(0, 3)));
   await t.context.close();
 }
 
