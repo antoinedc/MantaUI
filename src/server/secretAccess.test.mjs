@@ -55,6 +55,10 @@ async function box(t, { secrets = [], workspaces = WORKSPACES, config = { projec
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = { secrets: structuredClone(secrets) };
   const access = createSecretAccess({
+    taskScope: async ({ project, parentDirectory }) => {
+      const slug = project?.slug ?? folders[parentDirectory];
+      return slug ? { kind: "project", project: slug } : { kind: "unreadable", error: "no" };
+    },
     projectScope: async (sid) => {
       const s = sessions[sid];
       if (!s || s.kind === "unreadable") return { kind: "unreadable", error: "no" };
@@ -190,11 +194,62 @@ test("an old name two projects could mean stays where it was", async (t) => {
   assert.deepEqual(await b.keys("ses_plain"), ["K"]);
 });
 
-test("entries under manta-agents stay readable by main chats only and are not moved", async (t) => {
-  const b = await box(t, { secrets: [old("manta-agents", "LEGACY_LEAD", "v")] });
-  for (const sid of ["ses_main", "ses_harbor_main"]) assert.equal(await b.value(sid, "LEGACY_LEAD"), "v", sid);
-  for (const sid of ["ses_side", "ses_plain", "ses_harbor_side", "ses_harbor_plain"]) assert.equal(await b.value(sid, "LEGACY_LEAD"), null, sid);
-  assert.equal(b.store.secrets[0].project, "manta-agents");
+const REFUSAL = /older secret saved under Manta's shared workspace, so no project can use it\. Ask the user to save it again for this project/;
+const LEGACY = () => [old("manta-agents", "LEGACY_LEAD", "v")];
+// a task with no project of its own, running in Manta's workspace, and a subagent of a project's main chat
+const LEGACY_SESSIONS = { ...SESSIONS, ses_free_task: { directory: `${HOME}/.manta`, kind: "all", job: true }, ses_main_sub: { directory: "/w/orchard-app", slug: ORCHARD, parentID: "ses_main" } };
+const LEGACY_WORKSPACES = WORKSPACES.map((w) => (w.tmuxSession === "manta-agents" ? { ...w, windows: [...w.windows, win("ses_free_task", `${HOME}/.manta`)] } : w));
+const legacyBox = (t, over = {}) => box(t, { secrets: LEGACY(), sessions: LEGACY_SESSIONS, workspaces: LEGACY_WORKSPACES, ...over });
+const PROJECT_SESSIONS = [...ORCHARD_CHATS, ...HARBOR_CHATS, "ses_task", "ses_lead_task", "ses_main_sub"];
+
+test("an entry under manta-agents reaches no project's chat or task, and says to save it again", async (t) => {
+  const b = await legacyBox(t);
+  for (const sid of PROJECT_SESSIONS) {
+    for (const byDirectory of [false, true]) {
+      assert.deepEqual(await b.keys(sid, { byDirectory }), [], sid);
+      const res = await b.access.provide({ key: "LEGACY_LEAD", sessionID: sid, byDirectory });
+      assert.equal(res.ok, false, sid);
+      assert.match(res.error, REFUSAL, sid);
+    }
+    assert.match((await b.access.find(b.store.secrets, { key: "LEGACY_LEAD", project: null, sessionID: sid })).error, REFUSAL, sid);
+  }
+  assert.deepEqual(b.store.secrets, LEGACY()); // the stored entry stays
+});
+
+test("an entry under manta-agents still reaches work that belongs to no project, and Settings still lists it", async (t) => {
+  const b = await legacyBox(t);
+  for (const sid of ["ses_manta", "ses_free_task"]) assert.equal(await b.value(sid, "LEGACY_LEAD"), "v", sid);
+  assert.equal((await b.access.find(b.store.secrets, { key: "LEGACY_LEAD", project: null, sessionID: "ses_manta" })).entry.project, "manta-agents");
+  assert.deepEqual((await b.access.list({ all: true })).map((m) => m.key), ["LEGACY_LEAD"]);
+});
+
+test("a chat whose project can't be told doesn't get an entry under manta-agents", async (t) => {
+  const workspaces = [{ tmuxSession: "manta-agents", startPath: `${HOME}/.manta`, windows: [win("ses_lost", "/w/gone")] }];
+  const b = await legacyBox(t, { workspaces });
+  assert.equal(await b.value("ses_lost", "LEGACY_LEAD"), null);
+  assert.match((await b.access.provide({ key: "LEGACY_LEAD", sessionID: "ses_lost" })).error, /Couldn't tell which project/);
+});
+
+test("saving it again for the project works, and an ordinary missing secret keeps its ordinary refusal", async (t) => {
+  const b = await legacyBox(t);
+  await save(b.access, "ses_main", "LEGACY_LEAD", "again");
+  assert.equal(await b.value("ses_main", "LEGACY_LEAD"), "again");
+  assert.match((await b.access.provide({ key: "NEVER_SAVED", sessionID: "ses_main" })).error, /^No secret named "NEVER_SAVED" is available to this session\.$/);
+});
+
+test("server start removes the copies on disk of manta-agents entries, and only those", async (t) => {
+  const b = await legacyBox(t, { secrets: [...LEGACY(), old("Orchard", "OWN", "o")] });
+  const copy = (await b.access.provide({ key: "LEGACY_LEAD", sessionID: "ses_manta" })).path;
+  const own = (await b.access.provide({ key: "OWN", sessionID: "ses_side" })).path;
+  await b.access.removeSharedWorkspaceFiles();
+  await assert.rejects(readFile(copy), { code: "ENOENT" });
+  assert.equal(await readFile(own, "utf8"), "o");
+  assert.equal(b.store.secrets.length, 2);
+});
+
+test("server start with no secret ever written to disk has nothing to remove", async (t) => {
+  const b = await legacyBox(t);
+  await b.access.removeSharedWorkspaceFiles();
 });
 
 test("precedence: conversation, then project, then shared; a new save replaces the old ones", async (t) => {
@@ -489,4 +544,36 @@ test("another project's workspace spelled in other capitals doesn't get or overw
   }
   for (const sid of Object.keys(sessions)) await save(b.access, sid, "NORTH_TOKEN", "souths");
   assert.deepEqual(b.store.secrets[0], old("app", "NORTH_TOKEN", "v"));
+});
+
+test("the files a task is given at launch are the paths secret_provide then hands it (#997)", async (t) => {
+  const secrets = [
+    { ...old(ORCHARD, "DEPLOY", "v1"), registered: true },
+    { ...old(HARBOR, "DEPLOY", "v2"), id: "h", registered: true },
+    old("Orchard", "LEGACY", "v3"),
+    old("loose", "LOOSE", "v4"),
+    old("manta-agents", "AGENTS", "v5"), // #998: says nothing about whose it is
+    shared("GH", "v6"),
+  ];
+  // [the workspace its window goes in, the folder it was asked from, the project its record names, what it is given]
+  const launches = {
+    "from the project's workspace": ["Orchard", "/w/orchard-app", null, ["projects/Orchard/LEGACY", `projects/${ORCHARD}/DEPLOY`]],
+    // Manta's own chat (its folder is no project's) and the tracker with no window on the project's folder both land here
+    "from Manta's own chat": ["manta-agents", `${HOME}/.manta`, ORCHARD, [`projects/${ORCHARD}/DEPLOY`]],
+    "started by the tracker": ["manta-agents", "/w/orchard-app", null, [`projects/${ORCHARD}/DEPLOY`]],
+    "in another project's workspace": ["harbor", "/w/orchard-app", null, []],
+    "in a workspace of no project": ["loose", "/w/orchard-app", null, ["projects/loose/LOOSE"]],
+  };
+  for (const [how, [workspace, parentDirectory, slug, expected]] of Object.entries(launches)) {
+    const sessions = { ...SESSIONS, ses_new: { directory: "/w/new-job", slug: slug ?? ORCHARD, job: true } };
+    const workspaces = WORKSPACES.map((w) => (w.tmuxSession === workspace ? { ...w, windows: [...w.windows, win("ses_new", "/w/new-job")] } : w));
+    const b = await box(t, { secrets, sessions, workspaces });
+    const given = await b.access.taskFiles({ workspace, parentDirectory, project: slug ? { slug } : undefined });
+    assert.deepEqual(given.sort(), expected, how);
+    for (const key of ["DEPLOY", "LEGACY", "LOOSE", "AGENTS"]) {
+      const res = await b.access.provide({ key, sessionID: "ses_new", byDirectory: true });
+      const path = given.find((p) => p.endsWith(`/${key}`));
+      assert.equal(res.ok ? res.path : null, path ? join(b.dir, path) : null, `${how}: ${key}`);
+    }
+  }
 });

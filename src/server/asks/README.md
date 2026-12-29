@@ -58,6 +58,8 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   Besides the operations above it has `{op:"wait", ask, what, until?}` (what the line waits for; `until` a date or date and time at least an
   hour ahead) and `{op:"needs", ask, what}` (the one action only the user can take). Same callers as `now`. Each replaces the other, and
   both are cleared when the line ends or reopens, gets a sub-line, or the user writes about it (added or written inside).
+- Only the line a subject belongs to answers it: a working conversation passes the rest on and says just where it went (`ASK_WORK_RULES`,
+  `../agents.mjs`). The box does not enforce this.
 - `work.mjs`: the working conversations. One has no window: where no workspace holds its folder, its launches use the main conversation's. It works in the main conversation's folder; where that
   conversation isn't in the ask's project (Manta's own chat), in the project's registered folder, and with none it is refused.
 - Picking up a line that stands still (`work.mjs`). `pickUp([{line, reason}])` asks each line's conversation to get it moving: its own, or
@@ -68,8 +70,15 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   two hours without movement, then two hours later; 15 minutes after the second try it shows under Needs you ("Manta couldn't get this
   going"). A wait without `until` is looked at after 7 days. Tries start again only when the user writes about the line, a run is tied to it
   or `start` opens its conversation, or `wait`/`needs` is said; never for a sub-line.
-- `read.mjs`: the list's data. State, first that applies: open question card (`needs`); ended (`done`/`earlier`); running; `needs`; a wait
-  still due (`waiting`); last run didn't finish (`stopped`); tries used up (`needs`); else `waiting`.
+- `read.mjs` `find` (`asks:find {sessionId} | {question}`, side chats capability `side-chats-1`): `{project, ask, title, messageId?}` (`title`: the surviving line's) or `null`
+  (side chats off for that project, or nothing matches). By conversation: the line it is the working one of, through handoffs and merges; a
+  task's or main conversation is no line's. By question: the ask on the card's link, or the one whose work item (`held`) has that id. `messageId` only for a line done on the spot: where to
+  open the main conversation. No model call, no transcript read.
+- `read.mjs`: the list's data (`runs[].sessionId` is a task's conversation, absent when unknown). State, first that applies: open question card (`needs`); ended (`done`/`earlier`); running; `needs`; a wait
+  still due (`waiting`); last run didn't finish (`stopped`); tries used up (`needs`); else `waiting`. A working conversation with a
+  background command or subagent running is running, and is not picked up. A failed, stopped or paused newest run is "didn't finish" only
+  until the conversation that got the result has completed a turn after it (`../conversationWork.mjs`). The chat supervisor also watches the
+  working conversations of open lines.
 - `ties.mjs`: what a main conversation makes names no line. `tieLoose(session)` fills the rows that hold none, when an untied task is
   announced and at each turn end, from the user messages that reply answers (`message`) and the task results that started it (`result`),
   counted together. A missing tie is better than a wrong one, so there is none unless exactly one line is certain: none for two lines; none
@@ -83,13 +92,16 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   is logged and never affects the merge. A merge made elsewhere while Manta isn't waiting on it is not recorded.
 - `questions.mjs`: an ask's question is one stored card, listed in its working and its main conversation, whichever conversation or task asked it. `ask_line` `answer` settles it with the
   recommended option (only alone in its call; never a card the box put up).
+  A question the tracker holds on an item tied to the line (`heldByAsk`) is no card and is never copied into one: the line's own
+  conversation draws the tracker's card from the Needs-you read (`AskLine.held`), the line counts as needing the user, `lines` lists it
+  without a card id, and `answer` refuses it. A line with no conversation of its own shows and counts none (it is on Home only).
 - `changes.mjs`: a turn of a working conversation, a task's new status or a card of a line publishes `asks.changed`; it watches the bus. The
   app also reads the list again after a reconnect. It also asks `ties.mjs` to tie.
 - `notes.mjs`: what the user writes in a line's conversation is noted in the main one (`askNote`, no turn). The note is for its agent only:
   clients are given no message and no list of notes for it, since a row there read as the message being in the main conversation too. It
   goes through `work.mjs`'s outbox; messages in a row about one ask replace the still-waiting note with one that holds them all.
-- `checker/`: lines sort themselves (spec `2026-12-28-lines-sort-themselves` §2.3 to §2.8). OFF: `CHECKER_ON = false` in `checker/index.mjs`,
-  and while it is false there is no model call and no write.
+- `checker/`: lines sort themselves (spec `2026-12-28-lines-sort-themselves` §2.3 to §2.8). ON: `CHECKER_ON` in `checker/index.mjs`;
+  while it is false there is no model call and no write.
   - Events only name candidate lines (`checker.note`, `noteSession`: a turn's end, a task's status, a card, a merge). The asks poller runs
     `checker.tick` after the sweep, so there is no other timer: a line is looked at 60 s after its last event, while its leading conversation
     is idle with nothing queued. Every 2 hours (and at boot) every open line is compared, and older untied records are tied.

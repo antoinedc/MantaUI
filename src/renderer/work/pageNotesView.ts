@@ -1,7 +1,8 @@
 // The pinned notes of a page as words and rules (HTML artifacts step 4, spec §3, §4.D). Pure: the numbers, the state of a note on the version on screen, the groups of the Notes list, the marks the frame draws,
 // and the one message a Send makes.
 
-import type { FrameMark, Placement } from "./pagePins";
+import type { PageViews } from "../../shared/workTypes";
+import type { FrameMark, FrameViews, Placement, Screen } from "./pagePins";
 import { PIN_TEXT_MAX } from "./pagePins";
 import type { PageNote } from "./pageNotesStore";
 
@@ -10,6 +11,40 @@ export type Spot = { id: string; ask?: string };
 export type NoteState = "draft" | "sent" | "resolved";
 export const noteKey = (n: number): string => `note:${n}`;
 export const askKey = (id: string): string => `ask:${id}`;
+
+/** A marked spot with no question is only an anchor: no row, no marker and no number until it has a note. */
+export const askedSpots = (spots: Spot[]): Spot[] => spots.filter((s) => s.ask !== undefined);
+
+/**
+ * What a note keeps of the screen a pin was made on: the values, and the words for them from the labels the box stored (those of the choices that name a result, else all). A screen naming a choice or a value the
+ * page never declared is made up, and is dropped whole.
+ */
+export function screenOfPin(screen: Screen | undefined, views: PageViews | undefined): { screen?: Screen; screenNames?: string[] } {
+  if (!screen || !views) return {};
+  const found = Object.entries(screen).map(([name, value]) => views.choices.find((c) => c.name === name)?.values.find((v) => v.value === value));
+  const known = found.filter((v) => v !== undefined);
+  if (!known.length || known.length < found.length) return {};
+  const named = known.filter((v) => v.shows);
+  return { screen, screenNames: (named.length ? named : known).map((v) => v.label) };
+}
+
+/** Are two screens the same: every declared choice on the same value. A page that declares nothing has no screen, and no screen matches no screen. */
+export function sameScreen(a: Screen | undefined, b: Screen | undefined): boolean {
+  const left = Object.entries(a ?? {});
+  return left.length === Object.keys(b ?? {}).length && left.every(([name, value]) => b?.[name] === value);
+}
+
+/** The screen as the list and the failure line say it: “Sandbox limit reached”. */
+export const screenWords = (names: readonly string[]): string => names.map((n) => `“${n}”`).join(", ");
+
+/** The label of one declared value, else the value itself. */
+export const valueLabel = (views: PageViews | undefined, name: string, value: string): string => views?.choices.find((c) => c.name === name)?.values.find((v) => v.value === value)?.label ?? value;
+
+/** The page's choices as the frame's script reads them; nothing for a page that declares none. */
+export function frameViews(views: PageViews | undefined): FrameViews | undefined {
+  if (!views?.choices.length) return undefined;
+  return views.choices.map((c) => ({ name: c.name, values: c.values.map((v): [string, string] => [v.value, v.shows ?? ""]) }));
+}
 
 /** The state of a note on the version on screen: a draft, sent (nothing newer yet), or resolved (a version newer than the one it was sent about is on screen). */
 export const noteState = (note: PageNote, shown: number): NoteState => (!note.sent ? "draft" : shown > note.sent.version ? "resolved" : "sent");
@@ -22,10 +57,11 @@ const laterThan = (note: PageNote, shown: number): boolean => note.version > sho
  * two markers the same one); a spot a note is on shows that note's number.
  */
 export function askNumbers(spots: Spot[], notes: readonly PageNote[], retired: readonly number[] = []): Map<string, number> {
+  const asked = askedSpots(spots);
   const used = new Set(notes.map((n) => n.n));
   const out = new Map<string, number>();
-  for (const s of spots) {
-    const own = notes.filter((n) => n.anchor.id === s.id).map((n) => n.n);
+  for (const s of asked) {
+    const own = notes.filter((n) => n.anchor?.id === s.id).map((n) => n.n);
     if (own.length) {
       out.set(s.id, Math.max(...own));
       continue;
@@ -35,7 +71,7 @@ export function askNumbers(spots: Spot[], notes: readonly PageNote[], retired: r
     out.set(s.id, c);
   }
   // a spot whose place in the list is a retired number takes a new one; the other spots keep theirs
-  let top = Math.max(spots.length, ...used, ...retired, ...out.values());
+  let top = Math.max(asked.length, ...used, ...retired, ...out.values());
   for (const [id, n] of out) if (retired.includes(n) && !used.has(n)) out.set(id, ++top);
   return out;
 }
@@ -46,8 +82,8 @@ export function askNumbers(spots: Spot[], notes: readonly PageNote[], retired: r
  */
 export function nextNumber(spots: Spot[], notes: readonly PageNote[], spotId?: string, retired: readonly number[] = []): number {
   const asks = askNumbers(spots, notes, retired);
-  if (spotId !== undefined && asks.has(spotId) && !notes.some((n) => n.anchor.id === spotId)) return asks.get(spotId)!;
-  return Math.max(spots.length, ...notes.map((n) => n.n), ...retired, ...asks.values()) + 1;
+  if (spotId !== undefined && asks.has(spotId) && !notes.some((n) => n.anchor?.id === spotId)) return asks.get(spotId)!;
+  return Math.max(askedSpots(spots).length, ...notes.map((n) => n.n), ...retired, ...asks.values()) + 1;
 }
 
 export type Groups = {
@@ -65,12 +101,12 @@ export type Groups = {
 export function noteGroups({ notes, spots, shown, latest, placement, retired }: { notes: readonly PageNote[]; spots: Spot[]; shown: number; latest: number; placement: Record<string, Placement>; retired?: readonly number[] }): Groups {
   const groups: Groups = { yours: [], asks: [], notPlaced: [], earlier: [] };
   for (const note of notes) {
-    if (!laterThan(note, shown) && placement[noteKey(note.n)] === "none") groups.notPlaced.push(note);
+    if (note.anchor && !laterThan(note, shown) && placement[noteKey(note.n)] === "none") groups.notPlaced.push(note);
     else if (note.sent && note.sent.version < latest) groups.earlier.push(note);
     else groups.yours.push(note);
   }
   const nums = askNumbers(spots, notes, retired);
-  groups.asks = spots.filter((s) => !notes.some((n) => n.anchor.id === s.id)).map((s) => ({ ...s, n: nums.get(s.id)! }));
+  groups.asks = askedSpots(spots).filter((s) => !notes.some((n) => n.anchor?.id === s.id)).map((s) => ({ ...s, n: nums.get(s.id)! }));
   for (const list of [groups.yours, groups.notPlaced, groups.earlier]) list.sort((a, b) => a.n - b.n);
   return groups;
 }
@@ -79,13 +115,13 @@ export function noteGroups({ notes, spots, shown, latest, placement, retired }: 
 export function marksFor({ notes, spots, shown, retired }: { notes: readonly PageNote[]; spots: Spot[]; shown: number; retired?: readonly number[] }): FrameMark[] {
   const nums = askNumbers(spots, notes, retired);
   const marks: FrameMark[] = [];
-  for (const s of spots) {
-    if (notes.some((n) => n.anchor.id === s.id)) continue;
+  for (const s of askedSpots(spots)) {
+    if (notes.some((n) => n.anchor?.id === s.id)) continue;
     const n = nums.get(s.id)!;
     marks.push({ key: askKey(s.id), n, state: "ask", fresh: true, label: `Asked for feedback ${n}: ${s.id}`, anchor: { id: s.id, path: "", ox: 0, oy: 0, quote: null } });
   }
   for (const note of notes) {
-    if (laterThan(note, shown)) continue;
+    if (!note.anchor || laterThan(note, shown)) continue;
     const state = noteState(note, shown);
     marks.push({
       key: noteKey(note.n),
@@ -93,6 +129,7 @@ export function marksFor({ notes, spots, shown, retired }: { notes: readonly Pag
       state,
       fresh: note.version === shown,
       label: `Note ${note.n}${state === "draft" ? "" : state === "sent" ? ", sent" : ", resolved"}`,
+      ...(note.screen ? { screen: note.screen } : {}),
       anchor: { id: note.anchor.id ?? "", path: note.anchor.path, ox: note.anchor.ox, oy: note.anchor.oy, quote: note.anchor.quote },
     });
   }
@@ -119,17 +156,20 @@ export function notesBlock(notes: readonly PageNote[], o: { shown: number; spots
   ];
   for (const note of [...notes].sort((a, b) => a.n - b.n)) {
     const a = note.anchor;
-    const ask = a.id !== undefined ? o.spots.find((s) => s.id === a.id)?.ask : undefined;
+    const ask = a?.id !== undefined ? o.spots.find((s) => s.id === a.id)?.ask : undefined;
     lines.push("");
-    lines.push(`${note.n}. ${a.id !== undefined ? "Marked spot" : "Free pin"}${note.version !== o.shown ? ` (written on v${note.version})` : ""}`);
-    lines.push("   ```page-provided");
-    if (a.id !== undefined) lines.push(`   marked_id: ${pageValue(a.id)}`);
-    if (ask) lines.push(`   agent_question: ${pageValue(oneLine(ask))}`);
-    lines.push(`   tag: ${pageValue(a.tag)}`);
-    lines.push(`   path: ${pageValue(shortPath(a.path))}`);
-    if (a.text) lines.push(`   text: ${pageValue(a.text.slice(0, PIN_TEXT_MAX))}`);
-    lines.push(`   offset: x ${a.ox}, y ${a.oy}`);
-    lines.push("   ```");
+    lines.push(`${note.n}. ${!a ? "Whole page" : a.id !== undefined ? "Marked spot" : "Free pin"}${note.version !== o.shown ? ` (written on v${note.version})` : ""}`);
+    if (a) {
+      lines.push("   ```page-provided");
+      if (a.id !== undefined) lines.push(`   marked_id: ${pageValue(a.id)}`);
+      if (ask) lines.push(`   agent_question: ${pageValue(oneLine(ask))}`);
+      if (note.screenNames) lines.push(`   screen: ${pageValue(note.screenNames.join(", "))}`);
+      lines.push(`   tag: ${pageValue(a.tag)}`);
+      lines.push(`   path: ${pageValue(shortPath(a.path))}`);
+      if (a.text) lines.push(`   text: ${pageValue(a.text.slice(0, PIN_TEXT_MAX))}`);
+      lines.push(`   offset: x ${a.ox}, y ${a.oy}`);
+      lines.push("   ```");
+    }
     const words = note.text.trim();
     if (note.voices.length) {
       lines.push(`   Voice note, transcript: ${words ? `"${oneLine(words)}"` : "(none)"}`);

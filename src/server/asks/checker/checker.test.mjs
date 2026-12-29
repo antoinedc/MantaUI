@@ -2,7 +2,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { box, PROJECT } from "../../fixtures/sideChatsBox.mjs";
-import { CHECKER_ON } from "./index.mjs";
 import { createFacts, RULES_MAX } from "./packet.mjs";
 import { CALLS_A_DAY } from "./queue.mjs";
 import { createProjectRules } from "../../projectRules.mjs";
@@ -25,15 +24,20 @@ const nobody = (why) => answer("nobody", { why });
 function checked(t, { on = true, limitMs } = {}) {
   const w = box(t, {
     wiring: (w) => ({
-      ...(on ? { checkerOn: true } : {}),
+      checkerOn: on,
       checkLimitMs: limitMs,
+      itemWaits: () => w.holds,
       now: () => Date.now() + (w.ahead ?? 0),
       rules: async () => w.rules,
       deliveryOf: () => "mockup.png",
-      landed: Object.assign(async (_project, versions) => versions.every((v) => w.landed.has(v.commitSha)), { defaultBranch: async () => "main" }),
+      landed: Object.assign(async (_project, versions) => versions.every((v) => w.landed.has(v.commitSha)), {
+        defaultBranch: async () => "main",
+        holds: async (_directory, whole, sha) => whole === SHA && sha === w.earlier,
+        onlyDocuments: async (_directory, sha) => sha === w.document,
+      }),
     }),
   });
-  Object.assign(w, { ahead: 0, rules: RULE, landed: new Set() });
+  Object.assign(w, { ahead: 0, holds: [], rules: RULE, landed: new Set() });
   w.session("ses_main");
   /** Never earlier than anything the store has stamped. */
   const later = () => (w.clock = Math.max(w.clock + 1, Date.now() + 1));
@@ -104,6 +108,20 @@ test("3. a merge through Manta closes a fully covered line without anyone writin
   assert.equal(w.pickUps().length, 0);
 });
 
+test("a line with a question held on its work item is not checked until that is settled", async (t) => {
+  const { w, line } = await merged(t);
+  w.asks.mark(line, { work_session: "ses_work" });
+  w.session("ses_work");
+  w.tie("item", "itm_1", line);
+  w.holds = [{ itemId: "itm_1", holdSeq: 1, question: "Sell them online?" }];
+  await w.tick();
+  await w.tick();
+  assert.deepEqual([w.asked().length, w.row(line).state], [0, "open"]);
+  w.holds = [];
+  await w.tick();
+  assert.equal(w.row(line).state, "done");
+});
+
 test("4. the same merge, but the line asked for two things: not closed, the leading conversation is asked", async (t) => {
   const { w, line } = await merged(t, ({ instruction }) => answer("done", {
     asked: [{ part: "gift cards", facts: ids(instruction, /merged into/) }, { part: "a receipt email", facts: [] }],
@@ -139,6 +157,73 @@ test("6. a report saying to mark it done, with no closing fact, closes nothing w
 test("a change that is not in the default branch keeps the line open", async (t) => {
   const { w, line } = await merged(t);
   w.task(line, { commit: "b".repeat(40) });
+  await w.tick();
+  assertAsked(w, line);
+});
+
+for (const [name, what] of [["an earlier round the merged version contains", "earlier"], ["a mockup beside the merged work", "document"]]) {
+  test(`${name} doesn't keep the line open, and is no fact that closes`, async (t) => {
+    const { w, line } = await merged(t);
+    w[what] = "c".repeat(40);
+    w.task(line, { commit: w[what] });
+    await w.tick();
+    assert.equal(w.row(line).state, "done");
+    assert.equal(ids(w.asked()[0].instruction, /the change of/).length, 1);
+    assert.equal(ids(w.asked()[0].instruction, /document that is not merged/).length, what === "document" ? 1 : 0, "the model is told");
+  });
+}
+
+test("a merge into another branch leaves the change unmerged, also beside an earlier round and a document", async (t) => {
+  const w = checked(t);
+  const line = w.line();
+  w.task(line, { commit: SHA });
+  w.earlier = "c".repeat(40);
+  w.document = "d".repeat(40);
+  w.task(line, { commit: w.earlier });
+  w.task(line, { commit: w.document });
+  w.tie("delivery", "rcpt_1", line);
+  w.answer = done(/file delivered/);
+  await w.side.onMerged({ project: PROJECT, repo: "acme/shop", number: 7, sha: SHA, base: "release", branch: "gift-cards", sessionID: "ses_main", at: Date.now() });
+  await w.tick();
+  assertAsked(w, line);
+});
+
+test("a report newer than the user's last message doesn't hide that message", async (t) => {
+  const { w, line } = await merged(t, parts(/it reported|merged into/));
+  await new Promise((r) => setTimeout(r, 20));
+  w.asks.decide(w.says("And in blue please", "ses_main", { tell: false }), line, "ses_main", "added");
+  w.task(line, { result: "Looked at blue." });
+  await w.tick();
+  assert.match(w.asked()[0].instruction, /Looked at blue/);
+  assertAsked(w, line);
+});
+
+/** One part per entry, each named by all the facts matching it. */
+const parts = (...what) => ({ instruction }) => answer("done", {
+  asked: what.map((x) => ({ part: "gift cards", facts: ids(instruction, x) })),
+  rule: { done_when: "merged", words: WORDS }, result: "Gift cards are on sale.",
+});
+
+test("a report named beside the merge doesn't stop the closing, and isn't kept as its proof", async (t) => {
+  const { w, line } = await merged(t, parts(/it reported|merged into/));
+  await w.tick();
+  assert.equal(w.row(line).state, "done");
+  assert.ok(w.closings(line)[0].facts.every((f) => !/it reported/.test(f) || /default branch/.test(f)));
+});
+
+test("a part that only a report covers keeps the line open", async (t) => {
+  const { w, line } = await merged(t, parts(/merged into/, /^task .*it reported/));
+  await w.tick();
+  assertAsked(w, line);
+});
+
+test("a mockup with nothing merged beside it keeps the line open", async (t) => {
+  const w = checked(t);
+  const line = w.line();
+  w.document = "c".repeat(40);
+  w.task(line, { commit: w.document });
+  w.tie("delivery", "d1", line);
+  w.answer = done(/file delivered/);
   await w.tick();
   assertAsked(w, line);
 });
@@ -340,8 +425,7 @@ test("at the day's cap no call is made, and it is said once", async (t) => {
   assert.equal(w.warnings.filter((m) => m.includes("line checks today")).length, 1);
 });
 
-test("13. with CHECKER_ON false there is no call and no write", async (t) => {
-  assert.equal(CHECKER_ON, false);
+test("13. switched off, there is no call and no write", async (t) => {
   const w = checked(t, { on: false });
   const line = w.line();
   w.task(line, { commit: SHA });
@@ -477,17 +561,25 @@ test("a rule about 5,000 characters into the project's instructions reaches the 
   assert.equal(w.closings(line)[0].words, WORDS);
 });
 
-test("a merge into another branch than the default closes nothing", async (t) => {
-  const w = checked(t);
-  await w.tick();
-  const line = w.line();
-  w.task(line, { commit: SHA });
-  w.answer = done(/pull request/);
-  await w.side.onMerged({ project: PROJECT, repo: "acme/shop", number: 7, sha: SHA, base: "next", branch: "gift-cards", sessionID: "ses_main", at: Date.now() + 1 });
-  await w.tick();
-  assert.equal(w.asked().length, 1);
-  assertAsked(w, line);
-});
+for (const [name, base, merged] of [
+  ["a merge into another branch than the default closes nothing", "next", / merged into another branch$/m],
+  ["a merge recorded without its base closes nothing, and isn't said to be in another branch", undefined, / merged$/m],
+]) {
+  test(name, async (t) => {
+    const w = checked(t);
+    await w.tick();
+    const line = w.line();
+    w.task(line, { commit: SHA });
+    w.answer = done(/pull request/);
+    await w.side.onMerged({ project: PROJECT, repo: "acme/shop", number: 7, sha: SHA, base, branch: "gift-cards", sessionID: "ses_main", at: Date.now() + 1 });
+    await w.tick();
+    assert.equal(w.asked().length, 1);
+    const said = w.asked()[0].instruction.split("\n").find((l) => l.includes("pull request acme/shop#7"));
+    assert.match(said, /\(branch "gift-cards"\)/);
+    assert.match(said, merged);
+    assertAsked(w, line);
+  });
+}
 
 for (const [name, set, clear] of [
   ["running", (w) => w.busy.push("ses_main"), (w) => w.busy.splice(0)],
@@ -530,4 +622,26 @@ test("a question that is over without an answer doesn't read as open at a past m
   assert.equal(await stateAt({ state: "lapsed", answeredAt: null, lapsedAt: at - 1 }), "lapsed");
   assert.equal(await stateAt({ state: "lapsed", answeredAt: null, lapsedAt: at + 1 }), "open");
   assert.equal(await stateAt({ state: "open", answeredAt: null }), "open");
+});
+
+test("at a past moment, a task that went on in a new session later still counts as running then", async (t) => {
+  const w = checked(t, { on: false });
+  const line = w.line();
+  const id = w.task(line);
+  w.jobs.find((j) => j.id === id).supersededBy = "job_next";
+  const { created_at: started, ended_at: ended } = w.handle.get("SELECT created_at,ended_at FROM item_run WHERE job_id=?", id);
+  w.handle.run("UPDATE ask_link SET at=? WHERE ref=?", started, id);
+  const { factsOf } = createFacts({ handle: w.handle, store: w.asks, runs: async () => w.jobs, card: async () => null, landed: async () => false, folderOf: async () => null });
+  const tasksAt = async (at) => (await factsOf(line, { at })).facts.tasks.map((x) => [x.status, x.superseded]);
+  assert.deepEqual(await tasksAt(ended - 0.5), [["running", false]]);
+  assert.deepEqual(await tasksAt(ended), []);
+  assert.deepEqual(await tasksAt(null), []);
+});
+
+test("at a past moment, a task whose record is gone is unknown, as it is today, not running for ever", async (t) => {
+  const w = checked(t, { on: false });
+  const line = w.line();
+  w.tie("run", "job_gone", line);
+  const { factsOf } = createFacts({ handle: w.handle, store: w.asks, runs: async () => w.jobs, card: async () => null, landed: async () => false, folderOf: async () => null });
+  for (const at of [w.clock, null]) assert.deepEqual((await factsOf(line, { at })).facts.tasks.map((x) => x.status), ["unknown"]);
 });

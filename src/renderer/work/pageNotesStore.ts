@@ -3,7 +3,7 @@
 // frame loading again all keep them, and another page never sees them.
 //
 // A note is a draft until Send; Send marks it `sent` with the version it was sent about (the latest then). Sent notes stay: when a later version arrives they show as resolved on their spot.
-import type { PinAnchor } from "./pagePins";
+import type { PinAnchor, Screen } from "./pagePins";
 
 export type NoteVoice = { id: string; durationMs: number };
 export type PageNote = {
@@ -11,7 +11,11 @@ export type PageNote = {
   n: number;
   /** The version it was made on (or attached to). */
   version: number;
-  anchor: PinAnchor;
+  /** Where on the page. Null: the whole page (no marker). */
+  anchor: PinAnchor | null;
+  /** The screen it was made on (a page that declares its controls), and that screen's labels. */
+  screen?: Screen;
+  screenNames?: string[];
   /** The words (typed, or the transcript of a voice note). */
   text: string;
   voices: NoteVoice[];

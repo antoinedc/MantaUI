@@ -100,6 +100,31 @@ struct OpencodeMessageOrigin: Codable, Equatable, Sendable {
     var ref: String?
 }
 
+/// The side-chat marks on a message (src/shared/askTypes.ts). `askManta`: the words are Manta's or the box's, not the user's.
+/// The mark itself says so, so an unusable `ask` id doesn't drop it.
+struct OpencodeAskManta: Codable, Equatable, Sendable {
+    var ask: String?
+
+    init(ask: String?) { self.ask = ask }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ask = try? c.decodeIfPresent(String.self, forKey: .ask)
+    }
+}
+
+/// Where a user message passed from the main conversation into a side chat was written.
+struct OpencodeAskFrom: Codable, Equatable, Sendable {
+    var sessionId: String
+    var messageId: String
+}
+
+/// The one finish sentence of a side chat, in the main conversation.
+struct OpencodeAskDone: Codable, Equatable, Sendable {
+    var ask: String
+    var title: String
+}
+
 struct OpencodeMessageInfo: Codable, Equatable, Sendable {
     var id: String
     var sessionID: String
@@ -114,9 +139,13 @@ struct OpencodeMessageInfo: Codable, Equatable, Sendable {
     var origin: OpencodeMessageOrigin?
     /// The box posted this message itself (a background task's result): never an answer to the user message before it.
     var background: Bool?
+    var askManta: OpencodeAskManta?
+    var askFrom: OpencodeAskFrom?
+    var askDone: OpencodeAskDone?
 
     enum CodingKeys: String, CodingKey {
         case id, sessionID, role, time, modelID, providerID, tokens, finish, command, origin, background
+        case askManta, askFrom, askDone
     }
 }
 
@@ -138,6 +167,9 @@ extension OpencodeMessageInfo {
         command = try? container.decodeIfPresent(OpencodeCommandOrigin.self, forKey: .command)
         origin = try? container.decodeIfPresent(OpencodeMessageOrigin.self, forKey: .origin)
         background = try? container.decodeIfPresent(Bool.self, forKey: .background)
+        askManta = try? container.decodeIfPresent(OpencodeAskManta.self, forKey: .askManta)
+        askFrom = try? container.decodeIfPresent(OpencodeAskFrom.self, forKey: .askFrom)
+        askDone = try? container.decodeIfPresent(OpencodeAskDone.self, forKey: .askDone)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -153,6 +185,9 @@ extension OpencodeMessageInfo {
         try container.encodeIfPresent(command, forKey: .command)
         try container.encodeIfPresent(origin, forKey: .origin)
         try container.encodeIfPresent(background, forKey: .background)
+        try container.encodeIfPresent(askManta, forKey: .askManta)
+        try container.encodeIfPresent(askFrom, forKey: .askFrom)
+        try container.encodeIfPresent(askDone, forKey: .askDone)
     }
 }
 

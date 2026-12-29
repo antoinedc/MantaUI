@@ -1,18 +1,21 @@
 // The window as a voice call sees it (mounted once, by App): what is on screen goes to the box (`screen`), and the box's window commands open things through the functions the clicks use.
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { Screen } from "../../shared/voiceWire.mjs";
 import { useOpenedProject } from "../shell/openProject";
 import { tabNeedsWindow, type ProjectTab, type WmView } from "../shell/wmView";
 import { useStore } from "../store";
+import { needCards } from "../work/needsCards";
+import { openNeedAction } from "../work/openNeed";
 import { closeArtifactContext, closeArtifactRead } from "../work/artifactPanelStore";
 import { closeDecisionContext } from "../work/decisionContextStore";
 import { closeInlineHtml } from "../work/inlineHtmlStore";
 import { closeJobPanel } from "../work/jobPanelStore";
 import { closeArtifactPage, openArtifactPage, usePageRow } from "../work/pagePanelStore";
 import { closeWorkItem } from "../work/taskPanelStore";
+import { voiceText } from "./availability";
 import { setScreen } from "./call";
-import { noteScreen, setWindowHost, type Place } from "./windowCommands";
+import { getPageNotesOnScreen, noteScreen, setWindowHost, subscribePageNotes, type PageOnScreen, type Place } from "./windowCommands";
 
 type Args = {
   wmView: WmView;
@@ -31,6 +34,7 @@ export function useVoiceWindow(args: Args): void {
   const page = usePageRow();
   const draftId = useStore((s) => s.activeDraftId ?? null);
   const opened = useOpenedProject();
+  const onPage = useSyncExternalStore(subscribePageNotes, getPageNotesOnScreen);
   const { wmView, activeWindow, settingsOpen } = args;
 
   useEffect(() => {
@@ -41,6 +45,20 @@ export function useVoiceWindow(args: Args): void {
       },
       openHome: () => latest.current.openWmPage({ page: "home" }),
       openPage: openArtifactPage,
+      async showQuestion(key) {
+        // the same cards and the same way there as Needs you on Home
+        const { decisions, others } = needCards(await window.api.agentsNeedsYou(), Date.now(), "Manta");
+        if (decisions.some((d) => d.key === key)) {
+          latest.current.openWmPage({ page: "home" });
+          return "card";
+        }
+        const other = others.find((o) => o.key === key);
+        if (!other) throw new Error(voiceText().noQuestion);
+        await openNeedAction(other.open, () => latest.current.openWmPage({ page: "team" }));
+        const view = latest.current.wmView;
+        if (view?.page === "project") latest.current.setWmView({ ...view, tab: "conversation" });
+        return "chat";
+      },
       async restore(to) {
         const a = latest.current;
         if (to.view === null) {
@@ -74,13 +92,13 @@ export function useVoiceWindow(args: Args): void {
   const index = activeWindow?.windowIndex;
   useEffect(() => {
     noteScreen({ view: wmView, page, window: tmux !== undefined && index !== undefined ? { tmuxSession: tmux, windowIndex: index } : null, draftId });
-    setScreen(screenOf(wmView, page, settingsOpen || draftId !== null, opened && opened.tmuxSession === tmux ? opened.slug : null));
-  }, [wmView, page, tmux, index, draftId, settingsOpen, opened]);
+    setScreen(screenOf(wmView, page, settingsOpen || draftId !== null, opened && opened.tmuxSession === tmux ? opened.slug : null, onPage));
+  }, [wmView, page, tmux, index, draftId, settingsOpen, opened, onPage]);
 }
 
 /** The wire's `Screen`. `conversationProject`: the project of the conversation on screen when no project page says. */
-export function screenOf(view: WmView, page: Place["page"], aside: boolean, conversationProject: string | null): Screen {
-  if (page) return { view: "page", project: page.project, page: { id: page.id, title: page.title, current: null, notes: [] } };
+export function screenOf(view: WmView, page: Place["page"], aside: boolean, conversationProject: string | null, onPage: PageOnScreen | null = null): Screen {
+  if (page) return { view: "page", project: page.project, page: { id: page.id, title: page.title, current: onPage?.current ?? null, notes: onPage?.notes ?? [] } };
   if (aside) return { view: "other", project: null, page: null };
   if (view === null) return { view: "conversation", project: conversationProject, page: null };
   if (view.page === "home") return { view: "home", project: null, page: null };

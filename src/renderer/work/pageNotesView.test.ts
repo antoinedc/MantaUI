@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { PageNote } from "./pageNotesStore";
-import { askNumbers, marksFor, nextNumber, noteGroups, noteState, notesBlock, sendLabel, shortPath } from "./pageNotesView";
+import { askNumbers, frameViews, marksFor, nextNumber, noteGroups, noteState, notesBlock, screenOfPin, sendLabel, shortPath } from "./pageNotesView";
 import { feedbackMessage, sentLine } from "./pageView";
 
 const quote = (exact = "Get paid faster") => ({ exact, prefix: "", suffix: "" });
@@ -12,7 +12,7 @@ const note = (n: number, over: Partial<PageNote> = {}, anchor: Partial<PageNote[
   anchor: { tag: "p", path: "html > body:nth-of-type(1) > p:nth-of-type(1)", text: "Some text", quote: quote(), ox: 0.5, oy: 0.5, ...anchor },
   ...over,
 });
-const SPOTS = [{ id: "headline", ask: "Does this say what we do?" }, { id: "steps", ask: "Right five steps?" }, { id: "cta" }];
+const SPOTS = [{ id: "headline", ask: "Does this say what we do?" }, { id: "steps", ask: "Right five steps?" }, { id: "cta", ask: "Right button?" }];
 
 describe("numbers", () => {
   it("a marked spot shows its place in the agent's list, from 1", () => {
@@ -23,7 +23,7 @@ describe("numbers", () => {
     const notes = [note(3, {}, { id: "cta" }), note(1, {}, {})];
     // "headline" would be 1 and "steps" 2, but a free pin already is 1
     expect([...askNumbers(SPOTS, notes)]).toEqual([["headline", 2], ["steps", 4], ["cta", 3]]);
-    const moved = [{ id: "new" }, { id: "cta" }];
+    const moved = [{ id: "new", ask: "New one?" }, { id: "cta", ask: "Right button?" }];
     expect([...askNumbers(moved, [note(2, {}, { id: "cta" })])]).toEqual([["new", 1], ["cta", 2]]);
   });
 
@@ -60,7 +60,7 @@ describe("the groups of the Notes list", () => {
   it("your notes in order of number, then the marked spots nobody has written on, in the agent's order with their numbers", () => {
     const g = groups([note(5), note(2, {}, { id: "steps" })]);
     expect(g.yours.map((n) => n.n)).toEqual([2, 5]);
-    expect(g.asks.map((a) => [a.id, a.n, a.ask])).toEqual([["headline", 1, "Does this say what we do?"], ["cta", 3, undefined]]);
+    expect(g.asks.map((a) => [a.id, a.n, a.ask])).toEqual([["headline", 1, "Does this say what we do?"], ["cta", 3, "Right button?"]]);
     expect(g.notPlaced).toEqual([]);
     expect(g.earlier).toEqual([]);
   });
@@ -181,7 +181,7 @@ describe("the message of a Send", () => {
   });
 
   it("an element with no text says nothing of text; a marked spot with no question names only the id", () => {
-    const text = notesBlock([note(3, {}, { id: "cta", tag: "img", text: "" })], ctx);
+    const text = notesBlock([note(3, {}, { id: "cta", tag: "img", text: "" })], { ...ctx, spots: [{ id: "cta" }] });
     expect(text).toContain('3. Marked spot\n   ```page-provided\n   marked_id: "cta"\n   tag: "img"\n');
     expect(text).not.toContain("text:");
     expect(text).not.toContain("agent_question");
@@ -212,5 +212,62 @@ describe("the message of a Send", () => {
     expect(sentLine(target, "Envie", { delivery: "continue" }, 3)).toBe("Sent to @dev · task #212 with 3 pinned notes. It started a new round.");
     expect(sentLine(target, "Envie", { delivery: "steer" }, 1)).toBe("Sent to @dev · task #212 with 1 pinned note.");
     expect(sentLine(target, "Envie", { delivery: "steer" })).toBe("Sent to @dev · task #212.");
+  });
+});
+
+// ---- notes keep their screen (step 1b) ----------------------------------------------------------------------------------------------------------------------------------
+const VIEWS = {
+  choices: [
+    { name: "state", label: "State", values: [{ value: "ok", label: "Usual case", shows: "s-ok" }, { value: "full", label: "Sandbox limit reached", shows: "s-full" }] },
+    { name: "theme", label: "Theme", values: [{ value: "dark", label: "dark" }, { value: "light", label: "light" }] },
+  ],
+  actions: [],
+};
+
+describe("the screen of a note", () => {
+  it("is kept with the words for it: the choices that name a result", () => {
+    expect(screenOfPin({ state: "full", theme: "light" }, VIEWS)).toEqual({ screen: { state: "full", theme: "light" }, screenNames: ["Sandbox limit reached"] });
+    expect(screenOfPin({ theme: "dark" }, VIEWS)).toEqual({ screen: { theme: "dark" }, screenNames: ["dark"] });
+  });
+
+  it("is dropped when the page made it up: an unknown choice or value, nothing told, or a page that declares nothing", () => {
+    expect(screenOfPin({ nope: "full" }, VIEWS)).toEqual({});
+    expect(screenOfPin({ state: "full", theme: "plaid" }, VIEWS)).toEqual({});
+    expect(screenOfPin({}, VIEWS)).toEqual({});
+    expect(screenOfPin(undefined, VIEWS)).toEqual({});
+    expect(screenOfPin({ state: "full" }, undefined)).toEqual({});
+  });
+
+  it("goes to the frame in the script's own shape; a page with no choices sends none", () => {
+    expect(frameViews(VIEWS)).toEqual([{ name: "state", values: [["ok", "s-ok"], ["full", "s-full"]] }, { name: "theme", values: [["dark", ""], ["light", ""]] }]);
+    expect(frameViews({ choices: [], actions: [] })).toBeUndefined();
+    expect(frameViews(undefined)).toBeUndefined();
+  });
+
+  it("is on the mark the frame draws", () => {
+    const marks = marksFor({ notes: [note(1, { screen: { state: "full" } }), note(2)], spots: [], shown: 3 });
+    expect(marks[0].screen).toEqual({ state: "full" });
+    expect("screen" in marks[1]).toBe(false);
+  });
+
+  it("an 'away' note is listed with the others, not under Not placed", () => {
+    const groups = noteGroups({ notes: [note(1, { screen: { state: "full" } })], spots: [], shown: 3, latest: 3, placement: { "note:1": "away" } });
+    expect([groups.yours.map((n) => n.n), groups.notPlaced]).toEqual([[1], []]);
+  });
+
+  it("reaches the agent inside the page-provided fence, escaped", () => {
+    const block = notesBlock([note(1, { screen: { state: "full" }, screenNames: ["Sandbox `limit` reached"] })], { shown: 3, spots: [], audioUrl: (id) => id });
+    const fence = block.slice(block.indexOf("```page-provided"), block.lastIndexOf("```"));
+    expect(fence).toContain('screen: "Sandbox \\u0060limit\\u0060 reached"');
+  });
+});
+
+describe("a marked spot without a question is only an anchor", () => {
+  const bare = [{ id: "plain" }, { id: "asked", ask: "Right?" }];
+  it("makes no row, no marker and takes no number", () => {
+    expect(noteGroups({ notes: [], spots: bare, shown: 3, latest: 3, placement: {} }).asks).toEqual([{ id: "asked", ask: "Right?", n: 1 }]);
+    expect(marksFor({ notes: [], spots: bare, shown: 3 }).map((m) => m.key)).toEqual(["ask:asked"]);
+    expect(nextNumber(bare, [], "plain")).toBe(2);
+    expect(nextNumber([{ id: "plain" }], [])).toBe(1);
   });
 });

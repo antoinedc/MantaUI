@@ -8,7 +8,7 @@
 // (Transcript / Composer / hook extraction) verifiable rather than blind —
 // if any extraction breaks the mount or the event wiring, a test here fails.
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { act } from "react";
 import { ChatPanel } from "./ChatPanel";
 import { TRANSCRIPT_TAIL_LIMIT } from "./hooks/useTranscriptState";
@@ -1986,6 +1986,27 @@ describe("ChatPanel attached files", () => {
     });
     for (const name of ["clip.mp4", "shot.png", "d.zip"]) expect(chip(panel, name)).toBeNull();
     expect(api.calls.opencodePrompt ?? []).toHaveLength(0);
+  });
+
+  it("closing the panel after starting a task leaves nothing to fire once the window is gone", async () => {
+    const panel = await open({ agentsList: () => Promise.resolve(AGENTS), agentsDispatch: () => Promise.resolve({ jobId: "job_1" }) });
+    await type(panel, "@dev look");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await act(async () => {
+        panel.container.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      expect(api.calls.agentsDispatch).toHaveLength(1);
+      panel.unmount();
+      h = null;
+      // jsdom announces a selection change on a 0 ms timer: let it out while the window is still there.
+      vi.advanceTimersByTime(1);
+      vi.stubGlobal("window", undefined);
+      expect(() => vi.advanceTimersByTime(15_000)).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 
   it("a task that doesn't start keeps the text and the files", async () => {

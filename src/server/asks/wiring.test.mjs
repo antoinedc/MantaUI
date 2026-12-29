@@ -45,6 +45,7 @@ test("a message is read and opens a line, which is started, finished from its co
   assert.deepEqual(await w.side.workSessions(), [work]);
   assert.equal(await w.side.lineTool.roleOf(work), "work");
 
+  assert.deepEqual(await w.side.asksRead.find({ sessionId: work }), { project: PROJECT, ask, title: "Gift cards" });
   await w.call(work, [{ op: "finish", ask, result: "Gift cards are on sale." }]);
   const list = await w.side.asksRead.list(PROJECT);
   assert.deepEqual(list.finishes.map((f) => [f.ask, f.text]), [[ask, "Gift cards are on sale."]]);
@@ -93,8 +94,12 @@ test("index.mjs connects the pieces", () => {
     /void sideChats\.reader\.start\(\)/,
     /sideChatsRef\?\.noteCommand\(t\)/,
     /askLineRole: async \(sid\) => \(sideChatsRef \? sideChatsRef\.lineTool\.roleOf\(sid\) : null\)/,
-    /isAskWorkSession: \(sid\) => !!sideChatsRef\?\.work\.askOfSession\(sid\)/,
+    /isAskWorkSession: \(sid\) => !!sideChatsRef\?\.work\.sideChatOf\(sid\)/,
+    /return !!sideChatsRef\?\.work\.sideChatOf\(sid\);/,
+    /lineOf: \(sid\) => sideChats\.work\.sideChatOf\(sid\)/,
+    /noteCleared: sideChats\.work\.noteCleared/,
     /asksRead: sideChats\.asksRead/,
+    /itemWaits: \(\) => trackerEngine\.fleetView\(\{ only: "waits" \}\)\.waits/,
     /sideChats\.toolScope\(await agentsEngine\.toolSet\(sid\), sid\)/,
     /if \(await sideChats\.lineRoute\(req, res, url\)\) return;/,
     /startPoller\(\(\) => sideChats\.work\.sweep\(\)/,
@@ -309,13 +314,14 @@ test("a new wish written in a side chat gets its own line from there: open, then
 });
 
 /** A line opened from the main conversation, and a task launched while answering it. */
-async function launched(t) {
+async function launched(t, text = "Sell gift cards", parts = []) {
   const w = box(t);
-  w.says("Sell gift cards");
+  if (parts.length) w.answer = JSON.stringify({ parts });
+  const message = w.says(text);
   const { results: [{ asks: [{ ask }] }] } = await w.call("ses_main", [{ op: "lines" }]);
   w.jobs.push({ id: "job_1", status: "running" });
   await w.engine.link({ kind: "run", ref: "job_1", fromSession: "ses_main", at: ++w.clock });
-  return { w, ask };
+  return { w, ask, message };
 }
 
 test("the end of the main conversation's turn ties a task it launched to the line it was answering", async (t) => {
@@ -337,12 +343,8 @@ test("a task announced without a line is tied, and a merge reaches the record", 
 
 /** A message the reader files in part: one line opened, and a part of `kind` left over. A task is launched while it is answered. */
 async function leftOver(t, kind) {
-  const w = box(t);
-  w.answer = JSON.stringify({ parts: [part([1], "request", "Sell gift cards", { title: "Gift cards" }), part([2], kind, "How long they last", { owed: false })] });
-  const message = w.says("Sell gift cards. How long do they last?");
-  const { results: [{ asks: [{ ask }] }] } = await w.call("ses_main", [{ op: "lines" }]);
-  w.jobs.push({ id: "job_1", status: "running" });
-  await w.engine.link({ kind: "run", ref: "job_1", fromSession: "ses_main", at: ++w.clock });
+  const parts = [part([1], "request", "Sell gift cards", { title: "Gift cards" }), part([2], kind, "How long they last", { owed: false })];
+  const { w, ask, message } = await launched(t, "Sell gift cards. How long do they last?", parts);
   const turnEnds = async (running) => {
     w.bus.publish({ kind: "stream", sub: "running", sessionId: "ses_main", payload: { running } });
     await flush();
@@ -363,4 +365,34 @@ test("a part the reader left unfiled holds the tie until it is closed", async (t
 test("a remark left over doesn't delay the tie", async (t) => {
   const { w, ask } = await leftOver(t, "remark");
   assert.equal(w.asks.link("run", "job_1").ask_id, ask);
+});
+
+test("a side chat of an open line is supervised, and its list is read again when a command of its starts or ends", async (t) => {
+  const w = box(t);
+  w.says("Sell gift cards");
+  await flush();
+  const [line] = w.asks.openAsks(PROJECT, -1);
+  await w.call("ses_main", [{ op: "start", ask: line.id, brief: "Sell gift cards." }]);
+  const sid = w.asks.ask(line.id).work_session;
+  assert.deepEqual(await w.side.supervisedChat(sid), { kind: "side", project: PROJECT });
+  assert.deepEqual(await w.side.openLine(sid), { title: "Gift cards", asking: false });
+  assert.equal(await w.side.supervisedChat("ses_main"), null);
+
+  const changed = () => w.events.filter((e) => e.kind === "asks.changed").length;
+  const before = changed();
+  w.bus.publish({ kind: "opencode", payload: { type: "shell.created", location: { directory: DIR }, data: { info: { id: "sh_1", metadata: { sessionID: sid } } } } });
+  await flush();
+  assert.equal(changed(), before + 1);
+  w.bus.publish({ kind: "opencode", payload: { type: "shell.exited", location: { directory: DIR }, data: { id: "sh_1" } } });
+  await flush();
+  assert.equal(changed(), before + 2);
+
+  w.asks.putLink({ kind: "card", ref: "tq_1", askId: line.id, fromSession: sid, how: "named", at: w.clock });
+  w.cards.tq_1 = { state: "open" };
+  assert.deepEqual(await w.side.openLine(sid), { title: "Gift cards", asking: true });
+  w.cards.tq_1 = { state: "answered" };
+  w.asks.update(line.id, { needs_text: "Sign in to the card provider" });
+  assert.deepEqual(await w.side.openLine(sid), { title: "Gift cards", asking: true });
+  w.asks.update(line.id, { state: "done", result: "Sold." });
+  assert.equal(await w.side.supervisedChat(sid), null);
 });

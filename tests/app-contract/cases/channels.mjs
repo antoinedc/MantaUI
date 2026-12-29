@@ -46,11 +46,11 @@ export const cases = [
   {
     id: "channels-asks",
     area: "settings",
-    title: "the list of asks where side chats are off (the sandbox box lists no project): the list says so, and no line can be marked seen",
-    surfaces: ["rpc:asks:list", "rpc:asks:seen"],
+    title: "the list of asks where side chats are off (the sandbox box lists no project): the list says so, no conversation or question finds a line, and no line can be marked seen",
+    surfaces: ["rpc:asks:list", "rpc:asks:find", "rpc:asks:seen"],
     async run(ctx) {
       await fixture(ctx);
-      await sweep(ctx, [["asks:list", [{ project: "alpha" }], { exact: true }], ["asks:seen", [{ ask: "no-such" }], { exact: true }]]);
+      await sweep(ctx, [["asks:list", [{ project: "alpha" }], { exact: true }], ["asks:find", [{ question: "no-such" }], { exact: true }], ["asks:seen", [{ ask: "no-such" }], { exact: true }]]);
     },
   },
   {

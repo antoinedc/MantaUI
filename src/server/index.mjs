@@ -268,6 +268,7 @@ import { createProviderLimits } from "./providerLimits.mjs";
 import { createForeignResumeWatch, readServeProcess, readServeUptimeMs } from "./foreignResume.mjs";
 import { createKilledCommandNotices, createNoticesStore } from "./killedCommandNotices.mjs";
 import { createChatSupervisor } from "./chatSupervisor.mjs";
+import { createConversationWork } from "./conversationWork.mjs";
 import { createSupervisorStore } from "./chatSupervisorStore.mjs";
 import { createPendingWork, createIsSupervised, createCandidates, createLimitFor } from "./chatSupervisorReaders.mjs";
 import { classifyLimitSignal } from "./usageStopper.mjs";
@@ -1735,6 +1736,8 @@ const delegateEngine = createDelegateEngine({
   requestDelivery: requestDeliveryBridge,
   autonomyPolicy,
   projectActions,
+  // (`secretAccess` is built further down: called at a launch, never at construction)
+  projectSecretFiles: (task) => secretAccess.taskFiles(task),
   // which ask each run belongs to (src/server/asks, built further down), and the trial's quiet-ask log
   linkAsk: (input) => asksRef?.link(input),
   sweepAsks: async () => { if (asksRef) await lookForQuietAsks(); },
@@ -1771,8 +1774,20 @@ const delegateEngine = createDelegateEngine({
   bindRun: (job, ctx) => runItemSink?.bindRun(job, ctx),
   seatOf: (sessionId) => seatAssigner.sessionAssignment(sessionId)?.assignment?.seatId ?? null,
   workSweep: (records) => runItemSink?.sweep(records),
-  dropRun: (jobId) => runItemSink?.dropRun(jobId),
+  dropRun: (jobId) => {
+    runItemSink?.dropRun(jobId);
+    void knowledgeEngine.notesTrial.roundDropped(jobId); // never rejects
+  },
+  // the shared-knowledge test (knowledge/notesTrial.mjs): a piece of work whose item already had a run before the test stays out
+  notesTrial: {
+    roundStarted: (job) =>
+      knowledgeEngine.notesTrial.roundStarted(job, {
+        startedBefore: (unit, at) => !!trackerEngine.workSeam.get("SELECT 1 AS x FROM item_run WHERE item_id=? AND created_at<? LIMIT 1", unit, at),
+      }),
+    roundEnded: (job) => knowledgeEngine.notesTrial.roundEnded(job),
+  },
   afterJobEnded: async (job) => {
+    await knowledgeEngine.notesTrial.roundEnded(job);
     bus.publish({ kind: "agentFleet", payload: {} });
     try { runItemSink?.runEnded(job); } catch (e) { console.warn("[work] recording the end of a run failed (the sweep settles it):", e?.message ?? e); }
     withQuestionContext((c) => c.raiseReview(job)); // a task that ended on a decision for the user: its context text is queued (guarded: never throws)
@@ -2042,6 +2057,14 @@ const sessionStatus = createSessionStatus({
   loadAgentHomes: async () => (agentsEngineRef.current ? agentsEngineRef.current.agentHomeRoots() : null), // null = not built yet: asked again on the next pass
   loadLedChats: async (slugs) => (agentsEngineRef.current ? agentsEngineRef.current.ledChatsByProject(slugs) : null),
   loadTopicRoles: async () => (topicsEngineRef.current ? topicsEngineRef.current.live.roleFactsNow() : null), // phase 3a; null = not built yet
+  isSideChat: (sid) => {
+    try {
+      return !!sideChatsRef?.work.sideChatOf(sid);
+    } catch (e) {
+      console.warn("[asks] couldn't tell whether this is a side chat, so it isn't shown as a workspace's conversation:", e?.message ?? e);
+      return true;
+    }
+  },
   // The workspace's one conversation (live feedback, phase 3; contract C1): Manta's, and the registry project of a workspace's folder (read-only lookup).
   loadMantaConversation: async () => (agentsEngineRef.current ? agentsEngineRef.current.leadConversation() : null), // null = not built yet
   projectOfFolder: async (folder) => {
@@ -3206,7 +3229,7 @@ const agentsEngine = createAgentsEngine({
   checkupSummaries,
   asksOffered: (sid) => asks.offeredTo(sid), // the ask record is built further down; a lead brief is asked long after boot
   askLineRole: async (sid) => (sideChatsRef ? sideChatsRef.lineTool.roleOf(sid) : null),
-  isAskWorkSession: (sid) => !!sideChatsRef?.work.askOfSession(sid),
+  isAskWorkSession: (sid) => !!sideChatsRef?.work.sideChatOf(sid),
   topicsLead: {
     projectChatOf: async (sid) => (topicsLeadRef.current ? topicsLeadRef.current.projectChatOf(sid) : null),
     liveChatOf: async (slug) => (topicsLeadRef.current ? topicsLeadRef.current.liveChatOf(slug) : undefined), // routines and Conversation: the project's chat; undefined = not built yet
@@ -3550,10 +3573,15 @@ asksRef = asks;
 void asks.start().catch((e) => console.warn("[asks] couldn't note when the trial projects were turned on:", e?.message ?? e));
 const asksRoute = createAsksRoute({ engine: asks, lineNote: (sid) => sideChatsRef?.lineTool.noteFor(sid), readJsonBody: (req) => readJsonBody(req), respondJson });
 // Side chats (src/server/asks), off unless `asks.lineProjects` names a project.
+const conversationWork = createConversationWork({
+  listRunningShells: (a) => oc.listRunningShells(a), readSession: (sid) => oc.readSession(sid), readLastTurnEnd: (sid) => oc.readLastTurnEnd(sid),
+  chainOf: (sid) => handoffEngine.chainOf(sid), subagentRunning: (ids, active) => sessionStatus.subagentRunning(ids, active),
+});
 const sideChats = createSideChats({
+  conversationWork,
   handle: requestsEngine.store.trackerHandle(), asks, oc, handoff: handoffEngine, delegate: delegateEngine, agents: agentsEngine,
   // read strictly: an unreadable question store must fail the list, not look like "no question"
-  promptOrigins, correlator: commandCorrelator, card: strictCard(taskQuestions), answerRecommended: (id, messageID) => taskQuestions.answerRecommended(id, messageID), runningSessions: () => sessionStatus.runningSessionIds(),
+  promptOrigins, correlator: commandCorrelator, card: strictCard(taskQuestions), answerRecommended: (id, messageID) => taskQuestions.answerRecommended(id, messageID), itemWaits: () => trackerEngine.fleetView({ only: "waits" }).waits, runningSessions: () => sessionStatus.runningSessionIds(),
   publish: BUS_PUBLISH_DEPS.publish, subscribe: (listener) => bus.subscribe(listener), readJsonBody: (req) => readJsonBody(req), respondJson,
   landed: agentsEngine.trackerHost.landed, rules: (project) => checkerRulesFor(project), // (built below; asked long after boot)
 });
@@ -3597,6 +3625,15 @@ const topicsEngine = createTopicsEngine({
       projectOfFolder: async (directory) => (await openedRegistry())?.lookup(directory) ?? null,
       check: topicContainers,
     }),
+  // a side chat (a line's working conversation) is never a project's chat
+  lineOf: (sid) => sideChats.work.sideChatOf(sid),
+  projectOfMain: async (sid) => {
+    const read = await oc.readSession(sid);
+    if (read.state !== "found") return read.state === "missing" ? null : undefined;
+    const registry = await openedRegistry();
+    if (!registry) return undefined;
+    return (await registry.lookup(read.session?.directory))?.slug ?? null;
+  },
   // the sidebar's and the Conversation tab's facts are read again now rather than at their next minute
   onMainChanged: async () => {
     await sessionStatus.refreshRoleFacts();
@@ -3627,6 +3664,7 @@ const topicsEngine = createTopicsEngine({
 // it is assigned to `topicsLeadRef.current` on the next line (phase 3c), phase 4a takes its optional deps from it.
 topicsEngineRef.current = topicsEngine;
 topicsLeadRef.current = topicsEngine.live; // topics lead (phase 3c): Manta's four topic tools and the per-reply topic line read and write through the real engine
+void topicsEngine.live.repairMainChats(); // a box whose project chat moved to a side chat: put back now; the sweep tries again (it catches and logs)
 // (both start at once: the topic hook takes the order the person sent in before anything is awaited)
 oc.setTopicSendHook((fact) => Promise.all([
   topicsEngine.live.beforeSend(fact),
@@ -4065,7 +4103,10 @@ if (FAILURE_RECOVERY) {
     loadJobs: () => delegateEngine.loadRecordsStrict(),
     gate: await repeatGateLater,
     refusals: refusalsSink,
-    facts: createRecoveryFacts({ accounts: accountsService, limits: providerLimits, trackerHost, seats: seatAssigner, readSession: (id) => oc.readSession(id), routines: routinesEngine }),
+    facts: createRecoveryFacts({
+      accounts: accountsService, limits: providerLimits, trackerHost, seats: seatAssigner, readSession: (id) => oc.readSession(id), routines: routinesEngine,
+      liveSession: (sid) => handoffEngine.resolveAdmissionTarget(sid).target, listActiveIds: () => oc.listActiveSessionIds(), conversationWork,
+    }),
     actions: {
       resume: async (job, { prompt, model } = {}) =>
         must(await delegateEngine.continueJob(job.id, { prompt: prompt ?? resumePrompt(job), sessionID: job.parentSessionID, requestedBy: "manta", queueIfFull: true, stayOnBox: true, ...(model ? { model } : {}) }), "the box wouldn't continue it"),
@@ -4130,6 +4171,9 @@ const voice = createVoice({
   rpc: (channel, arg) => dispatch(rpcHandlers, channel, arg === undefined ? [] : [arg]),
   summaryOf: async (slug) => (await projectSummariesWriter?.viewAll())?.[slug]?.short ?? null,
   foldersOf: (slug) => agentsEngine.registeredFoldersOf(slug),
+  // an answer given in a call goes through the engines themselves, which lock it (voice mode §6)
+  answers: { question: (input) => agentsEngine.questionAnswer(input), itemWait: (input) => agentsEngine.itemWaitAnswer(input) },
+  classify: (id) => settleCapturedRef.current.classifyQuestion(id),
   // what a question about a project is answered from (voice/lookup.mjs): reads only, nothing that sends or wakes a conversation
   readers: {
     workProject: (slug) => workFeed.project({ project: slug }),
@@ -4163,6 +4207,7 @@ for (const signal of ["SIGTERM", "SIGINT"]) process.prependListener(signal, () =
 // Which project's secrets a conversation gets (the card's RPC channels, the agent's /api/secrets tools and secret_share).
 const secretAccess = createSecretAccess({
   projectScope: (sid) => agentsEngine.projectScope(sid),
+  taskScope: (task) => agentsEngine.taskScope(task),
   listWorkspaces: () => tmux.listProjects(),
   configGet: () => local.configGet(),
   registry: {
@@ -4175,6 +4220,8 @@ const secretAccess = createSecretAccess({
     routinesEngine.isRunSession(sid) || ((await delegateEngine.loadRecordsStrict()) ?? []).some((j) => j.childSessionID === sid),
   publish: BUS_PUBLISH_DEPS.publish,
 });
+// Secrets filed under Manta's shared workspace no longer reach projects: nor may the copies already written (secretAccess.mjs).
+secretAccess.removeSharedWorkspaceFiles().catch((e) => console.warn(`[secrets] couldn't remove the old shared-workspace files: ${e?.message ?? e}`));
 
 rpcHandlers = buildHandlers({
   secretAccess,
@@ -4204,6 +4251,7 @@ rpcHandlers = buildHandlers({
   agentReads,
   topics: topicsEngine,
   asksRead: sideChats.asksRead,
+  noteCleared: sideChats.work.noteCleared,
   researchSources,
   routines: routinesEngine,
   knowledge: knowledgeEngine,
@@ -4732,7 +4780,7 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
     liveEnd: (sid) => handoffEngine.resolveAdmissionTarget(sid).target,
   });
   chatSupervisor = createChatSupervisor({
-    isSupervised: createIsSupervised({ isSupervised: (sid) => agentsEngine.supervisedChat(sid), loadJobs: loadSupervisorJobs, isRunSession: (sid) => routinesEngine.isRunSession(sid) }),
+    isSupervised: createIsSupervised({ isSupervised: async (sid) => (await agentsEngine.supervisedChat(sid)) ?? (await sideChats.supervisedChat(sid)), loadJobs: loadSupervisorJobs, isRunSession: (sid) => routinesEngine.isRunSession(sid) }),
     readLastEnd: (sid) => oc.readLastTurnEnd(sid),
     pendingWork: createPendingWork({
       loadJobs: loadSupervisorJobs,
@@ -4740,6 +4788,7 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
       chainOf: (sid) => handoffEngine.chainOf(sid),
       completionOwnerOf: delegateCompletionOwnerOf,
       titleOf: jobDisplayTitle,
+      openLine: (sid) => sideChats.openLine(sid),
       // the tracker items waiting on a step only Manta handles, for the project's own lead chat (the chat the tracker posts those steps into)
       trackerItems: async (project, sid) => {
         try {
@@ -4767,8 +4816,10 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
     abortSession: (sid) => oc.abortSession(sid),
     boxAbortedAt: (sid) => oc.boxAbortedAt(sid),
     isRunningNow: async (sid) => (await oc.getSessionStatus(sid)) !== "idle",
+    isDelivering: (sid) => promptDelivery.isBusy(sid) || promptDelivery.queuedSessions().includes(sid),
     store: createSupervisorStore(), // the user's Stops and each chat's budgets and escalated end survive a restart
-    candidates: supervisorCandidates,
+    // (side chats too: an end the event stream missed is found)
+    candidates: async () => [...(await supervisorCandidates()), ...(await sideChats.workSessions())],
     skipTick: backoffWhileOcQueued("chat-supervisor"),
   });
   chatSupervisor.start();
@@ -4882,6 +4933,9 @@ const stopOpencodePump = oc.subscribeEvents((onOpencodeEvent = (raw) => runAsOcS
     pendingAsks.connected(); // before the reconcile: a pass that started while the stream was down can't vouch for the index
     void pendingAsks.reconcile(); // never rejects
     foreignResume.onConnect();
+    conversationWork.reset();
+    // a turn OpenCode cut while it restarted says no idle: what waits behind it (a wake included) is released now, not in ten minutes
+    if (reconnect) void promptDelivery.sweepStale({ all: true });
     void killedCommandNotices?.check(); // a reconnect may be a new OpenCode process: what it killed is told (never rejects)
     // Shell results posted while nothing was listening, to a chat since handed off, have no other way to the chat that continues it.
     handoffEngine.relayMissedShellResults().catch((e) => console.warn("[handoff] missed shell results failed:", e?.message ?? e));

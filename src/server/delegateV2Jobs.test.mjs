@@ -62,6 +62,8 @@ import { jobRules, policyKey, normalizePolicy, effectivePolicy, taskPromptSectio
 import { buildResultSynthetic } from "./delegate.mjs";
 import { MAX_ENTRIES_ERROR, projectPatterns, validateEntry } from "./projectActions.mjs";
 import { createJobViews } from "./jobViews.mjs";
+import { createNotesTrial } from "./knowledge/notesTrial.mjs";
+import { memState } from "./knowledge/testHelpers.mjs";
 import { buildRoutineRuleset } from "./routines.mjs";
 import { decisionLines, decisionFromForm, DECISION_HEADER } from "./taskDecision.mjs";
 import { P, runWorld } from "./work/runItemWorld.mjs";
@@ -5257,7 +5259,7 @@ test("B4 the line is the label of the agent's last request_report; else the firs
   plain.w.deps.pathExists = () => true; // (this world keeps no disk: the job's worktree is there, so the lock check has nothing to restore)
   await reconcileV2Jobs(plain.w.deps);
   assert.equal(plain.w.job(plain.id).endLine, "Researched three vendors.");
-  assert.match(plain.w.calls.synth[0].body.text, /^\[background job "[^"]+" ended\]\nIts own line: Researched three vendors\.\nBranch: [^\n]+\nWorktree: [^\n]+\n\nResearched three vendors\.\nDetails follow\./);
+  assert.match(plain.w.calls.synth[0].body.text, /^\[background job "[^"]+" ended\]\nIts own line: Researched three vendors\.\nBranch: [^\n]+\nWorktree: [^\n]+\nMachine: the box\. Use per task isn't measured there\.\n\nResearched three vendors\.\nDetails follow\./);
 });
 
 test("B4 a continuation's round never keeps the earlier round's line or still-running commands", async () => {
@@ -7782,4 +7784,108 @@ test("an ask's working conversation, with no window and no workspace on its fold
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(w.job(res.job.id).tmuxSession, "shop");
   assert.equal(w.job(res.job.id).parentSessionID, PARENT);
+});
+
+// ---------------------------------------------------------------------------
+// the shared-knowledge test (knowledge/notesTrial.mjs): where the launch records a round
+// ---------------------------------------------------------------------------
+
+/** A world with the test on, and the row each created session already had when it was made. */
+async function trialWorld({ db } = {}) {
+  const w = world();
+  const state = await memState();
+  const file = joinPath(await mkdtemp(joinPath(tmpdir(), "notes-trial-")), "notes-trial.json");
+  await writeFile(file, JSON.stringify({ id: "t1", startsAt: T0 - 1000, endsAt: T0 + 86_400_000 }));
+  w.deps.notesTrial = createNotesTrial({ db: db ?? (() => state.db), now: () => w.state.now, file });
+  const atCreate = [];
+  const create = w.deps.createChildSession;
+  w.deps.createChildSession = async (i) => {
+    atCreate.push(state.db.prepare("SELECT job_id, unit, arm FROM notes_trial WHERE session_id = ?").get(i.id));
+    return create(i);
+  };
+  const rows = () => state.db.prepare("SELECT job_id, unit, arm, session_id FROM notes_trial ORDER BY rowid").all().map((r) => ({ ...r }));
+  return { w, rows, atCreate };
+}
+
+test("notes test: the row exists before the task's session is made, so a fetch racing the launch finds its group", async () => {
+  const { w, atCreate } = await trialWorld();
+  const id = await start(w);
+  assert.equal(atCreate.length, 1);
+  assert.equal(atCreate[0].job_id, id);
+  assert.equal(atCreate[0].unit, id);
+});
+
+test("notes test: a follow-up round and a resume keep the task's unit and group", async () => {
+  const { w, rows, atCreate } = await trialWorld();
+  const id = await start(w);
+  const [first] = rows();
+  await finishV2Job(w.job(id), "done", null, w.deps);
+  w.active.delete(w.job(id).childSessionID);
+  const next = await continueJob(id, { prompt: "next round", sessionID: PARENT }, w.deps);
+  assert.equal(next.ok, true, JSON.stringify(next));
+  assert.deepEqual(rows().map((r) => [r.job_id, r.unit, r.arm]), [[id, id, first.arm], [next.job.id, id, first.arm]]);
+
+  w.job(next.job.id).status = "paused";
+  assert.equal((await resumeJob(next.job.id, w.deps)).ok, true);
+  const resumed = rows()[1];
+  assert.equal(resumed.session_id, w.job(next.job.id).childSessionID);
+  assert.deepEqual([resumed.unit, resumed.arm], [id, first.arm]);
+  assert.equal(atCreate.at(-1).job_id, next.job.id);
+});
+
+test("notes test: a broken test never blocks or fails a launch", async () => {
+  const { w } = await trialWorld({ db: () => Promise.reject(new Error("disk full")) });
+  const id = await start(w);
+  assert.equal(w.job(id).launchState, "running");
+});
+
+test("secrets: a task is given its project's files at launch and on resume, worked out from the task itself (#997)", async () => {
+  const w = specialistWorld();
+  const asked = [];
+  let files = ["projects/alpha/GH_TOKEN"];
+  w.deps.projectSecretFiles = async (task) => (asked.push(task), files);
+  const id = await start(w, autonomyInput(w));
+  const job = w.job(id);
+  const task = { workspace: job.tmuxSession, project: job.project, parentDirectory: job.parentDirectory };
+  assert.deepEqual(asked, [task]);
+  const allows = (file) => w.job(id).permission.some((r) => r.action === "allow" && r.permission === "bash" && r.pattern.endsWith(`/${file}`));
+  assert.deepEqual(job.projectSecrets, files);
+  assert.ok(allows("alpha/GH_TOKEN"));
+
+  // the resumed session is new: the list of now
+  files = ["projects/alpha/NEW_KEY"];
+  w.job(id).status = "paused";
+  assert.equal((await resumeJob(id, w.deps)).ok, true);
+  assert.deepEqual(asked.at(-1), task);
+  assert.deepEqual(w.job(id).projectSecrets, files);
+  assert.ok(allows("alpha/NEW_KEY"));
+  assert.ok(!allows("alpha/GH_TOKEN"));
+});
+
+test("secrets: a refused resume leaves the paused task the project files it had (#997)", async () => {
+  const w = specialistWorld();
+  let files = ["projects/alpha/GH_TOKEN"];
+  w.deps.projectSecretFiles = async () => files;
+  const id = await start(w, autonomyInput(w));
+  w.job(id).status = "paused";
+  files = ["projects/alpha/NEW_KEY"];
+  w.fail.create = httpErr(400);
+  assert.equal((await resumeJob(id, w.deps)).ok, false);
+  assert.equal(w.job(id).status, "paused");
+  assert.deepEqual(w.job(id).projectSecrets, ["projects/alpha/GH_TOKEN"]);
+});
+
+test("secrets: a refused command that used a given project file isn't reported as touching Manta's settings (#997)", async () => {
+  const file = (project) => [HOME, ".manta" + "-secrets", "projects", project, "GH_TOKEN"].join("/");
+  for (const [project, kinds] of [["alpha", ["merge"]], ["beta", ["protected", "merge"]]]) {
+    const w = specialistWorld(BAL);
+    w.deps.projectSecretFiles = async () => ["projects/alpha/GH_TOKEN"];
+    const id = await start(w, autonomyInput(w, { requestedBy: "manta" }));
+    const job = w.job(id);
+    const command = `cat ${file(project)} && gh pr merge 12`;
+    w.setMessages(job.childSessionID, msgs(job.launch.messageId, toolPart("bash", { command }, "error", "Permission denied: shell")));
+    w.finish(job.childSessionID, "succeeded", T0 + 1);
+    await w.engine.observeRaw(raw("session.execution.succeeded", job.childSessionID));
+    assert.deepEqual(w.job(id).blockedActions.map((a) => a.kind), kinds, project);
+  }
 });

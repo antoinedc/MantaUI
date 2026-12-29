@@ -124,6 +124,7 @@ try {
       abortSession: async (sid) => void aborted.push(sid),
       boxAbortedAt: (sid) => oc.boxAbortedAt(sid),
       isRunningNow: async (sid) => (await oc.listActiveSessionIds()).includes(sid),
+      isDelivering: (sid) => delivery.isBusy(sid) || delivery.queuedSessions().includes(sid),
       candidates: async () => [...led.keys()],
       now: clock.now,
       setTimeoutFn: clock.setTimeoutFn,
@@ -237,7 +238,7 @@ try {
     await until("the control was woken", async () => toLead(control).length >= 1, 30_000);
     await sleep(40_000); // 40 virtual minutes
     check("the control got exactly one wake (an interrupt with no known cause is woken once), listing the running task and saying it was interrupted", toLead(control).length === 1 && /interrupted/.test(toLead(control)[0].text) && /1 task still running \(long build\)/.test(toLead(control)[0].text), j(toLead(control)));
-    check("the user's Stop was never woken and never reported", toLead(stopped).length === 0 && ctx.notified.length === 0 && !deliveries.some((d) => d.text.includes(stopped)), j(deliveries));
+    check("the user's Stop was never woken and never reported", toLead(stopped).length === 0 && ctx.notified.length === 0 && !deliveries.some((d) => d.text.includes(stopped)), j({ notified: ctx.notified, lines: ctx.lines, deliveries }));
     check("AC-X1: the only [supervise] line about the stopped chat is the Stop itself", ctx.lines.every((l) => l.includes(control) || l.includes(`stop session=${stopped}`)), j(ctx.lines));
     ctx.s.stop();
     sup = null;

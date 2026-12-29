@@ -9,7 +9,8 @@
 //     when it has a thread; otherwise the project whose project-chat window sits in this workspace (the window is the stronger fact: it holds even when
 //     the folder lookup finds nothing, e.g. airtranscript's chat in the `Capo` workspace); the window is the live session's own when it has one, else the
 //     lowest window holding an earlier part of the chat;
-//   - any other workspace (no project, or a project with no thread yet) → its newest chat (`kind: "workspace"`);
+//   - any other workspace (no project, or a project with no thread yet) → its newest chat (`kind: "workspace"`), never a side chat (a line's working
+//     conversation);
 //   - the dot also carries the chats of the workspace that the one-row rule leaves without a row: one of them asking is "waiting", one running is "running"
 //     (an ask nobody can see would stall an agent silently). It uses the statuses the pass already has; nothing more is read;
 //   - a fact that is not loaded yet → no conversation (the client then draws the workspace as it always did). A session is never guessed.
@@ -70,6 +71,7 @@ const sessionsOfThread = (t) => new Set([t.liveSessionId, ...(Array.isArray(t.li
  * @param {boolean} [i.chatsReady]  the facts a chat row's role depends on (routine runs, agent homes, topics) are loaded
  * @param {Array<{ sessionId: string, windowIndex: number|null, live?: boolean, empty?: boolean, activity?: number }>} [i.chats]  the chat-role roots of the workspace's tree
  * @param {(sessionId: string) => "waiting"|"running"|"idle"} [i.rowDot]  the conversation row's own status
+ * @param {(sessionId: string) => boolean} [i.isSideChat]  a line's working conversation: never the one shown for a workspace
  * @returns {{ sessionId: string, windowIndex: number|null, kind: "project"|"workspace"|"manta", slug?: string, dot: "waiting"|"running"|"idle" }|null}  `slug`: the project, on `kind: "project"` only
  */
 export function decideWorkspaceConversation(i) {
@@ -108,6 +110,7 @@ export function decideWorkspaceConversation(i) {
       (b.windowIndex ?? -1) - (a.windowIndex ?? -1) ||
       (a.sessionId < b.sessionId ? -1 : 1),
   );
-  const pick = chats[0];
+  const pick = chats.find((c) => !i.isSideChat?.(c.sessionId));
+  if (!pick) return null;
   return { sessionId: pick.sessionId, windowIndex: pick.windowIndex ?? null, kind: "workspace", dot: strongestDot(rowDot(pick.sessionId), hiddenChatsDot(i, new Set([pick.sessionId]), rowDot)) };
 }

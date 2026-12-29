@@ -5,7 +5,8 @@
 //   - `{ mantaPins: { mode, show, marks, reveal } }` from the app (accepted only from `parent`) turns adding a note (`mode`) on or off, says whether the person's notes are open (`show`: the markers are drawn, the page
 //     works as usual) and which spots to draw. The script resolves each mark in THIS document (the agent's
 //     marked id, else, on the version the pin was made on, its path, else its text quote) and draws numbered markers (buttons, in a closed shadow root, so they are in the tab order and the page's CSS can't reach them)
-//     and a dashed outline round each marked spot. It answers `{ placed: { results: [{ key, how, x, y }] } }`: where each mark was found (`how`: "id", "path", "quote", or "none" = not placed).
+//     and a dashed outline round each marked spot. It answers `{ placed: { results: [{ key, how, x, y }] } }`: where each mark was found (`how`: "id", "path", "quote", "none" = not placed, or "away" = it
+//     was made on another screen of a declared page). On a declared page a mark whose element is not displayed is not drawn.
 //   - while the markers are drawn, the person's Esc is `{ esc: true }` and does not reach the page: the app goes back one step (note, then adding or the list). With no notes open Esc is the page's.
 //   - in Comment mode a click does not reach the page: its own handlers and its links never run (`click`, `mousedown`, `pointerdown`, … are stopped in the capture phase of `window`, before any listener the page
 //     added later; Enter and Space on a focused control too). A real click (`isTrusted`) is reported as `{ pin: { x, y, rect, anchor } }`: where, and the element under it: its marked id, its tag, a short CSS path, the
@@ -20,12 +21,12 @@
 // It also hands its describe and quote functions to the editing tools, so that an element is described one way.
 //
 // It is written as one self-contained function so that it is linted, typechecked-by-reading and run by the tests as it is: `PIN_SCRIPT` is that function's source in a <script> tag. It touches no global
-// other than through its arguments (`window`, `document`, `parent`, and `viewsKit`'s answers).
+// other than through its arguments (`window`, `document`, `parent`, `viewsKit`'s answers, and the boards' `canvas` when the served script has one).
 
 import { viewsKit } from "./pageViewsScript.mjs";
 
 /* eslint-disable */
-export function pinFrame(window, document, parent, kit) {
+export function pinFrame(window, document, parent, kit, canvas) {
   if (parent === window) return;
   var DATA = "data-feedback";
   var MAXTEXT = 120;
@@ -42,13 +43,16 @@ export function pinFrame(window, document, parent, kit) {
   var timer = 0;
   var observed = false;
   var cache = null;
+  var raised = false;
+  var frame = 0;
 
   function collapse(s) { return String(s).replace(/\s+/g, " "); }
   function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
   function round(v) { return Math.round(v * 100) / 100; }
   function body() { return document.body || document.documentElement; }
   function say(m) { parent.postMessage(m, "*"); }
-  function ours(e) { return !!host && typeof e.composedPath === "function" && e.composedPath().indexOf(host) >= 0; }
+  // (the boards' names and zoom figure are the canvas script's own controls, `pageTools/canvas.mjs`)
+  function ours(e) { return (!!host && typeof e.composedPath === "function" && e.composedPath().indexOf(host) >= 0) || (!!canvas && canvas.ours(e)); }
 
   // ---- the document's text, as one string, and where each text node sits in it (the same function makes the quote of a pin and finds it again in a later version)
   function textIndex() {
@@ -207,6 +211,19 @@ export function pinFrame(window, document, parent, kit) {
       "div.box{position:absolute;pointer-events:none;border-radius:6px;outline:2px dashed rgba(23,100,216,.7);outline-offset:4px}";
     shadow.appendChild(st);
     document.documentElement.appendChild(host);
+    if (raised) raise(true);
+  }
+  // while the boards fill the window (they are in the top layer then), the markers must be above them
+  function raise(on) {
+    raised = on;
+    if (!host || !host.showPopover) return;
+    if (host.hasAttribute("popover")) {
+      host.hidePopover();
+      host.removeAttribute("popover");
+    }
+    if (!on) return;
+    host.setAttribute("popover", "manual");
+    host.showPopover();
   }
   function clear() {
     if (!host) return;
@@ -224,19 +241,28 @@ export function pinFrame(window, document, parent, kit) {
     for (var i = 0; i < marks.length; i++) {
       var m = marks[i];
       var hit = resolve(m);
+      var unseen = views.length > 0 && !(hit.el && kit.showing(hit.el));
+      if (unseen && m.screen && kit.elsewhere(m.screen, views)) {
+        results.push({ key: m.key, how: "away" });
+        continue;
+      }
       if (!hit.el) {
         results.push({ key: m.key, how: "none" });
         continue;
       }
       var at = placeOf(m, hit);
       results.push({ key: m.key, how: hit.how, x: round(at.x + 12), y: round(at.y + 12) });
-      if (!show) continue;
-      if (m.anchor.id || m.state === "ask") {
+      if (!show || unseen) continue;
+      var view = canvas ? canvas.clip(hit.el) : null;
+      var seen = view ? inset(at.rect, view) : "";
+      if ((m.anchor.id || m.state === "ask") && seen !== null) {
         var box = document.createElement("div");
         box.className = "box";
         box.style.cssText = "left:" + (at.rect.left + sx) + "px;top:" + (at.rect.top + sy) + "px;width:" + at.rect.width + "px;height:" + at.rect.height + "px";
+        if (seen) box.style.clipPath = seen;
         shadow.appendChild(box);
       }
+      if (view && !(at.x + 12 >= view.left && at.x + 12 <= view.right && at.y + 12 >= view.top && at.y + 12 <= view.bottom)) continue;
       var c = Object.prototype.hasOwnProperty.call(COLORS, m.state) ? COLORS[m.state] : COLORS.draft;
       var b = document.createElement("button");
       b.type = "button";
@@ -251,12 +277,29 @@ export function pinFrame(window, document, parent, kit) {
     return results;
   }
 
+  /** The part of a marked element's outline that `view` (the canvas) shows, as a clip: "" = all of it, null = none. The outline reaches 6 px past the element. */
+  function inset(r, view) {
+    if (r.left + r.width <= view.left || r.left >= view.right || r.top + r.height <= view.top || r.top >= view.bottom) return null;
+    var sides = [view.top - r.top, r.left + r.width - view.right, r.top + r.height - view.bottom, view.left - r.left];
+    if (sides.every(function (v) { return v <= -6; })) return "";
+    return "inset(" + sides.map(function (v) { return round(Math.max(-6, v)) + "px"; }).join(" ") + ")";
+  }
+  /** The boards moved under the markers: draw them again where their elements are now, once a frame. */
+  function redraw() {
+    if (!observed || frame) return;
+    var go = function () { frame = 0; render(); };
+    frame = window.requestAnimationFrame ? window.requestAnimationFrame(go) : window.setTimeout(go, 16);
+  }
+
   /** A marked spot nobody has written on, pressed (or asked for): it is the pin a click in the middle of its element would be. */
   function askPin(m) {
     var hit = resolve(m);
     if (!hit.el) return false;
     var r = hit.el.getBoundingClientRect();
-    say({ pin: describe(hit.el, r.left + r.width / 2, r.top + r.height / 2) });
+    var pin = describe(hit.el, r.left + r.width / 2, r.top + r.height / 2);
+    // a spot that can't be seen was not noted on this screen
+    if (views.length && !kit.showing(hit.el)) delete pin.screen;
+    say({ pin: pin });
     return true;
   }
 
@@ -279,12 +322,14 @@ export function pinFrame(window, document, parent, kit) {
     var turn = ++opening;
     function at(failed) {
       var hit = resolve(m);
+      // (a screen that could not be put back leaves the element hidden: there is nowhere to move the boards to)
+      if (hit.el && canvas && (!views.length || kit.showing(hit.el))) canvas.reveal(hit.el);
       if (hit.el && hit.el.scrollIntoView) hit.el.scrollIntoView({ block: "center" });
       if (failed) sayPlaced();
       else render();
       if (!hit.el && !failed) return;
       if (m.state === "ask") return void askPin(m);
-      var spot = hit.el ? placeOf(m, hit) : { x: (window.innerWidth || 0) / 2 - 12, y: 28 };
+      var spot = hit.el && (!views.length || kit.showing(hit.el)) ? placeOf(m, hit) : { x: (window.innerWidth || 0) / 2 - 12, y: 28 };
       var out = { key: m.key, x: round(spot.x + 12), y: round(spot.y + 12) };
       if (failed && failed.length) out.failed = failed;
       say({ spot: out });
@@ -314,6 +359,7 @@ export function pinFrame(window, document, parent, kit) {
     observed = true;
     window.addEventListener("resize", later);
     window.addEventListener("load", later);
+    window.addEventListener("change", later, true); // a screen switched by a radio and CSS alone changes no attribute
     if (window.ResizeObserver) new window.ResizeObserver(later).observe(document.documentElement);
     if (window.MutationObserver && document.body) new window.MutationObserver(later).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
   }
@@ -443,8 +489,11 @@ export function pinFrame(window, document, parent, kit) {
     }
   });
 
-  // what the editing tools (`pageTools/locate.mjs`) use: one way to describe an element and to measure a quote. `forget` drops the text index the quotes are read from.
+  // what the boards' canvas calls (`redraw`, `raise`), and what the editing tools (`pageTools/locate.mjs`) use: one way to describe an element and to measure a quote. `forget` drops the
+  // text index the quotes are read from.
   return {
+    redraw: redraw,
+    raise: raise,
     describe: describe,
     quoteOf: quoteOf,
     sim: sim,

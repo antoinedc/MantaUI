@@ -1,4 +1,5 @@
-{"id":"channels-asks","area":"settings","title":"the list of asks where side chats are off (the sandbox box lists no project): the list says so, and no line can be marked seen","steps":[
+{"id":"channels-asks","area":"settings","title":"the list of asks where side chats are off (the sandbox box lists no project): the list says so, no conversation or question finds a line, and no line can be marked seen","steps":[
 {"n":0,"name":"asks:list","surface":"rpc:asks:list","mode":"exact","request":{"args":[{"project":"alpha"}]},"response":{"status":200,"body":{"result":{"enabled":false}}}},
-{"n":1,"name":"asks:seen","surface":"rpc:asks:seen","mode":"exact","request":{"args":[{"ask":"no-such"}]},"response":{"status":404,"body":{"error":"That line no longer exists."}}}
+{"n":1,"name":"asks:find","surface":"rpc:asks:find","mode":"exact","request":{"args":[{"question":"no-such"}]},"response":{"status":200,"body":{"result":null}}},
+{"n":2,"name":"asks:seen","surface":"rpc:asks:seen","mode":"exact","request":{"args":[{"ask":"no-such"}]},"response":{"status":404,"body":{"error":"That line no longer exists."}}}
 ]}

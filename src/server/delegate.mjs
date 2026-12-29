@@ -29,6 +29,7 @@
 // Sessions Manta merely observes (origin "observed", found by the active-session
 // reconciler) are track-only: they never count toward the cap and never get a result posted.
 
+import { BOX_LINE, cleanHealth, resultLine, runningLine } from "../shared/machineHealth.mjs";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { currentRequestLaunch, currentUntrackedLaunch, outsideRequestLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
 import { describeBase, resolveJobBase } from "./jobBase.mjs";
@@ -111,7 +112,7 @@ import { takesBoxSlot } from "../shared/jobLimit.mjs";
 import { maxRunningJobs, trackerMaxRunning } from "./jobLimit.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
 import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS, keptRecord } from "./jobRetention.mjs";
-import { END_LINE_PREFIX, BEFORE_RUNNING_AGAIN, commandsLines, endLineOf, cutShellCallsOf, redactCommandSecrets, runningCommandsOf } from "../shared/jobEndFacts.mjs";
+import { END_LINE_PREFIX, BEFORE_RUNNING_AGAIN, commandsLines, firstLine, endLineOf, cutShellCallsOf, redactCommandSecrets, runningCommandsOf } from "../shared/jobEndFacts.mjs";
 import { decideEnd, ownCommands, WAIT_MS } from "../shared/jobEnd.mjs";
 import { waitingWords } from "../shared/jobQueue.mjs";
 import { resultLineOf, RESULT_LINE_MAX } from "./work/runItem.mjs";
@@ -647,6 +648,69 @@ function failedItemLine(job) {
     : `Item: ${item}. To try again, continue this job (${job.id}), or name item ${item} on a new task.`;
 }
 
+function liveMachineLine(job) {
+  const m = job.machine?.key === job.place.key ? job.machine : null;
+  return runningLine(m, { commands: m?.commands, others: m?.others, ageMs: Date.now() - (m?.receivedAt ?? 0) });
+}
+
+// What the task's machine had and used (src/shared/machineHealth.mjs), written here so it doesn't depend on the task's model.
+function resultMachineLine(job) {
+  if (!job?.childSessionID || job.launchState === "never_started") return null;
+  if (!offBox(job)) return BOX_LINE;
+  const m = job.machine?.key === job.place.key ? job.machine : null;
+  const silentMs = m && !m.final ? (job.finishedAt ?? m.receivedAt) - m.receivedAt : null;
+  return resultLine(m, { commands: m?.commands, others: m?.others, silentMs });
+}
+
+// A command still running after its call returned: started in the background, or moved there.
+const wentToBackground = (state) => state?.input?.background === true || (state?.status === "completed" && state?.metadata?.status === "running");
+
+/**
+ * The commands the kills of `health` happened under, as the machine's line shows them: the whole command goes through the secret scanner, then
+ * its first line is cut to 80 characters; one the scanner couldn't check is left out. `others`: more may have been running than is named (a
+ * kill with an id the conversation doesn't hold, as a helper's, or with none; or a background command in this round).
+ */
+async function killCommands(job, calls, deps) {
+  const wanted = new Set(calls.flatMap((c) => c.callIds));
+  if (!wanted.size) return { commands: [], others: false };
+  let messages = [];
+  try {
+    messages = (await deps.listMessages(job.childSessionID)) ?? [];
+  } catch (e) {
+    console.warn(`[delegate] ${job.id}: the commands of a memory kill can't be read: ${e?.message ?? e}`); // the count still stands
+  }
+  const partsOf = (message) => message.parts ?? message.content ?? [];
+  const found = messages
+    .flatMap(partsOf)
+    .map((part) => ({ id: part?.callID ?? part?.id, command: part?.state?.input?.command }))
+    .filter((x) => wanted.has(x.id) && typeof x.command === "string");
+  const shown = (await scanCommands(found, deps)).filter((x) => x.command !== COMMAND_WITHHELD);
+  const start = messages.findIndex((m) => m.info?.id === job.launch?.messageId); // (not found: the whole conversation)
+  const background = messages.slice(Math.max(0, start)).flatMap(partsOf).some((part) => wentToBackground(part?.state));
+  return {
+    commands: [...new Set(shown.map((x) => firstLine(redactCommandSecrets(x.command), 80)))].slice(-10),
+    others: background || calls.some((c) => !c.callIds.length) || new Set(shown.map((x) => x.id)).size < wanted.size,
+  };
+}
+
+/** A machine's reading as the task's record keeps it: the latest only, with the commands a kill ran under. */
+async function machineRecord(job, health, final, deps) {
+  const clean = cleanHealth(health);
+  if (!clean) return null;
+  // (a minute on, with no further kill, the commands are the ones already found)
+  const known = job.machine?.key === job.place.key && job.machine.kills.count === clean.kills.count && job.machine.commands ? job.machine : null;
+  const { commands, others } = known ?? (await killCommands(job, clean.kills.calls, deps));
+  // (the ids have served: the record stays small)
+  return { ...clean, kills: { count: clean.kills.count, calls: [] }, key: job.place.key, receivedAt: (deps.now ?? (() => Date.now()))(), ...(commands.length ? { commands, ...(others ? { others: true } : {}) } : {}), ...(final ? { final: true } : {}) };
+}
+
+async function remoteHealth(key, health, deps) {
+  const job = ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.status === "running" && j.place?.key === key);
+  if (!job) return;
+  const machine = await machineRecord(job, health, false, deps);
+  if (machine) await patchJob(job.id, { machine }, deps, { onlyIf: (j) => j.status === "running" && j.place?.key === key });
+}
+
 /**
  * The completion message delivered to the parent session. The Branch/Worktree
  * lines are omitted when there is no worktree. On failure `<result>` is
@@ -674,6 +738,8 @@ export function buildCompletionText(job) {
     lines.push(`Branch: ${job.branch} (${job.filesChanged ?? (status === "done" ? "unknown" : 0)} files changed)`);
   }
   if (onMachine(job) && job.place.note) lines.push(job.place.note);
+  const machineLine = resultMachineLine(job);
+  if (machineLine) lines.push(machineLine);
   // the warning of the cut-off round this one resumed: that round posted nothing
   if (job?.cutWarning && job.cutWarning !== job.place?.note) lines.push(job.cutWarning);
   if (job?.endReason) {
@@ -1062,13 +1128,13 @@ export function resolveForgeOwner(projects, parentDirectory) {
 // `projectPatterns` (the project's own block rules) and `selfReport` (only drives a line of the result text) stay on the box too.
 // `ending` / `continueAfter` / `gateFailed` are the ending gate's marks (spec 2026-11-26 §4.3): server-only.
 // (`noSlot` is sent: the app counts the box's places with it, `takesBoxSlot`.)
-function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, neverRules: _never, queued: _queued, requeue: _rq, placeAttempt: _pa, reportedStarted: _rep, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, askRef: _ar, askPending: _ap, askNote: _an, ...rest }) {
+function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, projectSecrets: _ps, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, neverRules: _never, queued: _queued, requeue: _rq, placeAttempt: _pa, reportedStarted: _rep, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, askRef: _ar, askPending: _ap, askNote: _an, ...rest }) {
   // `modelUsed`: the model the task ran on ("provider/model"), for the cards and Fleet's Details
   const modelUsed = jobModelOf(rest);
   // (a resume in flight keeps the paused record's own copies in `launch.restore`)
   const restore = rest.launch?.restore;
   if (restore && typeof restore === "object") {
-    const { projectPatterns: _rp, selfReport: _rs, neverRules: _rn, ...kept } = restore;
+    const { projectPatterns: _rp, projectSecrets: _rps, selfReport: _rs, neverRules: _rn, ...kept } = restore;
     return { ...rest, launch: { ...rest.launch, restore: kept }, modelUsed };
   }
   return { ...rest, modelUsed };
@@ -1146,6 +1212,8 @@ export async function listJobs({ sessionID, sessionIDs } = {}, { load = loadJobs
       progress: j.childSessionID && !isQueued(j) ? (reports[j.childSessionID] ?? null) : null,
       ...(isQueued(j) ? queueFieldsOf(j, line) : {}),
       ...(jobViews ? { view: jobViews.viewFor(j) } : {}),
+      // (only a machine has current figures to give)
+      ...(j.status === "running" && offBox(j) ? { machineLine: liveMachineLine(j) } : {}),
     };
   });
 }
@@ -3039,7 +3107,7 @@ export async function compactJobsStore(deps = {}) {
 // A record superseded by a confirmed successor is history, so it also drops what only a continuation or a resume of ITS OWN round could use
 // (`basePermission`, `projectPatterns`, `autonomyPolicy` — the successor inherited its own copies) and the progress strip.
 // `prompt` and `result` stay: they are the round's own text (the learner and the cards read them).
-const SUPERSEDED_DROPS = ["basePermission", "projectPatterns", "autonomyPolicy", "activity"];
+const SUPERSEDED_DROPS = ["basePermission", "projectPatterns", "projectSecrets", "autonomyPolicy", "activity"];
 
 /**
  * The slim form of a record, or the SAME object when there is nothing to drop. Pure; idempotent.
@@ -3938,14 +4006,22 @@ export async function resumeJob(id, deps = {}) {
         const pp = buildProjectPatterns(project.entries);
         if (pp.error) return { ok: false, error: pp.error };
         const homeDir = deps.home ?? homedir();
+        const projectSecrets = peek.architect
+          ? []
+          : await projectSecretsFor(deps, {
+              workspace: peek.tmuxSession ?? resolveChainOwner(await deps.listProjects(), peek.parentSessionID, deps)?.tmuxSession ?? null,
+              project: peek.project,
+              parentDirectory: peek.parentDirectory,
+            });
         autonomy = {
+          projectSecrets,
           key: policyKey(current.policy),
           policy: normalizePolicy(current.policy),
           projectPatterns: pp,
           // the Architect's ruleset comes from its own builder on resume too: nothing survives from the old attempt but the stamp
           permission: peek.architect
             ? normalizeJobRuleset(buildArchitectRuleset({ policy: current.policy, agentDir: peek.agentDir ?? null, home: homeDir, projectPatterns: pp, sessionID: nextChildId }), { allowQuestion: true })
-            : normalizeJobRuleset([...base, ...jobRules(current.policy, { base, home: homeDir, agentDir: peek.agentDir ?? null, projectPatterns: pp, sessionID: nextChildId }), ...trackerAllows(peek, { specialist: true })], { allowQuestion: true }),
+            : normalizeJobRuleset([...base, ...jobRules(current.policy, { base, home: homeDir, agentDir: peek.agentDir ?? null, projectPatterns: pp, sessionID: nextChildId, projectSecrets }), ...trackerAllows(peek, { specialist: true })], { allowQuestion: true }),
           text: taskPromptSection(current.policy, project.promptEntries),
         };
       }
@@ -5602,6 +5678,20 @@ export async function reconcileTaskQuestions(deps = {}) {
   }
 }
 
+/**
+ * The project secret files `task` (`{workspace, project, parentDirectory}`) is given (secretAccess.mjs `taskFiles`). When
+ * they can't be told the task starts without them (its commands are refused those files), and the log says why.
+ */
+async function projectSecretsFor(deps, task) {
+  if (!deps.projectSecretFiles) return [];
+  try {
+    return await deps.projectSecretFiles(task);
+  } catch (e) {
+    console.warn(`[delegate] couldn't tell the project secrets of a task in ${task.parentDirectory}: ${e?.message ?? e}`);
+    return [];
+  }
+}
+
 // A specialist task's told / blocked / exceeded actions, judged against the policy THIS attempt ran under (and the project
 // commands it was started with). `resultText` is this attempt's final message (null: none to read a self-report from).
 function actionsOf(job, messages, deps, resultText) {
@@ -5612,6 +5702,7 @@ function actionsOf(job, messages, deps, resultText) {
     policy: job.autonomyPolicy,
     home: deps.home ?? homedir(),
     projectPatterns: Array.isArray(job.projectPatterns) ? job.projectPatterns : [],
+    projectSecrets: Array.isArray(job.projectSecrets) ? job.projectSecrets : [],
     sessionID: job.childSessionID,
     agentDir: job.agentDir ?? null,
     resultText,
@@ -6602,6 +6693,7 @@ async function settleNeverCreated(job, deps) {
     }
     if (typeof deps.createChildSession !== "function") return;
     try {
+      await deps.notesTrial?.roundStarted(live);
       await createChildOf({ ...childSessionInput(live), signal: AbortSignal.timeout(READ_LIMIT_MS) }, folderWantedBy(live), deps); // a hung create must not stall the pass
     } catch (e) {
       if (isDefiniteRefusal(e)) await releaseLaunch(live, `The task's session was refused when it was asked for again (${String(e?.message ?? e)})`, deps);
@@ -7659,6 +7751,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
 async function runBoxRound(job, sessionDirectory, deps, { mayWait = false } = {}) {
   const { now = () => Date.now() } = deps;
   const undo = { createdWindow: null, worktreeRestored: false };
+  await deps.notesTrial?.roundStarted(job);
   try {
     // 1. the worktree a finished run's cleanup removed
     if (job.worktree && !(await pathExistsVia(deps, job.worktree))) {
@@ -8065,6 +8158,7 @@ async function launchRegistered(job, { owner, parentSessionID, parentDirectory, 
 
   // (b) the child session
   let child;
+  await deps.notesTrial?.roundStarted(job);
   try {
     child = await createChildOf({
       directory: parentDirectory,
@@ -8541,10 +8635,13 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     const agentDir = typeof input?.agentDir === "string" && input.agentDir ? input.agentDir : null;
     // The child session's id is minted before its rules: the rules name the secrets folder of exactly this session.
     const childSessionID = tracked?.operation.childSessionId ?? preminted?.childSessionId ?? mintSessionId();
+    const projectSecrets = specialist && !architect
+      ? await projectSecretsFor(deps, { workspace: tmuxSession, project: askerFieldsOf(input).project, parentDirectory })
+      : [];
     let jobPermission = architect
       ? normalizeJobRuleset(buildArchitectRuleset({ policy: autonomyNow, agentDir, home, projectPatterns: projectPatternsNow, sessionID: childSessionID }), { allowQuestion: true })
       : specialist
-        ? normalizeJobRuleset([...(basePermission ?? []), ...jobRules(autonomyNow, { base: basePermission ?? [], home, agentDir, projectPatterns: projectPatternsNow, sessionID: childSessionID })], { allowQuestion: true })
+        ? normalizeJobRuleset([...(basePermission ?? []), ...jobRules(autonomyNow, { base: basePermission ?? [], home, agentDir, projectPatterns: projectPatternsNow, sessionID: childSessionID, projectSecrets })], { allowQuestion: true })
         : basePermission;
     if (tracked) jobPermission = [...(jobPermission ?? []),
       { permission: "request_context", pattern: "*", action: "allow" },
@@ -8621,6 +8718,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
             autonomyKey: policyKey(autonomyNow),
             autonomyPolicy: normalizePolicy(autonomyNow),
             projectPatterns: projectPatternsNow,
+            ...(projectSecrets.length > 0 ? { projectSecrets } : {}),
             ...(agentDir ? { agentDir } : {}),
           }
         : {}),
@@ -8958,6 +9056,7 @@ async function placeTask(job, deps, local = {}) {
     console.warn(`[delegate] ${job.id} runs on the box: ${e.message}`);
     return startOnBox(job, deps, local);
   }
+  await deps.notesTrial?.roundStarted(asked);
   const res = await deps.remote.launch(asked, {
     model: job.launch.model,
     agent: job.agent,
@@ -9220,6 +9319,7 @@ async function startRemoteRound(job, deps, { reconciled = false } = {}) {
       job = (await patchJob(job.id, { requestTracking: undefined, inputHash: undefined }, deps)) ?? job;
     }
   }
+  await deps.notesTrial?.roundStarted(job);
   const res = deps.remote ? await deps.remote.nextRound(job, { text: job.launch.text }) : { accepted: false, why: NOT_CONNECTED };
   if (!res.accepted) {
     const here = await roundToBox(job, res.why, deps, { reconciled });
@@ -9513,6 +9613,7 @@ async function remoteResult(jobId, attempt, result, deps) {
   const left = offBox(job) ? leftOnlyThere(result) : undefined;
   // (part of this record never reached the box: no whole-record read may call its repeat safe. A run cancelled before its start did nothing)
   const incomplete = offBox(job) && result.complete === false && result.endCode !== "cancelled-before-start";
+  const machine = result.machine ? await machineRecord(job, result.machine, true, deps) : null;
   const res = await finishV2Job(job, end.status, end.error ?? null, deps, {
     interrupted: !!end.interrupted,
     lostRun: !!end.lostRun,
@@ -9525,7 +9626,7 @@ async function remoteResult(jobId, attempt, result, deps) {
       endHead: /^[0-9a-f]{40}$/.test(git?.headSha ?? "") ? git.headSha : null,
       filesChanged: await remoteFilesChanged(job, result, deps),
       failure: offBox(job) ? remoteFailure(job, result) : undefined,
-      fields: { ...(incomplete ? { recordIncomplete: true } : {}), ...(typeof result.note === "string" && result.note ? { cutWarning: result.note } : {}), ...(git?.headSha ? { endHead: git.headSha } : {}), ...(git?.branch ? { branch: git.branch } : {}), place: { ...job.place, ...(note ? { note } : {}), ...(left === undefined ? {} : { onlyThere: left }) } },
+      fields: { ...(machine ? { machine } : {}), ...(incomplete ? { recordIncomplete: true } : {}), ...(typeof result.note === "string" && result.note ? { cutWarning: result.note } : {}), ...(git?.headSha ? { endHead: git.headSha } : {}), ...(git?.branch ? { branch: git.branch } : {}), place: { ...job.place, ...(note ? { note } : {}), ...(left === undefined ? {} : { onlyThere: left }) } },
     },
   });
   if (!res.ok) throw new Error(`the result of ${job.id} was not stored: ${res.skipped}`);
@@ -9585,6 +9686,8 @@ async function remoteUsage(key, row, deps) {
     { onlyIf: (j) => !j.place?.usageRows?.includes(row.id) },
   );
   deps.jobViews?.notify(job.id);
+  // (a machine's usage can arrive after its round ended)
+  if (deps.notesTrial) await deps.notesTrial.roundEnded(((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === job.id));
 }
 
 const WAITING_ROUND = "A message came after your last round ended: read it and act on it.";
@@ -9629,6 +9732,7 @@ async function launchDelegate(job, deps, { reconciled = false, mayWait = false }
   // (b) the child session — created under the parent, which places it at the parent's location.
   // A create that got no answer is sent once more at once: the same id makes one session however often it is asked for.
   let created = null;
+  await deps.notesTrial?.roundStarted(job); // before the session can ask for its notes
   for (let attempt = 1; created === null; attempt++) {
     try {
       created = (await createChildOf(childSessionInput(job), folderWantedBy(job), deps)) ?? {};
@@ -9875,6 +9979,7 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
           autonomyKey: prepared.autonomy.key,
           autonomyPolicy: prepared.autonomy.policy,
           projectPatterns: prepared.autonomy.projectPatterns,
+          projectSecrets: prepared.autonomy.projectSecrets,
           toldActions: undefined,
           blockedActions: undefined,
           exceededActions: undefined,
@@ -9927,6 +10032,7 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
               autonomyKey: job.autonomyKey,
               autonomyPolicy: job.autonomyPolicy,
               projectPatterns: job.projectPatterns,
+              projectSecrets: job.projectSecrets,
               toldActions: job.toldActions,
               blockedActions: job.blockedActions,
               exceededActions: job.exceededActions,
@@ -11001,6 +11107,7 @@ export function createDelegateEngine(baseDeps) {
     remoteUsage: (key, row) => remoteUsage(key, row, deps),
     remoteProgress: (jobId, progress) => remoteProgress(jobId, progress, deps),
     remoteWaiting: (jobId) => remoteWaiting(jobId, deps),
+    remoteHealth: (key, health) => remoteHealth(key, health, deps),
     /** The local worker is gone: its running tasks are today's again, on the same session. */
     releaseLocal: async () => {
       for (const job of ((await peekJobs(deps)) ?? []).filter((j) => j.status === "running" && j.place?.local)) {

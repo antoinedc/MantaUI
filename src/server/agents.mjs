@@ -1211,7 +1211,8 @@ export const ASK_WORK_RULES = [
   "- When the user answers your open question in their own words, here or passed on, take its card down with `question_withdraw`.",
   "- A finished line is taken up again with `now`, or by starting a task; a thanks reopens nothing.",
   "- A clearly separate wish gets a line of its own: `lines` for the message's id, `open` it, `start` it, and say \"Following <title>\". When unsure, it stays in this line.",
-  "- A message about another line, or something only the main chat can do for one, is passed on with `add`; say where it went. Never write a text for the user to paste or repeat in another chat, and when they assume this chat can't do something, check first.",
+  "- What you `add` elsewhere or give its own line is not yours to answer, also when it arrives while you are working or is a short \"ok\" or \"do that\": your whole reply to it is \"Added to <title>\" or \"Following <title>\", with no opinion, proposal, question, check or work on it. If the message also says something about this line, answer only that.",
+  "- A message about another line (the same page or feature, also one you just opened; feedback and questions on it too), or something only the main chat can do for one, is passed on with `add`; say where it went. Never write a text for the user to paste or repeat in another chat, and when they assume this chat can't do something, check first.",
   "- `merge` or `split` only when the user says so.",
   "- Never mention the tool or these steps.",
 ].join("\n");
@@ -1466,6 +1467,7 @@ async function readJsonOptional(fs, path) {
 // kept against that TIP, not for a time: a commit found not landed on tip T is not asked about again while the default branch is still at T,
 // and one found landed stays landed (up to LANDED_VERSIONS_MAX, the oldest dropped; read again when the default branch has moved, see below).
 // Each repository's tip is read once per pass (`pass.tips`, one git call). An answer git didn't give (too slow) is never kept.
+const DOCUMENT = /^docs\/.*\.(md|html|txt|pdf|png|jpe?g|webp|svg)$/;
 /** One box's landed check with its own memory of answers. `recheckMs` 0 keeps nothing (tests). */
 export function createLandedCheck({ recheckMs = 60_000 } = {}) {
   const LANDED_VERSIONS_MAX = 5_000;
@@ -1473,6 +1475,7 @@ export function createLandedCheck({ recheckMs = 60_000 } = {}) {
   const landedVersions = new Map(); // `${directory}\0${commitSha}` → the default branch's "ref@tip" it was found landed on, oldest first
   const notLandedOn = new Map(); // same key → the "ref@tip" it was found NOT landed on
   const ancestry = new Map(); // `${directory}\0${commit}\0${other}` → git's answer to "is commit an ancestor of other" (0 yes, 1 no)
+  const documentsOn = new Map(); // `${directory}\0${commit}\0${ref@tip}` → did its branch only write documents
   /**
    * Has every recorded code version of an item reached the project's DEFAULT branch? The default branch is the remote's (`origin/HEAD`), or
    * the only local `main` / `master` of a repository with NO remote; one that can't be verified (a remote whose default branch is unknown) is
@@ -1550,19 +1553,24 @@ export function createLandedCheck({ recheckMs = 60_000 } = {}) {
       let contained = false;
       for (const other of unique) {
         if (other === v) continue;
-        const key = `${other.directory}\0${v.commitSha}\0${other.commitSha}`;
-        let code = ancestry.get(key);
-        if (code === undefined) {
-          if (!spend()) return null;
-          code = await gitExitCode(["-C", other.directory, "merge-base", "--is-ancestor", v.commitSha, other.commitSha]);
-          if (code === "error") return null;
-          if (code === 0 || code === 1) rememberIn(ancestry, key, code); // (commits never change: kept for good)
-        }
+        const code = await ancestorCode(other.directory, v.commitSha, other.commitSha, spend);
+        if (code === null || code === "error") return null;
         if (code === 0) { contained = true; break; }
       }
       if (!contained) out.push(v);
     }
     return out;
+  }
+  /** Git's exit code for "is `commit` an ancestor of `other`"; null when it isn't kept and `spend` says no more git this pass. */
+  async function ancestorCode(directory, commit, other, spend = () => true) {
+    const key = `${directory}\0${commit}\0${other}`;
+    let code = ancestry.get(key);
+    if (code === undefined) {
+      if (!spend()) return null;
+      code = await gitExitCode(["-C", directory, "merge-base", "--is-ancestor", commit, other]);
+      if (code === 0 || code === 1) rememberIn(ancestry, key, code); // (commits never change: kept for good)
+    }
+    return code;
   }
   /** true / false, or null when git didn't answer: is the commit in (or squash-merged into) the commit `tip`? */
   async function landedOn(v, tip) {
@@ -1607,6 +1615,23 @@ export function createLandedCheck({ recheckMs = 60_000 } = {}) {
   trackerLanded.defaultBranch = async (directory) => (await defaultTargetTip(directory, new Map()))?.ref.replace(/^refs\/(remotes\/origin|heads)\//, "") ?? null;
   /** Is this commit in, or squash-merged into, the commit `tip`? (The line replay asks about the default branch as it was.) */
   trackerLanded.on = async (directory, commitSha, tip) => (await landedOn({ directory, commitSha }, tip)) === true;
+  /** Does the commit `whole` contain this commit? */
+  trackerLanded.holds = async (directory, whole, commitSha) => (await ancestorCode(directory, commitSha, whole)) === 0;
+  /**
+   * Did the branch this commit ends only write documents (a mockup, a spec, a review), next to the default branch? Text and pictures under
+   * `docs/` only: code there and a `.md` anywhere else can be part of the product. `tips` as in `pass.tips`.
+   */
+  trackerLanded.onlyDocuments = async (directory, commitSha, tips = new Map()) => {
+    const target = await defaultTargetTip(directory, tips);
+    if (!target) return false;
+    const key = `${directory}\0${commitSha}\0${target.id}`;
+    if (documentsOn.has(key)) return documentsOn.get(key);
+    const files = await gitStdout(["-C", directory, "diff", "--name-only", `${target.tip}...${commitSha}`]);
+    if (files === null) return false;
+    const only = files !== "" && files.split("\n").filter(Boolean).every((f) => DOCUMENT.test(f));
+    rememberIn(documentsOn, key, only);
+    return only;
+  };
   return trackerLanded;
 }
 
@@ -3042,6 +3067,12 @@ export function createAgentsEngine({
     }
     if (record?.canonicalId === BOX_ID) return FULL_SCOPE;
     return { kind: "project", project: slug, name: record ? projectNameOf(record) : slug };
+  }
+
+  /** `projectScope` of a task before its session exists: the project its record names, else the folder it was asked from. */
+  async function taskScope({ project, parentDirectory }) {
+    const recorded = await storedProjectId({ project, parentDirectory });
+    return recorded ? recordedScope(recorded) : folderScope(parentDirectory);
   }
 
   /** `folderScope` of the folder a chat is in: one that isn't there any more is said so, since trying again never brings it back. */
@@ -10919,6 +10950,7 @@ export function createAgentsEngine({
     routineScopeRefusal,
     delegateScopeRefusal,
     projectScope,
+    taskScope,
     forgeRulesScope,
     clearChat,
     chats,

@@ -2245,10 +2245,14 @@ struct QuestionCard: View {
             // answered.
             TextField("Or type your own answer…", text: $customText)
                 .font(.manta(size: Metrics.type.small))
-                .foregroundColor(tokens.tx1)
+                // Text that a later option pick replaced stays in the box, dimmed.
+                .foregroundColor(ChatQuestionAnswers.sendsCustomText(questions: question.questions, selected: selected) ? tokens.tx1 : tokens.tx4)
                 .padding(.horizontal, Metrics.spacing.sp3)
                 .padding(.vertical, Metrics.spacing.sp2)
                 .background(tokens.inset, in: RoundedRectangle(cornerRadius: Metrics.radius.md))
+                .onChange(of: customText) { _, text in
+                    selected = ChatQuestionAnswers.selectionAfterTyping(questions: question.questions, selected: selected, customText: text)
+                }
             HStack {
                 Button("Reject", action: onReject)
                     .font(.manta(size: Metrics.type.small, weight: .medium))

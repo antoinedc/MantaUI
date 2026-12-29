@@ -25,7 +25,7 @@ peers/notify. Key facts:
   through the agents engine's `projectScope`), never from what a caller claims. A new
   project secret is filed under the registry slug (`registered: true`), shown by its
   workspace's name. Older entries are filed under a workspace name: still readable in
-  that workspace's windows (`manta-agents` included, which takes no new ones), and by a
+  that workspace's windows, and by a
   project's chats only when a workspace that exists now (live or stored) has exactly the name,
   capitals included, and is linked to the project, and no other workspace, workspace folder or
   project folder, in any capitals (removed projects too; one with no folder kept makes every
@@ -35,6 +35,8 @@ peers/notify. Key facts:
   Background tasks get the entries of the workspace they run in, plus their project's when
   that workspace is the project's or `manta-agents`, or (no project) it was saved there. `secret_share`
   in a project's chat finds only that project's project secrets.
+  Entries filed under `manta-agents` (it takes no new ones) go only to work of no project: a project's chat or task is
+  told to have the secret saved again, the stored entry stays, and the server removes their written files at start.
 - **Global opencode tool**, `docs/opencode-tools/secrets.ts`, **COPIED** (not
   symlinked — same `@opencode-ai/plugin` gotcha) to
   `~/.config/opencode/tools/secrets.ts`, **plus the shared `manta-auth.ts` module
@@ -54,7 +56,7 @@ peers/notify. Key facts:
   `jobRules` (`src/server/autonomy.mjs`, last match wins) opens, for bash and for OpenCode's per-folder
   `external_directory` check, the shared files and the task's OWN session folder
   (`sessions/<child session id>/`, so the child id is minted BEFORE its rules, also on resume). Still denied:
-  other sessions' and the `projects/` folders, `..` / `//` / `./` detours, any write (edit/write tools and shell
+  other sessions' folders, other projects' files (its own project's are allowed one by one, as `secretAccess.taskFiles` lists them at launch and resume; one saved mid-run waits for the next resume), `..` / `//` / `./` detours, any write (edit/write tools and shell
   redirects / `rm` / `mv` / `cp` / `tee`…), and every file tool — a `read` would put the value in the transcript, so
   use `$(cat <path>)`. Those allows sit BEFORE the other protected / merge / kind denies, so a command that also
   touches `~/.manta/secrets.json`, `auth.json`, a merge or an Ask-level action still ends on a deny. Command-text

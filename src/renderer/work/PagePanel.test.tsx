@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { act } from "react";
 import type { ArtifactGet } from "../../shared/workTypes";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
+import { useStore } from "../store";
 import { resetExpandedPanels } from "./expandPanel";
 import { resetDraftsForTest } from "./pageDraftStore";
 import { resetExplorerStore, setSidebarHidden, toggleSidebarHidden, useSidebarHidden } from "../explorer/explorerStore";
@@ -571,6 +572,61 @@ describe("the page panel", () => {
       expect(sendBtn().disabled).toBe(true);
       expect(sendBtn().getAttribute("aria-busy")).toBeNull();
       expect(sendBtn().querySelector(".animate-spin")).toBeNull();
+    });
+  });
+
+  // a toast is held while this modal is open, so what became of a link is said in the panel itself
+  describe("a link pressed in the page that doesn't open", () => {
+    const BLOCKED = "The page tried to open a link without a click on it, so it was blocked.";
+    const alerts = () => [...dialog().querySelectorAll('[role="alert"]')].map((e) => e.textContent);
+    const toasts = () => useStore.getState().appToasts;
+    const desktop = (openPageLink: () => Promise<{ opened: boolean }>) => void ((window as unknown as { __mantaPreload: unknown }).__mantaPreload = { openPageLink });
+    const pressLink = async () => {
+      await act(async () => void window.dispatchEvent(new MessageEvent("message", { data: { open: "https://example.com/docs" }, source: frame().contentWindow })));
+      await h!.flush();
+    };
+    beforeEach(() => useStore.setState({ appToasts: [] }));
+    afterEach(() => void ((window as unknown as { __mantaPreload: unknown }).__mantaPreload = null));
+
+    it("blocked: the panel says so, and no toast is queued for later", async () => {
+      desktop(() => Promise.resolve({ opened: false }));
+      await mountPanel();
+      await show();
+      await pressLink();
+      expect(alerts()).toEqual([BLOCKED]);
+      expect(toasts()).toEqual([]);
+    });
+
+    it("failed: the panel says so", async () => {
+      desktop(() => Promise.reject(new Error("boom")));
+      await mountPanel();
+      await show();
+      await pressLink();
+      expect(alerts()).toEqual(["Couldn’t open the link in your browser."]);
+      expect(toasts()).toEqual([]);
+    });
+
+    it("the sentence goes when a later link opens", async () => {
+      let opened = false;
+      desktop(() => Promise.resolve({ opened }));
+      await mountPanel();
+      await show();
+      await pressLink();
+      expect(alerts()).toEqual([BLOCKED]);
+      opened = true;
+      await pressLink();
+      expect(alerts()).toEqual([]);
+    });
+
+    it("the sentence is the version's own: another version doesn't carry it", async () => {
+      desktop(() => Promise.resolve({ opened: false }));
+      await mountPanel();
+      await show();
+      await pressLink();
+      expect(alerts()).toEqual([BLOCKED]);
+      await press([...dialog().querySelectorAll<HTMLButtonElement>(".wm-pmenu .wm-pmi")][1]);
+      expect(frame().getAttribute("src")).toBe(URLS[2]);
+      expect(alerts()).toEqual([]);
     });
   });
 

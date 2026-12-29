@@ -77,6 +77,7 @@ export function createStack({ engine, git, repos, root, subscribe = (fn) => engi
   const events = [];
   const asks = [];
   const progress = [];
+  const healths = [];
   const fs = memFs();
   const timers = new Set();
   const retention = new Map(); // "<job>:<attempt>" → what forgets that attempt's record, an hour after its end
@@ -137,6 +138,7 @@ export function createStack({ engine, git, repos, root, subscribe = (fn) => engi
       onEvent: (b) => events.push(b),
       onAsk: (b) => asks.push(b),
       onProgress: (_key, b) => progress.push(b),
+      onHealth: (_key, b) => healths.push(b),
       callTool: () => ({ status: 404, body: {} }),
     },
   });
@@ -257,6 +259,7 @@ export function createStack({ engine, git, repos, root, subscribe = (fn) => engi
     events,
     asks,
     progress,
+    healths,
     hooks,
     now,
     advance: (ms) => (offset += ms),

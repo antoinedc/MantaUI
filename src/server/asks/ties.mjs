@@ -38,8 +38,9 @@ function replyAt(records, at) {
  * @param {() => Promise<string[]>} deps.lineProjects  the projects with side chats on
  * @param {(sessionID: string, opts: object) => Promise<object[]>} deps.timeline  the newest raw records, oldest first
  * @param {(event: {kind: string, payload: object}) => void} deps.publish
+ * @param {(sessionID: string) => object|null} deps.askOfSession  the line a conversation is the working one of
  */
-export function createTies({ store, lineProjects, timeline, publish }) {
+export function createTies({ store, lineProjects, timeline, publish, askOfSession }) {
   /** The lines among these ask ids, each once, in the projects with side chats on. */
   const lines = (ids, on) => [...new Set(ids.map((id) => (id ? store.survivor(id) : null)).filter((a) => a && on.includes(a.project_slug)).map((a) => a.id))];
   const ofRuns = (jobIds, on) => lines(jobIds.map((id) => store.link("run", id)?.ask_id), on);
@@ -54,6 +55,12 @@ export function createTies({ store, lineProjects, timeline, publish }) {
     if (committed.length) return { found: ofRuns(committed, on), how: "commit" };
     const onBranch = branch ? store.runsOfBranch(project, branch) : [];
     return onBranch.length ? { found: ofRuns(onBranch, on), how: "branch" } : null;
+  }
+
+  /** What a line's own conversation merges is that line's. */
+  function byWork(row, on) {
+    const found = lines([askOfSession(row.from_session)?.id], on);
+    return found.length ? { found, how: "work" } : null;
   }
 
   /**
@@ -102,7 +109,7 @@ export function createTies({ store, lineProjects, timeline, publish }) {
       // tasks first: a merge is tied through them
       for (const row of loose().sort((x, y) => (x.kind === "merge") - (y.kind === "merge") || x.at - y.at)) {
         // a merge of a known task goes by that task or not at all
-        let hit = row.kind === "merge" ? byMergedWork(row, on) : null;
+        let hit = row.kind === "merge" ? (byMergedWork(row, on) ?? byWork(row, on)) : null;
         if (!hit) {
           const reply = replyAt(records, row.at);
           if (reply) hit = byReply(reply, on);

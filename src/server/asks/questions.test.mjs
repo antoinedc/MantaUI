@@ -6,6 +6,8 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mapTimeline } from "../../shared/opencodeV2.mjs";
 import { askStores } from "../fixtures/askStores.mjs";
+import { createBus } from "../events.mjs";
+import { createTrackerEngine } from "../tracker/engine.mjs";
 import { createThreadResolver } from "../handoff/thread.mjs";
 import { createNotify, createNotifyLedger } from "../notifyRoute.mjs";
 import { createTaskQuestions, QUESTIONS_FILE } from "../taskQuestions.mjs";
@@ -77,10 +79,21 @@ async function box(t, { lines = [PROJECT] } = {}) {
     askQuestions: { shownIn: (sid) => w.side.questions.shownIn(sid), shownBy: (id) => w.side.questions.shownBy(id) },
     log: { info() {}, warn() {} },
   });
+  w.events = [];
+  const bus = createBus();
+  w.bus = bus;
+  w.tracker = createTrackerEngine({
+    requestStore: store, now: tick, autoKick: false, linkAsk: (input) => w.engine.link(input), projectChoices: async () => [{ slug: PROJECT, name: "Acme" }],
+    setTimer: () => ({ unref() {} }), clearTimer: () => {}, log: { warn() {} },
+    postToManta: async () => ({ ok: true }), // where an answer goes to be carried out
+  });
+  t.after(() => w.tracker.stop());
   w.side = createSideChats({
+    itemWaits: () => w.tracker.fleetView({ only: "waits" }).waits,
     handle: store.trackerHandle(), asks: w.engine, oc, handoff, delegate: { loadRecordsStrict: async () => w.jobs, repointSessions: async () => 0 },
     agents: { classifySession, projectScope }, promptOrigins: origins, correlator, card: strictCard(w.questions),
-    answerRecommended: (id, messageID) => w.questions.answerRecommended(id, messageID), runningSessions: () => [], publish, subscribe: () => {},
+    answerRecommended: (id, messageID) => w.questions.answerRecommended(id, messageID), runningSessions: () => [], publish: (e) => w.events.push(e), subscribe: (fn) => bus.subscribe(fn),
+    conversationWork: { background: async () => false, completedSince: async () => false, observe: () => null },
     readJsonBody: async () => ({}), respondJson: () => {}, warn: () => {},
   });
   w.asks = createAskStore({ handle: store.trackerHandle() });
@@ -152,12 +165,13 @@ test("a working conversation's question is also the main conversation's, under t
 
 test("a question of a task the working conversation started is the ask's question too", async (t) => {
   const w = await box(t);
-  const { work } = await w.line();
+  const { ask, work } = await w.line();
   const job = { id: "job1", name: "shop", agentName: "dev", status: "running", parentSessionID: work, childSessionID: "ses_child", parentDirectory: "/repo" };
   w.jobs = [job];
   await w.engine.link({ kind: "run", ref: job.id, fromSession: work });
   const { id } = await w.questions.capture(FORM("ses_child"), job);
   assert.deepEqual(await places(w, work), [[id], [id], [id]]);
+  assert.deepEqual(await w.side.asksRead.find({ question: id }), { project: PROJECT, ask, title: "Gift cards" });
   await answered(w, w.questions.answer(id, [["Sell them in the shop"]]));
   assert.deepEqual(w.sent.map((s) => s.task), ["job1"]);
   assert.deepEqual(await places(w, work), [[], [], []]);
@@ -315,4 +329,114 @@ test("a question store that can't be read fails the asks list instead of looking
   assert.equal((await w.side.asksRead.list(PROJECT)).asks[0].state, "needs");
   writeFileSync(join(w.dir, QUESTIONS_FILE), "{ not json");
   await assert.rejects(w.side.asksRead.list(PROJECT));
+});
+
+// ---- a question the work tracker holds on an item of the line: no card of its own ----
+
+/** A filed item, tied to the line of `session` (null: to none), with a question for the user. */
+async function heldItem(w, session, title = "Where to sell them") {
+  const caller = { kind: "filer", project: PROJECT, filerKind: "agent", filerId: "dev", capKey: title, jobId: `job-${title}` };
+  const { item } = await w.tracker.file(caller, { title, why: "because" });
+  if (session) await w.engine.link({ kind: "item", ref: item.id, fromSession: session });
+  await w.tracker.set({ kind: "you", id: "user", project: PROJECT }, { item: item.id, ask: { reason: "scope", text: `${title}?`, options: ["Online", "In the shop"], recommended: "Online" } });
+  return { id: item.id, number: item.number };
+}
+const answerItem = (w, id, choice = "Online") => {
+  const wait = w.tracker.fleetView({ only: "waits" }).waits.find((x) => x.waitId === id);
+  return w.tracker.answerWait({ waitId: id, holdSeq: wait.holdSeq, choice });
+};
+const lineOf = async (w, ask) => (await w.side.asksRead.list(PROJECT)).asks.find((a) => a.id === ask);
+const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+const announced = async (w) => {
+  await settle();
+  w.events.length = 0;
+  w.bus.publish({ kind: "agentFleet", payload: {} });
+  await settle();
+  return w.events.filter((e) => e.kind === "asks.changed").map((e) => e.payload.project);
+};
+
+test("a question held on an item of a line makes that line need the user, under the item's id, until it is answered", async (t) => {
+  const w = await box(t);
+  const { ask, work } = await w.line();
+  const { id } = await heldItem(w, work);
+  const open = await lineOf(w, ask);
+  assert.equal((await w.side.asksRead.find({ question: id })).ask, ask);
+  assert.deepEqual([open.state, open.line, open.question, open.held], ["needs", "Where to sell them?", { id, text: "Where to sell them?", held: true }, [id]]);
+  // no card was made of it
+  assert.deepEqual(await places(w, work), [[], [], []]);
+  assert.deepEqual(await announced(w), [PROJECT]);
+  assert.deepEqual(await announced(w), [], "the same questions again say nothing");
+
+  const { holdSeq } = w.tracker.fleetView({ only: "waits" }).waits[0];
+  assert.equal((await answerItem(w, id)).ok, true);
+  await assert.rejects(async () => w.tracker.answerWait({ waitId: id, holdSeq, choice: "In the shop" }), { code: "STALE" });
+  assert.deepEqual(await announced(w), [PROJECT]);
+  const after = await lineOf(w, ask);
+  assert.notEqual(after.state, "needs");
+  assert.deepEqual([after.question, after.held], [undefined, undefined]);
+  assert.equal(await w.side.asksRead.find({ question: id }), null);
+  assert.equal(w.tracker.fleetView({ only: "waits" }).waits.length, 0, "Home has nothing left either");
+});
+
+test("the line's conversation is told of the question without a card id, and answer doesn't take it", async (t) => {
+  const w = await box(t);
+  const { ask, work } = await w.line();
+  const { id, number } = await heldItem(w, work);
+  const mine = async () => (await w.call(work, [{ op: "lines" }])).results[0].asks.find((a) => a.ask === ask);
+  const [q, ...more] = (await mine()).openQuestions;
+  assert.equal(more.length, 0);
+  assert.deepEqual([q.id, q.item, q.itemId, q.question], [undefined, `#${number}`, id, "Where to sell them?"]);
+  assert.match(q.note, /on its card/);
+  await assert.rejects(w.call(MAIN, [{ op: "answer", ask, messages: [w.says(TAKE)] }]), /held on a work item/);
+  await answerItem(w, id);
+  assert.equal((await mine()).openQuestions, undefined);
+});
+
+test("the chat supervisor is told the line waits for the user while a question is held on its item", async (t) => {
+  const w = await box(t);
+  const { work } = await w.line();
+  const { id } = await heldItem(w, work);
+  assert.equal((await w.side.openLine(work)).asking, true);
+  await answerItem(w, id);
+  assert.equal((await w.side.openLine(work)).asking, false);
+});
+
+test("taking the recommendation is refused while a card and an item question are both open", async (t) => {
+  const w = await box(t);
+  const { ask, work } = await w.line();
+  const card = await w.asked(work);
+  await heldItem(w, work);
+  await assert.rejects(w.call(MAIN, [{ op: "answer", ask, messages: [w.says(TAKE)] }]), /has 2 open questions/);
+  assert.equal(await w.state(card), "open");
+});
+
+test("an item of no line, of a line with no conversation, or of a dropped line shows in no line", async (t) => {
+  const w = await box(t);
+  const { ask, work } = await w.line();
+  await heldItem(w, null, "Loose one");
+  const alone = w.asks.create({ project: PROJECT, title: "Opening hours", session: MAIN }).id;
+  const { id } = await heldItem(w, null, "Which hours");
+  w.asks.putLink({ kind: "item", ref: id, askId: alone, fromSession: MAIN, how: "named", at: 1 });
+  for (const line of [ask, alone]) {
+    const seen = await lineOf(w, line);
+    assert.deepEqual([seen.state === "needs", seen.held], [false, undefined]);
+  }
+  await heldItem(w, work);
+  assert.equal((await lineOf(w, ask)).held.length, 1);
+  w.asks.update(ask, { state: "dropped" });
+  const dropped = await lineOf(w, ask);
+  assert.deepEqual([dropped.state, dropped.held], ["earlier", undefined]);
+});
+
+test("a line with a question held on its item isn't nudged: it already waits for the user", async (t) => {
+  const w = await box(t);
+  const { ask, work } = await w.line();
+  const { id } = await heldItem(w, work);
+  const picked = () => w.asks.ask(ask).picks;
+  const pickUp = () => w.side.work.pickUp([{ line: w.asks.ask(ask), reason: "nothing has moved" }]);
+  await pickUp();
+  assert.ok(!picked());
+  await answerItem(w, id);
+  await pickUp();
+  assert.equal(picked(), 1);
 });
