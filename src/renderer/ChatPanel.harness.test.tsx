@@ -1999,6 +1999,8 @@ describe("ChatPanel attached files", () => {
       expect(api.calls.agentsDispatch).toHaveLength(1);
       panel.unmount();
       h = null;
+      // jsdom announces a selection change on a 0 ms timer: let it out while the window is still there.
+      vi.advanceTimersByTime(1);
       vi.stubGlobal("window", undefined);
       expect(() => vi.advanceTimersByTime(15_000)).not.toThrow();
     } finally {

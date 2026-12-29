@@ -98,6 +98,7 @@ test("index.mjs connects the pieces", () => {
     /lineOf: \(sid\) => sideChats\.work\.sideChatOf\(sid\)/,
     /noteCleared: sideChats\.work\.noteCleared/,
     /asksRead: sideChats\.asksRead/,
+    /itemWaits: \(\) => trackerEngine\.fleetView\(\{ only: "waits" \}\)\.waits/,
     /sideChats\.toolScope\(await agentsEngine\.toolSet\(sid\), sid\)/,
     /if \(await sideChats\.lineRoute\(req, res, url\)\) return;/,
     /startPoller\(\(\) => sideChats\.work\.sweep\(\)/,
