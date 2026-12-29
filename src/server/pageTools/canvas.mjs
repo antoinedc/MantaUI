@@ -578,7 +578,8 @@ export function canvasFrame(window, document, parent) {
     if (swallow) window.setTimeout(function () { swallow = false; }, 0);
   }
   function click(e) {
-    if (!swallow || !inCanvas(e)) return;
+    // (wherever it lands: Electron 126 sends the click of a drag that began on the tools' glass to <html>)
+    if (!swallow) return;
     swallow = false;
     stopIt(e);
   }

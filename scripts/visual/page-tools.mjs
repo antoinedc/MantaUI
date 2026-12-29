@@ -97,6 +97,7 @@ async function open(options, url = "/page") {
   await page.goto(base);
   await page.evaluate((src) => new Promise((ok) => { const f = document.getElementById("f"); f.onload = ok; f.src = src; }), url);
   const frame = page.frames()[1];
+  await page.waitForTimeout(500); // Electron drops the input sent to a frame it has only just drawn
   const t = { context, page, frame, errors };
   t.wait = (ms = 120) => page.waitForTimeout(ms);
   t.send = async (over) => { await page.evaluate((o) => window.app.send(o), over); await t.wait(); };
@@ -167,6 +168,7 @@ const shot = (t, name) => SHOTS && t.page.screenshot({ path: path.join(SHOTS, na
   await one(t, "move by keyboard", "edit", ["a place", (m) => "place" in m.set && m.key === "chg1"]);
 
   // resize
+  await t.wait(300); // the moved element slides into place first
   b = await t.rect(BUTTON);
   await t.drag(b.x + b.w, b.y + b.h, b.x + b.w + 40, b.y + b.h + 20);
   await one(t, "resize by mouse", "edit", ["a size", (m) => m.set.size.to.w > 0 && m.set.size.to.h > 0]);
@@ -531,7 +533,7 @@ for (const [label, extra, init] of [["mouse 1280", {}], ["dark 1280", { colorSch
 {
   const t = await open({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" }, "/example");
   await t.send({ can: "all", tool: "use" });
-  await t.frame.evaluate(() => window.focus()); await t.page.locator("#f").focus();
+  await t.frame.locator("#mbar button").first().focus(); // from the top of the page
   const order = [];
   for (let i = 0; i < 24 && order.at(-1) !== "use"; i++) { await t.page.keyboard.press("Tab"); order.push(await t.frame.evaluate(() => (document.activeElement.hasAttribute("data-manta-tools") ? "tools" : document.activeElement.className || document.activeElement.textContent.slice(0, 20)))); if (order.at(-1) === "tools") order[order.length - 1] = await focused(t); }
   check("keys: Tab reaches the toolbar, and the mockup's own button before it", order.at(-1) === "use" && order.includes("go"), order.join(" > "));
