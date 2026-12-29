@@ -9,6 +9,7 @@ import { COMMANDS } from "./commands.mjs";
 import { createCall, createDesk } from "./desk.mjs";
 import { createVoiceLog } from "./log.mjs";
 import { createLookup } from "./lookup.mjs";
+import { PICK_MS, buildPick, readPick } from "./mockup.mjs";
 import { createNames } from "./names.mjs";
 import { createRecords, mergedCommitsOf } from "./records.mjs";
 import { openVoiceService } from "./serviceMeta.mjs";
@@ -117,6 +118,8 @@ export function createVoice({
         const data = await choose({ key, body: buildRequest({ commands, ...input, language }) });
         return readChoice(data, commands, language);
       },
+      // the second choice about the open mockup: apart from the chooser, which never sees what a page says
+      pick: async ({ words, options }) => readPick(await choose({ key, body: buildPick({ words, options, language }), timeoutMs: PICK_MS }), options),
       commands,
       rpc,
       summaryOf,

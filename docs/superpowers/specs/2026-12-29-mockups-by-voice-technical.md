@@ -37,14 +37,14 @@ screen.page.shown?: { id: string (1..200), controls: boolean }
 
 ### 2.2 First choice (`chooser.mjs`, `commands.mjs`)
 - One new fact, `page.mockupHasControls: true | false` (`shown?.controls === true`). `shown.id` is not sent. Nothing else changes in the request.
-- One new command, always offered, like the note commands:
+- One new command, offered only while a page is open (`screen.page`), as are its two rules below: with no page open the request is the same as without the command, which in the paid test made some other requests worse. With a page open (controls or not, or an app that sends no `shown`) it is offered and says its own sentence:
 ```
 name: "show_on_mockup", input: {} , runs: "window", sends: false, ack: "doing"
 description: Switch what the mockup on screen shows, with the mockup's own controls: a state, a theme, a size, one of its
 buttons ("show me what happens at the limit", "dark theme", "press try again"). Never to change, move, reword, add or delete
 something in it, and never to open a page or go back.
 ```
-- Two rules added: a request to *change the design* is never `show_on_mockup`; when the question just asked is the mockup question (2.6 `mockupWhich`), a reply that names something to show is `show_on_mockup`.
+- Two rules added, with a page open: a request to *change the design* is never `show_on_mockup`; when the question just asked is the mockup question (2.6 `mockupWhich`), a reply that names something to show is `show_on_mockup`.
 - **"Don't show…" in code**, in `checkChoice`, for this command only: a negation *on the showing verb* in his newest words gives `{ kind: "unclear", question: mockupWhich, drop: true }`, so the refused words aren't carried on.
   - English: `don't | dont | do not | never`, optional `please | ever | me | want | to`, then a showing verb (show, see, press, click, switch, open, put, set, go, use, display). French: `ne | n'`, optional pronouns or article, a showing verb (montre, affiche, mets, passe, appuie, clique, veux), or that verb, optional `moi | le | la | les`, then `pas | jamais`. Also newest words that *start* with `not`, `pas` or `surtout pas`.
   - **Not every negation.** "Montre quand ça ne marche pas", "montre-moi quand ça ne va pas", "show the screen where there's no server" and "show it when it's not open" are ordinary ways to ask for an error or empty screen, and must press. This is why the existing count of negations isn't reused, and why a bare "not" and "va" are not in the lists: a trial of the pattern on 16 phrases blocked the second and the last of these with them in.

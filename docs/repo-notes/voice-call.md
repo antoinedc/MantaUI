@@ -71,6 +71,12 @@ Spec `docs/superpowers/specs/2026-12-27-voice-mode-v1.md`; code `src/server/voic
 - **What moved** (`records.mjs`, `createRecords`, built in `wiring.mjs`): what was merged, finished, runs or waits, per project, from the
   tracker, the work feed and local `git log` on the default branch (no fetch, no model, no OpenCode), with the sentences that say it in both
   languages. `ask_all_projects` and the partial answer of `ask_project` use it.
+- **The open mockup** (`show_on_mockup`, spec `2026-12-29-mockups-by-voice-technical.md`): the command and its two rules are sent only while a page is open (with none, the request is as without them), and
+  the chooser learns only that the page has controls. A
+  second choice (`mockup.mjs`, `PICK_MS`, no retry) sees his words and the stored labels and returns one of our ids, none or unclear; the window
+  presses it, and "showing" is said only of `done` / `already`. No outcome puts a label in later choices (`remember`); "don't show…" is refused in code.
+  Tests (paid): `chooser-eval.mjs`, `mockup-eval.mjs`; `times.mjs` sums `pickMs` and `windowMs` from the log.
+  Measured delay (median / 95th percentile, date): second choice not measured yet; end of his words to the screen switching not measured yet.
 - **The bar** (`src/renderer/voiceCall/`): a `pending` card may be `kind: "message"` (wire `voiceWire.mjs`), and a line keeps its line breaks.
 - **News** (`news.mjs`, spec §7): push.mjs offers each notification before sending it (`setNewsOffer`); `desk.offer` answers null with no
   live call, so nothing waits. Otherwise a send can take up to 30 s: don't await `fireNotify` where the caller has a shorter time limit.
