@@ -4,37 +4,31 @@
 // both "a way to reach a model that costs something and can run out", so they
 // live in a single list with a single row renderer — two separate cards is the
 // defect this replaces. Supported rows (subscriptions) show real usage
-// readings; custom rows show none, and name what Auto still needs.
+// readings; custom rows show none, only a declared price when there is one.
 //
 // One list component (AccountsCard) + one row component (AccountRow). The
 // connect/disconnect (subscription) and refresh/remove + model toggles (custom)
 // flows are folded into that single row; the shared sub-components
 // (ConnectProvider, CustomProviderForm) are reused as-is.
 //
-// The state column is built from the SAME sources that gate the router:
+// The state column is built from:
 //   - usage readings (window / pace / balance) from the store's usage slice —
 //     the identical state the composer dial reads, no second fetch;
 //   - health (out-of-credit / rate-limited / failing) from providerHealth via
-//     the `accounts:health` RPC — the same engine that excludes Auto, so the
-//     UI can never claim something different from what blocks routing;
+//     the `accounts:health` RPC;
 //   - credential absence (not connected) from the subscription status /
-//     provider hasApiKey;
-//   - Auto-eligibility gaps for custom rows from the SHARED autoEligibility
-//     gate (the one gate the router waits on).
+//     provider hasApiKey.
 //
 // Freshness is refetch-driven (no poll, no bus subscription) — the standing
 // desktop-renderer precedent (see the retired SubscriptionsCard). The pure
-// helpers here (describeMissing, helpText)
+// helpers here (declaredPriceLabel, helpText)
 // are unit-tested.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import type { AccountsRowStates, DiscoverResult, ProviderEndpoint, ProviderView, SubscriptionStatus } from "../shared/types";
-import { autoEligibility, describeMissing } from "../shared/autoEligibility.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
 import { formatWindowReset, isKeyOnlyAuthProvider, selectProviderView } from "./chatUtils";
-import { resolveIdentity, type ModelDeclaration } from "../shared/modelIdentity.mjs";
-import { qualityScore } from "../shared/modelQuality.mjs";
 import { ConfirmInline } from "./ConfirmInline";
 import { ConnectProvider } from "./ConnectProvider";
 import { SeatsPanel } from "./SeatsPanel";
@@ -47,7 +41,6 @@ import { UpdateBoxNote } from "./components/UpdateBoxNote";
 import { useBoxCapability } from "./hooks/useBoxCapabilities";
 import { MantaLoader } from "./MantaLoader";
 import { useCachedResource } from "./useCachedResource";
-import { useRoutingCatalog, type RoutingCatalog } from "./routingCatalog";
 import { refreshModelCatalog } from "./modelCatalog";
 import { useStore } from "./store";
 import { Meter, ProviderTile, StatePill } from "./work/settingsParts";
@@ -78,9 +71,7 @@ export type AccountRowModel = {
   managedExternally?: boolean;
   /** Who owns the credential, e.g. "the Claude CLI on this box". */
   managedBy?: string | null;
-  /** Machine keys (autoEligibility MISSING) Auto still needs for a custom row. */
-  eligibilityMissing: string[];
-  /** Declared price sentence for a custom row that is fully described. */
+  /** Declared price sentence for a custom row that has one. */
   declaredPrice?: string;
 };
 
@@ -91,17 +82,10 @@ export const STATE_TONE_CLASS: Record<AccountStatus, string> = {
   quiet: "text-text-quiet",
 };
 
-// The machine-key → phrase map (and `describeMissing`) now live in the shared
-// autoEligibility module, so the box's "models we couldn't identify" help
-// lines and this card say the same thing. Re-exported for existing importers.
-export { describeMissing };
-
 /** The row's help line: "Supported · subscription · Max 20x" or the custom form. */
 export function helpText(r: AccountRowModel): string {
   if (r.className === "Custom") {
-    const missing = describeMissing(r.eligibilityMissing);
-    if (missing) return `Custom · Auto needs: ${missing}`;
-    return `Custom · declared${r.declaredPrice ? ` · ${r.declaredPrice}` : ""}`;
+    return `Custom${r.declaredPrice ? ` · declared · ${r.declaredPrice}` : ""}`;
   }
   return `Supported · subscription${r.plan ? ` · ${r.plan}` : ""}`;
 }
@@ -113,7 +97,7 @@ export function helpText(r: AccountRowModel): string {
 // credentials) and the per-ENDPOINT register detail (keyed
 // "providerID/modelID", the resolved register state + the rate-limit
 // deadline + the last failure's reason). Both come from the ONE health
-// engine, so the row/model badges cannot disagree with what blocks Auto.
+// engine, so the row/model badges cannot disagree with each other.
 type HealthMap = Record<string, { state: string; retryInMs?: number | null }>;
 
 type EndpointHealthEntry = {
@@ -141,71 +125,17 @@ type AccountsHealth = {
 const isSubscriptionId = (id: string, statuses: SubscriptionStatus[]) =>
   statuses.some((s) => s.id === id);
 
-/**
- * Auto-eligibility gaps for a custom endpoint — the same gate the router waits
- * on, with the ONE-gate rule applied at the ENDPOINT level. The router will not
- * route an endpoint until EVERY model on it is describable, so the row's
- * "Auto needs" set is the UNION of the per-model gaps across all enabled
- * models. An endpoint that reads "fully described" while a later model still
- * blocks routing is exactly the drift this issue exists to prevent.
- */
-export function endpointEligibility(
+/** The price declared for one of this endpoint's enabled models, as a sentence. */
+export function declaredPriceLabel(
   ep: ProviderEndpoint,
   declared: Record<string, DeclaredModel> | undefined,
-  matcher: RoutingCatalog["matcher"],
-): { missing: string[]; declaredPrice?: string } {
-  const modelIds = ep.enabledModels?.length ? ep.enabledModels : [null as string | null];
-  const missing = new Set<string>();
-  let declaredPrice: string | undefined;
-
-  for (const modelId of modelIds) {
-    const key = modelId ? `${ep.id}/${modelId}` : null;
-    const decl = key ? declared?.[key] : undefined;
-
-    // The candidate — the SAME (provider, model) pair the router judges
-    // (modelRouter assess / incumbentStillEligible). Eligibility is computed
-    // against the RESOLVED endpoint (identity.effective — declaration merged
-    // over the catalogue over the provider's own claims), never an empty
-    // model, so PRICE/CACHING/QUALITY reflect what the endpoint actually told
-    // us (BET-1273 9d). The card and the router answer the same question about
-    // the same object — that is the whole point of sharing the gate.
-    const candidate = { providerID: ep.id, id: modelId ?? "" };
-    const identity = resolveIdentity(
-      candidate,
-      // The renderer's DeclaredModel permits `caches: true`; modelIdentity's
-      // ModelDeclaration types a declaration-noted absence only. Cast (runtime
-      // shape agrees) for reuse of the shared resolver (BET-1273 9d).
-      (decl ?? null) as ModelDeclaration | null,
-      matcher ?? null,
-    );
-    const model = identity.effective ?? candidate;
-    const catalogEntry = (
-      identity.catalogId && matcher ? matcher.lookupModel(identity.catalogId) : null
-      // CatalogEntry.limit is typed `number` in modelQuality but the catalogue
-      // entry carries {context, output}; runtime shape is compatible.
-    ) as unknown as Parameters<typeof qualityScore>[1];
-    const quality = qualityScore(model, catalogEntry, undefined);
-
-    const result = autoEligibility({
-      model,
-      identity: { known: identity.state === "resolved" },
-      quality,
-      declared: decl,
-      providerClass: "custom",
-    });
-    for (const k of result.missing) missing.add(k);
-
-    if (declaredPrice == null && decl?.price && decl.price !== "free" && typeof decl.price === "object") {
-      const p = decl.price as { input?: number; output?: number };
-      if (Number.isFinite(p.input ?? 0) || Number.isFinite(p.output ?? 0)) {
-        const input = Number.isFinite(p.input ?? 0) ? (p.input as number) : 0;
-        const output = Number.isFinite(p.output ?? 0) ? (p.output as number) : 0;
-        declaredPrice = `$${input.toFixed(2)} / $${output.toFixed(2)} per M`;
-      }
-    }
+): string | undefined {
+  for (const modelId of ep.enabledModels ?? []) {
+    const price = declared?.[`${ep.id}/${modelId}`]?.price;
+    if (!price || price === "free") continue;
+    return `$${(price.input ?? 0).toFixed(2)} / $${(price.output ?? 0).toFixed(2)} per M`;
   }
-
-  return { missing: [...missing], declaredPrice };
+  return undefined;
 }
 
 // The control an older box (or a not-yet-read one) leaves a row with, from fields the card already reads. The one
@@ -487,7 +417,6 @@ export function AccountsCard() {
   const [nowMs] = useState(() => Date.now());
   const seatViews = useStore((s) => s.accounts);
   const accountsCopyCap = useBoxCapability("accounts-copy-1");
-  const routingCatalog = useRoutingCatalog();
 
   const [busy, setBusy] = useState<string | null>(null);
   const [connectingId, setConnectingId] = useState<string | null>(null);
@@ -571,7 +500,7 @@ export function AccountsCard() {
     const providers = data.providers ?? [];
 
     // The row's words, tone and control are the BOX's (`accounts:row-states`);
-    // what is assembled here is identity, the help line and eligibility.
+    // what is assembled here is identity and the help line.
     const supported: AccountRowModel[] = statuses.map((s) => ({
       id: s.id,
       className: "Supported" as const,
@@ -581,26 +510,21 @@ export function AccountsCard() {
       connected: s.connected,
       managedExternally: s.managedExternally,
       managedBy: s.managedBy,
-      eligibilityMissing: [],
     }));
 
     const custom: AccountRowModel[] = providers
       .filter((ep) => !isSubscriptionId(ep.id, statuses))
-      .map((ep) => {
-        const elig = endpointEligibility(ep, data.declared, routingCatalog.matcher);
-        return {
-          id: ep.id,
-          className: "Custom" as const,
-          kind: "declared" as const,
-          name: ep.name,
-          connected: ep.hasApiKey,
-          eligibilityMissing: elig.missing,
-          declaredPrice: elig.declaredPrice,
-        };
-      });
+      .map((ep) => ({
+        id: ep.id,
+        className: "Custom" as const,
+        kind: "declared" as const,
+        name: ep.name,
+        connected: ep.hasApiKey,
+        declaredPrice: declaredPriceLabel(ep, data.declared),
+      }));
 
     return [...supported, ...custom];
-  }, [data, routingCatalog.matcher]);
+  }, [data]);
 
   const disconnect = useCallback(
     async (id: string) => {
@@ -965,7 +889,7 @@ export function AccountsCard() {
       <div className="text-meta text-text-quiet pt-3 border-t border-border-subtle">
         One list: subscriptions and custom endpoints are both a way to reach a
         model that costs something and can run out. Supported rows show real
-        numbers; custom rows show none, and say what Auto still needs.
+        numbers; custom rows show none.
       </div>
     </div>
   );

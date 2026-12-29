@@ -10,8 +10,8 @@
 // Per-row controls:
 //   - **Default**  : single-select radio. Enabled only when the box says
 //                    `canMakeDefault` (title = the box's `defaultHint`).
-//   - **Main**     : off hides the model from the composer's picker. Hiding the
-//                    current default clears it in the same save (the box does it).
+//   - **Main**     : off hides the model from the composer's picker. The default
+//                    can't be hidden: pick another default first.
 //   - **Sub**      : dispatchable as a subagent; the box reconciles opencode's
 //                    agent blocks and says whether that worked.
 //   - **Edit**     : name / description / context size override.
@@ -150,6 +150,8 @@ function EditModelModal({
     </Modal>
   );
 }
+
+const DEFAULT_REQUIRED = "Pick another default first.";
 
 // The Main + Sub column toggles use the Checkbox primitive (BET-589).
 export function ModelsCard() {
@@ -375,7 +377,11 @@ export function ModelsCard() {
                           <Checkbox
                             checked={r.isMain}
                             disabled={rowDisabled}
-                            onChange={() => void run(r.key, () => window.api.modelsSetMain({ key: r.key, on: !r.isMain }))}
+                            onChange={() => {
+                              // there is always a default: it is changed, never hidden
+                              if (r.isDefault && r.isMain) setFeedback({ kind: "error", message: DEFAULT_REQUIRED });
+                              else void run(r.key, () => window.api.modelsSetMain({ key: r.key, on: !r.isMain }));
+                            }}
                             ariaLabel={`Main availability for ${r.name}`}
                           />
                         </td>

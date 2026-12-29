@@ -231,7 +231,7 @@ function TextRow({ info, field, label, help, max, multiline, onChanged }: { info
   );
 }
 
-/** The composer's model picker as a setting: a model or Auto, its default effort and ⚡ fast, saved as they are picked. */
+/** The composer's model picker as a setting: a model, its default effort and ⚡ fast, saved as they are picked. */
 function ModelRow({ info, approved, readError, onRetry, locked, onChanged }: { info: AgentInfo; approved: ReadonlyArray<string> | null; readError: string | null; onRetry: () => void; locked: boolean; onChanged: () => void }) {
   // a model change can clear the effort (and an undo restores both), so each forgets what the box had for the other
   const queue = useRef(Promise.resolve());
@@ -248,7 +248,7 @@ function ModelRow({ info, approved, readError, onRetry, locked, onChanged }: { i
   if (locked) {
     return (
       <Row id="model" label="Model">
-        <ReadOnly>{info.model || "Auto"}</ReadOnly>
+        <ReadOnly>{info.model || "Model not set"}</ReadOnly>
       </Row>
     );
   }
@@ -261,19 +261,16 @@ function ModelRow({ info, approved, readError, onRetry, locked, onChanged }: { i
   };
   const saveModel = (m: { providerID: string; modelID: string }) => save("model", `${m.providerID}/${m.modelID}`);
   return (
-    <Row id="model" label="Model" help="Auto lets Manta pick per task.">
+    <Row id="model" label="Model">
       <div role="group" aria-label="Model" className="flex">
         <ModelPicker
-          modelLabel={model.draft || null}
+          modelLabel={model.draft || "Model not set"}
           models={approved ? catalog.models : null}
           allowed={approved ?? undefined}
           optInModels={optInModels}
           onOptInModel={(key) => void optInModel(key)}
           modelOverride={current && { ...current, ...(effort.draft ? { variant: effort.draft } : {}) }}
           defaultModel={null}
-          auto={!model.draft}
-          onSelectAuto={() => save("model", "")}
-          hideDefaultRow
           hideUnresolvedEffort
           modelTitle="Model"
           onOpen={() => {}}
@@ -340,7 +337,7 @@ export function AgentSettings({ profile, onChanged }: { profile: AgentProfile; o
   });
   const autonomy = useAgentsRead(() => window.api.agentsAutonomyGet(), 0);
   const level = (autonomy.data?.effective?.learn_preference ?? null) as AutonomyLevel | null;
-  // a read that can't answer offers no model but keeps Auto; the failure is shown under the picker
+  // a read that can't answer offers no model; the failure is shown under the picker
   const approved = models.data ?? (models.loading ? null : NONE);
   const refreshable = info.role === "specialist";
 

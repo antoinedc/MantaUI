@@ -24,7 +24,6 @@ import { Toggle } from "./Toggle";
 import { StatusDot } from "./StatusDot";
 import { ListRow } from "./ListRow";
 import { AccountsCard } from "./AccountsCard";
-import { ModelsWeCouldntIdentify } from "./ModelsWeCouldntIdentify";
 import { ModelsCard } from "./ModelsCard";
 import { ModelLedgerCard } from "./ModelLedgerCard";
 import { OptimizerCard } from "./OptimizerCard";
@@ -1265,10 +1264,6 @@ export function Settings({
     if (section === "models") {
       return (
         <>
-          {/* The identify block is a sibling GroupCard ABOVE the Models card
-              (BET-1272 §8e). The schema-driven "Automatic Manta Routing" and
-              "Plan usage" groups render before these via renderSection. */}
-          <ModelsWeCouldntIdentify />
           <GroupCard title="Models">
             <ModelsCard />
             <SummaryModelCard />

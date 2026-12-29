@@ -98,10 +98,10 @@ describe("the report (run #53, findings)", () => {
     expect(q(".wm-rmeta")!.textContent).toBe("Scheduled run · started 9:02 · 13m 41s · 6.7M tokens · Notified you at 9:16");
   });
 
-  it("names the model that ran it in the run line: the catalogue's name, '(auto)' when Auto chose it, nothing when the box doesn't know it", async () => {
+  it("names the model that ran it in the run line: the catalogue's name, never an '(auto)' mark, nothing when the box doesn't know it", async () => {
     mocks.models.current = [{ providerID: "anthropic", id: "sonnet-5-5", name: "Sonnet 5.5" }];
     await open("pulse53", { run: { model: "anthropic/sonnet-5-5", modelAuto: true } });
-    expect(q(".wm-rmeta")!.textContent).toBe("Scheduled run · started 9:02 · 13m 41s · 6.7M tokens · Sonnet 5.5 (auto) · Notified you at 9:16");
+    expect(q(".wm-rmeta")!.textContent).toBe("Scheduled run · started 9:02 · 13m 41s · 6.7M tokens · Sonnet 5.5 · Notified you at 9:16");
     h!.unmount();
     await open("pulse53", { run: { model: "anthropic/sonnet-5-5", modelAuto: false } });
     expect(q(".wm-rmeta")!.textContent).toContain("6.7M tokens · Sonnet 5.5 · Notified");

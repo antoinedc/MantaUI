@@ -83,6 +83,7 @@ import type {
 import {
   type Attachment,
   type ModelSelection,
+  acceptFileDrag,
   guessMime,
   resolveActiveModel,
 } from "./chatShared";
@@ -293,26 +294,22 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
   // upload, zero new staging, zero new data path — a pure drag affordance
   // layered on the existing attach code.
   const onDragEnter = (e: React.DragEvent) => {
-    if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-    e.preventDefault();
+    if (!acceptFileDrag(e)) return;
     dragDepth.current++;
     setDragHover(true);
   };
   const onDragOver = (e: React.DragEvent) => {
-    if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-    e.preventDefault();
+    if (!acceptFileDrag(e)) return;
     e.dataTransfer.dropEffect = "copy";
   };
   const onDragLeave = (e: React.DragEvent) => {
-    if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-    e.preventDefault();
+    if (!acceptFileDrag(e)) return;
     // Nested-element crossing: only clear once the depth unwinds to zero.
     dragDepth.current = Math.max(0, dragDepth.current - 1);
     if (dragDepth.current === 0) setDragHover(false);
   };
   const onDrop = (e: React.DragEvent) => {
-    if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-    e.preventDefault();
+    if (!acceptFileDrag(e)) return;
     dragDepth.current = 0;
     setDragHover(false);
     onFiles(e.dataTransfer.files);
@@ -602,7 +599,9 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
   // picker renders its last-known models synchronously on remount instead of
   // flashing empty while a fresh fetch runs. The shared module carries the
   // same pre-pairing httpApi-only guard this screen's old local fetch had.
-  const { models, defaultModel: serverDefault } = useModelCatalog();
+  const { models, defaultModel: opencodeDefault } = useModelCatalog();
+  const configDefault = useStore((s) => s.defaultModel);
+  const serverDefault = configDefault ?? opencodeDefault;
 
   // Active model object for the usage dial + model menu. Resolved through the
   // same shared path ChatPanel uses so the welcome composer and a session
@@ -1424,12 +1423,11 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
               onOptInModel={optInModel}
               onOpen={() => {}}
               onSelect={(m: ModelSelection | null) => {
-                // null = clear back to the server default.
-                updateDraft(draftId, { model: m });
+                // null is the "Server default" row: the default is taken by name.
+                updateDraft(draftId, { model: m ?? serverDefault });
               }}
               onSelectEffort={(m: ModelSelection) => {
-                // No Auto concept on the welcome composer: effort/fast pin the
-                // draft's model with the chosen variant (BET-1274 10c).
+                // Effort / ⚡ fast pin the draft's model with the chosen variant.
                 updateDraft(draftId, { model: m });
               }}
             />

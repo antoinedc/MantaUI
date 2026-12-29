@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
 import { readPlanSaved, writePlanSaved } from "./chatShared";
-import { readSessionAuto, writeSessionAuto } from "./modelPrefs";
 import {
   copySessionPrefs,
   reconcileSessionPrefs,
@@ -13,14 +12,6 @@ describe("prefs copy", () => {
   beforeEach(() => {
     localStorage.clear();
     ({ api } = installMockApi());
-  });
-
-  it("copies Auto and the plan toggle", () => {
-    writeSessionAuto("ses_old", true);
-    writePlanSaved("ses_old", true);
-    copySessionPrefs("ses_old", "ses_new", { kind: "auto" });
-    expect(readSessionAuto("ses_new")).toBe(true);
-    expect(readPlanSaved("ses_new")).toBe(true);
   });
 
   it("copies a concrete model choice (with its fast variant) to the box record of the successor", () => {
@@ -39,21 +30,22 @@ describe("prefs copy", () => {
     expect(api.calls.modelPrefsSet).toBeUndefined();
   });
 
-  it("reconcile copies once, and never over a choice the successor already has", () => {
-    writeSessionAuto("ses_old", true);
-    reconcileSessionPrefs("ses_old", "ses_new");
-    expect(readSessionAuto("ses_new")).toBe(true);
 
-    // the user then turns Auto off on the successor — a second reconcile must not undo it
-    writeSessionAuto("ses_new", false);
-    reconcileSessionPrefs("ses_old", "ses_new");
-    expect(readSessionAuto("ses_new")).toBe(false);
-
-    // a successor that already has its own choice is left alone (and marked done)
-    writeSessionAuto("ses_mine", true);
+  it("copies the plan toggle", () => {
     writePlanSaved("ses_old", true);
-    reconcileSessionPrefs("ses_old", "ses_mine");
-    expect(readPlanSaved("ses_mine")).toBe(false);
-    expect(localStorage.getItem("manta:handoff:prefs-copied:ses_mine")).toBe("1");
+    copySessionPrefs("ses_old", "ses_new", { kind: "server-default" });
+    expect(readPlanSaved("ses_new")).toBe(true);
+  });
+
+  it("reconcile copies once", () => {
+    writePlanSaved("ses_old", true);
+    reconcileSessionPrefs("ses_old", "ses_new");
+    expect(readPlanSaved("ses_new")).toBe(true);
+
+    // the user then turns plan off on the successor — a second reconcile must not undo it
+    writePlanSaved("ses_new", false);
+    reconcileSessionPrefs("ses_old", "ses_new");
+    expect(readPlanSaved("ses_new")).toBe(false);
+    expect(localStorage.getItem("manta:handoff:prefs-copied:ses_new")).toBe("1");
   });
 });

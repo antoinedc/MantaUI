@@ -16,7 +16,6 @@ import { useStore } from "./store";
 import { refreshModelCatalog } from "./modelCatalog";
 import type { Attachment } from "./chatShared";
 import { resetPackageAgentsForTest } from "./packageAgents";
-import { sessionAutoKey, readSessionAuto } from "./modelPrefs";
 import {
   installMockApi,
   resetStore,
@@ -961,206 +960,6 @@ describe("ChatPanel composer submit", () => {
   });
 });
 
-// ===== Main-conversation routing populates the routed pill (BET-1225) =====
-//
-// The server's routing decision for the session is fetched once on mount. When
-// it actually changed the model, ChatPanel applies the routed model as the
-// active override (so the next prompt runs on it) and populates `routed` so the
-// composer renders the undoable pill. A null / no-op decision leaves routing
-// silent and the prompt's model untouched.
-  describe("ChatPanel main-conversation routing (BET-1225)", () => {
-   let api: MockApi;
-   let h: Harness | null = null;
-
-   afterEach(() => {
-     h?.unmount();
-     h = null;
-   });
-
-   beforeEach(() => {
-     // jsdom localStorage is shared across tests in this file, and the suite
-     // mounts the same ses_test session every time. Reset the per-session model
-     // choice to server-default by clearing the device-local Auto flag (the box
-     // mirror's `modelPrefsGet` returns empty in the harness) so a prior test's
-     // "auto" write can't leak into a later non-Auto test (and vice versa).
-     // BET-1255 relies on this to switch cleanly between Auto and non-Auto.
-     localStorage.removeItem(sessionAutoKey("ses_test"));
-   });
-
-  function typeInto(el: HTMLTextAreaElement, value: string) {
-    const setter = Object.getOwnPropertyDescriptor(
-      window.HTMLTextAreaElement.prototype,
-      "value",
-    )?.set;
-    setter?.call(el, value);
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-  }
-
-  it("issues no routing RPC on session mount (BET-1274 test 6)", async () => {
-    // Ranging over the choice kinds: Auto (device-local flag on) and
-    // server-default (flag off, no box record). The third kind — an explicit
-    // hand-picked model — is non-Auto by construction, so it can only route
-    // from the boundary router in submit() (never on mount); 10a deleted the
-    // mount-time channel outright. None of the kinds may issue a routing RPC on
-    // mount — that's the whole point of deleting the mount route.
-    for (const auto of [true, false]) {
-      if (auto) localStorage.setItem(sessionAutoKey("ses_test"), "1");
-      else localStorage.removeItem(sessionAutoKey("ses_test"));
-      ({ api } = installMockApi());
-      resetStore();
-      h = mount(<ChatPanel {...PROPS} />);
-      await h.flush();
-      await h.flush();
-      expect(api.calls["routingChoose"] ?? []).toHaveLength(0);
-      expect((api.calls["opencodePrompt"] ?? [])).toHaveLength(0);
-      h?.unmount();
-      h = null;
-    }
-  });
-
-  it("still routes an Auto session's first turn via the boundary router (BET-1255)", async () => {
-    localStorage.setItem(sessionAutoKey("ses_test"), "1");
-    const routedModel = { providerID: "anthropic", modelID: "claude-sonnet-4-6" };
-    ({ api } = installMockApi({
-      opencodePrompt: () => Promise.resolve({ ok: true }),
-      routingChoose: () =>
-        Promise.resolve({
-          model: routedModel,
-          alternatives: [routedModel],
-          reason: "first turn boundary",
-        }),
-    }));
-    resetStore();
-    h = mount(<ChatPanel {...PROPS} />);
-    await h.flush();
-
-    const textarea = h.container.querySelector("textarea");
-    await act(async () => {
-      typeInto(textarea as HTMLTextAreaElement, "hello");
-    });
-    await act(async () => {
-      (textarea as HTMLTextAreaElement).dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
-      );
-    });
-    await h.flush();
-
-    // The first turn is a boundary, so Auto still re-decides via routingChoose
-    // (gating the mount RPC must NOT have removed Auto routing) and the prompt
-    // runs on the routed pick.
-    expect((api.calls["routingChoose"] ?? []).length).toBeGreaterThan(0);
-    const promptCall = api.calls["opencodePrompt"]?.[0];
-    expect(promptCall?.[0]).toBe("ses_test");
-    expect((promptCall?.[2] as { modelID?: string } | undefined)?.modelID).toBe("claude-sonnet-4-6");
-  });
-
-  it("a first routed boundary renders the reason with no undo (no incumbent) (BET-1274 test 5)", async () => {
-    localStorage.setItem(sessionAutoKey("ses_test"), "1");
-    const movedTo = { providerID: "anthropic", modelID: "claude-sonnet-4-6" };
-    ({ api } = installMockApi({
-      opencodePrompt: () => Promise.resolve({ ok: true }),
-      routingChoose: () =>
-        Promise.resolve({
-          model: movedTo,
-          alternatives: [movedTo],
-          reason: "balanced",
-        }),
-    }));
-    resetStore();
-    h = mount(<ChatPanel {...PROPS} />);
-    await h.flush();
-    const textarea = h.container.querySelector("textarea");
-    await act(async () => {
-      typeInto(textarea as HTMLTextAreaElement, "first turn");
-    });
-    await act(async () => {
-      (textarea as HTMLTextAreaElement).dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
-      );
-    });
-    await h.flush();
-    // The routed pill says why (the reason applyRouted recorded) — and, with no
-    // prior model to revert to, it renders NO undo action (BET-1274 10e).
-    const text = h?.container.textContent ?? "";
-    expect(text).toContain("balanced");
-    expect(text).not.toContain("undo");
-  });
-
-  it("a routing failure still sends the turn and raises the error banner (BET-1274 test 4)", async () => {
-    localStorage.setItem(sessionAutoKey("ses_test"), "1");
-    ({ api } = installMockApi({
-      opencodePrompt: () => Promise.resolve({ ok: true }),
-      routingChoose: () => Promise.reject(new Error("router unreachable")),
-    }));
-    resetStore();
-    h = mount(<ChatPanel {...PROPS} />);
-    await h.flush();
-
-    const textarea = h.container.querySelector("textarea");
-    await act(async () => {
-      typeInto(textarea as HTMLTextAreaElement, "hi");
-    });
-    await act(async () => {
-      (textarea as HTMLTextAreaElement).dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
-      );
-    });
-    await h.flush();
-
-    // The turn STILL sends (routing never blocks a turn) …
-    const promptCall = api.calls["opencodePrompt"]?.[0];
-    expect(promptCall?.[0]).toBe("ses_test");
-    expect(promptCall?.[1]).toBe("hi");
-    // … and the banner says the router was unreachable instead of pretending it
-    // picked a model.
-    expect(h?.container.textContent ?? "").toContain("Couldn't pick a model");
-  });
-
-  it("picking a model while Auto is on stops the chip saying Auto in the same commit and clears the Auto flag (BET-1274 test 1)", async () => {
-    localStorage.setItem(sessionAutoKey("ses_test"), "1");
-    const model = {
-      id: "claude-opus-4-7",
-      providerID: "anthropic",
-      name: "Claude Opus 4.7",
-      variants: [{ id: "high" }, { id: "low" }],
-    };
-    ({ api } = installMockApi({
-      opencodeModels: () => Promise.resolve([model]),
-    }));
-    // The catalog is a module-level cache served past STALE_MS — force a
-    // refetch so THIS test sees the injected model, not a prior test's `[]`.
-    refreshModelCatalog();
-    resetStore();
-    h = mount(<ChatPanel {...PROPS} />);
-    await h.flush();
-    await h.flush();
-
-    const pickerBtn = () =>
-      h!.container.querySelector<HTMLElement>(".manta-model-picker-btn");
-    // The catalog has landed (the mock returns a model) and the chip says Auto.
-    expect(pickerBtn()?.textContent).toContain("Auto");
-
-    // Open the dropdown; it portals to document.body.
-    act(() => (pickerBtn() as HTMLButtonElement).click());
-    await h.flush();
-    await h.flush();
-    expect(document.body.querySelector(".manta-model-dropdown")).toBeTruthy();
-    // Click the model row (a role=option whose label is the model's name).
-    const modelRow = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find(
-      (o) => (o.textContent ?? "").includes("Claude Opus 4.7"),
-    );
-    expect(modelRow).toBeTruthy();
-    act(() => (modelRow as HTMLElement).click());
-    await h.flush();
-
-    // The chip stops saying Auto in this very commit — a manual model choice is
-    // the off switch for Auto (BET-1274 10b, selectModel → setAutoActive(false))
-    // — and the device-local Auto flag is cleared (the persisted off-switch).
-    expect(pickerBtn()?.textContent).not.toContain("Auto");
-    expect(readSessionAuto("ses_test")).toBe(false);
-  });
-});
-
 // ===== Re-activation re-pin defers the tail scroll until the scroller
 // re-measures (BET-1003) =====
 //
@@ -1921,7 +1720,6 @@ describe("ChatPanel plan question (box-decided)", () => {
 describe("ChatPanel attached files", () => {
   let h: Harness | null = null;
   let api: MockApi;
-  let bus: MockEventBus;
 
   afterEach(() => {
     h?.unmount();
@@ -1931,7 +1729,7 @@ describe("ChatPanel attached files", () => {
   });
 
   async function open(overrides: Record<string, unknown> = {}): Promise<Harness> {
-    ({ api, bus } = installMockApi({
+    ({ api } = installMockApi({
       uploadBuffer: (a: { filename: string }) => Promise.resolve(`/remote/${a.filename}`),
       ...overrides,
     }));
@@ -2032,32 +1830,4 @@ describe("ChatPanel attached files", () => {
     expect(api.calls.opencodePrompt?.[0]?.[3]).toEqual([{ remotePath: "/remote/d.zip", mime: "application/zip", filename: "d.zip" }]);
   });
 
-  it("attaching a file the model can't see doesn't make Auto pick again; a picture it can't see does", async () => {
-    localStorage.setItem(sessionAutoKey("ses_test"), "1");
-    const model = { providerID: "p", modelID: "words-only" };
-    const panel = await open({
-      opencodeModels: () =>
-        Promise.resolve([
-          { id: "words-only", providerID: "p", name: "Words", limit: { context: 200_000, output: 100 }, capabilities: { input: ["text"], output: ["text"] } },
-        ]),
-      opencodePrompt: () => Promise.resolve({ ok: true }),
-      routingChoose: () => Promise.resolve({ model, alternatives: [], reason: "first" }),
-    });
-    await act(async () => {
-      await refreshModelCatalog();
-    });
-    const send = async (text: string) => {
-      await type(panel, text);
-      await pressEnter(panel);
-      await emitAndFlush(bus, panel, { type: "session.idle", properties: { sessionID: "ses_test" } });
-    };
-    await send("hello");
-    expect(api.calls.routingChoose).toHaveLength(1);
-    await drop(panel, "d.zip", "clip.mp4");
-    await send("look");
-    expect(api.calls.routingChoose).toHaveLength(1);
-    await drop(panel, "shot.png");
-    await send("and this");
-    expect(api.calls.routingChoose).toHaveLength(2);
-  });
 });

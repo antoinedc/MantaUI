@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// ModelsCard / ModelsWeCouldntIdentify — server-first (WS09). Both render what
+// ModelsCard — server-first (WS09). Renders what
 // the box computes (`models:table`, `models:unidentified`) and call one write
 // per control (`models:set-*`, `models:declare`). The rules themselves
 // (eligibility, Main/Sub/Default invariants, help copy) are pinned by the node
@@ -11,203 +11,13 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { act } from "react";
 import { mount, installMockApi, resetStore, type Harness } from "./testHarness";
-import { useStore } from "./store";
-import { ModelsWeCouldntIdentify } from "./ModelsWeCouldntIdentify";
-import { _resetRoutingCatalogCache } from "./routingCatalog";
 import { invalidateCachedResource } from "./useCachedResource";
-import type { ModelsTableResult, ModelsTableRow, UnidentifiedList, UnidentifiedRow } from "../shared/types";
-
-const ENTRIES = [
-  { id: "custom/qwen3.5-72b", name: "Qwen3.5 72B", family: "qwen", description: "A 72B model." },
-  { id: "x/ornith-small", name: "Ornith Small", family: "ornith" },
-];
+import type { ModelsTableResult, ModelsTableRow } from "../shared/types";
 
 const button = (h: Harness, text: string) =>
   [...h.container.querySelectorAll("button")].find((b) => b.textContent?.trim() === text) as HTMLButtonElement | undefined;
 
 // ---------------------------------------------------------------- identify block
-
-const INTRO = "Served under a name the catalogue doesn't recognise (box copy).";
-const FOOTER = "Can't say? Leave it (box copy).";
-
-const row = (over: Partial<UnidentifiedRow>): UnidentifiedRow => ({
-  key: "custom/ep",
-  label: "custom / ep",
-  providerID: "custom",
-  modelID: "ep",
-  state: "none",
-  catalogId: null,
-  candidates: [],
-  missing: ["identity", "price", "caching"],
-  help: "No match — tell us which model this is",
-  actions: ["identify"],
-  ...over,
-});
-const list = (rows: UnidentifiedRow[], over: Partial<UnidentifiedList> = {}): UnidentifiedList => ({
-  supported: true,
-  intro: INTRO,
-  footer: FOOTER,
-  rows,
-  ...over,
-});
-
-function mountBlock(initial: UnidentifiedList | "unsupported", declare?: (input: unknown) => unknown) {
-  resetStore();
-  invalidateCachedResource("modelsWeCouldntIdentify");
-  const { api } = installMockApi({
-    modelsUnidentified: () => (initial === "unsupported" ? Promise.reject(new Error("unknown rpc channel: models:unidentified")) : Promise.resolve(initial)),
-    modelsDeclare: declare ?? (() => Promise.resolve({ ok: true, outcome: "resolved", row: null, list: list([]), message: "Saved — Auto can now describe ep" })),
-    opencodeModelCatalog: () => Promise.resolve({ supported: true, size: ENTRIES.length, entries: ENTRIES }),
-  });
-  _resetRoutingCatalogCache();
-  const h = mount(<ModelsWeCouldntIdentify />);
-  return { h, api };
-}
-
-describe("ModelsWeCouldntIdentify (renders the box's rows)", () => {
-  let h: Harness | null = null;
-  afterEach(() => h?.unmount());
-
-  it("is absent when the box lists no rows", async () => {
-    h = mountBlock(list([])).h;
-    await h.flush();
-    await h.flush();
-    expect(h.text()).not.toContain("Models we couldn't identify");
-  });
-
-  it("renders the box's intro, row label + help line, and footer verbatim", async () => {
-    h = mountBlock(list([row({ state: "exact", catalogId: "x/ornith-small", help: "Matched automatically → Ornith Small — Auto still needs: what it costs", actions: ["change"] })])).h;
-    await h.flush();
-    await h.flush();
-    const t = h.text();
-    expect(t).toContain("Models we couldn't identify");
-    expect(t).toContain(INTRO);
-    expect(t).toContain("custom / ep");
-    expect(t).toContain("Matched automatically → Ornith Small — Auto still needs: what it costs");
-    expect(t).toContain(FOOTER);
-    expect(button(h, "Change")).toBeTruthy();
-    expect(button(h, "Confirm")).toBeUndefined();
-  });
-
-  it("catalogue unavailable → the box's explanation and no rows", async () => {
-    h = mountBlock(list([], { supported: false, unavailableText: "Manta couldn't load the model catalogue (box copy)." })).h;
-    await h.flush();
-    await h.flush();
-    expect(h.text()).toContain("Manta couldn't load the model catalogue (box copy).");
-    expect(h.text()).not.toContain("Matched automatically");
-  });
-
-  it("an older box (unknown channel) shows 'Update your box to use this'", async () => {
-    h = mountBlock("unsupported").h;
-    await h.flush();
-    await h.flush();
-    expect(h.text()).toContain("Update your box to use this");
-  });
-
-  it("probable → Confirm declares {key, catalogId} and shows the box's message; the refreshed list replaces the rows", async () => {
-    const calls: unknown[] = [];
-    const { h: hh } = mountBlock(
-      list([row({ state: "exact", confidence: "probable", catalogId: "x/ornith-small", help: "We think this is Ornith Small", actions: ["confirm", "change"] })]),
-      (input) => {
-        calls.push(input);
-        return Promise.resolve({ ok: true, outcome: "resolved", row: null, list: list([]), message: "Saved — Auto can now describe ep" });
-      },
-    );
-    h = hh;
-    await h.flush();
-    await h.flush();
-    act(() => button(h!, "Confirm")!.click());
-    await h.flush();
-    await h.flush();
-    expect(calls).toEqual([{ key: "custom/ep", catalogId: "x/ornith-small" }]);
-    expect(h.text()).toContain("Saved — Auto can now describe ep");
-    expect(h.text()).not.toContain("We think this is Ornith Small");
-  });
-
-  it("still-needs keeps the row and shows the box's 'Identity saved…' line", async () => {
-    const still = row({ state: "exact", catalogId: "x/ornith-small", help: "Matched automatically → Ornith Small — Auto still needs: what it costs", actions: ["change"] });
-    const { h: hh } = mountBlock(list([still]), () =>
-      Promise.resolve({ ok: true, outcome: "still-needs", row: still, list: list([still]), message: "Identity saved — Auto still needs: what it costs." }),
-    );
-    h = hh;
-    await h.flush();
-    await h.flush();
-    act(() => button(h!, "Change")!.click());
-    await h.flush();
-    expect(h.container.querySelector('input[placeholder="Search the catalogue…"]')).toBeTruthy();
-  });
-
-  it("ambiguous with chips → one chip per candidate, none preselected; clicking one declares that candidate", async () => {
-    const calls: unknown[] = [];
-    const { h: hh } = mountBlock(
-      list([row({ state: "ambiguous", chips: true, candidates: [{ id: "x/ornith-small", name: "Ornith Small" }, { id: "x/ornith-large", name: "Ornith Large" }], help: "2 models share this name — which one is it?", actions: ["pick"] })]),
-      (input) => {
-        calls.push(input);
-        return Promise.resolve({ ok: true, outcome: "resolved", row: null, list: list([]), message: "Saved" });
-      },
-    );
-    h = hh;
-    await h.flush();
-    await h.flush();
-    expect(h.html()).not.toContain('aria-pressed="true"');
-    act(() => button(h!, "Ornith Small")!.click());
-    await h.flush();
-    expect(calls).toEqual([{ key: "custom/ep", catalogId: "x/ornith-small" }]);
-  });
-
-  it("none → Save is disabled until a model and a price are chosen; Save sends the form AS TYPED", async () => {
-    const calls: unknown[] = [];
-    const { h: hh } = mountBlock(list([row({})]), (input) => {
-      calls.push(input);
-      return Promise.resolve({ ok: true, outcome: "resolved", row: null, list: list([]), message: "Saved" });
-    });
-    h = hh;
-    await h.flush();
-    await h.flush();
-    const search = h.container.querySelector('input[placeholder="Search the catalogue…"]') as HTMLInputElement;
-    expect(search).toBeTruthy();
-    expect(button(h, "Save")!.hasAttribute("disabled")).toBe(true);
-    act(() => search.dispatchEvent(new Event("focusin", { bubbles: true })));
-    await h.flush();
-    const suggestion = [...h.container.querySelectorAll("button")].find((b) => b.textContent?.includes("Qwen3.5 72B"))!;
-    act(() => suggestion.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
-    await h.flush();
-    expect(button(h, "Save")!.hasAttribute("disabled")).toBe(true); // still no price
-    const free = button(h, "Free")!;
-    expect(free.getAttribute("aria-pressed")).not.toBe("true");
-    act(() => free.click());
-    await h.flush();
-    expect(button(h, "Save")!.hasAttribute("disabled")).toBe(false);
-    act(() => button(h!, "Save")!.click());
-    await h.flush();
-    await h.flush();
-    expect(calls).toEqual([
-      { key: "custom/ep", form: { catalogId: "custom/qwen3.5-72b", price: "free", costIn: "", costOut: "", caching: "none", reads: true, writes: true } },
-    ]);
-  });
-
-  it("a refused declare shows the box's field error and changes nothing", async () => {
-    const { h: hh } = mountBlock(list([row({})]), () => Promise.resolve({ ok: false, field: "price", message: "Choose Free or enter a price." }));
-    h = hh;
-    await h.flush();
-    await h.flush();
-    const search = h.container.querySelector('input[placeholder="Search the catalogue…"]') as HTMLInputElement;
-    act(() => search.dispatchEvent(new Event("focusin", { bubbles: true })));
-    await h.flush();
-    const suggestion = [...h.container.querySelectorAll("button")].find((b) => b.textContent?.includes("Qwen3.5 72B"))!;
-    act(() => suggestion.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
-    await h.flush();
-    act(() => button(h!, "Free")!.click());
-    await h.flush();
-    act(() => button(h!, "Save")!.click());
-    await h.flush();
-    await h.flush();
-    expect(h.text()).toContain("Choose Free or enter a price.");
-    expect(h.text()).toContain("custom / ep"); // row still there
-  });
-});
-
-// ---------------------------------------------------------------- the table
 
 const trow = (over: Partial<ModelsTableRow> = {}): ModelsTableRow => ({
   key: "anthropic/opus",
@@ -323,23 +133,32 @@ describe("ModelsCard (renders models:table)", () => {
     expect(h.text()).not.toContain("Enable deprecated");
   });
 
-  it("toggling Main sends models:set-main with the inverted state and applies the reply's table + saved default", async () => {
+  it("toggling Main sends models:set-main with the inverted state and applies the reply's table", async () => {
     const calls: unknown[] = [];
     const after = table([trow({ isMain: false, canMakeDefault: false, defaultHint: "Enable Main first" })], { defaultKey: null });
-    const m = await mountCard(table([trow({ isDefault: true })], { defaultKey: "anthropic/opus", defaultLine: { name: "Opus", providerID: "anthropic" } }), {
+    const m = await mountCard(table([trow()], { defaultKey: null }), {
       modelsSetMain: (i: unknown) => {
         calls.push(i);
-        return Promise.resolve({ ok: true, table: after, message: "Hidden from the model picker. The default was cleared." });
+        return Promise.resolve({ ok: true, table: after, message: "Hidden from the model picker." });
       },
     });
     h = m.h;
-    useStore.setState({ defaultModel: { providerID: "anthropic", modelID: "opus" } });
     const box = rowFor(h, "Opus").querySelector('input[type="checkbox"]') as HTMLInputElement;
     await act(async () => box.click());
     await h.flush();
     expect(calls).toEqual([{ key: "anthropic/opus", on: false }]);
-    expect(h.text()).toContain("Hidden from the model picker. The default was cleared.");
-    expect(useStore.getState().defaultModel).toBeNull();
+    expect(h.text()).toContain("Hidden from the model picker.");
+  });
+
+  it("hiding the default writes nothing and says to pick another default first", async () => {
+    const m = await mountCard(table([trow({ isDefault: true })], { defaultKey: "anthropic/opus" }), {});
+    h = m.h;
+    const box = rowFor(h, "Opus").querySelector('input[type="checkbox"]') as HTMLInputElement;
+    await act(async () => box.click());
+    await h.flush();
+    expect(h.text()).toContain("Pick another default first.");
+    expect(m.api.calls.modelsSetMain).toBeUndefined();
+    expect(box.checked).toBe(true);
   });
 
   it("set-sub with outcome not-applied shows the box's sentence and Try again calls models:retry-sub-sync", async () => {

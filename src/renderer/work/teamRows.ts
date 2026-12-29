@@ -50,7 +50,7 @@ export function teamRows(
     isLead: a.role === "lead",
     about: firstLine(a.description),
     worksOn: worksOnLabel(a, projectName),
-    model: taskModelLabel(a.model, models) ?? "Auto",
+    model: taskModelLabel(a.model, models) ?? "Model not set",
     running: (running ?? []).filter((t) => t.agentSlug === a.slug && t.status === "in-progress").length,
   }));
 }

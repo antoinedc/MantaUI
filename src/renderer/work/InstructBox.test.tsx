@@ -65,7 +65,7 @@ describe("InstructBox", () => {
     expect(h!.container.querySelector('[role="status"]')!.textContent).toBe("Sent to Manta in the Envie conversation.");
   });
 
-  it("idle, it goes with the conversation's own model (the box's record of the choice); Auto or the default sends none", async () => {
+  it("idle, it goes with the conversation's own model (the box's record of the choice); with none saved it sends none", async () => {
     const model = { providerID: "anthropic", modelID: "claude-opus-5-5", variant: "high" };
     await open({ modelPrefsGet: () => Promise.resolve({ sessions: { ses_envie: model, ses_other: { providerID: "x", modelID: "y" } }, recents: [] }) });
     type("hello");
@@ -73,14 +73,6 @@ describe("InstructBox", () => {
     expect(modelOf(0)).toEqual(model);
     h!.unmount();
     resetInstructDrafts();
-    localStorage.setItem("manta:model-auto:ses_envie", "1"); // the device-local Auto flag
-    await open({ modelPrefsGet: () => Promise.resolve({ sessions: { ses_envie: model }, recents: [] }) });
-    type("hello");
-    await send();
-    expect(modelOf(0)).toBeUndefined();
-    h!.unmount();
-    resetInstructDrafts();
-    localStorage.clear();
     await open({ modelPrefsGet: () => Promise.resolve({ sessions: {}, recents: [] }) });
     type("hello");
     await send();
