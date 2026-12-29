@@ -104,11 +104,12 @@ function screenOf(v) {
 }
 
 function target(v) {
-  shaped(v, "the element", ["anchor", "name", "board", "shape", "screen", "view"]);
+  shaped(v, "the element", ["anchor", "name", "board", "shape", "screen", "view"], ["alike"]);
   const view = shaped(v.view, "the frame’s size", ["w", "h"]);
   return {
     anchor: anchorOf(v.anchor), name: str(v.name, "the element’s name", C.name), board: v.board === null ? null : str(v.board, "the board’s name", C.board),
     shape: str(v.shape, "the element’s shape", C.shape), screen: screenOf(v.screen), view: { w: num(view.w, "the frame’s size", 0), h: num(view.h, "the frame’s size", 0) },
+    ...(Object.hasOwn(v, "alike") ? { alike: int(v.alike, "the number of alike parts", 1, C.number) } : {}),
   };
 }
 

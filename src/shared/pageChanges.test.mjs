@@ -78,6 +78,10 @@ test("a reason never quotes what was sent", () => {
 
 test("the parts can be checked alone, and a frame's extra key is refused", () => {
   assert.equal(checkTarget(sampleTarget()).ok, true);
+  // how many alike parts its container held: optional, a whole number
+  assert.equal(checkTarget(sampleTarget({ alike: 4 })).value.alike, 4);
+  assert.equal("alike" in checkTarget(sampleTarget()).value, false);
+  for (const alike of [0, 1.5, "4", null, 1_000_001]) assert.equal(checkTarget(sampleTarget({ alike })).ok, false, String(alike));
   assert.equal(checkTarget({ ...sampleTarget(), extra: 1 }).ok, false);
   assert.equal(checkEdits({ gone: true }).ok, true);
   assert.equal(checkEdits({}).ok, false);
