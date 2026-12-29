@@ -8,7 +8,7 @@ import { act } from "react";
 import type { ArtifactGet, PageViews } from "../../shared/workTypes";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
 import { screenOf } from "../voiceCall/useVoiceWindow";
-import { getPageNotesOnScreen, noteScreen, resetWindowCommands, runWindowCommand, type DidResult } from "../voiceCall/windowCommands";
+import { getPageNotesOnScreen, noteScreen, resetWindowCommands, runWindowCommand, subscribePageNotes, type DidResult } from "../voiceCall/windowCommands";
 import { resetExpandedPanels } from "./expandPanel";
 import { resetDraftsForTest } from "./pageDraftStore";
 import { resetNotesForTest } from "./pageNotesStore";
@@ -97,11 +97,15 @@ describe("a mockup's controls by voice", () => {
     expect(shown()).toBeUndefined();
     await load();
     expect(shown()).toEqual({ id: "art_p3", controls: true });
+    const told: string[] = [];
+    const stop = subscribePageNotes(() => void (shown() && told.push(shown()!.id)));
     await press(dialog().querySelector<HTMLButtonElement>(".wm-pver-btn")!);
     await press(byText(dialog().querySelector(".wm-pvers")!, /^v2/)!);
     expect(shown()).toBeUndefined();
+    expect(told).toEqual([]); // not even for one render is the new version said before its own load
     await load();
     expect(shown()).toEqual({ id: "art_p2", controls: true });
+    stop();
   });
 
   it("says a page without a declared choice or action has no controls", async () => {

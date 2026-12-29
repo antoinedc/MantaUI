@@ -175,15 +175,10 @@ const originOf = (url: string | null | undefined): string | null => {
 
 function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id: string) => void; read: PageRead; /** the slot in the panel's head for the page's controls */ bar: HTMLElement | null }) {
   const [loaded, setLoaded] = useState(false);
-  // which document `loaded` is about: in the render where the address has just changed, `loaded` still speaks of the last one
-  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const data = read.data;
   const page = data?.page;
   const src = page?.url && data?.availability === "available" ? page.url : null;
-  useEffect(() => {
-    setLoaded(false);
-    setLoadedSrc(null);
-  }, [src]);
+  useEffect(() => setLoaded(false), [src]);
 
   const inCall = useInCall();
   const frameRef = useRef<PageFrameHandle>(null);
@@ -238,7 +233,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
     stopAdding();
     showList();
   }, [stopAdding, showList]);
-  usePageVoice(pins, { row: data?.row, page, ready: Boolean(page && src && hasPopover()), audioBase: originOf(page?.url), onSent: openNotes, mockup, settle: boards.settle, onScreen: { id: data?.row.id ?? shownId, loaded: loaded && loadedSrc === src }, press: boards.press });
+  usePageVoice(pins, { row: data?.row, page, ready: Boolean(page && src && hasPopover()), audioBase: originOf(page?.url), onSent: openNotes, mockup, settle: boards.settle, onScreen: { id: data?.row.id ?? shownId, loaded }, press: boards.press });
   // the head's Send, on a mockup (it has no message box): every unsent change, one message
   const sending = useSyncExternalStore(subscribeDrafts, () => getSend(page?.lineage ?? ""));
   const sendChanges = async () => {
@@ -396,10 +391,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
         ) : (
           src && (
             <>
-              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => {
-                setLoaded(true);
-                setLoadedSrc(src);
-              }} onPins={pinned ? fromFrame : undefined} onEndSpace={room.onApplied} onCanvas={boards.onCanvas} onTool={pinned ? fromTools : undefined} onLinkSaid={(message) => setLinkSaid(message === null ? null : { src, message })} linksOff={adding || boards.tool !== "use"} />
+              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? fromFrame : undefined} onEndSpace={room.onApplied} onCanvas={boards.onCanvas} onTool={pinned ? fromTools : undefined} onLinkSaid={(message) => setLinkSaid(message === null ? null : { src, message })} linksOff={adding || boards.tool !== "use"} />
               {check.frame}
               {!loaded && (
                 <div className="wm-pload">
