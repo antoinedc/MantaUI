@@ -104,7 +104,8 @@ const allowed = (tool: Tool, m: Extract<ToolMessage, { kind: "edit" | "mark" | "
   return tool === "move" || (tool === "text" && Object.keys(m.set).every((k) => k === "text"));
 };
 
-function tellMain(on: boolean): void {
+/** Say to the main process that the page's links are off or on (its name for it is Comment mode): the desktop only, the web client has no main process and no link gate to tell. */
+export function tellMainCommentMode(on: boolean): void {
   const preload = getMantaPreload();
   if (!preload || typeof preload.setPageCommentMode !== "function") return;
   preload.setPageCommentMode(on).catch((e: unknown) => useStore.getState().pushAppToast({ tone: "error", message: `Couldn’t turn the page’s links ${on ? "off" : "back on"} — ${errText(e)}` }));
@@ -172,19 +173,19 @@ export function usePageTools({ frameRef, loaded, src, page, shownId, foot }: { f
   const toldOn = useRef(false);
   const choose = useCallback((next: Tool) => {
     const off = next !== "use";
-    if (off !== toldOn.current) tellMain(off);
+    if (off !== toldOn.current) tellMainCommentMode(off);
     toldOn.current = off;
     setTool(next);
   }, []);
   useEffect(() => {
     if (tool === "use" && toldOn.current) {
       toldOn.current = false;
-      tellMain(false);
+      tellMainCommentMode(false);
     }
   }, [tool]);
   useEffect(
     () => () => {
-      if (toldOn.current) tellMain(false);
+      if (toldOn.current) tellMainCommentMode(false);
       toldOn.current = false;
     },
     [],

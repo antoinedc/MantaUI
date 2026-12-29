@@ -10,9 +10,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import type { ArtifactPage, ArtifactRow } from "../../shared/workTypes";
-import { errText } from "../agents/agentsView";
-import { getMantaPreload } from "../preloadAccess";
-import { useStore } from "../store";
 import { voiceText } from "../voiceCall/availability";
 import { notePageNotes, screenNotes, setPageHost, type DidResult, type PageHost } from "../voiceCall/windowCommands";
 import { getSend } from "./pageDraftStore";
@@ -20,7 +17,7 @@ import type { PageFrameHandle } from "./PageFrame";
 import { getPageNotes, getRetiredNumbers, getSentLine, newChangeId, patchNote, putNote, removeNote, subscribeNotes, type NoteVoice, type PageNote } from "./pageNotesStore";
 import type { Target } from "../../shared/pageChanges.mjs";
 import type { Tool } from "./pageTools";
-import { draftFor, noteOn, withUndo } from "./usePageTools";
+import { draftFor, noteOn, tellMainCommentMode, withUndo } from "./usePageTools";
 import { askedSpots, askKey, frameViews, marksFor, nextNumber, noteGroups, noteKey, sameScreen, screenOfPin, screenWords, valueLabel, type Groups, type Spot } from "./pageNotesView";
 import type { FrameMessage, PinAnchor, Placement, Screen } from "./pagePins";
 import { sendPageNotes } from "./sendPageNotes";
@@ -60,13 +57,6 @@ export type Edit = {
 
 /** Where to go after a note was closed by the person: back to the list it came from, else to the bar's button. */
 export type Back = { to: "list" | "button" };
-
-/** Say to the main process that a note is being added or not (its name for it is Comment mode) (the desktop only: the web client has no main process and no link gate to tell). */
-function tellMainCommentMode(on: boolean): void {
-  const preload = getMantaPreload();
-  if (!preload || typeof preload.setPageCommentMode !== "function") return;
-  preload.setPageCommentMode(on).catch((e: unknown) => useStore.getState().pushAppToast({ tone: "error", message: `Couldn’t turn the page’s links ${on ? "off" : "back on"} — ${errText(e)}` }));
-}
 
 export function usePagePins({ page, frameRef, loaded, shownId, tools }: { page: ArtifactPage | undefined; frameRef: RefObject<PageFrameHandle>; /** the page's document has loaded (the frame can be talked to) */ loaded: boolean; shownId: string; tools: PinTools }) {
   const { toolbar, mockup, tool } = tools;
