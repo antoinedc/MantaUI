@@ -159,7 +159,7 @@ beforeEach(async () => {
     fetched.push(a);
     return join(root, `attached ${a.sha256}`);
   };
-  stack = createStack({ engine, git, repos, root, subscribe: engine.subscribe, runnerOptions: { tickMs: 100, settleMs: 20, quietMs: 20, progressMs: 0, sendLog, fetchAttachment, startEngine, secrets, readMachine, log: (m) => said.push(m) } });
+  stack = createStack({ engine, git, repos, root, subscribe: engine.subscribe, runnerOptions: { tickMs: 100, stopGiveUpMs: 500, settleMs: 20, quietMs: 20, progressMs: 0, sendLog, fetchAttachment, startEngine, secrets, readMachine, log: (m) => said.push(m) } });
   await stack.startDaemon();
 });
 afterEach(async () => {
@@ -337,6 +337,123 @@ describe("the end of a turn", () => {
     expect(stack.results.size).toBe(0);
     engine.reply(SID("late"), "second answer");
     expect((await stack.result("late", 10_000)).resultText).toBe("second answer");
+  });
+});
+
+describe("the wake at the hour", () => {
+  const LINE = /\n\nStopped after waiting for it: `npm test`/;
+  /** A task whose turn ended with a command running, its hour just over, and the wake taken by the engine. */
+  async function woken(id) {
+    const s = await running(id);
+    s.commands = [command("sh_1")];
+    engine.reply(SID(id), "waiting for tests");
+    await settleTime();
+    stack.advance(HOUR + MIN);
+    await stack.until(() => engine.prompts.length === 2 && s.active, 10_000, "the wake");
+    return s;
+  }
+
+  it("stops the commands, tells the task once, and delivers what it commits then, with the line", async () => {
+    await woken("wake");
+    expect(engine.stoppedIds).toEqual(["sh_1"]);
+    expect(engine.prompts[1].text).toContain("- npm test");
+    expect(engine.prompts[1].text).toContain("Commit your work now");
+    await settleTime();
+    expect(engine.prompts).toHaveLength(2);
+    const head = commit(join(root, "work", "wake.1"), "fix.txt", "fixed\n");
+    engine.reply(SID("wake"), "committed; the tests are unverified");
+    const r = await stack.result("wake", 10_000);
+    expect(r).toMatchObject({ outcome: "done", endCode: "completed", git: { delivered: true, headSha: head, commits: 1 } });
+    expect(r.resultText).toMatch(/^committed; the tests are unverified\n\nStopped after waiting for it: `npm test`/);
+  });
+
+  it("gives no second hour to a command the last turn starts: it ends at once, and that one is stopped and named", async () => {
+    const s = await woken("again");
+    s.commands = [command("sh_2", "sleep 9000")];
+    engine.reply(SID("again"), "committed");
+    const r = await stack.result("again", 10_000);
+    expect(r.resultText).toMatch(/Stopped after waiting for it: `npm test`[^\n]*`sleep 9000`/);
+    expect(engine.stoppedIds).toEqual(["sh_1", "sh_2"]);
+    expect(engine.prompts).toHaveLength(2);
+  });
+
+  it("that no turn answers ends the task done with its last message, after the grace", async () => {
+    const s = await running("mute");
+    s.commands = [command("sh_1")];
+    engine.reply(SID("mute"), "waiting for tests");
+    // as the real engine: removing a command wakes its session, and that turn is then interrupted
+    const stopCommand = engine.stopCommand;
+    engine.stopCommand = async (id) => {
+      s.active = true;
+      return stopCommand(id);
+    };
+    const prompt = engine.prompt;
+    engine.prompt = async (sid, message) => void engine.prompts.push({ sid, id: message.id }); // taken, but no turn starts
+    await settleTime();
+    stack.advance(HOUR + MIN);
+    await stack.until(() => engine.prompts.length === 2, 10_000, "the wake");
+    await settleTime();
+    expect(stack.results.size).toBe(0);
+    stack.advance(6 * MIN);
+    const r = await stack.result("mute", 10_000);
+    expect(r).toMatchObject({ outcome: "done", endCode: "completed" });
+    expect(r.resultText).toMatch(LINE);
+    expect(r.resultText.startsWith("waiting for tests")).toBe(true);
+    engine.prompt = prompt;
+  });
+
+  it("is not sent while the commands can't be stopped: tried again, and sent once they are", async () => {
+    const s = await running("stuck");
+    s.commands = [command("sh_1")];
+    const { stopCommand } = engine;
+    engine.stopCommand = async () => {
+      throw new Error("removal failed");
+    };
+    engine.reply(SID("stuck"), "waiting for tests");
+    await settleTime();
+    stack.advance(HOUR + MIN);
+    await stack.until(() => said.some((m) => m.includes("gave up stopping")), 10_000, "the stop to be given up");
+    expect(engine.prompts).toHaveLength(1);
+    engine.stopCommand = stopCommand;
+    await stack.until(() => engine.prompts.length === 2, 10_000, "the wake");
+    expect(s.commands).toEqual([]);
+  });
+
+  it("is never sent for commands that can't be stopped: after the grace the task ends done with its last message", async () => {
+    const s = await running("held");
+    s.commands = [command("sh_1")];
+    engine.stopCommand = async () => {
+      throw new Error("removal failed");
+    };
+    engine.reply(SID("held"), "waiting for tests");
+    await settleTime();
+    stack.advance(HOUR + MIN);
+    await stack.until(() => said.some((m) => m.includes("gave up stopping")), 10_000, "the stop to be given up");
+    stack.advance(6 * MIN);
+    const r = await stack.result("held", 10_000);
+    expect(r).toMatchObject({ outcome: "done", endCode: "completed" });
+    expect(r.resultText.startsWith("waiting for tests")).toBe(true);
+    expect(engine.prompts).toHaveLength(1);
+  });
+
+  it("keeps the earlier report and the line when the last turn fails, as a failure", async () => {
+    await woken("broke");
+    engine.reply(SID("broke"), "", "failed", { error: { type: "provider.unknown", message: "overloaded" } });
+    const r = await stack.result("broke", 10_000);
+    expect(r).toMatchObject({ outcome: "failed", endCode: "agent-failed", stoppedCommands: [{ command: "npm test" }] });
+    expect(r.resultText).toMatch(/^waiting for tests\n\nStopped after waiting for it: `npm test`/);
+  });
+
+  it("is not sent again by a daemon started again during the last turn, which waits no other hour", async () => {
+    const s = await woken("restart");
+    stack.killDaemon();
+    await stack.startDaemon();
+    await settleTime();
+    expect(engine.prompts).toHaveLength(2);
+    s.commands = [command("sh_2", "sleep 9000")];
+    engine.reply(SID("restart"), "committed");
+    expect((await stack.result("restart", 10_000)).resultText).toMatch(/^committed\n\nStopped after waiting for it/);
+    expect(engine.prompts).toHaveLength(2);
   });
 });
 

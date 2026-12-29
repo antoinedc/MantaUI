@@ -106,6 +106,20 @@ test("stop goes to the worker, never an interrupt from here; its result ends the
   assert.doesNotMatch(w.calls.synth[0].body.text, /machine/);
 });
 
+test("a worker's failure after the hour's wake is posted with its report; any other failure is not", async () => {
+  const report = "Implemented the fix.\n\nStopped after waiting for it: `npm test`";
+  for (const woken of [true, false]) {
+    const w = world();
+    const job = await start(w);
+    await w.engine.remoteResult(job.id, 1, result({ outcome: "failed", endCode: "agent-failed", endReason: "provider.unknown: overloaded", resultText: report, ...(woken ? { stoppedCommands: [{ id: "sh_1", command: "npm test", startedAt: 0 }] } : {}) }));
+    await settled();
+    const ended = w.jobs.find((j) => j.id === job.id);
+    assert.deepEqual([ended.status, ended.result], ["failed", woken ? report : null]);
+    assert.equal(w.calls.synth[0].body.text.includes(report), woken);
+    assert.match(w.calls.synth[0].body.text, /Error: provider\.unknown: overloaded/);
+  }
+});
+
 test("an engine that died, or a session that moved on, goes back to today's path instead of ending", async () => {
   for (const change of [(job) => ({ result: result({ outcome: "failed", endCode: "engine-lost" }), job }), (job) => ((job.childSessionID = "ses_successor"), { result: result(), job })]) {
     const w = world();

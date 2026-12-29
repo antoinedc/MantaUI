@@ -5253,6 +5253,8 @@ test("B4 a continuation's round never keeps the earlier round's line or still-ru
   const { w, id, child } = await endedWorld((w) => [shell({ sessionID: w.jobs[0].childSessionID })], { say: "Round one summary" });
   w.state.now = T0 + 61 * 60_000; // (past its hour of waiting; this world has nothing that stops a command)
   await reconcileV2Jobs(w.deps);
+  w.state.now = T0 + 67 * 60_000; // (and it couldn't be told either)
+  await reconcileV2Jobs(w.deps);
   await settled(() => w.calls.synth.length === 1);
   assert.equal(w.job(id).endLine, "Round one summary");
   assert.ok(w.job(id).commandsAtEnd);
@@ -6773,6 +6775,14 @@ const addSubagent = ({ w, child }) => {
   w.timelines.set(child, [...w.timelines.get(child), { type: "assistant", content: [{ type: "tool", state: { status: "completed", metadata: { sessionID: "ses_kid" } } }] }]);
 };
 const opening = 1; // the job's own opening prompt is the first thing sent to its child
+// the woken task's last turn, and the pass that sees it end
+const lastTurn = async (t, text, at) => {
+  t.w.say(t.child, text);
+  t.w.finish(t.child, "succeeded", T0 + at);
+  t.at(at + 1);
+  await t.pass();
+  await settled(() => t.w.calls.synth.length === 1);
+};
 
 test("wait: a task whose command runs is not done; it ends with its last message once the command ended and the woken turn is over", async () => {
   const t = await waitingWorld();
@@ -6826,21 +6836,147 @@ test("wait: each wake starts a new hour: three turns with a command 50 minutes e
   assert.deepEqual(t.w.removed, []);
 });
 
-test("wait: at the hour it ends normally with its last message, the commands are stopped, one line names them and the session is left idle", async () => {
+test("wait: at the hour the commands are stopped and the task is told once; its next turn is the result, with the line, and the session is left idle", async () => {
   const t = await waitingWorld({ commands: [{ id: "sh_1", command: "npm run dev" }, { id: "sh_2", command: "sleep 100000" }] });
   await t.pass();
   t.at(5 + 60 * MINUTE);
   await t.pass();
-  await settled(() => t.w.calls.synth.length === 1);
-  assert.equal(t.job().status, "done");
+  assert.equal(t.job().status, "running");
   assert.deepEqual(t.w.removed, ["sh_1", "sh_2"]);
-  assert.equal(t.w.active.size, 0, "the woken turn was interrupted");
-  assert.equal(t.job().result, "Waiting on the gate.");
-  assert.match(t.text(), /^\[background job "[^"]+" ended\]\nIts own line: Waiting on the gate\.\nStopped after waiting for it: `npm run dev` \(started 1 h before it ended\); `sleep 100000` \(started 1 h before it ended\)\n/);
+  assert.ok(t.w.calls.abort.includes(t.child), "the turn the removal woke was interrupted");
+  assert.equal(t.w.calls.send.length, opening + 1);
+  const sent = t.w.calls.send.at(-1);
+  assert.equal(sent.delivery, "steer");
+  assert.match(sent.text, /stopped after an hour[^\n]*:\n- npm run dev\n- sleep 100000\n\nCommit your work now, say what is unverified, and don't start another long wait/);
+  await t.pass();
+  assert.equal(t.w.calls.send.length, opening + 1, "once");
+  await lastTurn(t, "Committed; the gate is unverified.", 62 * MINUTE);
+  assert.equal(t.job().status, "done");
+  assert.equal(t.job().result, "Committed; the gate is unverified.");
+  assert.match(t.text(), /^\[background job "[^"]+" ended\]\nIts own line: Committed; the gate is unverified\.\nStopped after waiting for it: `npm run dev` \(started 1 h 2 min before it ended\); `sleep 100000` \(started 1 h 2 min before it ended\)\n/);
   assert.equal(t.w.calls.synth.length, 1);
   assert.equal(t.job().commandsAtEnd.stopped, "wait");
   assert.equal(t.job().stopOwed, undefined);
   assert.equal(t.job().commandWait, undefined);
+});
+
+test("wait: the woken turn starting another command gets no second hour: it ends, and both are stopped and named", async () => {
+  const t = await waitingWorld();
+  await t.pass();
+  t.at(5 + 60 * MINUTE);
+  await t.pass();
+  t.w.shells.push(shell({ id: "sh_2", sessionID: t.child, startedAt: T0 + 61 * MINUTE, command: "sleep 9000" }));
+  await t.pass(); // (its turn is seen running: the wake is not forgotten)
+  await lastTurn(t, "Committed.", 62 * MINUTE);
+  assert.equal(t.job().status, "done");
+  assert.deepEqual(t.w.removed, ["sh_1", "sh_2"]);
+  assert.match(t.text(), /Stopped after waiting for it: `sleep 360; echo gate`[^\n]*`sleep 9000`/);
+  assert.equal(t.w.calls.send.length, opening + 1);
+});
+
+test("wait: a wake nothing answers ends the task done with its last message, as before, after five minutes", async () => {
+  const t = await waitingWorld();
+  await t.pass();
+  // as OpenCode: the turn the removal woke is cut, and `interrupted` is then the session's last turn end
+  t.w.deps.abortSession = async (sid) => {
+    if (t.w.active.delete(sid)) t.w.finish(sid, "interrupted", t.w.state.now);
+  };
+  t.at(5 + 60 * MINUTE);
+  await t.pass();
+  t.w.active.delete(t.child); // the message is taken, but no turn starts
+  t.at(64 * MINUTE);
+  await t.pass();
+  assert.equal(t.job().status, "running");
+  t.at(5 + 65 * MINUTE);
+  await t.pass();
+  await settled(() => t.w.calls.synth.length === 1);
+  assert.equal(t.job().status, "done");
+  assert.equal(t.job().result, "Waiting on the gate.");
+  assert.match(t.text(), /Stopped after waiting for it: `sleep 360; echo gate`/);
+});
+
+// (OpenCode cuts the turn the removal woke: `interrupted` is then the session's last turn end)
+const cutTurns = (t) => {
+  t.w.deps.abortSession = async (sid) => {
+    if (t.w.active.delete(sid)) t.w.finish(sid, "interrupted", t.w.state.now);
+  };
+};
+const passesUntil = async (t, minutes) => {
+  for (const m of minutes) {
+    t.at(5 + m * MINUTE);
+    await t.pass();
+  }
+};
+
+test("wait: an unread killed notice doesn't replace a wake nothing answers: the task ends done after the grace", async () => {
+  const t = await waitingWorld();
+  await t.pass();
+  cutTurns(t);
+  await passesUntil(t, [60]);
+  t.w.active.delete(t.child); // the message is taken, but no turn starts
+  t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate")]);
+  await passesUntil(t, [61, 62]);
+  assert.equal(t.job().status, "running");
+  await passesUntil(t, [65, 66]);
+  await settled(() => t.w.calls.synth.length === 1);
+  assert.equal(t.job().status, "done");
+  assert.equal(t.job().result, "Waiting on the gate.");
+  assert.match(t.text(), /Stopped after waiting for it: `sleep 360; echo gate`/);
+  assert.equal(t.w.calls.send.length, opening + 1);
+});
+
+test("wait: a new killed notice after the last turn starts no other wait: the task ends with that turn's text", async () => {
+  const t = await waitingWorld();
+  await t.pass();
+  await passesUntil(t, [60]);
+  t.w.say(t.child, "Committed.");
+  t.w.finish(t.child, "succeeded", T0 + 61 * MINUTE);
+  t.w.inboxes.set(t.child, [killedNotice("sleep 9000")]);
+  await passesUntil(t, [61.5, 63, 67]);
+  await settled(() => t.w.calls.synth.length === 1);
+  assert.equal(t.job().status, "done");
+  assert.equal(t.job().result, "Committed.");
+  assert.match(t.text(), /Stopped after waiting for it: `sleep 360; echo gate`/);
+  assert.equal(t.w.calls.send.length, opening + 1);
+});
+
+test("wait: a removal that leaves the command listed is not a stop: no wake, and the task ends as before after the grace", async () => {
+  const t = await waitingWorld();
+  await t.pass();
+  t.w.deps.removeShell = async () => {};
+  await passesUntil(t, [60, 62]);
+  assert.equal(t.job().status, "running");
+  await passesUntil(t, [65, 66]);
+  await settled(() => t.w.calls.synth.length === 1);
+  assert.equal(t.job().status, "done");
+  assert.equal(t.job().result, "Waiting on the gate.");
+  assert.equal(t.w.calls.send.length, opening, "never told it was stopped");
+});
+
+test("wait: a failed last turn is a failure that still carries the earlier report and the stopped line", async () => {
+  const t = await waitingWorld();
+  await t.pass();
+  await passesUntil(t, [60]);
+  t.w.finish(t.child, "failed", T0 + 61 * MINUTE);
+  await passesUntil(t, [61.5]);
+  await settled(() => t.w.calls.synth.length === 1);
+  assert.equal(t.job().status, "failed");
+  assert.equal(t.job().result, "Waiting on the gate.");
+  assert.match(t.text(), /^\[background job "[^"]+" failed\]\nStopped after waiting for it: `sleep 360; echo gate`/);
+  assert.match(t.text(), /\nError: The run failed\.\n\nIts last report before that:\nWaiting on the gate\.$/);
+});
+
+test("wait: a box restart during the woken turn sends no second wake and waits no other hour", async () => {
+  const t = await waitingWorld();
+  await t.pass();
+  t.at(5 + 60 * MINUTE);
+  await t.pass();
+  _resetLostRuns(); // (what the old process knew is gone; the record is what is left)
+  await t.pass();
+  assert.equal(t.w.calls.send.length, opening + 1);
+  await lastTurn(t, "Committed.", 62 * MINUTE);
+  assert.equal(t.job().status, "done");
+  assert.equal(t.w.calls.send.length, opening + 1);
 });
 
 test("wait: a command of a subagent holds the task, and is stopped at the hour", async () => {
@@ -6851,7 +6987,7 @@ test("wait: a command of a subagent holds the task, and is stopped at the hour",
   assert.equal(t.job().status, "running");
   t.at(5 + 60 * MINUTE);
   await t.pass();
-  await settled(() => t.w.calls.synth.length === 1);
+  await lastTurn(t, "Committed.", 62 * MINUTE);
   assert.deepEqual(t.w.removed, ["sh_kid"], "another session's command in the same folder stays");
   assert.match(t.text(), /Stopped after waiting for it: `make review`/);
   assert.ok(t.w.calls.abort.includes("ses_kid"));
@@ -6901,6 +7037,9 @@ test("wait: a failed turn ends at once and its commands are left for an hour, th
   t.w.finish(t.child, "failed", T0 + 5);
   await t.pass();
   assert.equal(t.job().status, "failed");
+  assert.equal(t.job().result, null);
+  await settled(() => t.w.calls.synth.length === 1);
+  assert.doesNotMatch(t.text(), /Waiting on the gate|last report/);
   assert.deepEqual(t.w.removed, []);
   t.at(59 * MINUTE);
   await t.pass();
@@ -6943,6 +7082,9 @@ test("wait: a box restart between the end and the stop: the settle pass stops th
   };
   t.w.fail.synth.push("refuse"); // and the result did not get out either
   t.at(5 + 60 * MINUTE);
+  await t.pass();
+  assert.equal(t.job().status, "running", "no wake yet: its commands couldn't be stopped");
+  t.at(5 + 65 * MINUTE);
   await t.pass();
   await settled(() => t.w.calls.synth.length === 1);
   assert.equal(t.job().stopOwed.why, "wait");
@@ -7049,14 +7191,14 @@ test("wait: the same message sent again after a crash is the same id, and 'alrea
   assert.equal(t.job().commandWait.nudged, true);
 });
 
-test("wait: commands gone at the hour (OpenCode's own unload won): no message, the line still names them", async () => {
+test("wait: commands gone at the hour (OpenCode's own unload won): the task is still told, and the line names them", async () => {
   const t = await waitingWorld();
   await t.pass();
   t.w.shells.length = 0;
   t.at(5 + 60 * MINUTE);
   await t.pass();
-  await settled(() => t.w.calls.synth.length === 1);
-  assert.equal(t.w.calls.send.length, opening);
+  assert.equal(t.w.calls.send.length, opening + 1);
+  await lastTurn(t, "Committed.", 62 * MINUTE);
   assert.match(t.text(), /Stopped after waiting for it: `sleep 360; echo gate`/);
 });
 
@@ -7187,7 +7329,7 @@ test("wait: a killed notice the task never reads ends it after the hour, it is n
   t.w.shells.length = 0;
   t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate")]);
   t.w.deps.sendChildPrompt = async () => {}; // accepted, but no turn starts
-  for (const m of [10, 12, 61, 62]) {
+  for (const m of [10, 12, 61, 62, 67, 68]) {
     t.at(m * MINUTE);
     await t.pass();
   }
@@ -7424,9 +7566,12 @@ const messageAtTheHour = async (after) => {
   t.at(5 + 60 * MINUTE);
   const list = t.w.deps.listRunningShells;
   let out;
+  let sent = false; // (once: a pass keeps the reader it started with)
   t.w.deps.listRunningShells = async (dir) => {
     t.w.deps.listRunningShells = list;
     const shells = await list(dir);
+    if (sent) return shells;
+    sent = true;
     out = await deliverToTask(t.id, "also check the docs", {}, t.w.deps);
     after(t);
     return shells;
@@ -7449,9 +7594,9 @@ test("wait: a message accepted as the hour expires is not lost: the task is held
   await t.pass();
   assert.equal(t.job().status, "running", "its command still runs: a new hour");
   t.at(122 * MINUTE);
-  await t.pass();
-  await settled(() => t.w.calls.synth.length === 1);
-  assert.equal(t.job().result, "read your message");
+  await t.pass(); // told to commit
+  await lastTurn(t, "read your message, committed", 123 * MINUTE);
+  assert.equal(t.job().result, "read your message, committed");
   assert.deepEqual(t.w.removed, ["sh_1"]);
 });
 
@@ -7461,7 +7606,10 @@ test("wait: a message still unread in an idle session holds the hour's end once,
     t.w.inboxes.set(t.child, [{ id: "msg_stuck", type: "user" }]);
   });
   assert.equal(t.job().status, "running");
-  t.at(5 + 61 * MINUTE);
+  t.w.active.delete(t.child);
+  t.at(5 + 66 * MINUTE); // no turn took the wake either: ended as before
+  await t.pass();
+  t.at(5 + 67 * MINUTE);
   await t.pass();
   await settled(() => t.w.calls.synth.length === 1);
   assert.equal(t.job().status, "done");

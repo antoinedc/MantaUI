@@ -10,7 +10,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { TOOL_SILENCE_MS, TOOL_TIMEOUT_GRACE_MS } from "../server/jobLiveness.mjs";
-import { decideEnd, stoppedLine, WAIT_MS } from "../shared/jobEnd.mjs";
+import { decideEnd, stoppedLine, WAIT_MS, wakeText, wakeUnanswered } from "../shared/jobEnd.mjs";
 import { COULDNT_CHECK_COMMANDS, firstLine, redactCommandSecrets } from "../shared/jobEndFacts.mjs";
 import { UNREACHABLE_GRACE_MS } from "../shared/workerProtocol/constants.mjs";
 import { BadInput } from "../shared/workerProtocol/frames.mjs";
@@ -458,9 +458,9 @@ export function createRunner({
 
   /**
    * The task's commands are ended, then every turn of it is interrupted, until both stay quiet. Commands first: ending one wakes the
-   * session that started it. Returns the commands that were ended.
+   * session that started it. Returns the commands that were ended. `onGiveUp`: they could not be seen to stay quiet.
    */
-  async function stopEverything(t, signal) {
+  async function stopEverything(t, signal, onGiveUp) {
     if (!convs.has(t.convId)) return []; // stopped before its session was made: nothing of it runs
     let ended = [];
     let quiet = 0;
@@ -479,6 +479,7 @@ export function createRunner({
       if (quiet < 2) {
         if (Date.now() > end) {
           log(`task ${t.key}: gave up stopping it after ${stopGiveUpMs} ms; something of it may still run`);
+          onGiveUp?.();
           break;
         }
         await sleep(quietMs, signal);
@@ -508,7 +509,8 @@ export function createRunner({
       log(`task ${t.key}: its commands can't be read: ${clean(e)}`);
     }
     const { turnEnd, active, inbox, idleSince } = state;
-    const end = decideEnd({ turnEnd, active, commands, inbox, idleSince, now: now(), ceilingAt: ceilingAt(t), readable, waiting: t.waiting, waitMs: limitsOf(t).waitMs ?? WAIT_MS });
+    const mayWake = jobOf(t.key)?.status === "running"; // (a pause on its way ends the task as it did)
+    const end = decideEnd({ turnEnd, active, commands, inbox, idleSince, now: now(), ceilingAt: ceilingAt(t), readable, waiting: t.waiting, waitMs: limitsOf(t).waitMs ?? WAIT_MS, mayWake });
     if (JSON.stringify(end.waiting) !== JSON.stringify(t.waiting)) {
       t.waiting = end.waiting;
       save(t);
@@ -519,14 +521,36 @@ export function createRunner({
   const nudge = (t, commands) =>
     engine.prompt(t.sessionId, { id: `msg_nudge${sha(`${t.key} ${t.waiting.idleSince}`).slice(0, 24)}`, parts: [{ type: "text", text: nudgeText(commands) }] });
 
+  /**
+   * The hour is over: the commands are stopped, then the task is told once, so it can commit. Every step is kept, so a daemon started again
+   * goes on where this one was: stopped once (`from`), sent under one id (the engine takes it once).
+   */
+  async function wake(t) {
+    const w = t.waiting.wake;
+    if (w.from === null) {
+      // not told it was stopped unless it was: looked at again, until the grace ends it as an unanswered wake (`decideEnd`)
+      let stopped = true;
+      await stopEverything(t, undefined, () => (stopped = false));
+      if (!stopped) return;
+      w.from = (await engine.state(t.sessionId)).idleSince;
+      save(t);
+    }
+    liveOf(t.key).lastProgressAt = now(); // its time without progress starts now
+    await engine.prompt(t.sessionId, { id: `msg_wake${sha(t.key).slice(0, 24)}`, parts: [{ type: "text", text: wakeText(w.commands) }] });
+    w.sent = true;
+    save(t);
+  }
+
   /** The task is over: say how it ended. false: a message came in while we looked, so it isn't. */
   async function conclude(t, { state, commands, end }, version) {
     await flushTask(t); // the last steps: their spend counts against the limit, and their text is the result
     if (!["running", "pausing"].includes(jobOf(t.key)?.status)) return true;
-    const ok = state.turnEnd === "succeeded";
+    const ok = state.turnEnd === "succeeded" || wakeUnanswered(t.waiting, state.idleSince); // (that end is the stop's own)
     let resultText = t.lastText;
-    if (end.action === "stop") {
-      const lines = [end.checked ? null : COULDNT_CHECK_COMMANDS, stoppedLine(end.commands, { afterWait: true, endedAt: now() })].filter(Boolean);
+    // the last turn of a task woken at its hour failed: still a failure, and it says what the hour stopped
+    const failedAfterWake = !ok && t.waiting?.wake ? addCommands(t.waiting.wake.commands, commands) : null;
+    if (end.action === "stop" || failedAfterWake) {
+      const lines = [end.checked === false ? COULDNT_CHECK_COMMANDS : null, stoppedLine(failedAfterWake ?? end.commands, { afterWait: true, endedAt: now() })].filter(Boolean);
       resultText = [resultText, lines.join("\n")].filter(Boolean).join("\n\n");
       t.stopOwed = true; // the outcome is written first, so a turn the removal wakes can never become the result
     } else if (!ok && commands.length) t.leftUntil = state.idleSince + WAIT_MS; // rule 5: they may finish, for an hour
@@ -536,7 +560,8 @@ export function createRunner({
       const errors = (await engine.records(t.sessionId)).map(({ record }) => engine.facts(record).error).filter(Boolean);
       endReason = state.turnEnd === "failed" ? clean({ message: errors.at(-1) ?? "the turn failed" }) : `the turn was ${state.turnEnd}`;
     }
-    const taken = await report(t.key, "outcome", { outcome: ok ? "done" : "failed", endCode: ok ? "completed" : "agent-failed", ...(endReason ? { endReason } : {}), resultText, version });
+    // (`stoppedCommands` on a failure tells the server to deliver the report with it)
+    const taken = await report(t.key, "outcome", { outcome: ok ? "done" : "failed", endCode: ok ? "completed" : "agent-failed", ...(endReason ? { endReason } : {}), resultText, ...(failedAfterWake ? { stoppedCommands: failedAfterWake } : {}), version });
     if (taken !== false) return true;
     t.stopOwed = false;
     t.leftUntil = null;
@@ -566,6 +591,7 @@ export function createRunner({
       return;
     }
     if (end.action === "nudge") return void (await nudge(t, end.commands));
+    if (end.action === "wake") return void (await wake(t));
     if (!(await conclude(t, read, version))) later(settleMs, () => judge(key));
   }
   const judge = (key) => track(queued(`judge ${key}`, () => judgeNow(key)), `judging ${key}`);
@@ -735,6 +761,7 @@ export function createRunner({
           const { end } = read;
           if (end.reason === "no-turn") break;
           if (end.action === "nudge") await nudge(t, end.commands);
+          else if (end.action === "wake") await wake(t);
           else if (end.action !== "hold" && (await conclude(t, read, version))) return;
         } catch (e) {
           log(`task ${t.key}: waiting for a tool boundary: ${clean(e)}`);
