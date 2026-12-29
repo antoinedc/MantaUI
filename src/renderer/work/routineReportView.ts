@@ -41,7 +41,7 @@ export function runWhen(run: Pick<RoutineRun, "startedAt" | "queuedAt">, now: nu
 
 /**
  * The run line under the title: trigger · start · duration · tokens · model · notified or filed quietly. A run that is still going says how long it has been going; one still in line says so.
- * `model` is the words for the model that ran it (`projectView.modelText`: "Sonnet 5.5 (auto)", never "Auto"); none where the box doesn't know it.
+ * `model` is the words for the model that ran it (`projectView.modelText`); none where the box doesn't know it.
  */
 export function runLine(run: Pick<RoutineRun, "trigger" | "status" | "startedAt" | "endedAt" | "tokens" | "notifiedAt">, now: number, model: string | null = null): string[] {
   const trigger = triggerLabel(run.trigger);
