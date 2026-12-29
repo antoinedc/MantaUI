@@ -6,7 +6,7 @@
 //   - an inline frame (a chat snippet, a report's page) may also say `{ height: <px> }`, the content's height: the same rule (this frame's window only, exactly that shape), and the number is bounded by `heightFromFrameMessage`.
 //   - and even the link is only a request. What the page says proves nothing (its script runs in the page's realm), so WHETHER a link opens is not decided here: on the desktop the main process opens it, and only when
 //     the browser itself saw a real click (or Enter) on that very link a moment ago (`main/windowSecurity.ts` `createLinkGate`). Where there is no main process (the web client) the best check there is is the window's
-//     transient user activation, and where the browser can't say, nothing opens (fail closed). A refusal is said in a toast, never silence.
+//     transient user activation, and where the browser can't say, nothing opens (fail closed). A refusal is said, never silence: in the panel (`onLinkSaid`), elsewhere in a toast.
 //   - a page in the panel may also say `{ canvas: … }` about its mockup boards (`pageTools.ts`), the same rule, and the app says things back with `{ mantaTools }`.
 //   - a page in the panel may also say `{ endSpace: <px> }`: it left the room at its end that the app asked for (`{ mantaEndSpace }`, `pagePins.ts`); the same rule.
 //   - a page in the panel (not an inline one) may also tell the app about PINS, when the panel asked for them (`onPins`): one of four fixed shapes (`pagePins.ts`), the same rule (this frame's window only, exactly that shape,
@@ -45,8 +45,13 @@ export async function openPageLink(href: string): Promise<string | null> {
 /** What a parent can do with the frame: say something to the page's script, and ask where the frame is (to place a popover over a spot, and to say which rectangle a screenshot may take). */
 export type PageFrameHandle = { post(message: FramePinsMessage | FrameEndSpaceMessage | FrameToolsMessage): void; rect(): { left: number; top: number; width: number; height: number } | null };
 
+<<<<<<< HEAD
 export const PageFrame = forwardRef<PageFrameHandle, { src: string; title: string; onLoad?: () => void; /** the frame's `window.name`, read by the box's height script */ name?: string; onHeight?: (height: number) => void; /** the panel's page only: what the page says about pins (`pagePins.ts`) */ onPins?: (message: FrameMessage) => void; /** the panel's page only: the page has left the room it was asked for at its end */ onEndSpace?: (px: number) => void; /** the panel's page only: what the page says about its mockup boards (`pageTools.ts`) */ onCanvas?: (canvas: FrameCanvas) => void; /** the panel's page only: Comment mode is on, so the frame hands NO link of the page to the system browser, whatever the page says (the main process's link gate refuses too: windowSecurity.ts) */ linksOff?: boolean; lazy?: boolean; /** the panel's page only: what the page's editing tools ask */ onTool?: (message: ToolMessage) => void }>(function PageFrame(
   { src: written, title, name, onLoad, onHeight, onPins, onEndSpace, onCanvas, linksOff = false, lazy = false, onTool },
+=======
+export const PageFrame = forwardRef<PageFrameHandle, { src: string; title: string; onLoad?: () => void; /** the frame's `window.name`, read by the box's height script */ name?: string; onHeight?: (height: number) => void; /** the panel's page only: what the page says about pins (`pagePins.ts`) */ onPins?: (message: FrameMessage) => void; /** the panel's page only: the page has left the room it was asked for at its end */ onEndSpace?: (px: number) => void; /** the panel's page only: what the page says about its mockup boards (`pageTools.ts`) */ onCanvas?: (canvas: FrameCanvas) => void; /** the panel's page only: why the link just pressed didn't open (null: a new press, the last sentence goes). The panel says it itself, because a toast is held while a modal is open; without this it is a toast */ onLinkSaid?: (message: string | null) => void; /** the panel's page only: Comment mode is on, so the frame hands NO link of the page to the system browser, whatever the page says (the main process's link gate refuses too: windowSecurity.ts) */ linksOff?: boolean; lazy?: boolean }>(function PageFrame(
+  { src: written, title, name, onLoad, onHeight, onPins, onEndSpace, onCanvas, onLinkSaid, linksOff = false, lazy = false },
+>>>>>>> origin/page-panel-link-reason
   handle,
 ) {
   const serverUrl = useStore((s) => s.serverUrl);
@@ -60,8 +65,13 @@ export const PageFrame = forwardRef<PageFrameHandle, { src: string; title: strin
   endSpaceRef.current = onEndSpace;
   const canvasRef = useRef(onCanvas);
   canvasRef.current = onCanvas;
+<<<<<<< HEAD
   const toolRef = useRef(onTool);
   toolRef.current = onTool;
+=======
+  const linkSaidRef = useRef(onLinkSaid);
+  linkSaidRef.current = onLinkSaid;
+>>>>>>> origin/page-panel-link-reason
   const linksOffRef = useRef(linksOff);
   linksOffRef.current = linksOff;
   useImperativeHandle(
@@ -107,7 +117,10 @@ export const PageFrame = forwardRef<PageFrameHandle, { src: string; title: strin
         return;
       }
       // a refusal or a failure is said, never swallowed
-      const say = (message: string) => useStore.getState().pushAppToast({ tone: "error", message });
+      // (the panel's callback is taken now: a late answer about a link of the version that was on screen stays that version's)
+      const panel = linkSaidRef.current;
+      const say = panel ?? ((message: string) => useStore.getState().pushAppToast({ tone: "error", message }));
+      panel?.(null);
       // Comment mode: the person is pinning, never following links. The page's own script already stops its links; a request that comes anyway is refused here and in the main process, whatever the page says.
       if (linksOffRef.current) return say(LINKS_OFF);
       void openPageLink(href).then((refusal) => refusal && say(refusal), () => say(FAILED));

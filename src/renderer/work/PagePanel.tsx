@@ -266,6 +266,9 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
   const fromTools = (m: ToolMessage) => (m.kind === "note" ? pins.onComment(m) : boards.onTool(m));
   const refused = pins.notes.filter((n) => n.refused);
 
+  // why a link pressed in this page didn't open
+  const [linkSaid, setLinkSaid] = useState<{ src: string; message: string } | null>(null);
+
   const frameSays = (() => {
     if (read.error != null || data == null) return null;
     if (data.availability !== "available") return "The page isn’t there any more.";
@@ -335,7 +338,11 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
         ) : (
           src && (
             <>
+<<<<<<< HEAD
               <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? fromFrame : undefined} onEndSpace={room.onApplied} onCanvas={boards.onCanvas} onTool={pinned ? fromTools : undefined} linksOff={adding || boards.tool !== "use"} />
+=======
+              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? fromFrame : undefined} onEndSpace={room.onApplied} onCanvas={boards.onCanvas} onLinkSaid={(message) => setLinkSaid(message === null ? null : { src, message })} linksOff={adding} />
+>>>>>>> origin/page-panel-link-reason
               {!loaded && (
                 <div className="wm-pload">
                   <DelayedLoader pending label="Opening the page" />
@@ -394,7 +401,16 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
                 The page didn’t answer, so full size didn’t change.
               </p>
             )}
+<<<<<<< HEAD
             {!mockup && <div className="wm-pcard" hidden={inCall}>
+=======
+            {linkSaid?.src === src && (
+              <p className="wm-phint" role="alert">
+                {linkSaid.message}
+              </p>
+            )}
+            <div className="wm-pcard" hidden={inCall}>
+>>>>>>> origin/page-panel-link-reason
               <div className="wm-pblur" aria-hidden="true" />
               <PageComposer
                 row={data.row}

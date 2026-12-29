@@ -90,7 +90,11 @@ const entry = (lineage: string): Entry => {
 export const newChangeId = (): string => `chg_${Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("")}`;
 
 /** What a person owns of a note: two equal ones are the same revision. */
-const sigOf = (n: PageNote): string => JSON.stringify([n.text, n.voices, n.anchor, n.screen ?? null, n.edits ?? null, n.draw ?? null]);
+const sigOf = (n: PageNote): string =>
+  // (key order is nothing: the box hands a change back with its fields in its own order)
+  JSON.stringify([n.text, n.voices, n.anchor, n.screen ?? null, n.edits ?? null, n.draw ?? null], (_k, v: unknown) =>
+    v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v,
+  );
 
 function toChange(e: Entry, note: PageNote): PageChange {
   const blank = { name: "", board: null, shape: "", view: { w: 0, h: 0 } };
