@@ -1463,6 +1463,50 @@ test("box full: a waiting task that names no model is not offered to the server,
   }
 });
 
+// A task that names no model runs on the one its agent and folder give it: a machine takes it by that one.
+function unnamedWorld(defaultModel) {
+  const { remote, machines } = realRemote();
+  machines.room = 1;
+  const w = world({ remote });
+  w.asked = [];
+  w.deps.getTaskModel = async (directory, agent) => (w.asked.push([directory, agent]), defaultModel());
+  return { w, machines };
+}
+const claudeDefault = () => ({ providerID: "anthropic", modelID: "claude-sonnet-4-6" });
+
+test("a task that names no model, on a default Claude model, goes to the server and keeps that model", async () => {
+  const { w, machines } = unnamedWorld(claudeDefault);
+  const job = await start(w, { agent: "agent-dev" });
+  assert.equal(job.place?.on, "machine");
+  assert.deepEqual(machines.submits.map((s) => s.params.session.model), [CLAUDE]);
+  assert.deepEqual(job.launch.model, claudeDefault());
+  assert.deepEqual(w.asked, [[REPO, "agent-dev"]]);
+});
+
+test("a task that names no model stays on the box, unpinned, when its default isn't Claude or can't be read", async () => {
+  const unreadable = () => {
+    throw new Error("opencode is down");
+  };
+  for (const defaultModel of [() => ({ providerID: "openai", modelID: "gpt-5" }), () => null, unreadable]) {
+    const { w, machines } = unnamedWorld(defaultModel);
+    const job = await start(w, { agent: "agent-dev" });
+    assert.equal(job.place, undefined);
+    assert.equal(job.launch.model, null);
+    assert.equal(w.calls.create[0].model, undefined);
+    assert.equal(machines.submits.length, 0);
+  }
+});
+
+test("box full: a task that names no model, on a default Claude model, goes to the server", async () => {
+  const { w, machines } = fullRealBox();
+  w.deps.getTaskModel = async () => claudeDefault();
+  machines.room = 1;
+  const res = await ask(w, { agent: "agent-dev" });
+  await settled();
+  assert.equal(w.job(res.job.id).place?.on, "machine", JSON.stringify(res));
+  assert.deepEqual(machines.submits.map((s) => s.params.session.model), [CLAUDE]);
+});
+
 test("box full: a tracker launch is answered as before", async () => {
   const { w, machines } = fullRealBox();
   machines.room = 1;
@@ -2173,6 +2217,43 @@ test("box round, then a machine round: from the committed branch, on a new sessi
   await report(w, round);
   const stale = await w.engine.continueJob(job.id, { prompt: "once more", sessionID: PARENT });
   assert.equal(stale.error, `that job has a newer run — use ${round.id}`);
+});
+
+test("box round of a task that named no model, then a machine round on the default Claude model", async () => {
+  const w = world();
+  const model = { providerID: "anthropic", modelID: "claude-sonnet-4-6" };
+  w.deps.getTaskModel = async () => model;
+  w.remote.refuse = "the machine limit";
+  const job = await start(w);
+  assert.equal(job.launch.model, null);
+  w.remote.refuse = null;
+  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]);
+  w.say(job.childSessionID, "Rewrote the tokenizer.");
+  w.finish(job.childSessionID, "succeeded");
+  await settleV2Job(w.job(job.id), w.deps);
+  await settled();
+  cleanWorktree(w, w.job(job.id));
+  const round = await follow(w, job.id);
+  assert.equal(round.place?.on, "machine");
+  assert.deepEqual(w.job(round.id).launch.model, model);
+});
+
+test("a follow-up of a box task that named no model and has no rules left stays on the box, not refused", async () => {
+  const w = world();
+  w.deps.getTaskModel = async () => claudeDefault();
+  w.remote.refuse = "the machine limit";
+  const job = await start(w);
+  w.remote.refuse = null;
+  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]);
+  w.say(job.childSessionID, "Rewrote the tokenizer.");
+  w.finish(job.childSessionID, "succeeded");
+  await settleV2Job(w.job(job.id), w.deps);
+  await settled();
+  cleanWorktree(w, w.job(job.id));
+  delete w.job(job.id).permission; // (tidied once the round was over)
+  const round = await follow(w, job.id);
+  assert.equal(round.place, undefined);
+  assert.equal(w.remote.named("nextRound").length, 0);
 });
 
 test("work saved on the box keeps the follow-up on the box: a machine would start without it", async () => {
