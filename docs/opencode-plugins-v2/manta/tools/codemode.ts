@@ -36,6 +36,7 @@ export const CODE_MODE_TOOLS: readonly string[] = [
   "manta_list_sessions",
   "manta_rename_session",
   "manta_switch_model",
+  "model_list",
   "peers_inspect",
   "peers_list",
   "peers_message",

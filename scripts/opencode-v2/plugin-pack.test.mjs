@@ -75,10 +75,10 @@ after(async () => {
 const V2_ONLY = ["agent_change", "agent_handoff", "agent_projects", "agent_propose", "agent_read", "agent_start_task", "agent_trial", "agent_trial_read", "agent_trial_wait", "ask", "ask_line", "deliver", "git_fetch", "git_merge", "git_publish", "handoff", "knowledge_note", "knowledge_read", "knowledge_search", "project_remove", "question_withdraw", "request_context", "request_report", "research_fetch", "research_library_find", "research_library_save", "research_read", "research_search", "research_source", "routine_create", "routine_delete", "routine_list", "routine_report", "routine_run", "routine_update", "secret_share", "session_link", "session_unlink", "skills_installed", "todo_write", "topic_done", "topic_start", "topic_suggest", "topic_title", "tracker_comment", "tracker_duty", "tracker_file", "tracker_label", "tracker_read", "tracker_set", "tracker_suggest"];
 
 describe("tool inventory", () => {
-  test("V1 inventory is the 43 tools the spec names", async () => {
+  test("V1 inventory is the 44 tools the spec names", async () => {
     const inv = await parseV1Inventory();
-    assert.equal(inv.length, 43);
-    assert.equal(new Set(inv.map((i) => i.name)).size, 43, "V1 names are unique");
+    assert.equal(inv.length, 44);
+    assert.equal(new Set(inv.map((i) => i.name)).size, 44, "V1 names are unique");
   });
 
   test("V1 name derivation: <file>_<export> unless the export is already the full name", () => {
@@ -103,7 +103,7 @@ describe("tool inventory", () => {
       V2_ONLY,
       "V2 adds exactly todo_write, handoff and the routines tools",
     );
-    assert.equal(v2.allTools.length, 43 + V2_ONLY.length);
+    assert.equal(v2.allTools.length, 44 + V2_ONLY.length);
     assert.ok(!v2Names.has("todowrite"), "todowrite is reserved by V2");
   });
 
@@ -411,6 +411,8 @@ const SCENARIOS = [
   ["box_read", { tool: "read_inbox", args: {} }],
   ["box_read", { tool: "x", args: {} }, () => ({ status: 409, body: { ok: false, error: "denied", code: "plan_mode", retrySafe: true } })],
   ["box_read", { tool: "x", args: {} }, () => ({ status: 500, body: {} })],
+  ["model_list", {}],
+  ["model_list", {}, err(500, "Couldn't read the model list. Try again.")],
   ["resource_snapshot", {}],
   ["resource_snapshot", {}, only("GET /api/resource-snapshot", { status: 200, body: { capturedAt: "t", status: "critical", memory: {}, cpu: {}, disk: {}, containers: { available: false } } })],
   ["resource_snapshot", {}, err(503, "snapshot unavailable")],

@@ -62,8 +62,8 @@ handle is read-only, always.
 (auto-reply "always" to all permission requests — like `--dangerously-skip-permissions`).
 `chatAutoAllow` does NOT apply to Question tool requests — those always need
 explicit user choice. `defaultModel: { providerID, modelID }` — global default
-for all new and cleared sessions; settable in Settings; `null`/absent = opencode
-picks its own default. `skillRegistryUrls: string[]` — extra opencode skill
+for all new and cleared sessions; settable in Settings. The box sets it once a model can be used and it can't be cleared
+(`src/server/defaultModel.mjs`, which also fills a message that names no model). `skillRegistryUrls: string[]` — extra opencode skill
 registry URLs (Settings UI), persisted to `~/.manta/config.json` via the generic
 `configUpdate` channel.
 

@@ -110,6 +110,7 @@ import { createStreamInterpreter } from "./streamInterp.mjs";
 import { createContextModelResolver } from "./sessionContext.mjs";
 import { loadModelPrefs, getModelPrefs, setModelPrefs } from "./modelPrefs.mjs";
 import { createDefaultModelKeeper } from "./defaultModel.mjs";
+import { createModelChoice, MODELS_UNAVAILABLE } from "./modelChoice.mjs";
 import { createCommandCorrelator, createOriginStore } from "./commandOrigins.mjs";
 import { createLifecycleAdapter, isQuestionForm } from "../shared/opencodeV2.mjs";
 import { handlePermissionAsk, createAutoAnswerLedger } from "./permissionAskPump.mjs";
@@ -1587,6 +1588,24 @@ setDefaultResolveReaders({
   snapshots: listSnapshots,
   endpointSummary: routingEndpointSummary,
   pacing: optimizerPacing,
+});
+
+// The models something new may run on (modelChoice.mjs): what the `model_list` tool reads.
+const modelChoice = createModelChoice({
+  listModels: (overrides) => oc.listModels(overrides, { strict: true }),
+  configGet: () => local.configGet(),
+  listSnapshots,
+  providerHealthState: (providerID) => providerHealth.state(providerID),
+  endpointHealthSnapshot: () => providerHealth.engine.endpointSnapshot(),
+  // list prices, not opencode's live cost, which is $0 on a subscription
+  priceReader: async () => {
+    const config = await readOpencodeConfig().catch((e) => {
+      console.warn("[model-choice] opencode config unreadable, prices come from the catalogue:", e?.message ?? e);
+      return null;
+    });
+    const catalog = readJsonSync(PRICES_PATH, null);
+    return (m) => resolveListPrice({ providerID: m.providerID, modelID: m.id, config, catalog });
+  },
 });
 
 // BET-1252: the box's model catalogue (provider-agnostic, for routing
@@ -7163,6 +7182,18 @@ const handleRequest = async (req, res) => {
   }
 
   // ---------- Resource snapshot (read-only headroom view) ----------
+  // GET /api/model-list — the `model_list` tool's text (modelChoice.mjs).
+  if (req.method === "GET" && path === "/api/model-list") {
+    try {
+      respondJson(res, 200, { text: await modelChoice.describeChoices() });
+    } catch (e) {
+      console.warn("[model-choice] couldn't read the model list:", e?.message ?? e);
+      // class-2 (BET-1460): model_list opencode tool — the sentence goes to the model.
+      respondJson(res, 500, { error: MODELS_UNAVAILABLE });
+    }
+    return;
+  }
+
   // GET /api/resource-snapshot?directory=<optional absolute path>
   //                  → {ok, capturedAt, memory{…, opencodeCgroup}, cpu, disk, topProcesses,
   //                     containers, status, suggestedJobMemoryBytes, warnings}

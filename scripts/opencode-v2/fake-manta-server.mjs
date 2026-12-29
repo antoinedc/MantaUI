@@ -189,6 +189,8 @@ export function cannedResponse(req) {
     }
   }
 
+  if (is("GET", "/api/model-list")) return json({ text: "anthropic/claude-sonnet-5 · balanced · usable" });
+
   if (is("GET", "/api/resource-snapshot"))
     return json({
       capturedAt: "2026-10-16T00:00:00.000Z",
