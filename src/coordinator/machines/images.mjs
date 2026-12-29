@@ -1,7 +1,7 @@
 // One image per project: this box's release, pinned Node and OpenCode, the project cloned and installed, the worker service.
 // No credential, and nothing running in it. Rebuilt when the lock file, the release or the recipe changes; the old one is deleted
 // after the new one has started a machine. A copy on a user's own server whose install failed is also made again, 6 hours later;
-// One that found no room there is made again as soon as a workspace is free (`freed`); after a restart, at a launch.
+// one that found no room there is made again as soon as a workspace is free (`freed`); after a restart, at a launch.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
