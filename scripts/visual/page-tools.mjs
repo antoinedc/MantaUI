@@ -37,7 +37,7 @@ var f=document.getElementById("f");
 window.app={tool:"use",can:"all",ack:0,changes:[],log:[],answer:true,n:0,open:false};
 // (as the app does on a mockup: the marks are always drawn, and "open" says whether a comment or the list is)
 app.pins=function(){if(app.boards)f.contentWindow.postMessage({mantaPins:{mode:false,show:true,open:app.open,marks:[]}},"*")};
-app.send=function(over){Object.assign(app,over||{});app.pins();f.contentWindow.postMessage({mantaTools:{v:1,tool:app.tool,can:app.can,latest:4,dark:false,foot:0,ack:app.ack,changes:app.changes,views:[],do:app.do}},"*")};
+app.send=function(over){Object.assign(app,over||{});app.pins();f.contentWindow.postMessage({mantaTools:{v:1,tool:app.tool,can:app.can,latest:4,dark:false,foot:0,ack:app.ack,changes:app.changes,views:[],do:app.do}},"*");delete app.do}; // (as the app: an order goes once)
 function merge(a,b){var o=Object.assign({},a);for(var k in b){if(b[k]===null)delete o[k];else o[k]=b[k]}return o}
 window.addEventListener("message",function(e){
   if(e.source!==f.contentWindow)return;var d=e.data;
@@ -652,14 +652,13 @@ for (const [label, extra, init] of [["mouse 1280", {}], ["dark 1280", { colorSch
   await away("the app asks before it sends", () => t.send({ do: { seq: 7, kind: "settle" } }), "Asked first");
   await t.send({ do: { seq: 8, kind: "settle" } });
   check("asked with nothing being typed: it still answers", (await t.log()).some((m) => m.settled === 8));
-  await t.send({ do: undefined });
   await t.page.evaluate(() => document.getElementById("head").remove());
   await t.send({ tool: "text" });
   const foot = await t.rect(A + ".foot"); const before = await t.frame.locator(A + ".foot").textContent();
   await t.click(foot.cx, foot.cy); await t.page.keyboard.press("Control+a"); await t.page.keyboard.press("Delete"); await t.log();
   await t.send({ do: { seq: 9, kind: "settle" } });
   check("an empty text is not kept", !(await t.log()).some((m) => m.edit) && (await t.frame.locator(A + ".foot").textContent()) === before);
-  await t.send({ do: undefined, tool: "move" }); await t.log();
+  await t.send({ tool: "move" }); await t.log();
   const bn = await t.rect(A.trim());
   await t.click(bn.x + 24, bn.y - 14);
   check("keys: a board's name selects the board and gives the canvas the keys", (await SEL(t)) !== "" && (await focused(t)) === "surface", (await SEL(t)) + " / " + (await focused(t)));
