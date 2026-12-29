@@ -129,28 +129,34 @@ export function viewsKit(window, document) {
   /**
    * Press one value of a declared choice through the page's own control, then say what a person can see, within 600 ms:
    * "done", "changed" (no result named; something changed outside the control), "not-done", "already", "selected" (no result named, already chosen) or "nothing" (no such control).
+   * Without `sight` (a note reopening its screen) "seen" is what the page's styles say. With it (a voice press, `press.mjs`), `sight(result, there, first, done)` also asks whether a
+   * person can really see it, before the press (`first`) and after.
    */
-  function press(choice, value, say) {
+  function press(choice, value, say, sight) {
     var result = resultOf(choice, value);
     if (result === null) return say("nothing");
-    if (result && alone(choice, result) && !(shared(choice, result) && held(choice.name) !== value)) return say("already");
     if (!result && held(choice.name) === value) return say("selected");
-    var found = controlFor(choice.name, value);
-    if (!found) return say("nothing");
-    var el = found.el;
-    perform(choice.name, !result, function () {
-      if (el.localName === "select") {
-        el.value = found.raw;
-        el.dispatchEvent(new window.Event("input", { bubbles: true }));
-        el.dispatchEvent(new window.Event("change", { bubbles: true }));
-      } else el.click();
-    }, function () { return reached(choice, value, result); }, function (ok) {
-      say(ok ? (result ? "done" : "changed") : "not-done");
-    });
+    if (!(result && alone(choice, result) && !(shared(choice, result) && held(choice.name) !== value))) return set();
+    if (!sight) return say("already");
+    sight(result, function () { return alone(choice, result); }, true, function (seen) { if (seen) say("already"); else set(); });
+    function set() {
+      var found = controlFor(choice.name, value);
+      if (!found) return say("nothing");
+      var el = found.el;
+      perform(choice.name, !result, function () {
+        if (el.localName === "select") {
+          el.value = found.raw;
+          el.dispatchEvent(new window.Event("input", { bubbles: true }));
+          el.dispatchEvent(new window.Event("change", { bubbles: true }));
+        } else el.click();
+      }, function () { return reached(choice, value, result); }, function (ok) {
+        say(ok ? (result ? "done" : "changed") : "not-done");
+      }, result && sight && function (there, done) { sight(result, there, false, done); });
+    }
   }
 
-  /** Run `go`, then look for up to 600 ms: for `seen()`, or (`watch`, no result named) for a change outside the control `name`. */
-  function perform(name, watch, go, seen, say) {
+  /** Run `go`, then look for up to 600 ms: for `seen()` (through `look`, when given), or (`watch`, no result named) for a change outside the control `name`. */
+  function perform(name, watch, go, seen, say, look) {
     var changed = false;
     function note(records) {
       for (var i = 0; i < records.length; i++) if (!insideControl(records[i].target, name)) changed = true;
@@ -163,6 +169,7 @@ export function viewsKit(window, document) {
     } finally {
       busy = false;
     }
+    if (look) return look(seen, say);
     var waited = 0;
     (function check() {
       if (watcher) note(watcher.takeRecords());
@@ -194,14 +201,19 @@ export function viewsKit(window, document) {
   }
 
   /** Press a declared action (`{ name, shows }`) through the page's own button: "done", "changed", "not-done", "already" or "nothing", as `press` says them. */
-  function act(action, views, say) {
+  function act(action, views, say, sight) {
     var result = action.shows;
-    if (result && arrived(result, views)) return say("already");
-    var el = buttonFor(action.name);
-    if (!el) return say("nothing");
-    perform(action.name, !result, function () { el.click(); }, function () { return arrived(result, views); }, function (ok) {
-      say(ok ? (result ? "done" : "changed") : "not-done");
-    });
+    function there() { return arrived(result, views); }
+    if (!(result && there())) return go();
+    if (!sight) return say("already");
+    sight(result, there, true, function (seen) { if (seen) say("already"); else go(); });
+    function go() {
+      var el = buttonFor(action.name);
+      if (!el) return say("nothing");
+      perform(action.name, !result, function () { el.click(); }, there, function (ok) {
+        say(ok ? (result ? "done" : "changed") : "not-done");
+      }, result && sight && function (seen, done) { sight(result, seen, false, done); });
+    }
   }
 
   /** Put a note's screen back, one choice after another; `done` gets the names of the choices that could not be set. Synchronous when nothing needs pressing. Once `stale()` says
@@ -244,6 +256,6 @@ export function viewsKit(window, document) {
     return false;
   }
 
-  return { screen: screen, press: press, act: act, restore: restore, showing: showing, elsewhere: elsewhere, pressing: function () { return busy; } };
+  return { screen: screen, press: press, act: act, restore: restore, showing: showing, elsewhere: elsewhere, pressing: function () { return busy; }, wait: WAIT, step: STEP };
 }
 /* eslint-enable */

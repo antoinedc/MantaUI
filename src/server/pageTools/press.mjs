@@ -1,6 +1,7 @@
 // One press of a declared control, asked by the app for a voice call (spec docs/superpowers/specs/2026-12-29-mockups-by-voice-technical.md §2.5): `{ mantaPress: { v, seq, ageMs, views, actions, press } }`
 // from the app, one answer `{ pressed: { seq, verdict, choice? } }` (`choice` with "needs" only). Nothing is pressed when the page was loaded or used by a person less than `ageMs` ago (the age of the
-// words that asked), while a text is being typed in place, or before an action's prerequisite; "done" and "already" are only said of a result that is in sight.
+// words that asked), while a text is being typed in place, or before an action's prerequisite; "done" and "already" are only said of a result with some visible area, and a result that
+// can't be seen, even once the view has moved to it, is pressed for.
 //
 // One self-contained function (it is stringified into the page by `index.mjs`, last): it touches nothing but its arguments.
 
@@ -53,31 +54,92 @@ export function pressKit(window, document, parent, canvas, tools, kit) {
   }
 
   // ---- in sight
-  function meets(r, box) { return r.right >= box.left && r.left <= box.right && r.bottom >= box.top && r.top <= box.bottom; }
-  /** Does some part of `el` lie in `box`? An element without an area of its own (a `display: contents` wrapper) is where its shown children are. */
-  function within(el, box) {
-    var r = el.getBoundingClientRect();
-    if ((r.width && r.height) || !el.children.length) return meets(r, box);
-    return Array.prototype.some.call(el.children, function (child) { return kit.showing(child) && within(child, box); });
-  }
-  function screenBox() { return { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }; }
+  // The page's styles say a result is there; only the browser says a person can see it (`IntersectionObserver`: clipping and scrolling boxes, the window, transforms).
   function results(result) {
     return Array.prototype.filter.call(document.querySelectorAll('[data-result~="' + result + '"]'), kit.showing);
   }
-  /** Bring one element of the result into view if none of them is: the boards fitted back first, then the page scrolled. False when it still can't be seen. */
-  function inSight(result) {
-    var all = results(result);
-    function onBoards(el) { var box = canvas.clip(el); return !box || within(el, box); }
-    function seen(el) { return onBoards(el) && within(el, screenBox()); }
-    if (all.some(seen)) return true;
-    if (!all.some(onBoards)) {
-      canvas.refit();
-      all = results(result);
+  /** What to look at for `el`: itself, or its shown children when it has no area of its own (a `display: contents` wrapper). */
+  function parts(el) {
+    var r = el.getBoundingClientRect();
+    if ((r.width && r.height) || !el.children.length) return [el];
+    return flat(Array.prototype.filter.call(el.children, kit.showing));
+  }
+  function flat(list) { return Array.prototype.concat.apply([], Array.prototype.map.call(list, parts)); }
+  /** Moved off the boards' canvas, or behind it in Full size. An element around the canvas is neither: it holds it. */
+  function offBoards(el) {
+    var box = canvas.clip(el);
+    if (!box || el.contains(canvas.info().cv)) return false;
+    var r = el.getBoundingClientRect();
+    return r.right < box.left || r.left > box.right || r.bottom < box.top || r.top > box.bottom;
+  }
+  function clips(overflow) { return overflow === "hidden" || overflow === "clip"; }
+  /** Scroll to `el` as far as a person could: a box that only clips is put back where it was. */
+  function scrollTo(el) {
+    var root = document.documentElement;
+    var held = [];
+    for (var n = el.parentNode; n && n.nodeType === 1; n = n.parentNode) {
+      var s = window.getComputedStyle(n);
+      // the window takes the body's overflow when the root has none
+      if (n === root && s.overflowX !== "hidden" && s.overflowX !== "clip" && s.overflowY !== "hidden" && s.overflowY !== "clip" && document.body) s = window.getComputedStyle(document.body);
+      if (clips(s.overflowX)) held.push([n, "scrollLeft", n.scrollLeft]);
+      if (clips(s.overflowY)) held.push([n, "scrollTop", n.scrollTop]);
     }
-    var target = all.filter(onBoards)[0];
-    if (!target) return false;
-    if (!within(target, screenBox()) && target.scrollIntoView) target.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
-    return all.some(seen);
+    el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+    held.forEach(function (h) { if (h[0][h[1]] !== h[2]) h[0][h[1]] = h[2]; });
+  }
+  /** Move the view to the result: the boards fitted back first, then the page and its scrolling boxes. */
+  function move(result) {
+    var found = flat(results(result));
+    if (found.length && found.every(offBoards)) {
+      canvas.refit();
+      found = flat(results(result));
+    }
+    var target = found.filter(function (el) { return !offBoards(el); })[0];
+    if (target && target.scrollIntoView) scrollTo(target);
+  }
+  /** Is a transition or an animation that ends still running on one of these, or around it? */
+  function animating(list) {
+    return !!document.getAnimations && document.getAnimations().some(function (a) {
+      var on = a.effect && a.effect.target;
+      return !!on && a.playState === "running" && a.effect.getComputedTiming().endTime !== Infinity && list.some(function (el) { return on.contains(el); });
+    });
+  }
+  /**
+   * Wait up to 600 ms for the result to be there (`there()`) with some of it really visible, and say whether it is. The view is moved only once it has stopped moving and is still
+   * out of sight (or, never stopping, at the end). `first` (nothing pressed yet): don't wait further once moving the view didn't help.
+   * A window that isn't drawn gets no answer from the browser, so none is given here: the app gives up by itself.
+   */
+  function look(result, there, first, done) {
+    var end = window.performance.now() + kit.wait;
+    var last = null;
+    var moved = false;
+    function again() { window.setTimeout(check, kit.step); }
+    function check() {
+      var list = there() ? flat(results(result)) : [];
+      if (!list.length) {
+        last = null;
+        return window.performance.now() >= end ? done(false) : again();
+      }
+      var observer = new window.IntersectionObserver(function (entries) {
+        observer.disconnect();
+        if (entries.some(function (e) { return e.intersectionRect.width * e.intersectionRect.height > 0 && !offBoards(e.target); })) return done(true);
+        var late = window.performance.now() >= end;
+        var at = entries.map(function (e) { var r = e.boundingClientRect; return [r.left, r.top, r.width, r.height].join(); }).join(";");
+        var moving = (last !== null && at !== last) || animating(list);
+        if (moving && !late) moved = false;
+        else if (!moved && (late || last !== null)) {
+          move(result);
+          moved = true;
+          last = null;
+          return again();
+        }
+        last = at;
+        if (late || (first && moved && !moving)) return done(false);
+        again();
+      });
+      list.forEach(function (el) { observer.observe(el); });
+    }
+    check();
   }
 
   function run(m) {
@@ -86,28 +148,31 @@ export function pressKit(window, document, parent, canvas, tools, kit) {
       if (choice !== undefined) out.choice = choice;
       parent.postMessage({ pressed: out }, "*");
     }
-    var now = window.performance.now();
-    if (now - loadedAt < m.ageMs || now - usedAt < m.ageMs) return say("stale");
-    if (tools.typing()) return say("typing");
+    var words = window.performance.now() - m.ageMs; // when the words that asked ended
+    function refusal() { return loadedAt > words || usedAt > words ? "stale" : tools.typing() ? "typing" : null; }
+    var no = refusal();
+    if (no) return say(no);
     var p = m.press;
-    function answer(result) {
-      return function (verdict) {
-        if (verdict === "nothing") return say("gone");
-        if ((verdict === "done" || verdict === "already") && !inSight(result)) return say("not-done");
-        say(verdict);
-      };
+    function answer(verdict) { say(verdict === "nothing" ? "gone" : verdict); }
+    // the first look takes a moment: a person may have used the page, or started typing, before the press that follows it
+    function sight(result, there, first, done) {
+      look(result, there, first, function (seen) {
+        var no = first && !seen && refusal();
+        if (no) return say(no);
+        done(seen);
+      });
     }
     if (p.kind === "value") {
       var choice = named(m.views, p.choice);
       var pair = choice && choice.values.filter(function (v) { return v[0] === p.value; })[0];
       if (!pair) return say("gone");
-      return kit.press(choice, p.value, answer(pair[1]));
+      return kit.press(choice, p.value, answer, sight);
     }
     var action = named(m.actions, p.action);
     if (!action) return say("gone");
     var on = kit.screen(m.views);
     for (var i = 0; i < action.when.length; i++) if (on[action.when[i][0]] !== action.when[i][1]) return say("needs", action.when[i][0]);
-    kit.act(action, m.views, answer(action.shows));
+    kit.act(action, m.views, answer, sight);
   }
 
   window.addEventListener("message", function (e) {

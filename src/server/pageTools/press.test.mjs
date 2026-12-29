@@ -1,5 +1,5 @@
 // One press asked by the app (spec 2026-12-29-mockups-by-voice-technical.md §2.5): the SHIPPED `PAGE_TOOLS_SCRIPT` run as the frame runs it, in a jsdom page whose own script switches screens.
-// jsdom lays nothing out: an element with `data-box="left top width height"` is there, any other at the origin. Real layout and real input: scripts/visual/wm-voice-press-electron.cjs.
+// jsdom lays nothing out: an element with `data-box="left top width height"` is there, any other at the origin; an ancestor with `data-clip` hides what is outside its box. Real layout and real input: scripts/visual/wm-voice-press-electron.cjs.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -42,13 +42,33 @@ const ACTIONS = [
 const value = (choice, v) => ({ kind: "value", choice, value: v });
 const action = (name) => ({ kind: "action", action: name });
 
-async function boot() {
-  const { window } = new JSDOM(PAGE, { runScripts: "dangerously", pretendToBeVisual: true });
-  const { document } = window;
+/** The browser's side that jsdom lacks: rectangles, and an `IntersectionObserver` that answers once with what of each element is in the window and in every `data-clip` box around it. */
+function layOut(window, { drawn = true } = {}) {
+  const rect = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top });
   window.Element.prototype.getBoundingClientRect = function () {
-    const [left, top, width, height] = (this.getAttribute("data-box") ?? "0 0 10 10").split(" ").map(Number);
-    return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top };
+    return rect(...(this.getAttribute("data-box") ?? "0 0 10 10").split(" ").map(Number));
   };
+  const visible = (el) => {
+    let { left, top, right, bottom } = el.getBoundingClientRect();
+    const boxes = [rect(0, 0, window.innerWidth, window.innerHeight)];
+    for (let n = el.parentElement; n; n = n.parentElement) if (n.hasAttribute("data-clip")) boxes.push(n.getBoundingClientRect());
+    for (const b of boxes) [left, top, right, bottom] = [Math.max(left, b.left), Math.max(top, b.top), Math.min(right, b.right), Math.min(bottom, b.bottom)];
+    return rect(left, top, Math.max(0, right - left), Math.max(0, bottom - top));
+  };
+  window.IntersectionObserver = class {
+    constructor(tell) { this.tell = tell; this.targets = []; }
+    observe(el) {
+      if (!drawn) return;
+      if (this.targets.push(el) === 1) window.setTimeout(() => this.targets.length && this.tell(this.targets.map((t) => ({ target: t, boundingClientRect: t.getBoundingClientRect(), intersectionRect: visible(t) }))), 0);
+    }
+    disconnect() { this.targets = []; }
+  };
+}
+
+async function boot({ page = PAGE, drawn } = {}) {
+  const { window } = new JSDOM(page, { runScripts: "dangerously", pretendToBeVisual: true });
+  const { document } = window;
+  layOut(window, { drawn });
   window.Element.prototype.getClientRects = function () { return [this.getBoundingClientRect()]; };
   let shadow = null;
   const attach = window.Element.prototype.attachShadow;
@@ -211,28 +231,27 @@ test("a message from anyone else, or not in the shape, presses nothing and is no
 
 /** `pressKit` on its own, with a stand-in for the boards' canvas: what is inside `view` is seen, and `refit` does `back`. */
 async function onBoards(back) {
-  const { window } = new JSDOM(`<main><p data-result="s-ok" data-box="900 0 50 50">Far off the boards</p></main>`, { pretendToBeVisual: true });
+  const { window } = new JSDOM(`<main><select data-manta-control="state"><option value="ok">Usual</option></select><p data-result="s-ok" data-box="900 0 50 50">Far off the boards</p></main>`, { pretendToBeVisual: true });
   const el = window.document.querySelector("p");
-  window.Element.prototype.getBoundingClientRect = function () {
-    const [left, top, width, height] = this.getAttribute("data-box").split(" ").map(Number);
-    return { left, top, width, height, right: left + width, bottom: top + height };
-  };
+  layOut(window);
   let refits = 0;
-  const canvas = { ours: () => false, clip: () => ({ left: 0, top: 0, right: 500, bottom: 500 }), refit: () => { refits++; back(el); } };
+  const canvas = { ours: () => false, info: () => ({ cv: null }), clip: () => ({ left: 0, top: 0, right: 500, bottom: 500 }), refit: () => { refits++; back(el); } };
   const told = [];
   const app = { postMessage: (m) => told.push(m.pressed) };
   pressKit(window, window.document, app, canvas, { typing: () => false }, viewsKit(window, window.document));
+  await wait(); // loaded before the words
   const e = new window.Event("message");
   e.data = { mantaPress: { v: 1, seq: 1, ageMs: 0, views: [{ name: "state", values: [["ok", "s-ok"]] }], actions: [], press: { kind: "value", choice: "state", value: "ok" } } };
   e.source = app;
   window.dispatchEvent(e);
-  await wait();
+  for (let i = 0; i < 100 && !told.length; i++) await wait(20);
   return { told, refits };
 }
 
 test("boards moved away are fitted back before the result is called shown; still out of them, it is 'not done'", async () => {
   assert.deepEqual(await onBoards((el) => el.setAttribute("data-box", "10 10 50 50")), { told: [{ seq: 1, verdict: "already" }], refits: 1 });
-  assert.deepEqual(await onBoards(() => {}), { told: [{ seq: 1, verdict: "not-done" }], refits: 1 });
+  // out of sight both times it is looked for: before the press, and after it
+  assert.deepEqual(await onBoards(() => {}), { told: [{ seq: 1, verdict: "not-done" }], refits: 2 });
 });
 
 test("an edit's preview is still there after a press, with Use, Move and Comment on", async () => {
@@ -250,4 +269,108 @@ test("an edit's preview is still there after a press, with Use, Move and Comment
     await wait(100);
     assert.equal(f.$("words").textContent, "Other words", `${tool}: still previewed`);
   }
+});
+
+/** One action per way a result can be there and not seen: clipped by a box its button opens (or nothing opens), or still moving into the window. */
+const HIDDEN = `<!doctype html><html><body>
+<button data-manta-control="open" data-manta-shows="r-open">open</button><button data-manta-control="dead" data-manta-shows="r-dead">dead</button>
+<button data-manta-control="slide" data-manta-shows="r-slide">slide</button><button data-manta-control="pulse" data-manta-shows="r-pulse">pulse</button>
+<div id="fold" data-clip data-box="0 100 500 0"><p data-result="r-open" data-box="0 110 100 20">Details</p></div>
+<div data-clip data-box="0 100 500 0"><p data-result="r-dead" data-box="0 110 100 20">Dead details</p></div>
+<div data-result="r-slide" data-box="0 900 100 60" hidden>Slides in</div>
+<div id="box" style="overflow-x: auto; overflow-y: auto"><div id="frame" style="overflow-x: hidden; overflow-y: hidden"><p data-result="r-pulse" data-box="0 900 100 20" hidden>Pulses</p></div></div>
+<script>
+  window.hits = [];
+  const $ = (s) => document.querySelector(s);
+  $('[data-manta-control="open"]').onclick = () => { hits.push("open"); $("#fold").setAttribute("data-box", "0 100 500 100"); };
+  $('[data-manta-control="dead"]').onclick = () => hits.push("dead");
+  $('[data-manta-control="slide"]').onclick = () => {
+    const el = $('[data-result="r-slide"]');
+    el.hidden = false;
+    let top = 900;
+    const step = () => { top -= 40; el.setAttribute("data-box", "0 " + top + " 100 60"); if (top > 700) setTimeout(step, 30); };
+    setTimeout(step, 30);
+  };
+  $('[data-manta-control="pulse"]').onclick = () => {
+    const el = $('[data-result="r-pulse"]');
+    el.hidden = false;
+    let n = 0;
+    (function beat() { if (++n < 40) { el.setAttribute("data-box", "0 " + ((window.scrolled ? 300 : 900) + n % 2) + " 100 20"); setTimeout(beat, 25); } })();
+  };
+</script></body></html>`;
+const SHOWN = ["open", "dead", "slide", "pulse"].map((name) => ({ name, shows: `r-${name}`, when: [] }));
+const hidden = async (opts) => {
+  const f = await boot({ page: HIDDEN, ...opts });
+  const moves = [];
+  for (const el of f.document.querySelectorAll("[data-result]")) el.scrollIntoView = () => moves.push(el.dataset.result);
+  return { ...f, moves, ask: (name, over) => f.press(action(name), { actions: SHOWN, views: [], ...over }) };
+};
+
+test("a result its box clips away is pressed for, not 'already'; once opened it is 'done', and asked again 'already' with nothing pressed", async () => {
+  const f = await hidden();
+  assert.deepEqual(await f.ask("open"), verdict("done"));
+  assert.deepEqual(await f.ask("open"), verdict("already"));
+  assert.deepEqual([...f.window.hits], ["open"]);
+});
+
+test("a button wired to nothing on a clipped result is 'not done'", async () => {
+  const f = await hidden();
+  assert.deepEqual(await f.ask("dead"), verdict("not-done"));
+  assert.deepEqual([...f.window.hits], ["dead"]);
+});
+
+test("a result still moving in is waited for, and the view is not moved", async () => {
+  const f = await hidden();
+  assert.deepEqual(await f.ask("slide"), verdict("done"));
+  assert.deepEqual(f.moves, []);
+});
+
+test("a result that never stops moving is still scrolled to before the answer", async () => {
+  const f = await hidden();
+  const el = f.document.querySelector('[data-result="r-pulse"]');
+  el.scrollIntoView = () => { f.window.scrolled = true; el.setAttribute("data-box", "0 300 100 20"); };
+  assert.deepEqual(await f.ask("pulse"), verdict("done"));
+});
+
+test("moving to a result scrolls the boxes a person can scroll, never one that only clips", async () => {
+  const f = await hidden();
+  const [box, frame] = [f.$("box"), f.$("frame")];
+  f.document.querySelector('[data-result="r-pulse"]').scrollIntoView = () => { box.scrollTop = 7; frame.scrollTop = 9; };
+  await f.ask("pulse");
+  assert.deepEqual([box.scrollTop, frame.scrollTop], [7, 0]);
+});
+
+test("a use while the first look is still going: nothing is pressed", async () => {
+  const f = await hidden();
+  await wait(80);
+  const asked = f.ask("dead", { ageMs: 60 });
+  await wait(10);
+  f.person(f.document.body);
+  assert.deepEqual(await asked, verdict("stale"));
+  assert.deepEqual([...f.window.hits], []);
+});
+
+test("a window that isn't drawn gives no verdict", async () => {
+  const f = await hidden({ drawn: false });
+  assert.equal(await f.ask("open"), null);
+});
+
+test("in Full size a result on the element around the boards is seen, and the view is left as it is", async () => {
+  const { window } = new JSDOM(`<div data-result="s-ok"><div id="canvas">boards</div></div>`, { pretendToBeVisual: true });
+  layOut(window);
+  const cv = window.document.getElementById("canvas");
+  let refits = 0;
+  // as the canvas's own `clip` in Full size: what is not inside it is behind it
+  const canvas = { ours: () => false, info: () => ({ cv }), clip: (el) => (cv.contains(el) ? cv.getBoundingClientRect() : { left: 0, top: 0, right: 0, bottom: -1 }), refit: () => refits++ };
+  const told = [];
+  const app = { postMessage: (m) => told.push(m.pressed) };
+  pressKit(window, window.document, app, canvas, { typing: () => false }, viewsKit(window, window.document));
+  await wait(); // loaded before the words
+  window.document.querySelector("[data-result]").setAttribute("data-box", "0 40 500 50");
+  const e = new window.Event("message");
+  e.data = { mantaPress: { v: 1, seq: 1, ageMs: 0, views: [{ name: "state", values: [["ok", "s-ok"]] }], actions: [], press: { kind: "value", choice: "state", value: "ok" } } };
+  e.source = app;
+  window.dispatchEvent(e);
+  for (let i = 0; i < 100 && !told.length; i++) await wait(20);
+  assert.deepEqual([told, refits], [[{ seq: 1, verdict: "already" }], 0]);
 });
