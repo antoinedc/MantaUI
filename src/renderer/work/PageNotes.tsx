@@ -462,7 +462,7 @@ export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, unsa
       <div className="wm-pnote-h">
         <Badge n={number} tone={verdict ? verdictTone(verdict) : readOnly ? "sent" : "draft"} />
         <span id={titleId} className="wm-pnote-t">
-          {comment ? "Comment" : spotTitle(edit.anchor)}
+          {comment ? "Comment" : (edit.note?.target?.name ?? spotTitle(edit.anchor))}
         </span>
         <button ref={xRef} type="button" className="wm-inl-x" aria-label="Close" onClick={onClose}>
           ×

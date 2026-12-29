@@ -218,6 +218,8 @@ describe("checking a new version", () => {
     expect(marks()).toEqual([expect.objectContaining({ n: 1, state: "resolved", label: "Note 1, built in v3", find: { id: id(1), target: target("Button “1”"), edits: change(1).edits } })]);
     await from(shownFrame(), { spot: { key: "note:1", x: 4, y: 4 } });
     expect(dialog().querySelector("dialog.wm-pnote-pop")!.textContent).toContain("Size built in v3: measured 274 px wide.");
+    // the same name as in the list, not "Free pin"
+    expect(dialog().querySelector("dialog.wm-pnote-pop .wm-pnote-t")!.textContent).toBe("Button “1”");
   });
 
   it("no answer in 10 s: says so, stores nothing, removes the frame, and the next opening tries again", async () => {
