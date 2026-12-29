@@ -47,3 +47,29 @@ test("what can't be reached from a machine, or has no readable key, gives one re
   await assert.rejects(of("acme", [record("acme", "openai-compatible", { settings: {} })]), /no API key/);
   await assert.rejects(of("acme", []), (e) => e.stays && /no model/.test(e.message));
 });
+
+const jwt = (claims) => `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+const gpt = [record("openai", "openai/responses", { settings: { baseURL: "https://chatgpt.com/backend-api/codex" }, variants: [{ id: "high", settings: { transport: "websocket", reasoningEffort: "high" } }] })];
+const plan = (login) => of("openai", gpt, { oauthToken: async () => login?.access ?? "tok", chatgpt: async () => login });
+
+test("a ChatGPT plan goes to chatgpt.com with its token and account, over compressed plain requests", async () => {
+  const access = jwt({});
+  const route = await plan({ access, accountId: "acct-marker" });
+  assert.deepEqual([route.domain, route.path, route.headers], ["chatgpt.com", "/backend-api/codex/responses", { authorization: `Bearer ${access}`, "chatgpt-account-id": "acct-marker" }]);
+  const { settings, models } = route.config.providers.openai;
+  assert.deepEqual([settings.transport, settings.encoding, settings.baseURL], ["http", "zstd", "https://chatgpt.com/backend-api/codex"]);
+  assert.deepEqual(models.m1.variants, [{ id: "high", settings: { reasoningEffort: "high" } }], "a model's own transport must not win");
+  assert.doesNotMatch(JSON.stringify(route.config), /acct-marker|h\.e30\.s/);
+});
+
+test("the residency header goes along only when the token names one", async () => {
+  const access = jwt({ "https://api.openai.com/auth": { chatgpt_compute_residency: "eu" } });
+  assert.equal((await plan({ access, accountId: "a" })).headers["x-openai-internal-codex-residency"], "eu");
+  const none = await plan({ access: jwt({ chatgpt_compute_residency: "no_constraint" }), accountId: "a" });
+  assert.equal("x-openai-internal-codex-residency" in none.headers, false);
+});
+
+test("a ChatGPT login that can't be read keeps the task on the box, and another provider's sign-in still does", async () => {
+  await assert.rejects(plan(null), (e) => e.stays && /ChatGPT login can't be read/.test(e.message));
+  await assert.rejects(of("acme", [record("acme", "openai-compatible")], { oauthToken: async () => "tok" }), /signed in with an account/);
+});

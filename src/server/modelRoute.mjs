@@ -4,11 +4,14 @@
 // Paths, headers and the precedence below were observed on OpenCode 2.6.7.
 import { lookup as dnsLookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
+import { decodeJwtClaims } from "./codexRefresh.mjs";
 
 export const PLACEHOLDER = "placeholder-replaced-at-the-edge";
 /** `stays`: the message is the one reason the task runs on the box; it names no secret, so it may be logged. */
 const stays = (why) => Object.assign(new Error(why), { stays: true });
 const PROVIDERS = "@opencode/ai/providers/";
+/** A ChatGPT plan's one address (#440): plain requests only, compressed, as measured on a Freestyle machine. */
+const CHATGPT = { domain: "chatgpt.com", base: "/backend-api/codex" };
 const chat = { path: () => "/chat/completions", header: "authorization" };
 const responses = { path: () => "/responses", header: "authorization" };
 const messages = { path: () => "/messages", header: "x-api-key" };
@@ -54,7 +57,8 @@ async function publicUrl(baseURL, key, lookup) {
 }
 
 const SECRET_NAME = /key|token|secret|auth|password|credential|header/i;
-const plainSettings = (settings) => Object.fromEntries(Object.entries(settings ?? {}).filter(([k]) => !SECRET_NAME.test(k) && k !== "baseURL"));
+// (`transport` is the route's: a model's own would win over the provider's and open a WebSocket)
+const plainSettings = (settings) => Object.fromEntries(Object.entries(settings ?? {}).filter(([k]) => !SECRET_NAME.test(k) && k !== "baseURL" && k !== "transport"));
 const some = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && !(typeof v === "object" && v && !Object.keys(v).length)));
 
 /** The model as the machine's config defines it: an allowlist, without any `headers`. */
@@ -72,17 +76,40 @@ function definitionOf(m) {
   });
 }
 
+/** The value of the residency header a token names, or null (as the add-on's `codex.ts`). */
+function residencyOf(token) {
+  const claims = decodeJwtClaims(token);
+  const v = claims?.["https://api.openai.com/auth"]?.chatgpt_compute_residency ?? claims?.chatgpt_compute_residency;
+  return typeof v === "string" && v && v !== "no_constraint" ? v : null;
+}
+
+/** The box alone renews the login: the machine gets the access token and the account, at the edge. */
+function chatgptRoute(found, modelID, login) {
+  const { access, accountId } = login ?? {};
+  if (!access || !accountId) throw stays("its ChatGPT login can't be read");
+  const residency = residencyOf(access);
+  const headers = { authorization: `Bearer ${access}`, "chatgpt-account-id": accountId, ...(residency ? { "x-openai-internal-codex-residency": residency } : {}) };
+  if (Object.values(headers).some((v) => !/^[\x20-\x7e]+$/.test(v))) throw stays("its ChatGPT login can't be sent");
+  const definition = definitionOf(found);
+  if (JSON.stringify({ ...definition, package: undefined }).includes(access)) throw stays("its model's definition holds the key");
+  const settings = { baseURL: `https://${CHATGPT.domain}${CHATGPT.base}`, apiKey: PLACEHOLDER, transport: "http", encoding: "zstd" };
+  const config = { providers: { openai: { package: found.package, settings, models: { [modelID]: definition } } } };
+  return { domain: CHATGPT.domain, path: `${CHATGPT.base}/responses`, headers, config };
+}
+
 /**
  * `model`: { providerID, modelID, variant? } of the task. `models()` → `GET /api/model`'s data; `apiKey(providerID)` → the active
- * stored key or ""; `oauthToken(providerID)` → the active account's token or "". Throws the one reason its task stays on the box.
+ * stored key or ""; `oauthToken(providerID)` → the active account's token or ""; `chatgpt()` → the ChatGPT login that serves the task,
+ * { access, accountId }, or null. Throws the one reason its task stays on the box.
  */
-export async function resolveRoute(model, { models, apiKey, oauthToken, lookup = dnsLookup }) {
+export async function resolveRoute(model, { models, apiKey, oauthToken, chatgpt, lookup = dnsLookup }) {
   const { providerID, modelID, variant } = model;
   const found = (await models()).find((m) => m.providerID === providerID && m.id === modelID);
   if (!found) throw stays(`OpenCode has no model ${providerID}/${modelID}`);
   const name = String(found.package ?? "").replace(PROVIDERS, "");
   const kind = String(found.package ?? "").startsWith(PROVIDERS) && Object.hasOwn(PACKAGES, name) ? PACKAGES[name] : null;
   if (!kind) throw stays(`its provider's package (${found.package}) can't be given to a machine`);
+  if (providerID === "openai" && (await oauthToken(providerID))) return chatgptRoute(found, modelID, await chatgpt?.());
   if (await oauthToken(providerID)) throw stays("its provider is signed in with an account, not an API key");
   // (the account's key wins over the config's)
   const key = (await apiKey(providerID)) || found.settings?.apiKey;

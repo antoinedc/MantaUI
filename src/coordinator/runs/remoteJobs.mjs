@@ -19,6 +19,8 @@ const READ_MS = 8000;
 const ASK_MS = 2000;
 /** New limits may also go to the machine's provider. */
 const LIMITS_MS = 30_000;
+/** A route's login changes with no word to us (the engine on the box renews it by itself): it is read again this often. */
+const ROUTE_CHECK_MS = 60_000;
 const underLimits = ({ machines, spentUsd, blocked }, s) => !blocked && machines < s.maxMachines && spentUsd < s.dailyUsd;
 
 /** `asked`, or a throw after `ms`: the link's calls have no time limit of their own. */
@@ -80,7 +82,7 @@ const isClaude = (model) => model.providerID === "anthropic";
  * now, [{ id, address, addedAt, readings, state, reason?, maxTasks? }] (`serverState.mjs`), started(serverId, ok) (a launch sent there started,
  * or failed to).
  */
-export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, servers = async () => [], started = () => {}, launchMs = LAUNCH_MS, askMs = ASK_MS, wait = sleep, log = console.log }) {
+export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, servers = async () => [], started = () => {}, launchMs = LAUNCH_MS, askMs = ASK_MS, routeCheckMs = ROUTE_CHECK_MS, wait = sleep, log = console.log }) {
   const factsMs = Math.min(launchMs, FACTS_MS);
   const branchOf = (job) => job.branch ?? `${job.name}-${runOf(job.place.key).jobId}`;
   /** serverId → the runs on their way there, which its readings don't count yet. */
@@ -182,6 +184,10 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     );
   }
   onLoginChange(() => void renewAll());
+  // (Claude's login file is watched; an unchanged route is not sent again)
+  setInterval(() => {
+    for (const [key, run] of runs) if (!isClaude(run.model) && !run.busy) void renew(key);
+  }, routeCheckMs).unref();
 
   /** Gives the run up: the task goes to the box (or fails to start), and nothing of it may reach the job later. */
   const giveUp = (key) => retry(`run ${key}: not abandoned yet`, () => link.abandon(key));

@@ -661,3 +661,28 @@ test("a task of another provider is given the route of what OpenCode uses for it
   assert.deepEqual([sent[0].login.path, sent[0].login.headers], ["/v1/chat/completions", { authorization: "Bearer key-secret-1" }]);
   assert.doesNotMatch(JSON.stringify([sent[0].params, sent[0].packSources.config]), /key-secret-1/);
 });
+
+test("a ChatGPT task's route carries the login of the seat serving it, and a renewed live login is read again", async (t) => {
+  const dir = temp(t);
+  process.env.MANTA_OPENCODE_CONFIG = join(dir, "opencode.json");
+  t.after(() => delete process.env.MANTA_OPENCODE_CONFIG);
+  writeFileSync(process.env.MANTA_OPENCODE_CONFIG, JSON.stringify({ agent: { "agent-dev": { prompt: "Build it." } } }));
+  const sent = [];
+  const link = serverLink({ prepare: async () => ({ ready: true }), holder: async () => null, submit: async (s) => (sent.push(s), { ok: true }) });
+  const asked = [];
+  const { workers } = await world(t, { settings: ON, start: () => link, git: async () => ({ stdout: "x" }), seats: () => ({ resolve: async (...a) => (asked.push(a[0]), { live: true }) }) });
+  let access = "live-token-1";
+  _setWorkerTestOverrides({
+    publicUrl: "https://box.example",
+    liveCodex: async () => ({ access, accountId: "acct-1" }),
+    route: { models: async () => [{ id: "m1", providerID: "openai", package: "@opencode/ai/providers/openai/responses", settings: {} }], apiKey: async () => "", oauthToken: async () => access },
+  });
+  workers.start();
+  const job = { id: "a", childSessionID: "ses_a", parentDirectory: dir, agent: "agent-dev", isolation: "worktree", launch: { model: { providerID: "openai", modelID: "m1" } }, permission: [], place: { on: "machine", key: "a:1" } };
+  assert.equal((await workers.remote().nextRound(job, { text: "go" })).accepted, true);
+  access = "live-token-2";
+  assert.equal((await workers.remote().nextRound({ ...job, place: { on: "machine", key: "a:2" } }, { text: "go" })).accepted, true);
+  assert.deepEqual(sent.map((s) => [s.login.headers.authorization, s.login.headers["chatgpt-account-id"]]), [["Bearer live-token-1", "acct-1"], ["Bearer live-token-2", "acct-1"]]);
+  assert.ok(asked.length && asked.every((p) => p === "codex"));
+  assert.doesNotMatch(JSON.stringify(sent.map((s) => [s.params, s.packSources?.config])), /live-token|acct-1/);
+});

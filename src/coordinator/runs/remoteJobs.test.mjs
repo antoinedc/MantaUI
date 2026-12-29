@@ -895,3 +895,21 @@ test("a queued task of another provider is offered a machine", async () => {
   const { remote } = setup({ capacity: async () => ({ machines: 0, spentUsd: 0 }), prepare: async () => ({ ready: true }) }, { loginFor: async () => ROUTE });
   assert.equal(await remote.room({ ...job, agent: "agent-dev", isolation: "worktree", launch: { model: OTHER } }), "yes");
 });
+
+test("a route's renewed token and a changed account reach a running machine with no word from the box", async () => {
+  let headers = { authorization: "Bearer t1", "chatgpt-account-id": "a1" };
+  const sent = [];
+  const { remote, engine } = setup({ login: async (l) => sent.push(l.headers) }, { loginFor: async () => ({ ...ROUTE, headers }), routeCheckMs: 5 });
+  engine.remoteResult = async () => {};
+  await remote.nextRound(followUp(), { text: "go" });
+  for (const next of [{ authorization: "Bearer t2", "chatgpt-account-id": "a1" }, { authorization: "Bearer t2", "chatgpt-account-id": "a2" }]) {
+    headers = next;
+    await new Promise((r) => setTimeout(r, 40));
+    assert.deepEqual(sent.at(-1), next);
+  }
+  assert.equal(sent.length, 2, "an unchanged login is not sent again");
+  await remote.handlers.result("j1:2", { jobId: "j1", attempt: 2 });
+  headers = { authorization: "Bearer t3" };
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(sent.length, 2, "nothing after the run ended");
+});

@@ -17,6 +17,8 @@ export const RECORDS = "opencode-2.0";
 const CALL_TIMEOUT_MS = 30_000;
 const END_WAIT_MS = 10_000; // how long a killed engine may take to be gone
 const AGENT_WAIT_MS = 15_000;
+const PLACEHOLDER = "placeholder-replaced-at-the-edge";
+const PLACEHOLDER_LOGIN = "manta-placeholder";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const enc = encodeURIComponent;
 
@@ -188,8 +190,26 @@ export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_00
   async function knowsModel({ providerID, id }, directory, signal) {
     for (const end = Date.now() + AGENT_WAIT_MS; ; await sleep(100)) {
       const { data } = await call("GET", `/api/model?location%5Bdirectory%5D=${enc(directory)}`, { signal });
-      if (data.some((m) => m.providerID === providerID && m.id === id)) return;
+      const model = data.find((m) => m.providerID === providerID && m.id === id);
+      if (model) return model;
       if (Date.now() > end) throw new Error(`engine: it has no model "${providerID}/${id}"`);
+    }
+  }
+
+  /**
+   * A ChatGPT plan's model is served only to a ChatGPT login, so the engine is given one of placeholders (the edge puts the real one
+   * on each request). Only for such a task: a stored login would take the place of an OpenAI API key's route.
+   */
+  async function chatgptLogin({ providerID }, model, signal) {
+    if (providerID !== "openai") return;
+    const wanted = String(model.settings?.baseURL ?? "").startsWith("https://chatgpt.com/");
+    const { data } = await call("GET", "/api/credential", { signal });
+    const ours = data.filter((c) => c.integrationID === "openai" && c.label === PLACEHOLDER_LOGIN);
+    if (!wanted) {
+      for (const c of ours) await call("DELETE", `/api/credential/${enc(c.id)}`, { signal });
+    } else if (!ours.length) {
+      const value = { type: "oauth", methodID: "chatgpt-browser", refresh: "placeholder", access: PLACEHOLDER, expires: 4102444800000, metadata: { accountID: PLACEHOLDER } };
+      await call("POST", "/api/credential", { signal, body: { integrationID: "openai", label: PLACEHOLDER_LOGIN, activate: true, value } });
     }
   }
 
@@ -198,7 +218,7 @@ export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_00
     if (agent) await knowsAgent(agent, directory, signal);
     const ref = modelRef(model);
     // (Claude is built into the engine: its start waits for nothing more)
-    if (ref && ref.providerID !== "anthropic") await knowsModel(ref, directory, signal);
+    if (ref && ref.providerID !== "anthropic") await chatgptLogin(ref, await knowsModel(ref, directory, signal), signal);
     await call("POST", "/api/session", {
       signal,
       body: { id, location: { directory }, model: ref, ...(agent ? { agent } : {}), ...(ruleset ? { permissions: ruleset } : {}), ...(title ? { title } : {}) },
