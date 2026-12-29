@@ -3,6 +3,7 @@
 // it gets named read functions. Titles go through `scrub` before they leave; when that can't run, only names and counts are used.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { hardenGitArgs } from "../gitHardening.mjs";
 
 const HOUR_MS = 60 * 60_000;
 const PROJECT_MS = 1500; // one project's reads
@@ -23,7 +24,7 @@ const errorCode = (e) => e?.code ?? e?.name ?? "error";
 async function folderCommits(folder, { from, to }, ms) {
   const signal = AbortSignal.timeout(ms);
   const env = { ...process.env, LC_ALL: "C" };
-  const git = async (...args) => (await run("git", ["-C", folder, ...args], { signal, env, maxBuffer: 16 * 1024 * 1024 })).stdout.trim();
+  const git = async (...args) => (await run("git", hardenGitArgs(["-C", folder, ...args]), { signal, env, maxBuffer: 16 * 1024 * 1024 })).stdout.trim();
   /** git's "no" (exit 1) is null; any other failure is thrown. */
   const ask = async (...args) => {
     try {
@@ -50,7 +51,7 @@ async function folderCommits(folder, { from, to }, ms) {
     if (locals.length === 1) target = locals[0];
   }
   if (!target) return [];
-  const out = await git("log", "--first-parent", `--since=${new Date(from).toISOString()}`, "--format=%H%x1f%P%x1f%ct%x1f%s%x1f%b%x1e", target, "--");
+  const out = await git("log", "--first-parent", "--no-show-signature", `--since=${new Date(from).toISOString()}`, "--format=%H%x1f%P%x1f%ct%x1f%s%x1f%b%x1e", target, "--");
   return out
     .split("\x1e")
     .map((entry) => entry.trim().split("\x1f"))

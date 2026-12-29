@@ -313,7 +313,8 @@ test("records.mjs reaches no model, no OpenCode and no rpc", async () => {
   const source = await readFile(new URL("./records.mjs", import.meta.url), "utf8");
   const imports = [...source.matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g)].map((m) => m[1]);
   assert.ok(imports.length > 0);
-  // only Node's own modules, so nothing can bring one in behind it
-  assert.deepEqual(imports.filter((i) => !i.startsWith("node:")), []);
+  // only Node's own modules and the git argument guard (which imports nothing), so nothing can bring one in behind them
+  assert.deepEqual(imports.filter((i) => !i.startsWith("node:")), ["../gitHardening.mjs"]);
+  assert.doesNotMatch(await readFile(new URL("../gitHardening.mjs", import.meta.url), "utf8"), /^import /m);
   assert.ok(!/opencode|\brpc\b|fetch\(/i.test(source.replace(/^\s*\/\/.*$/gm, "")));
 });
