@@ -612,7 +612,7 @@ describe("Settings — Backup restore in-flight + ok:false (BET-1455)", () => {
 describe("Settings — background work budget card", () => {
   let h: Harness | null = null;
 
-  const stubApi = () =>
+  const stubApi = (overrides: Record<string, unknown> = {}) =>
     installMockApi({
       configGet: () => Promise.resolve({}),
       getClientVersion: () => Promise.resolve({ version: "0.0.0-test" }),
@@ -631,6 +631,7 @@ describe("Settings — background work budget card", () => {
       knowledgeSettingsGet: () =>
         Promise.resolve({ enabled: true, repoRules: "box-only", sharing: "share-and-read", projects: [] }),
       knowledgeChanges: () => Promise.resolve({ items: [], nextCursor: null }),
+      ...overrides,
     });
 
   afterEach(() => {
@@ -648,6 +649,17 @@ describe("Settings — background work budget card", () => {
     await h!.flush();
   };
   const openHit = () => [...h!.container.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Open Background work") as HTMLButtonElement;
+
+  it("mounts the provider order above the budget", async () => {
+    stubApi({
+      providersOrderList: () =>
+        Promise.resolve({ providers: [{ id: "anthropic", name: "Claude", billing: "subscription", state: "ready" }], work: [], custom: false, version: "v1" }),
+    });
+    h = mount(<Settings onClose={() => {}} initialSection="background" />);
+    await h.flush();
+    const headings = [...h.container.querySelectorAll('[role="tabpanel"] h2')].map((e) => e.textContent);
+    expect(headings).toEqual(["Provider order", "Which model does what", "Budget"]);
+  });
 
   it("is mounted in its own Background work section, right after Models, and not in Models", async () => {
     stubApi();

@@ -31,7 +31,7 @@ export function toInput(s: ResearchSource): ResearchSourceInput {
 }
 
 /** One step up (-1) or down (+1); null at an end or for an unknown id. Never mutates. */
-export function moveSource(list: readonly ResearchSource[], id: string, dir: -1 | 1): ResearchSource[] | null {
+export function moveSource<T extends { id: string }>(list: readonly T[], id: string, dir: -1 | 1): T[] | null {
   const i = list.findIndex((s) => s.id === id);
   const j = i + dir;
   if (i < 0 || j < 0 || j >= list.length) return null;

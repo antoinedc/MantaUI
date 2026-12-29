@@ -1,0 +1,369 @@
+<!doctype html>
+<!-- MOCKUP: Settings → Background work, with the provider order (spec docs/superpowers/specs/2026-12-29-no-auto-model.md §5).
+     Design note: docs/screens/provider-order/design.md. Tokens copied from src/renderer/tokens.css, looks from src/renderer/work/settingsWm.css.
+     MOCK BEHAVIOUR: nothing talks to a box and nothing is kept on reload. The model list is worked out here with the plan's rule, so
+     it really follows the order. Providers, models, times and amounts are made up. The bar at the top and the notes at the bottom are
+     not part of the product. Other sections of Settings are drawn disabled.
+     URL params: ?state=<id>&theme=light|dark&w=full|800&save=ok|fail|stale|reread&notes=0 -->
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Settings: provider order (mockup)</title>
+<style>
+:root{--font-sans:"Inter Variable",Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--font-mono:"JetBrains Mono Variable","JetBrains Mono","SF Mono",Menlo,Consolas,monospace}
+[data-theme="light"]{color-scheme:light;
+  --canvas:#F3F6FA;--card:#FFFFFF;--sunk:#EBF0F6;--border-subtle:#E2E8F0;--line2:#CFD8E3;
+  --tx1:#141B26;--tx2:#475366;--tx3:#5F6D80;--accent:#1764D8;--accent-solid:#1764D8;--on-accent:#FFFFFF;
+  --ok:#127A52;--danger:#C0352B;--danger-bg:#FCECEA;--wait:#8A5800;--wait-bg:#FBF2DF;
+  --hover:#F0F4F9;--fill-active:rgba(20,27,38,.09);--shadow-sm:0 1px 2px rgb(16 40 80 / .05);
+  --note:#7A3E9D;--note-bg:#F4EAFA}
+[data-theme="dark"]{color-scheme:dark;
+  --canvas:#0D1118;--card:#151A23;--sunk:#111620;--border-subtle:#252C38;--line2:#323B49;
+  --tx1:#E7ECF3;--tx2:#AAB4C3;--tx3:#8590A1;--accent:#5AA2FF;--accent-solid:#5AA2FF;--on-accent:#0D1118;
+  --ok:#4FCB91;--danger:#F17D72;--danger-bg:#2E1715;--wait:#E5B85C;--wait-bg:#2B2414;
+  --hover:#1B212C;--fill-active:rgba(255,255,255,.10);--shadow-sm:0 1px 2px rgb(0 0 0 / .4);
+  --note:#D7A8F0;--note-bg:#2A1D3A}
+*{box-sizing:border-box}
+body{margin:0;background:var(--canvas);color:var(--tx1);font:400 13.5px/1.5 var(--font-sans);-webkit-font-smoothing:antialiased}
+button,select,input{font:inherit;color:inherit}
+button:not(:disabled){cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+[hidden]{display:none!important}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
+/* ---- mockup controls: not the product ---- */
+.demo{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:8px 16px;background:var(--note-bg);color:var(--tx1);font-size:12.5px}
+.demo b{color:var(--note)}
+.demo label{display:flex;align-items:center;gap:6px}
+.demo select{height:28px;max-width:320px;border:1px solid var(--line2);border-radius:6px;background:var(--card);padding:0 6px}
+.notes{padding:20px 24px 40px;max-width:820px;margin:0 auto;color:var(--tx2)}
+.notes h2{font-size:13.5px;margin:0 0 6px;color:var(--note)}
+.notes ul{margin:0;padding-left:18px}
+.new{font:600 11px/1 var(--font-sans);color:var(--note);background:var(--note-bg);border-radius:4px;padding:3px 6px;margin-left:8px;vertical-align:1px}
+[data-notes="0"] :is(.new,.notes){display:none}
+
+/* ---- the Settings window (settingsWm.css) ---- */
+.win{display:flex;width:100%;height:max(560px,calc(100dvh - 48px));margin:0 auto;background:var(--canvas);border-block:1px solid var(--border-subtle);font-variant-numeric:tabular-nums}
+.win[data-w="800"]{width:800px;max-width:100%;border:1px solid var(--line2)}
+.rail{width:224px;flex:none;background:var(--sunk);border-right:1px solid var(--border-subtle);overflow-y:auto;padding:36px 10px 12px}
+.rail h2{margin:0;padding:4px 8px 8px;font-size:15px;font-weight:650;line-height:1.3;letter-spacing:-.01em}
+.rail p{margin:0;padding:12px 10px 4px;font-size:11.5px;font-weight:500;letter-spacing:.05em;color:var(--tx3)}
+.rail button{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;margin-bottom:2px;padding:0 12px;border:0;border-radius:8px;background:none;color:var(--tx2);text-align:left}
+.rail button:disabled{cursor:not-allowed}
+.rail button svg{width:15px;height:15px}
+.rail button[aria-current]{background:var(--card);color:var(--tx1);font-weight:550;box-shadow:0 0 0 1px var(--border-subtle),0 1px 2px rgb(16 40 80 / .06)}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.top{height:52px;margin-top:32px;flex:none;display:flex;align-items:center;gap:12px;padding:0 32px;border-bottom:1px solid var(--border-subtle);color:var(--tx3)}
+.top .f{position:relative;width:384px;max-width:80%}
+.top .f svg{position:absolute;left:10px;top:9px;width:14px;height:14px}
+.top input{width:100%;padding:6px 10px 6px 32px;font-size:13px;line-height:1.4;border:1px solid var(--line2);border-radius:8px;background:var(--card)}
+.top input:disabled,.top button:disabled{cursor:not-allowed}
+.top button{margin-left:auto;border:0;background:none;padding:8px 12px;display:flex}
+.scroll{flex:1;overflow-y:auto;padding:32px 32px 80px}
+.panel{max-width:760px;margin:0 auto;display:grid;gap:24px;container:panel/inline-size}
+.panel>*{min-width:0}
+h1{margin:0;font-size:22px;font-weight:620;line-height:1.2;letter-spacing:-.018em}
+.gh{margin:0 0 10px;font-size:13px;font-weight:600;line-height:1.3;color:var(--tx2)}
+.card{display:grid;gap:1px;background:var(--border-subtle);border:1px solid var(--border-subtle);border-radius:12px;overflow:hidden;box-shadow:var(--shadow-sm)}
+.card>*,.card>ol>li,.card>ul>li{background:var(--card);padding:14px 18px;margin:0;min-width:0}
+.card>:is(ol,ul){display:grid;gap:1px;list-style:none;padding:0;background:none}
+.card p{margin:0}
+.card>.help{max-width:none}
+.help{font-size:12.5px;color:var(--tx3);max-width:68ch}
+.intro{display:grid;gap:4px}
+.intro .keep{color:var(--tx1);max-width:68ch}
+.saved{font-size:12.5px;color:var(--ok)}
+.saved[data-tone="error"]{color:var(--danger)}
+.card>.saved:empty{display:none}
+
+/* order rows: the Research sources row (number, text, arrows) */
+.row{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:0 12px;align-items:center}
+.card>ol>li{padding-block:12px}
+.pos{font:400 12.5px/1.5 var(--font-mono);color:var(--tx3);text-align:center}
+.nm{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-weight:600;overflow-wrap:anywhere}
+.mv{display:flex;gap:4px}
+.ib{display:grid;place-items:center;width:28px;height:28px;border:0;border-radius:6px;background:none;color:var(--tx3)}
+.ib:hover:not(:disabled){background:var(--hover);color:var(--tx1)}
+.ib:disabled{opacity:.4;cursor:not-allowed}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px 3px 8px;border-radius:12px;font-size:12.5px;font-weight:550;line-height:1.4;background:var(--sunk);color:var(--tx2)}
+.pill::before{content:"";width:7px;height:7px;flex:none;border-radius:50%;background:currentColor}
+.pill[data-tone="warn"]{background:var(--wait-bg);color:var(--wait)}
+.pill[data-tone="danger"]{background:var(--danger-bg);color:var(--danger)}
+
+/* which model does what: read-only */
+.use{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,5fr);gap:2px 20px;align-items:baseline}
+.use .m{font-weight:550;overflow-wrap:anywhere}
+.use .m small{display:block;font-size:12.5px;font-weight:400;color:var(--tx3)}
+.use ul{margin:0;padding:0;list-style:none;color:var(--tx2)}
+.use .why{grid-column:2;margin-top:4px}
+.use .pill{justify-self:start}
+@container panel (max-width:440px){.use{grid-template-columns:minmax(0,1fr);gap:4px}.use .why{grid-column:1;margin-top:0}}
+ul[aria-busy="true"]>li>*{opacity:.5}
+
+/* existing controls of the budget card */
+.srow{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:flex-start;justify-content:space-between}
+.srow>div:first-child{flex:1 1 240px;min-width:0}
+.seg{display:inline-flex;padding:2px;background:var(--sunk);border-radius:9px}
+.seg button{border:0;background:none;border-radius:7px;padding:4px 12px;font-size:13px;color:var(--tx2)}
+.seg button[aria-pressed="true"]{background:var(--card);color:var(--tx1);font-weight:550;box-shadow:0 1px 2px rgb(16 40 80 / .1)}
+.sw{appearance:none;position:relative;width:32px;height:19px;margin:0;border-radius:10px;background:var(--line2);cursor:pointer}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:var(--tx2)}
+.sw:checked{background:var(--accent-solid)}.sw:checked::after{background:var(--on-accent);translate:13px}
+.cap{display:flex;align-items:center;gap:8px}
+.cap input{width:84px;padding:6px 10px;font:13px/1.4 var(--font-mono);border:1px solid var(--line2);border-radius:8px;background:var(--card)}
+.btn{border:1px solid var(--line2);background:var(--card);border-radius:8px;padding:0 12px;min-height:32px;font-size:13px;font-weight:550;box-shadow:var(--shadow-sm)}
+.btn:hover:not(:disabled){background:var(--hover)}.btn:disabled{opacity:.5;cursor:not-allowed}
+.err{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;color:var(--danger)}
+.sk{display:block;height:9px;border-radius:4px;background:var(--fill-active)}
+@media (prefers-reduced-motion:no-preference){.sk{animation:p 1.6s ease-in-out infinite}@keyframes p{50%{opacity:.45}}}
+</style>
+</head>
+<body data-notes="1">
+<svg hidden><defs><symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol><symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol><symbol id="i-settings" viewBox="0 0 24 24"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="i-terminal" viewBox="0 0 24 24"><path d="M12 19h8"/><path d="m4 17 6-6-6-6"/></symbol><symbol id="i-server" viewBox="0 0 24 24"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></symbol><symbol id="i-key-round" viewBox="0 0 24 24"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></symbol><symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/><path d="M20 2v4"/><path d="M22 4h-4"/><circle cx="4" cy="20" r="2"/></symbol><symbol id="i-gauge" viewBox="0 0 24 24"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></symbol><symbol id="i-git-branch" viewBox="0 0 24 24"><path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/></symbol><symbol id="i-book-open" viewBox="0 0 24 24"><path d="M12 5v16"/><path d="M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z"/></symbol><symbol id="i-library" viewBox="0 0 24 24"><path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol><symbol id="i-plug" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M15 8V2"/><path d="M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1z"/><path d="M9 8V2"/></symbol><symbol id="i-key" viewBox="0 0 24 24"><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></symbol><symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></symbol></defs></svg>
+
+<form class="demo" aria-label="Mockup controls, not part of the product" onsubmit="return false">
+  <b>Mockup</b>
+  <label>Situation <select id="d-state"></select></label>
+  <label>When you move one <select id="d-save"><option value="ok">it saves</option><option value="fail">the box doesn't answer</option><option value="stale">the list changed elsewhere</option><option value="reread">it saves, models can't be re-read</option></select></label>
+  <label>Window <select id="d-w"><option value="full">full width</option><option value="800">narrowest (800)</option></select></label>
+  <label>Theme <select id="d-theme"><option value="light">light</option><option value="dark">dark</option></select></label>
+  <label><input type="checkbox" id="d-notes" checked> Design notes</label>
+</form>
+
+<div class="win" id="win">
+  <nav class="rail" aria-label="Settings sections" id="rail"><h2>Settings</h2></nav>
+  <div class="main">
+    <div class="top">
+      <div class="f"><svg aria-hidden="true"><use href="#i-search"/></svg><input disabled placeholder="Find a setting…" aria-label="Search settings" title="Not part of this mockup"></div>
+      <button disabled aria-label="Close settings" title="Not part of this mockup"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+    <main class="scroll" tabindex="-1">
+      <div class="panel">
+        <h1>Background work</h1>
+
+        <section id="g-order" aria-labelledby="h-order">
+          <h2 class="gh" id="h-order">Provider order<span class="new">New</span></h2>
+          <div class="card">
+            <div class="intro">
+              <p class="help">For each job, Manta uses the first provider in your list with a model of the right size. If none has one, it uses the next stronger model available.</p>
+              <p class="keep">Your chats, tasks, agents and routines keep their own model, whatever the order.</p>
+            </div>
+            <ol id="list" aria-labelledby="h-order"></ol>
+            <div><p class="saved" id="saved" role="status"></p><p class="help" id="order-foot"></p></div>
+          </div>
+          <p class="sr" role="status" id="announce"></p>
+        </section>
+
+        <section id="g-use" aria-labelledby="h-use">
+          <h2 class="gh" id="h-use">Which model does what<span class="new">New</span></h2>
+          <div class="card">
+            <ul id="use" aria-labelledby="h-use"></ul>
+            <p class="help">Titles, handoffs and summaries use the Summary model, set under Models.</p>
+          </div>
+        </section>
+
+        <section id="g-load" aria-labelledby="h-load">
+          <h2 class="gh" id="h-load">Provider order<span class="new">New</span></h2>
+          <div class="card" id="load"></div>
+        </section>
+
+        <section id="g-budget" aria-labelledby="h-budget">
+          <h2 class="gh" id="h-budget">Budget</h2>
+          <div class="card" id="budget">
+            <p class="help">Shared knowledge uses models on its own. This is the one budget for it; it never touches what you run yourself.</p>
+            <p class="saved" id="b-saved" role="status"></p>
+            <div class="srow">
+              <div>Background work on plans<p class="help" id="b-plans"></p></div>
+              <div class="seg" role="group" aria-label="Background work on plans" id="b-level"><button type="button" aria-pressed="false">Off</button><button type="button" aria-pressed="false">Light</button><button type="button" aria-pressed="true">Normal</button></div>
+            </div>
+            <div class="srow" id="b-busyrow">
+              <div><label for="b-busy">Keep running when my plan is busy</label><p class="help">Background work still stays within its share, but no longer waits when your own usage is high.</p></div>
+              <input class="sw" type="checkbox" id="b-busy">
+            </div>
+            <form class="srow" id="b-cap" novalidate>
+              <div><label for="b-usd">API keys: daily cap</label><p class="help" id="b-caphelp">0 turns background work off on API keys.</p></div>
+              <div class="cap"><span aria-hidden="true">$</span><input id="b-usd" inputmode="decimal" autocomplete="off" value="5.00" aria-describedby="b-caphelp"><button class="btn" disabled>Save cap</button></div>
+            </form>
+          </div>
+          <div class="card" id="budget-none"><p class="help">No model providers are connected yet. The order, the models and the budget appear here once you connect one under Accounts.</p></div>
+        </section>
+      </div>
+    </main>
+  </div>
+</div>
+
+<aside class="notes">
+  <h2>Design notes (not part of the product)</h2>
+  <ul>
+    <li><b>New, asked for:</b> the provider order, and the read-only list of which model does what.</li>
+    <li><b>Unchanged:</b> everything under Budget. It only gains its heading.</li>
+    <li><b>Keyboard:</b> Tab to an arrow, then Enter or Space. Focus stays with the provider you are moving.</li>
+    <li>Providers, models, times and amounts are made up.</li>
+  </ul>
+</aside>
+
+<script>
+const $=id=>document.getElementById(id);
+const ico=n=>`<svg aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const SECTIONS=[["General","settings"],"SETUP",["Box","terminal"],["Servers","server"],["Accounts","key-round"],["Models","sparkles"],["Background work","gauge"],"AGENT",["Sessions","git-branch"],["Knowledge","book-open"],["Research sources","library"],["Files","folder"],["Extensions","plug"],["Secrets","key"],["Voice","mic"]];
+for(const s of SECTIONS)$("rail").insertAdjacentHTML("beforeend",typeof s==="string"?`<p>${s}</p>`:`<button type="button" ${s[0]==="Background work"?'aria-current="page"':'disabled title="Not part of this mockup"'}>${ico(s[1])}${s[0]}</button>`);
+
+// ---- made-up providers; a model is [name, strength 1 light, 2 standard, 3 strong], cheapest first within a strength
+const SUB="Subscription",PAY="Pay per token";
+const P={
+  claude:{name:"Claude",bill:SUB,models:[["Haiku 5.5",1],["Sonnet 5.5",2],["Opus 5.6",3]]},
+  chatgpt:{name:"ChatGPT",bill:SUB,models:[["GPT-6.3 mini",1],["GPT-6.3",2],["GPT-6.3 pro",3]]},
+  go:{name:"OpenCode Go",bill:SUB,models:[["DeepSeek V4 Flash",1],["GLM-5.2",2]]},
+  router:{name:"OpenRouter",bill:PAY,models:[["Gemini 3 Flash",1],["Gemini 3 Pro",3]]},
+  strong:{name:"OpenRouter",bill:PAY,models:[["Gemini 3 Pro",3]]},
+  home:{name:"Home server",bill:PAY,models:[["Qwen 3.5 small",1]]},
+  long:{name:"Shared engineering gateway for the whole company (Europe)",bill:PAY,models:[["Mistral Large 4 Instruct, 128k context, reviewed build",3]]},
+};
+const LIMIT=t=>({s:"at-limit",reset:t});
+const STATES={
+  several:{label:"Several providers",ids:["claude","chatgpt","go","router"],custom:1},
+  first:{label:"Order never set",ids:["claude","chatgpt","go","router"]},
+  limit:{label:"First one at its limit",ids:["claude","chatgpt","go","router"],custom:1,st:{claude:LIMIT("2h10m")}},
+  signedout:{label:"First one signed out",ids:["claude","chatgpt","go","router"],custom:1,st:{claude:{s:"signed-out"}}},
+  added:{label:"OpenRouter just connected",ids:["chatgpt","claude","router"],custom:1},
+  gap:{label:"First one has no strong model",ids:["go","claude","chatgpt"],custom:1},
+  costly:{label:"First one has only a strong model",ids:["strong","claude","chatgpt"],custom:1},
+  one:{label:"One provider",ids:["claude"]},
+  none:{label:"None connected",ids:[]},
+  nofit:{label:"Nothing fits some work",ids:["home"]},
+  allout:{label:"Every provider skipped",ids:["claude","chatgpt","router"],custom:1,st:{claude:LIMIT("2h10m"),chatgpt:{s:"signed-out"},router:{s:"no-credit"}}},
+  other:{label:"Not responding, no models ticked, long names",ids:["long","chatgpt","go","claude"],custom:1,st:{chatgpt:{s:"unavailable"},go:{s:"no-model"}}},
+  loading:{label:"Loading",ids:[]},
+  error:{label:"Couldn't load",ids:[]},
+  older:{label:"Box not updated yet",ids:["claude","router"]},
+};
+// what a skipped provider says: the words Accounts uses, then what ends it
+const SKIP={
+  "at-limit":s=>["warn",`Plan limit used up · resets in ${s.reset}`,"skipped until then"],
+  "signed-out":()=>["danger","Sign-in expired","skipped until you sign in again under Accounts"],
+  "no-credit":()=>["danger","Out of credit","skipped until you add credit"],
+  "unavailable":()=>["danger","Not responding","skipped until it answers"],
+  "no-model":()=>["quiet","No models to use","skipped until one is ticked as Sub under Models"],
+};
+// Manta's own work: [words, strength needed, never on a weaker model]
+const JOBS=[["Checking changes to agents",3],["Writing rules and skills",3,1],["Checking learned preferences",2],["Grading test runs",2],["Tidying project notes",2],["Checking what a failed task already did",2],["Learning from finished work",1]];
+
+let S,order,st,custom,busy=false;
+const ready=id=>(st[id]?.s??"ready")==="ready";
+// The plan's rule (§5): the smallest strength that is enough, then down the order.
+function pick([,need,strict]){
+  for(const n of strict||need===1?[need]:[need,need-1]){
+    const fits=order.filter(ready).map(id=>({id,m:P[id].models.find(m=>m[1]>=n)})).filter(x=>x.m);
+    if(!fits.length)continue;
+    fits.sort((a,b)=>a.m[1]-b.m[1]);
+    return {...fits[0],weaker:n<need};
+  }
+  return null;
+}
+const names=a=>a.length<2?a.join(""):a.slice(0,-1).join(", ")+" and "+a.at(-1);
+function work(){
+  const groups=new Map();
+  for(const j of JOBS){
+    const p=pick(j);let why="";
+    if(!p)why=order.some(ready)?"None of the providers it can use now has a strong enough model. Manta doesn't do this until one has.":"Every provider above is skipped right now. Manta doesn't do this until one is back.";
+    else if(p.weaker)why="A lighter model than this work normally gets. No provider has a stronger one it can use now.";
+    else{
+      const over=order.slice(0,order.indexOf(p.id)).filter(ready);
+      const say=(ids,one,many)=>ids.length?`${names(ids.map(id=>P[id].name))} ${ids.length>1?"come":"comes"} first but ${ids.length>1?many:one}`:"";
+      why=[say(over.filter(id=>!P[id].models.some(m=>m[1]>=j[1])),"has no model strong enough.","have no model strong enough."),
+        say(over.filter(id=>P[id].models.some(m=>m[1]>=j[1])),"only has stronger models than this work needs.","only have stronger models than this work needs.")].filter(Boolean).join(" ");
+    }
+    const k=(p?p.id+p.m[0]:"-")+why;
+    if(!groups.has(k))groups.set(k,{p,why,jobs:[]});
+    groups.get(k).jobs.push(j[0]);
+  }
+  return [...groups.values()];
+}
+function drawUse(){
+  $("use").innerHTML=work().map(g=>`<li class="use">${g.p?`<div class="m">${g.p.m[0]}<small>${P[g.p.id].name}</small></div>`:`<span class="pill" data-tone="warn">No model now</span>`}<ul>${g.jobs.map(j=>`<li>${j}</li>`).join("")}</ul>${g.why?`<p class="help why">${g.why}</p>`:""}</li>`).join("");
+}
+function buildList(){
+  $("list").innerHTML=order.map(id=>{
+    const p=P[id],sk=ready(id)?null:SKIP[st[id].s](st[id]);
+    return `<li class="row" data-id="${id}"><span class="pos"></span><div><div class="nm">${p.name}${sk?`<span class="pill" data-tone="${sk[0]}">${sk[1]}</span>`:""}</div><p class="help">${p.bill}${sk?" · "+sk[2]:""}</p></div>${order.length>1?`<div class="mv"><button type="button" class="ib" data-d="-1" aria-label="Move ${p.name} up" title="Move ${p.name} up">${ico("arrow-up")}</button><button type="button" class="ib" data-d="1" aria-label="Move ${p.name} down" title="Move ${p.name} down">${ico("arrow-down")}</button></div>`:""}</li>`}).join("");
+  place();
+}
+// moves the rows that are there (focus and the row itself survive), then renumbers
+function place(){
+  const ol=$("list");
+  order.forEach((id,i)=>{
+    const li=ol.querySelector(`[data-id="${id}"]`);
+    if(ol.children[i]!==li)ol.moveBefore?ol.moveBefore(li,ol.children[i]):ol.insertBefore(li,ol.children[i]);
+    li.querySelector(".pos").textContent=i+1;
+  });
+  enable();
+  $("order-foot").textContent=order.length===1?"Only one provider is connected, so there is nothing to put in order.":custom?"A provider you connect later joins at the end.":"You haven't changed the order yet, so subscriptions come first.";
+}
+function enable(){
+  $("list").querySelectorAll(".row").forEach((li,i,all)=>li.querySelectorAll(".ib").forEach(b=>b.disabled=busy||(b.dataset.d==="-1"?i===0:i===all.length-1)));
+}
+function say(text,tone="ok"){$("saved").dataset.tone=tone;$("saved").textContent=text}
+function focusRow(id,d){
+  const li=$("list").querySelector(`[data-id="${id}"]`),same=li.querySelector(`[data-d="${d}"]`);
+  (same.disabled?li.querySelector(`[data-d="${-d}"]`):same).focus({preventScroll:true});li.scrollIntoView({block:"nearest"});
+}
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+$("list").addEventListener("click",async e=>{
+  const b=e.target.closest(".ib");if(!b||b.disabled||busy)return;
+  const scene=S,id=b.closest(".row").dataset.id,d=+b.dataset.d,i=order.indexOf(id),before=order.slice(),wasCustom=custom,mode=$("d-save").value;
+  [order[i],order[i+d]]=[order[i+d],order[i]];
+  busy=true;say("");place();$("list").setAttribute("aria-busy","true");$("use").setAttribute("aria-busy","true");
+  await wait(350);
+  if(S!==scene)return; // the situation was switched meanwhile
+  busy=false;$("list").removeAttribute("aria-busy");$("use").removeAttribute("aria-busy");
+  if(mode==="fail"||mode==="stale"){
+    order=before;custom=wasCustom;place();
+    say(mode==="fail"?"Couldn't save the new order: the box didn't answer. The list is back to how it was; try again.":"Not saved: the providers changed since you opened this. This is the current list; make your change again.","error");
+  }else{
+    custom=1;place();
+    if(mode==="ok"){drawUse();say("Saved")}else say("Saved, but the models below couldn't be read again. They update when you reopen this page.");
+    $("announce").textContent="";$("announce").textContent=`${P[id].name} moved to position ${i+d+1} of ${order.length}`;
+  }
+  focusRow(id,d);
+});
+
+function show(){
+  const key=$("d-state").value;S={...STATES[key]};order=S.ids.slice();st=S.st??{};custom=S.custom;busy=false;
+  const plain=["loading","error"].includes(key),none=key==="none",older=key==="older";
+  $("g-order").hidden=$("g-use").hidden=plain||none||older;
+  $("g-load").hidden=!plain;$("budget").hidden=none;$("budget-none").hidden=!none;$("h-budget").hidden=none||older;
+  $("list").removeAttribute("aria-busy");$("use").removeAttribute("aria-busy");say("");$("announce").textContent="";
+  if(!plain&&!none){buildList();drawUse()}
+  if(key==="loading")$("load").innerHTML=`<div aria-busy="true"><span class="sr">Loading providers</span></div>`.replace("<div",'<div style="display:grid;gap:14px"').replace("</div>",[120,90,140].map(w=>`<span class="sk" style="width:${w}px"></span>`).join("")+"</div>");
+  if(key==="error")$("load").innerHTML=`<div class="err" role="alert"><span>Couldn't load your providers: the box didn't answer.</span><button type="button" class="btn">Try again</button></div>`;
+  const ids=plain?["claude","router"]:order,subs=ids.filter(i=>P[i].bill===SUB).map(i=>P[i].name),pays=ids.filter(i=>P[i].bill===PAY).map(i=>P[i].name);
+  $("b-level").parentElement.hidden=$("b-busyrow").hidden=!subs.length;$("b-cap").hidden=!pays.length;
+  $("b-plans").textContent=`${subs.join(", ")} · Uses spare plan quota only: up to 5% of a week and 10% of a 5-hour window on Normal (2% and 5% on Light).`;
+  $("b-caphelp").textContent=`${pays.join(", ")} · 0 turns background work off on API keys.`;
+  $("b-saved").textContent="";
+}
+$("load").addEventListener("click",e=>{if(e.target.closest(".btn")){$("d-state").value="loading";show();setTimeout(()=>{if($("d-state").value==="loading"){$("d-state").value="several";show()}},900)}});
+
+// ---- the existing budget controls, enough to press
+const bsay=(t,tone="ok")=>{$("b-saved").dataset.tone=tone;$("b-saved").textContent=t};
+$("b-level").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;for(const x of $("b-level").children)x.setAttribute("aria-pressed",x===b);$("b-busyrow").hidden=b.textContent==="Off";bsay(`Background work on plans set to ${b.textContent}.`)});
+$("b-busy").addEventListener("change",e=>bsay(e.target.checked?"Background work will keep running when your plan is busy.":"Background work will wait when your plan is busy."));
+let cap="5.00";
+$("b-usd").addEventListener("input",e=>$("b-cap").querySelector("button").disabled=e.target.value.trim()===cap);
+$("b-cap").addEventListener("submit",e=>{e.preventDefault();const v=$("b-usd").value.trim();if(!/^\d+(\.\d{1,2})?$/.test(v)||+v>100)return bsay(+v>100?"The cap can't be more than $100.":"Use a dollar amount with up to two decimals, for example 5.00.","error");cap=(+v).toFixed(2);$("b-usd").value=cap;$("b-cap").querySelector("button").disabled=true;bsay(`API-key daily cap set to $${cap}.`)});
+
+// ---- mockup controls
+for(const [k,v] of Object.entries(STATES))$("d-state").add(new Option(v.label,k));
+const q=new URLSearchParams(location.search);
+const set=(id,v)=>{if(v&&[...$(id).options].some(o=>o.value===v))$(id).value=v};
+set("d-state",q.get("state"));set("d-theme",q.get("theme")??(matchMedia("(prefers-color-scheme:dark)").matches?"dark":"light"));set("d-w",q.get("w"));set("d-save",q.get("save"));$("d-notes").checked=q.get("notes")!=="0";
+const look=()=>{document.documentElement.dataset.theme=$("d-theme").value;$("win").dataset.w=$("d-w").value;document.body.dataset.notes=$("d-notes").checked?1:0};
+for(const id of ["d-theme","d-w","d-notes"])$(id).addEventListener("change",look);
+$("d-state").addEventListener("change",show);
+look();show();
+</script>
+</body>
+</html>

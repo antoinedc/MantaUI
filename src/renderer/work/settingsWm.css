@@ -960,3 +960,50 @@
     margin-top: 0;
   }
 }
+
+/* ---- Background work: the provider order and which model does what (settings/ProviderOrderCard.tsx) --------------------------------------------------------- */
+/* The two lists are rows of the group's card: the list itself adds no padding, each of its items is a row. */
+:root .wm-set .wm-card > ol.wm-order,
+:root .wm-set .wm-card > ul.wm-use {
+  display: grid;
+  gap: 1px;
+  list-style: none;
+  padding: 0;
+  background: none;
+}
+:root .wm-set .wm-order > li,
+:root .wm-set .wm-use > li {
+  background: var(--card);
+  min-width: 0;
+}
+:root .wm-set .wm-order > li {
+  padding: 12px 18px;
+}
+:root .wm-set .wm-use {
+  container: wm-use / inline-size;
+}
+:root .wm-set .wm-use > li {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 5fr);
+  gap: 2px 20px;
+  align-items: baseline;
+  padding: 14px 18px;
+}
+:root .wm-set .wm-use .wm-pill {
+  justify-self: start;
+}
+:root .wm-set .wm-use-why {
+  grid-column: 2;
+}
+:root .wm-set .wm-use[aria-busy="true"] > li > * {
+  opacity: 0.5;
+}
+@container wm-use (max-width: 440px) {
+  :root .wm-set .wm-use > li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  :root .wm-set .wm-use-why {
+    grid-column: 1;
+  }
+}

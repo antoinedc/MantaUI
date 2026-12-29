@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type KeyboardEvent } from "react";
 import {
   X,
   Search,
@@ -33,6 +33,8 @@ import { ServersCard } from "./settings/ServersCard";
 import { ResearchSourcesCard } from "./settings/ResearchSourcesCard";
 import { BackgroundWorkCard } from "./settings/BackgroundWorkCard";
 import { AutonomyCard } from "./settings/AutonomyCard";
+import { GroupCard, SectionLabelContext } from "./settings/GroupCard";
+import { ProviderOrderCard } from "./settings/ProviderOrderCard";
 import { openBackgroundWorkSettings } from "./useBackgroundStatus";
 import { AddPhonePanel } from "./AddPhonePanel";
 import { ReclaimRow } from "./ReclaimRow";
@@ -252,28 +254,6 @@ const SECTION_ICONS: Record<SettingSectionId, typeof SettingsIcon> = {
   secrets: Key,
   voice: Mic,
 };
-
-// A --card surface with a micro-caps group heading (BET-461 §4). The chrome
-// (--card bg, --border edge, --r-lg radius, 12px v / 16px h padding) lives on
-// the Card primitive; GroupCard keeps only its group title + the space-y gap
-// between its entries (BET-531).
-// The active section's name: it is the page's heading, so a group of the same name does not repeat it.
-const SectionLabelContext = createContext<string | undefined>(undefined);
-
-function GroupCard({ title, danger = false, children }: {
-  title?: string;
-  danger?: boolean;
-  children: ReactNode;
-}) {
-  // A small heading over a hairline card whose children are rows.
-  const sectionLabel = useContext(SectionLabelContext);
-  return (
-    <section className="wm-group">
-      {title && title !== sectionLabel && <h2 className="wm-group-h">{title}</h2>}
-      <div className={`wm-card${danger ? " wm-card-danger" : ""}`}>{children}</div>
-    </section>
-  );
-}
 
 /**
  * ONE row of the About update list, for ONE target (stage 4, BET-1099).
@@ -1274,11 +1254,7 @@ export function Settings({
       );
     }
     if (section === "background") {
-      return (
-        <GroupCard>
-          <BackgroundWorkCard />
-        </GroupCard>
-      );
+      return <ProviderOrderCard budget={<BackgroundWorkCard />} />;
     }
     // Brings its own layout; with the switch on it frames itself in a group's card, and only when it has something to show.
     if (section === "sessions") return <AutonomyCard />;
