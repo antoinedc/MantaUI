@@ -5,7 +5,8 @@
 //   - `{ mantaPins: { mode, show, marks, reveal } }` from the app (accepted only from `parent`) turns adding a note (`mode`) on or off, says whether the person's notes are open (`show`: the markers are drawn, the page
 //     works as usual) and which spots to draw. The script resolves each mark in THIS document (the agent's
 //     marked id, else, on the version the pin was made on, its path, else its text quote) and draws numbered markers (buttons, in a closed shadow root, so they are in the tab order and the page's CSS can't reach them)
-//     and a dashed outline round each marked spot. It answers `{ placed: { results: [{ key, how, x, y }] } }`: where each mark was found (`how`: "id", "path", "quote", or "none" = not placed).
+//     and a dashed outline round each marked spot. It answers `{ placed: { results: [{ key, how, x, y }] } }`: where each mark was found (`how`: "id", "path", "quote", "none" = not placed, or "away" = it
+//     was made on another screen of a declared page). On a declared page a mark whose element is not displayed is not drawn.
 //   - while the markers are drawn, the person's Esc is `{ esc: true }` and does not reach the page: the app goes back one step (note, then adding or the list). With no notes open Esc is the page's.
 //   - in Comment mode a click does not reach the page: its own handlers and its links never run (`click`, `mousedown`, `pointerdown`, … are stopped in the capture phase of `window`, before any listener the page
 //     added later; Enter and Space on a focused control too). A real click (`isTrusted`) is reported as `{ pin: { x, y, rect, anchor } }`: where, and the element under it: its marked id, its tag, a short CSS path, the
@@ -238,13 +239,18 @@ export function pinFrame(window, document, parent, kit, canvas) {
     for (var i = 0; i < marks.length; i++) {
       var m = marks[i];
       var hit = resolve(m);
+      var unseen = views.length > 0 && !(hit.el && kit.showing(hit.el));
+      if (unseen && m.screen && kit.elsewhere(m.screen, views)) {
+        results.push({ key: m.key, how: "away" });
+        continue;
+      }
       if (!hit.el) {
         results.push({ key: m.key, how: "none" });
         continue;
       }
       var at = placeOf(m, hit);
       results.push({ key: m.key, how: hit.how, x: round(at.x + 12), y: round(at.y + 12) });
-      if (!show) continue;
+      if (!show || unseen) continue;
       var view = canvas ? canvas.clip(hit.el) : null;
       var seen = view ? inset(at.rect, view) : "";
       if ((m.anchor.id || m.state === "ask") && seen !== null) {
@@ -288,7 +294,10 @@ export function pinFrame(window, document, parent, kit, canvas) {
     var hit = resolve(m);
     if (!hit.el) return false;
     var r = hit.el.getBoundingClientRect();
-    say({ pin: describe(hit.el, r.left + r.width / 2, r.top + r.height / 2) });
+    var pin = describe(hit.el, r.left + r.width / 2, r.top + r.height / 2);
+    // a spot that can't be seen was not noted on this screen
+    if (views.length && !kit.showing(hit.el)) delete pin.screen;
+    say({ pin: pin });
     return true;
   }
 
@@ -311,13 +320,14 @@ export function pinFrame(window, document, parent, kit, canvas) {
     var turn = ++opening;
     function at(failed) {
       var hit = resolve(m);
-      if (hit.el && canvas) canvas.reveal(hit.el);
+      // (a screen that could not be put back leaves the element hidden: there is nowhere to move the boards to)
+      if (hit.el && canvas && (!views.length || kit.showing(hit.el))) canvas.reveal(hit.el);
       if (hit.el && hit.el.scrollIntoView) hit.el.scrollIntoView({ block: "center" });
       if (failed) sayPlaced();
       else render();
       if (!hit.el && !failed) return;
       if (m.state === "ask") return void askPin(m);
-      var spot = hit.el ? placeOf(m, hit) : { x: (window.innerWidth || 0) / 2 - 12, y: 28 };
+      var spot = hit.el && (!views.length || kit.showing(hit.el)) ? placeOf(m, hit) : { x: (window.innerWidth || 0) / 2 - 12, y: 28 };
       var out = { key: m.key, x: round(spot.x + 12), y: round(spot.y + 12) };
       if (failed && failed.length) out.failed = failed;
       say({ spot: out });
@@ -347,6 +357,7 @@ export function pinFrame(window, document, parent, kit, canvas) {
     observed = true;
     window.addEventListener("resize", later);
     window.addEventListener("load", later);
+    window.addEventListener("change", later, true); // a screen switched by a radio and CSS alone changes no attribute
     if (window.ResizeObserver) new window.ResizeObserver(later).observe(document.documentElement);
     if (window.MutationObserver && document.body) new window.MutationObserver(later).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
   }

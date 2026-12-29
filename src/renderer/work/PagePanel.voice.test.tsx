@@ -21,7 +21,7 @@ beforeAll(() => installPageShims(() => {}));
 
 const got = (n: N): ArtifactGet => ({
   row: rowOf(n), context: null, availability: "available",
-  page: { url: URLS[n], lineage: "lin_onboarding", version: n, latestId: "art_p3", versions: [3, 2, 1].map((v) => ({ id: `art_p${v}`, version: v, createdAt: rowOf(v as N).createdAt })), feedback: [{ id: "headline" }] },
+  page: { url: URLS[n], lineage: "lin_onboarding", version: n, latestId: "art_p3", versions: [3, 2, 1].map((v) => ({ id: `art_p${v}`, version: v, createdAt: rowOf(v as N).createdAt })), feedback: [{ id: "headline", ask: "Right headline?" }] },
 });
 
 const anchor = (over: Record<string, unknown> = {}) => ({ tag: "h1", path: "html > body:nth-of-type(1) > h1:nth-of-type(1)", text: "Get paid faster", quote: { exact: "Get paid faster", prefix: "", suffix: "" }, ox: 0.5, oy: 0.5, ...over });
@@ -104,6 +104,14 @@ describe("notes on a page by voice", () => {
     await press(byText(notesList(), /^Attach to a spot$/));
     await fromFrame({ pin: { x: 1, y: 2, rect: { x: 0, y: 0, w: 1, h: 1 }, anchor: anchor({ tag: "li" }) } });
     expect(notes()[0].anchor).toMatchObject({ tag: "li" });
+  });
+
+  it("a note left by voice on the open note's place keeps that place's screen (a declared page)", async () => {
+    await open();
+    act(() => putNote(LINEAGE, { n: 1, version: 3, anchor: anchor() as PageNote["anchor"], text: "on the limit", screen: { state: "full" }, screenNames: ["Sandbox limit reached"], voices: [], sent: null }));
+    await run("show_note", { which: "1" }, spot(1));
+    await run("leave_note", { text: "Also bigger" });
+    expect(notes().at(-1)).toMatchObject({ text: "Also bigger", screen: { state: "full" }, screenNames: ["Sandbox limit reached"] });
   });
 
   it("a whole-page note is sent to the agent as 'Whole page', without any page data", async () => {

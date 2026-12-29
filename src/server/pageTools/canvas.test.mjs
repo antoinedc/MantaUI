@@ -338,3 +338,14 @@ test("boards re-drawn by the page's script keep the view the person chose, and f
   const r = f.$("section:nth-of-type(2)").getBoundingClientRect();
   assert.ok(Math.abs(r.left + r.width / 2 - 550) < 0.5, "the name zooms to the new board");
 });
+
+test("a note whose screen could not be put back does not move the boards to a spot that isn't shown", async () => {
+  const f = await boot(page(4));
+  f.$("p").style.display = "none";
+  f.drag(f.$("[data-manta-board]"), -2000, 0);
+  const before = f.view();
+  f.send({ mantaPins: { mode: false, show: true, views: [{ name: "state", values: [["ok", ""], ["full", ""]] }], marks: [{ ...mark, state: "draft", screen: { state: "full" } }], reveal: { key: "note:1", seq: 1 } } });
+  await wait();
+  assert.equal(f.told.filter((m) => m.spot).at(-1).spot.failed[0], "state", "the note still opens, saying what could not be set");
+  assert.deepEqual(f.view(), before);
+});

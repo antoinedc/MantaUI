@@ -9,9 +9,9 @@
 //
 // Checks, in light and dark: the marked spots are drawn dashed with a hollow number in adding mode and not otherwise; in adding mode a real click on a link and on a button reaches nothing of the page (its handlers,
 // the link, its own navigation) and opens the note popover instead; a link request that a page (or the renderer) makes while adding mode is on opens NOTHING, the main process's gate refusing it; a free pin and a
-// marked spot (with the agent's question); the voice-note button is there; Send makes ONE message with the notes, the page's words in a fenced page-provided block; a new version arrives, the Notes list opens by
-// itself, and on it one note is RESOLVED (found by its marked id), one found by its text, one NOT PLACED; fetch() is still blocked; and a real click on a link outside adding mode still reaches the (stubbed)
-// system browser. Exits 1 on a failed check.
+// marked spot (with the agent's question); the voice-note button is there; Send makes ONE message with the notes, the page's words in a fenced page-provided block; a new version arrives, the Notes list stays shut, and in it one note is RESOLVED (found by its marked id), one found by its text, one NOT PLACED; fetch() is still blocked; and a real click on a link outside adding mode still reaches the (stubbed)
+// system browser. Then, on docs/screens/servers/freestyle-mockup.html served and read by the box's code (step 1b): a note made on "Sandbox limit reached" says so in the list, a note on a line only one screen shows is not drawn on the usual case, the first reopens
+// that screen from the list without any other button being pressed, and names a screen that can no longer be chosen. Exits 1 on a failed check.
 
 const { app, BrowserWindow, ipcMain, nativeTheme } = require("electron");
 const { execFileSync } = require("node:child_process");
@@ -34,7 +34,12 @@ const check = (name, ok, detail = "") => {
   if (!ok) failed += 1;
   process.stdout.write(`[wm-pins-electron] ${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}\n`);
 };
-const IDS = { v1: "1".repeat(64), v2: "2".repeat(64), v3: "3".repeat(64), v4: "4".repeat(64) };
+// what a page can do to look at the markers: read its own closed shadow root, if it asks for it (it is no secret: the page can fake every pin anyway)
+const MARKER_HOOK = `<script>
+  const attach = Element.prototype.attachShadow;
+  Element.prototype.attachShadow = function (init) { return (window.__pinShadow = attach.call(this, { ...init, mode: "open" })); };
+</script>`;
+const IDS = { v1: "1".repeat(64), v2: "2".repeat(64), v3: "3".repeat(64), v4: "4".repeat(64), mock: "5".repeat(64) };
 
 function bundle(entry, name) {
   const outfile = path.join(os.tmpdir(), `wm-pins-${process.pid}-${name}.cjs`);
@@ -48,10 +53,8 @@ const pageHtml = (v) => `<!doctype html><html><head><meta charset="utf-8"><title
   h1 { font-size: 28px; margin: 0 0 8px } a { color: #1d5fd6 } button { font: inherit; padding: 6px 12px }
   .step { padding: 10px 14px; border: 1px solid #d6dbe4; border-radius: 10px; margin: 8px 0; max-width: 460px }
 </style>
+${MARKER_HOOK}
 <script>
-  // what a page can do to look at the markers: read its own closed shadow root, if it asks for it (it is no secret: the page can fake every pin anyway)
-  const attach = Element.prototype.attachShadow;
-  Element.prototype.attachShadow = function (init) { return (window.__pinShadow = attach.call(this, { ...init, mode: "open" })); };
   window.__clicks = { any: 0, ext: 0, nav: 0, intro: 0 };
   window.__esc = 0;
 </script></head><body>
@@ -91,6 +94,11 @@ app.whenReady().then(async () => {
   await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
   BASE = `https://127.0.0.1:${server.address().port}`;
   for (const v of ["v1", "v2", "v3", "v4"]) await store.write(IDS[v], pageHtml(v).replaceAll("${BASE}", BASE));
+
+  const { readPageViews } = bundle(path.join(ROOT, "src/server/work/pageViews.mjs"), "views");
+  const mockup = fs.readFileSync(path.join(ROOT, "docs/screens/servers/freestyle-mockup.html"), "utf8");
+  const mockupViews = readPageViews(mockup).views;
+  await store.write(IDS.mock, mockup.replace("<head>", `<head>${MARKER_HOOK}`));
 
   for (const scheme of ["light", "dark"]) {
     nativeTheme.themeSource = scheme;
@@ -312,7 +320,7 @@ app.whenReady().then(async () => {
     await shot("after-send");
     await js(`document.querySelector('${P} dialog.wm-pnotes').hidePopover()`);
 
-    // ---- a new version arrives: the list opens by itself; v4 on screen, notes resolved and not placed ----
+    // ---- a new version arrives: the list stays shut; v4 on screen, notes resolved and not placed ----
     await js(`(() => { const get = window.api.artifactsGet; window.api.artifactsGet = async (a) => { const r = await get(a.id === "art_p4" ? { id: "art_p3" } : a);
         const v4 = { id: "art_p4", version: 4, createdAt: Date.now() - 60000 };
         if (a.id === "art_p4") return { ...r, row: { ...r.row, id: "art_p4", createdAt: v4.createdAt }, page: { ...r.page, url: ${JSON.stringify(`${BASE}/artifact-pages/${IDS.v4}`)}, version: 4, latestId: "art_p4", versions: [v4, ...r.page.versions] } };
@@ -320,8 +328,7 @@ app.whenReady().then(async () => {
       window.api.artifactsSeen({ id: "art_p3" }); })()`);
     await until(`document.querySelectorAll('${P} .wm-pmenu .wm-pmi').length === 4`, "v4 in the version menu", 6000);
     await sleep(600);
-    check(`${scheme}: a new version arriving opens the Notes list by itself, under its button`, await js(`(() => { const l = document.querySelector('${P} dialog.wm-pnotes'); const b = document.querySelector('${P} .wm-pnotes-btn').getBoundingClientRect(); const r = l.getBoundingClientRect(); return l.matches(':popover-open') && (Math.abs(r.left - b.left) <= 2 || Math.abs(r.right - (innerWidth - 8)) <= 2) && r.top - b.bottom >= 0 && r.top - b.bottom <= 10; })()`));
-    await js(`document.querySelector('${P} dialog.wm-pnotes').hidePopover()`);
+    check(`${scheme}: a new version arriving leaves the Notes list shut`, await js(`!document.querySelector('${P} dialog.wm-pnotes').matches(':popover-open')`));
     await js(`document.querySelectorAll('${P} .wm-pmenu .wm-pmi')[0].click()`);
     await until(`document.querySelector('${P} iframe').src.endsWith('${IDS.v4}')`, "v4 in the frame");
     await sleep(1200);
@@ -356,6 +363,67 @@ app.whenReady().then(async () => {
     check(`${scheme}: not adding, a real click on a link reaches the page and the system browser, once`, c.ext === 1 && systemOpened.length === 1 && systemOpened[0] === "https://example.com/setup", JSON.stringify({ c, systemOpened }));
     await shot("notes-closed");
 
+    // ---- step 1b: a note keeps its screen (a fresh renderer, so no note of the run above is left) ----
+    await new Promise((ok) => { win.webContents.once("did-finish-load", ok); win.webContents.reload(); });
+    await until(`!!document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"]')`, "the row is on Home again");
+    await js(`(() => { window.__sent = [];
+      const get = window.api.artifactsGet; window.api.artifactsGet = async (a) => { const r = await get(a); return r.page ? { ...r, page: { ...r.page, url: ${JSON.stringify(`${BASE}/artifact-pages/${IDS.mock}`)}, feedback: [], views: ${JSON.stringify(mockupViews)} } } : r; };
+      const send = window.api.artifactsSendFeedback; window.api.artifactsSendFeedback = (a) => { window.__sent.push(a); return send(a); }; })()`);
+    await js(`document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"] .wm-aact button').click()`);
+    await until(`!!document.querySelector('${P}[open] iframe')`, "the mockup opens");
+    await sleep(1500);
+    if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
+    const choose = (value) => inFrame(`(() => { const s = document.getElementById("d-state"); s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    const stateNow = () => inFrame(`document.getElementById("page").dataset.result`);
+    await choose("full");
+    await sleep(400);
+    // every press of a control that is not a declared choice: reopening must add none
+    await inFrame(`(() => { window.__pressed = []; document.addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) window.__pressed.push(b.textContent); }, true); })()`);
+    await press(BTN);
+    await sleep(600);
+    await inFrame(`document.querySelector("#sandboxes .why, #sandboxes p").scrollIntoView({ block: "center" })`);
+    await realClick("#sandboxes .why, #sandboxes p");
+    await addNote("Make it calmer");
+    // a second note on a line only the "later" screen shows: it stays in the page's HTML, hidden, on every other screen
+    await choose("later");
+    await sleep(500);
+    await inFrame(`document.querySelector("#later").scrollIntoView({ block: "center" })`);
+    await realClick("#later");
+    await addNote("Say when this comes");
+    const drawn = async () => (await markers())?.map((m) => m.label);
+    check(`${scheme}: on its own screen the second note's marker is drawn`, (await drawn())?.includes("Note 2") === true, JSON.stringify(await drawn()));
+    await press(BTN); // Done
+    await choose("running");
+    await sleep(500);
+    await press(BTN);
+    await sleep(700);
+    const row = () => js(`(() => { const l = document.querySelector('${P} dialog.wm-pnotes'); return { heads: [...l.querySelectorAll('.wm-pn-sec')].map((h) => h.textContent), where: l.querySelector('.wm-pn-w')?.textContent ?? "" }; })()`);
+    let r = await row();
+    check(`${scheme}: the note's row says its screen, and it is not under Not placed`, /on “Sandbox limit reached”/.test(r.where) && !r.heads.includes("Not placed"), JSON.stringify(r));
+    const usual = await drawn();
+    check(`${scheme}: on the usual case the marker of the note on the "later" line is not drawn (the other note's spot is on this screen too)`, !!usual && usual.includes("Note 1") && !usual.includes("Note 2"), JSON.stringify(usual));
+    await shot("screen-list");
+    const openRow = async () => { await js(`document.querySelector('${P} dialog.wm-pnotes .wm-pn-i').click()`); await sleep(1500); };
+    await openRow();
+    const seen = await inFrame(`(() => { const e = document.querySelector("#sandboxes .why, #sandboxes p"); return !!e && e.checkVisibility() && document.getElementById("page").dataset.result; })()`);
+    check(`${scheme}: opening it from the list shows the limit screen, visibly, and pressed no button`, seen === "servers-full" && (await editor())?.open && (await inFrame("window.__pressed")).length === 0, JSON.stringify({ seen, pressed: await inFrame("window.__pressed") }));
+    await shot("screen-reopened");
+    await press(`${P} dialog.wm-pnote-pop button[aria-label="Close"]`);
+    await sleep(600);
+    // the screen can no longer be chosen
+    await choose("running");
+    await inFrame(`document.querySelector('#d-state option[value="full"]').remove()`);
+    await openRow();
+    const said = await js(`document.querySelector('${P} dialog.wm-pnote-pop [role="status"]')?.textContent ?? ""`);
+    check(`${scheme}: a screen that can't be reopened is named, and the note opens anyway`, said === "Couldn’t switch the page back to “Sandbox limit reached”." && (await editor())?.open && (await stateNow()) === "servers-running", said);
+    await shot("screen-failed");
+    await press(`${P} dialog.wm-pnote-pop button[aria-label="Close"]`);
+    await sleep(600);
+    await js(`document.querySelector('${P} dialog.wm-pnotes').hidePopover()`);
+    await js(`document.querySelector('${P} .wm-pcomposer button[aria-label^="Send"]').click()`);
+    await until("window.__sent.length === 1", "the send");
+    const msg = (await js("window.__sent"))[0]?.text ?? "";
+    check(`${scheme}: the message carries the screen inside the page-provided block`, /```page-provided\n(   .*\n)*?   screen: "Sandbox limit reached"/.test(msg), msg.slice(0, 500));
     win.destroy();
   }
   server.close();
