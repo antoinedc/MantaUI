@@ -38,7 +38,25 @@ export function createPlugin({ core, store, gateway, config, provider, listWith,
     state.save();
   }
   const refused = (e) => account.refused(e);
-  const images = createImages({ provider, state, releaseRoot: () => m.releaseRoot, settings: () => ({ ...settings, home: m.home }), now, log, refused, ...(m.home ? { commands: boxCommands(m.home, machine), rights: m.rights ?? boxRights } : {}), ...(skills ? { skills } : {}) });
+  const building = new Set();
+  const failedAt = new Map(); // projectId → when its last build failed
+  /** Builds or rebuilds the project's image in the background, if it is out of date. */
+  function rebuild(projectId, repoDir) {
+    if (account.blocked() || building.has(projectId) || now() - failedAt.get(projectId) < BUILD_RETRY_MS) return;
+    building.add(projectId);
+    images
+      .ensure(projectId, { repoDir, ref: "HEAD" })
+      .then(
+        () => failedAt.delete(projectId),
+        (e) => {
+          // no room just now is no failed build: `images` asks for it again once a workspace is free
+          if (provider.refusal(e) !== "busy") failedAt.set(projectId, now());
+          log("error", `project ${projectId}: its snapshot is not built: ${e.message}`);
+        },
+      )
+      .finally(() => building.delete(projectId));
+  }
+  const images = createImages({ provider, state, releaseRoot: () => m.releaseRoot, settings: () => ({ ...settings, home: m.home }), now, log, refused, ...(m.home ? { commands: boxCommands(m.home, machine), rights: m.rights ?? boxRights } : {}), ...(skills ? { skills } : {}), rebuild });
   const account = createAccount({ keyFile: m.keyFile, usedFile: m.usedKeyFile, state, refusal: provider.refusal, listWith, idle: () => machines.idle() && images.idle(), changed: images.forget, onRefused, now, log });
   const machines = createMachines({
     provider,
@@ -54,15 +72,13 @@ export function createPlugin({ core, store, gateway, config, provider, listWith,
     acquireMs: m.acquireMs,
     log,
     refused,
+    freed: () => images.freed(),
     stamp: account.stamp,
     settle: account.settle,
     jobLive: (jobId) => Boolean(store.liveRuns?.().some((r) => r.run.jobId === jobId)),
   });
   // after `core.restore()`, which runs as soon as this plugin is returned
   const first = setImmediate(() => void machines.start());
-
-  const building = new Set();
-  const failedAt = new Map(); // projectId → when its last build failed
 
   return {
     /**
@@ -71,19 +87,7 @@ export function createPlugin({ core, store, gateway, config, provider, listWith,
      */
     prepare(projectId, { repoDir }) {
       const ready = Boolean(images.ready(projectId));
-      if (!account.blocked() && !building.has(projectId) && !(now() - failedAt.get(projectId) < BUILD_RETRY_MS)) {
-        building.add(projectId);
-        images
-          .ensure(projectId, { repoDir, ref: "HEAD" })
-          .then(
-            () => failedAt.delete(projectId),
-            (e) => {
-              failedAt.set(projectId, now());
-              log("error", `project ${projectId}: its snapshot is not built: ${e.message}`);
-            },
-          )
-          .finally(() => building.delete(projectId));
-      }
+      rebuild(projectId, repoDir);
       return { ready };
     },
     async submitted(runKey, login) {

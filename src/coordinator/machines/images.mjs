@@ -1,13 +1,14 @@
 // One image per project: this box's release, pinned Node and OpenCode, the project cloned and installed, the worker service.
 // No credential, and nothing running in it. Rebuilt when the lock file, the release or the recipe changes; the old one is deleted
 // after the new one has started a machine. A copy on a user's own server whose install failed is also made again, 6 hours later;
-// one that found no room there is tried again at a launch 10 minutes later.
+// One that found no room there is made again as soon as a workspace is free (`freed`); after a restart, at a launch.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers";
 import { promisify } from "node:util";
 import { OPENCODE_V2_VERSION } from "../../../scripts/opencode-v2/version.mjs";
 import { gitRun } from "../../server/gitExec.mjs";
@@ -60,10 +61,12 @@ export async function packRelease(root, file) {
   await promisify(execFile)("tar", ["-czf", file, "-C", root, ...RELEASE_PATHS.filter((p) => existsSync(join(root, p)))], { timeout: 300000 });
 }
 
-export function createImages({ provider, state, releaseRoot, settings, git = gitRun, now = Date.now, ulid = newUlid, log = () => {}, refused = () => {}, commands = async () => null, skills = null, rights = async () => ({}) }) {
+export function createImages({ provider, state, releaseRoot, settings, git = gitRun, now = Date.now, ulid = newUlid, log = () => {}, refused = () => {}, commands = async () => null, skills = null, rights = async () => ({}), rebuild = () => {} }) {
   const building = new Map(); // projectId → promise
   const fullAt = new Map(); // projectId → when its build found the account full
   const again = new Map(); // projectId → { copy, done }: its failed install being tried again, while `copy` still serves launches
+  const noRoom = new Map(); // projectId → what to do once a workspace is free: its build found none
+  let frees = 0; // how often one was freed
   const out = async (dir, ...args) => (await git(["-C", dir, ...args], { timeoutMs: 300000 })).stdout.trim();
 
   /**
@@ -162,17 +165,36 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
     state.save();
   }
 
+  function retryNoRoom() {
+    const due = [...noRoom.values()];
+    noRoom.clear();
+    for (const retry of due) retry();
+  }
+
+  /** `since`: `frees` when the try began: a workspace freed during it is not waited for. */
+  function waitForRoom(projectId, since, retry) {
+    noRoom.set(projectId, retry);
+    // (after the refused try has been put away, here and by whoever asked for it)
+    if (since !== frees) setImmediate(retryNoRoom);
+  }
+
   /** In the background: no launch waits for it. */
   function tryAgain(projectId, p, copy) {
     // stamped before the try: one that ends in an error, or is cut by a restart, waits as long as one whose install fails again
     copy.at = now();
     state.save();
+    const since = frees;
     const done = build(projectId, p)
       .catch((e) => {
         if (provider.refusal(e) === "full") fullAt.set(projectId, now());
         if (provider.refusal(e) === "busy") {
           copy.at = now() - FAILED_INSTALL_WAIT_MS + NO_ROOM_WAIT_MS;
           state.save();
+          waitForRoom(projectId, since, () => {
+            copy.at = now() - FAILED_INSTALL_WAIT_MS; // due at once
+            state.save();
+            rebuild(projectId, p.repoDir);
+          });
         }
         refused(e);
         log("error", `project ${projectId}: its failed install is not tried again: ${e.message}`);
@@ -199,8 +221,10 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
         }
         // (a plain error: a remembered refusal must not pause the account again)
         if (now() - fullAt.get(projectId) < FULL_WAIT_MS) throw new Error("the account was full at its last snapshot build: not tried again within the hour");
+        const since = frees;
         return build(projectId, p).catch((e) => {
           if (provider.refusal(e) === "full") fullAt.set(projectId, now());
+          if (provider.refusal(e) === "busy") waitForRoom(projectId, since, () => rebuild(projectId, p.repoDir));
           throw e;
         });
       };
@@ -218,6 +242,11 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
     idle: () => building.size === 0 && again.size === 0,
     /** The key changed: what its account refused says nothing about the new one. */
     forget: () => fullAt.clear(),
+    /** A workspace is free: the builds that found no room are asked for again. */
+    freed() {
+      frees++;
+      retryNoRoom();
+    },
     ready: (projectId) => state.data.snapshots[projectId]?.current ?? null,
     /** A machine started from the image `imageId`: if that is the newest, the ones before it go. */
     async started(projectId, imageId) {
