@@ -188,6 +188,8 @@ final class ChatSessionStore: ObservableObject {
     @Published private(set) var rows: [TranscriptRow] = []
     /// What side chats add to this conversation; nil: nothing (off, or an older box).
     private var asks: TranscriptAsks?
+    /// The questions a side chat card at the end of the transcript stands for.
+    private var cardQuestionIDs: Set<String> = []
     /// Set on a side chat's internal step (`ChatTranscriptMapper.withoutBriefs`).
     var hidesBriefs = false
     /// The messages of the earlier parts shown above the live one.
@@ -1290,7 +1292,7 @@ final class ChatSessionStore: ObservableObject {
             running: running,
             permission: newestPermission,
             planExitQuestion: newestPlanQuestion,
-            question: newestQuestion,
+            question: drawnQuestion,
             pendingPrompts: pendingPrompts,
             // A background job's read-only chat has nothing to hand off from.
             handoff: mutationPolicy == .readOnlyJob ? nil : handoffRow,
@@ -2327,6 +2329,11 @@ final class ChatSessionStore: ObservableObject {
         Self.splitQuestions(questions).generic
     }
 
+    /// The question drawn as the transcript's own card.
+    private var drawnQuestion: QuestionRequest? {
+        Self.splitQuestions(questions.filter { !cardQuestionIDs.contains($0.id) }).generic
+    }
+
     /// The newest plan_exit question, when one is pending.
     var newestPlanQuestion: QuestionRequest? {
         Self.splitQuestions(questions).planExit
@@ -2335,7 +2342,7 @@ final class ChatSessionStore: ObservableObject {
     /// True when at least one blocking card (permission / plan / question) is
     /// present, driving the one-time scroll-to-bottom on arrival (BET-1214).
     var hasBlockingCard: Bool {
-        newestPermission != nil || newestPlanQuestion != nil || newestQuestion != nil
+        newestPermission != nil || newestPlanQuestion != nil || drawnQuestion != nil
     }
 
     /// The pure transition rule for the one-time auto-scroll when a blocking
@@ -2569,6 +2576,14 @@ extension ChatSessionStore {
     func updateAsks(_ new: TranscriptAsks?) {
         guard asks != new else { return }
         asks = new
+        rebuildBlocks()
+    }
+
+    /// The box also sends a question it holds in the old form, for older apps: with its card shown, that form is
+    /// a second copy.
+    func updateCardQuestions(_ ids: Set<String>) {
+        guard cardQuestionIDs != ids else { return }
+        cardQuestionIDs = ids
         rebuildBlocks()
     }
 

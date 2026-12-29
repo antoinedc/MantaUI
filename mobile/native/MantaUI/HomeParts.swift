@@ -297,6 +297,9 @@ private struct DecisionRow: View {
         }
     }
 
+    /// The side chat the link below names: said once.
+    private var linkedLine: String? { lineLinks?.found[decision.key]?.title }
+
     private var card: some View {
         VStack(alignment: .leading, spacing: Metrics.spacing.sp2) {
             Text(caption)
@@ -306,7 +309,7 @@ private struct DecisionRow: View {
                 .font(.manta(size: Metrics.type.body, weight: .semibold))
                 .foregroundColor(tokens.tx1)
                 .accessibilityAddTraits(.isHeader)
-            if let about = decision.about {
+            if let about = decision.about, about != linkedLine.map({ "on “\($0)”" }) {
                 Text(about)
                     .font(.manta(size: Metrics.type.small))
                     .foregroundColor(tokens.tx3)

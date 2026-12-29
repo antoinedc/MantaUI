@@ -887,6 +887,9 @@ private struct ChatScreenContent: View {
             // A link added to a row makes it taller.
             keepBottomAfterCardResize()
         }
+        .onChange(of: lineCards.model?.shownQuestionIDs ?? [], initial: true) { _, ids in
+            store.updateCardQuestions(ids)
+        }
         .onChange(of: lineCards.stopped) { _, stopped in
             if !stopped { stoppedSend.reset() }
         }

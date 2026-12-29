@@ -115,6 +115,24 @@ final class ChatStreamMergeTests: XCTestCase {
         XCTAssertEqual(store.questions.map(\.id), ["q1"], "a pending question must show on open")
     }
 
+    /// The box sends a question it holds in the old form too: with its side chat card shown, only that card asks it.
+    func testAQuestionWithACardIsNotDrawnASecondTime() async {
+        let stream = TestStreamControl()
+        let eventStore = MantaEventStore(stream: stream, tokenProvider: { nil }, serverProvider: { nil })
+        stream.inject(#"{"kind":"stream","sub":"questions","sessionId":"ses","payload":{"questions":[{"id":"sq_1","sessionID":"","questions":[]}]}}"#)
+        let store = ChatSessionStore(
+            sessionId: "ses",
+            eventStore: eventStore,
+            api: MantaAPIClient(serverURL: URL(string: "https://127.0.0.1")!, tokenProvider: { nil }, session: Self.failingSession()), mutationPolicy: .allowed
+        )
+        await Task.yield()
+        XCTAssertTrue(store.hasBlockingCard, "without a card the old form is the only way to answer")
+        store.updateCardQuestions(["sq_1"])
+        XCTAssertFalse(store.hasBlockingCard)
+        store.updateCardQuestions([])
+        XCTAssertTrue(store.hasBlockingCard)
+    }
+
     /// The optimistic `running = true` `send()` set must NOT be clobbered by an
     /// unrelated frame while the box hasn't yet confirmed running. Once the box
     /// reports running, the snapshot is authoritative; a real turnComplete
