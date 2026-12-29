@@ -70,7 +70,11 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   two hours without movement, then two hours later; 15 minutes after the second try it shows under Needs you ("Manta couldn't get this
   going"). A wait without `until` is looked at after 7 days. Tries start again only when the user writes about the line, a run is tied to it
   or `start` opens its conversation, or `wait`/`needs` is said; never for a sub-line.
-- `read.mjs`: the list's data. State, first that applies: open question card (`needs`); ended (`done`/`earlier`); running; `needs`; a wait
+- `read.mjs` `find` (`asks:find {sessionId} | {question}`, side chats capability `side-chats-1`): `{project, ask, title, messageId?}` (`title`: the surviving line's) or `null`
+  (side chats off for that project, or nothing matches). By conversation: the line it is the working one of, through handoffs and merges; a
+  task's or main conversation is no line's. By question: the ask on the card's link, or the one whose work item (`held`) has that id. `messageId` only for a line done on the spot: where to
+  open the main conversation. No model call, no transcript read.
+- `read.mjs`: the list's data (`runs[].sessionId` is a task's conversation, absent when unknown). State, first that applies: open question card (`needs`); ended (`done`/`earlier`); running; `needs`; a wait
   still due (`waiting`); last run didn't finish (`stopped`); tries used up (`needs`); else `waiting`. A working conversation with a
   background command or subagent running is running, and is not picked up. A failed, stopped or paused newest run is "didn't finish" only
   until the conversation that got the result has completed a turn after it (`../conversationWork.mjs`). The chat supervisor also watches the

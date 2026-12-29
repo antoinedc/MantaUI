@@ -1128,13 +1128,13 @@ export function resolveForgeOwner(projects, parentDirectory) {
 // `projectPatterns` (the project's own block rules) and `selfReport` (only drives a line of the result text) stay on the box too.
 // `ending` / `continueAfter` / `gateFailed` are the ending gate's marks (spec 2026-11-26 §4.3): server-only.
 // (`noSlot` is sent: the app counts the box's places with it, `takesBoxSlot`.)
-function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, neverRules: _never, queued: _queued, requeue: _rq, placeAttempt: _pa, reportedStarted: _rep, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, askRef: _ar, askPending: _ap, askNote: _an, ...rest }) {
+function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, projectSecrets: _ps, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, neverRules: _never, queued: _queued, requeue: _rq, placeAttempt: _pa, reportedStarted: _rep, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, askRef: _ar, askPending: _ap, askNote: _an, ...rest }) {
   // `modelUsed`: the model the task ran on ("provider/model"), for the cards and Fleet's Details
   const modelUsed = jobModelOf(rest);
   // (a resume in flight keeps the paused record's own copies in `launch.restore`)
   const restore = rest.launch?.restore;
   if (restore && typeof restore === "object") {
-    const { projectPatterns: _rp, selfReport: _rs, neverRules: _rn, ...kept } = restore;
+    const { projectPatterns: _rp, projectSecrets: _rps, selfReport: _rs, neverRules: _rn, ...kept } = restore;
     return { ...rest, launch: { ...rest.launch, restore: kept }, modelUsed };
   }
   return { ...rest, modelUsed };
@@ -3107,7 +3107,7 @@ export async function compactJobsStore(deps = {}) {
 // A record superseded by a confirmed successor is history, so it also drops what only a continuation or a resume of ITS OWN round could use
 // (`basePermission`, `projectPatterns`, `autonomyPolicy` — the successor inherited its own copies) and the progress strip.
 // `prompt` and `result` stay: they are the round's own text (the learner and the cards read them).
-const SUPERSEDED_DROPS = ["basePermission", "projectPatterns", "autonomyPolicy", "activity"];
+const SUPERSEDED_DROPS = ["basePermission", "projectPatterns", "projectSecrets", "autonomyPolicy", "activity"];
 
 /**
  * The slim form of a record, or the SAME object when there is nothing to drop. Pure; idempotent.
@@ -4006,14 +4006,22 @@ export async function resumeJob(id, deps = {}) {
         const pp = buildProjectPatterns(project.entries);
         if (pp.error) return { ok: false, error: pp.error };
         const homeDir = deps.home ?? homedir();
+        const projectSecrets = peek.architect
+          ? []
+          : await projectSecretsFor(deps, {
+              workspace: peek.tmuxSession ?? resolveChainOwner(await deps.listProjects(), peek.parentSessionID, deps)?.tmuxSession ?? null,
+              project: peek.project,
+              parentDirectory: peek.parentDirectory,
+            });
         autonomy = {
+          projectSecrets,
           key: policyKey(current.policy),
           policy: normalizePolicy(current.policy),
           projectPatterns: pp,
           // the Architect's ruleset comes from its own builder on resume too: nothing survives from the old attempt but the stamp
           permission: peek.architect
             ? normalizeJobRuleset(buildArchitectRuleset({ policy: current.policy, agentDir: peek.agentDir ?? null, home: homeDir, projectPatterns: pp, sessionID: nextChildId }), { allowQuestion: true })
-            : normalizeJobRuleset([...base, ...jobRules(current.policy, { base, home: homeDir, agentDir: peek.agentDir ?? null, projectPatterns: pp, sessionID: nextChildId }), ...trackerAllows(peek, { specialist: true })], { allowQuestion: true }),
+            : normalizeJobRuleset([...base, ...jobRules(current.policy, { base, home: homeDir, agentDir: peek.agentDir ?? null, projectPatterns: pp, sessionID: nextChildId, projectSecrets }), ...trackerAllows(peek, { specialist: true })], { allowQuestion: true }),
           text: taskPromptSection(current.policy, project.promptEntries),
         };
       }
@@ -5670,6 +5678,20 @@ export async function reconcileTaskQuestions(deps = {}) {
   }
 }
 
+/**
+ * The project secret files `task` (`{workspace, project, parentDirectory}`) is given (secretAccess.mjs `taskFiles`). When
+ * they can't be told the task starts without them (its commands are refused those files), and the log says why.
+ */
+async function projectSecretsFor(deps, task) {
+  if (!deps.projectSecretFiles) return [];
+  try {
+    return await deps.projectSecretFiles(task);
+  } catch (e) {
+    console.warn(`[delegate] couldn't tell the project secrets of a task in ${task.parentDirectory}: ${e?.message ?? e}`);
+    return [];
+  }
+}
+
 // A specialist task's told / blocked / exceeded actions, judged against the policy THIS attempt ran under (and the project
 // commands it was started with). `resultText` is this attempt's final message (null: none to read a self-report from).
 function actionsOf(job, messages, deps, resultText) {
@@ -5680,6 +5702,7 @@ function actionsOf(job, messages, deps, resultText) {
     policy: job.autonomyPolicy,
     home: deps.home ?? homedir(),
     projectPatterns: Array.isArray(job.projectPatterns) ? job.projectPatterns : [],
+    projectSecrets: Array.isArray(job.projectSecrets) ? job.projectSecrets : [],
     sessionID: job.childSessionID,
     agentDir: job.agentDir ?? null,
     resultText,
@@ -8612,10 +8635,13 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     const agentDir = typeof input?.agentDir === "string" && input.agentDir ? input.agentDir : null;
     // The child session's id is minted before its rules: the rules name the secrets folder of exactly this session.
     const childSessionID = tracked?.operation.childSessionId ?? preminted?.childSessionId ?? mintSessionId();
+    const projectSecrets = specialist && !architect
+      ? await projectSecretsFor(deps, { workspace: tmuxSession, project: askerFieldsOf(input).project, parentDirectory })
+      : [];
     let jobPermission = architect
       ? normalizeJobRuleset(buildArchitectRuleset({ policy: autonomyNow, agentDir, home, projectPatterns: projectPatternsNow, sessionID: childSessionID }), { allowQuestion: true })
       : specialist
-        ? normalizeJobRuleset([...(basePermission ?? []), ...jobRules(autonomyNow, { base: basePermission ?? [], home, agentDir, projectPatterns: projectPatternsNow, sessionID: childSessionID })], { allowQuestion: true })
+        ? normalizeJobRuleset([...(basePermission ?? []), ...jobRules(autonomyNow, { base: basePermission ?? [], home, agentDir, projectPatterns: projectPatternsNow, sessionID: childSessionID, projectSecrets })], { allowQuestion: true })
         : basePermission;
     if (tracked) jobPermission = [...(jobPermission ?? []),
       { permission: "request_context", pattern: "*", action: "allow" },
@@ -8692,6 +8718,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
             autonomyKey: policyKey(autonomyNow),
             autonomyPolicy: normalizePolicy(autonomyNow),
             projectPatterns: projectPatternsNow,
+            ...(projectSecrets.length > 0 ? { projectSecrets } : {}),
             ...(agentDir ? { agentDir } : {}),
           }
         : {}),
@@ -9952,6 +9979,7 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
           autonomyKey: prepared.autonomy.key,
           autonomyPolicy: prepared.autonomy.policy,
           projectPatterns: prepared.autonomy.projectPatterns,
+          projectSecrets: prepared.autonomy.projectSecrets,
           toldActions: undefined,
           blockedActions: undefined,
           exceededActions: undefined,
@@ -10004,6 +10032,7 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
               autonomyKey: job.autonomyKey,
               autonomyPolicy: job.autonomyPolicy,
               projectPatterns: job.projectPatterns,
+              projectSecrets: job.projectSecrets,
               toldActions: job.toldActions,
               blockedActions: job.blockedActions,
               exceededActions: job.exceededActions,

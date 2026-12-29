@@ -165,12 +165,13 @@ test("a working conversation's question is also the main conversation's, under t
 
 test("a question of a task the working conversation started is the ask's question too", async (t) => {
   const w = await box(t);
-  const { work } = await w.line();
+  const { ask, work } = await w.line();
   const job = { id: "job1", name: "shop", agentName: "dev", status: "running", parentSessionID: work, childSessionID: "ses_child", parentDirectory: "/repo" };
   w.jobs = [job];
   await w.engine.link({ kind: "run", ref: job.id, fromSession: work });
   const { id } = await w.questions.capture(FORM("ses_child"), job);
   assert.deepEqual(await places(w, work), [[id], [id], [id]]);
+  assert.deepEqual(await w.side.asksRead.find({ question: id }), { project: PROJECT, ask, title: "Gift cards" });
   await answered(w, w.questions.answer(id, [["Sell them in the shop"]]));
   assert.deepEqual(w.sent.map((s) => s.task), ["job1"]);
   assert.deepEqual(await places(w, work), [[], [], []]);
@@ -359,6 +360,7 @@ test("a question held on an item of a line makes that line need the user, under 
   const { ask, work } = await w.line();
   const { id } = await heldItem(w, work);
   const open = await lineOf(w, ask);
+  assert.equal((await w.side.asksRead.find({ question: id })).ask, ask);
   assert.deepEqual([open.state, open.line, open.question, open.held], ["needs", "Where to sell them?", { id, text: "Where to sell them?", held: true }, [id]]);
   // no card was made of it
   assert.deepEqual(await places(w, work), [[], [], []]);
@@ -372,6 +374,7 @@ test("a question held on an item of a line makes that line need the user, under 
   const after = await lineOf(w, ask);
   assert.notEqual(after.state, "needs");
   assert.deepEqual([after.question, after.held], [undefined, undefined]);
+  assert.equal(await w.side.asksRead.find({ question: id }), null);
   assert.equal(w.tracker.fleetView({ only: "waits" }).waits.length, 0, "Home has nothing left either");
 });
 

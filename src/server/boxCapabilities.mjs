@@ -84,6 +84,8 @@ export const BOX_CAPABILITIES = Object.freeze([
   // `page-changes-1` (docs/superpowers/specs/2026-12-28-visual-mockups-technical.md P1.4): the box keeps a person's notes and changes on a page:
   // `artifacts:page-changes` / `-write` / `-sent` / `-checked`, and the `page.changes` event.
   "page-changes-1",
+  // `side-chats-1` (docs/superpowers/specs/2026-12-28-iphone-side-chats.md §2): `asks:list`, `asks:seen`, `asks.changed`, `asks:find` and `runs[].sessionId`.
+  "side-chats-1",
 ]);
 
 export const CAPABILITY_ID_PATTERN = /^[a-z0-9-]+-\d+$/;

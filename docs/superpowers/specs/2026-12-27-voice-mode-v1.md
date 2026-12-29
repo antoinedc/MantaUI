@@ -213,9 +213,14 @@ on: { speechStart(), speechEnd(), words({ turn, text, final }), turnEnd({ turn }
 
 ## 6. Answers and the settings
 
-An answer by voice is shown for 4 s, then sent. The **box** holds the timer. It is stopped by Don't send, by "no", "stop" or
-"don't send", by another answer (which replaces it), and by the call ending: not sent, the question stays open. Speech during
-the 4 s holds it until the words are understood.
+An answer by voice is shown for 4 s, then sent. The **box** holds the timer. Speech during the 4 s holds it until the words are
+understood. After words, it goes only if they are a clear yes ("oui", "vas-y", "c'est bon") or ask for another command other
+than going back and stopping the talk. Anything else drops it, words for someone else and words Manta can't act on included, as
+do Don't send, another answer (which replaces it) and the call ending: not sent, the question stays open. Noise without words
+only delays it. It stays stoppable while the box reads whether the question is still open, until the engine is called.
+
+The question shown is forgotten once the window reports another view, project or page (opening a note is not a move); the next
+answer shows a question again and asks which option. An answer already on hold is not affected.
 
 **A tap is needed** when any of these is true (`spokenPick` in `src/server/tracker/settle.mjs`, pure):
 

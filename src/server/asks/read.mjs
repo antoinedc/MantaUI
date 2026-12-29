@@ -1,5 +1,5 @@
-// The list of asks behind side chats: `asks:list` and `asks:seen` (wire types src/shared/askTypes.ts). Made on every read from the ask record
-// and the box's own facts: no model call, no transcript.
+// The list of asks behind side chats: `asks:list`, `asks:find` and `asks:seen` (wire types src/shared/askTypes.ts). Made on every read from the
+// ask record and the box's own facts: no model call, no transcript.
 import { RequestError, refuse } from "../requests/errors.mjs";
 import { NOW_MAX, isWaiting, textProblem } from "./text.mjs";
 
@@ -39,6 +39,7 @@ const endedAt = (job) => job.finishedAt ?? job.createdAt ?? 0;
  * @param {() => Promise<object[]>} deps.runs  the run records; throws when they can't be read
  * @param {(id: string) => Promise<object|null>} deps.card  one stored question card
  * @param {(sessionID: string) => string} deps.liveSession  where a conversation is now, after handoffs
+ * @param {(sessionID: string) => object|null} deps.askOfSession  the ask a conversation is the working one of, through handoffs and merges
  * @param {(sessionID: string) => Promise<{state: string, session?: {directory?: string}}>} deps.readSession
  * @param {() => Iterable<string>} [deps.runningSessions]  the conversations running a turn now
  * @param {() => Map<string, object[]>} [deps.held]  ask id → the tracker's questions on its items (questions.mjs `heldByAsk`)
@@ -47,7 +48,7 @@ const endedAt = (job) => job.finishedAt ?? job.createdAt ?? 0;
  * @param {(project: string) => object[] | Promise<object[]>} [deps.finishes]  the finish sentences of the last 7 days, passed through
  */
 export function createAsksRead({
-  store, lineEnabled, publish, runs, card, liveSession, readSession, runningSessions = () => [], inBackground = async () => false, completedSince = async () => false, finishes = () => [],
+  store, lineEnabled, publish, runs, card, liveSession, askOfSession, readSession, runningSessions = () => [], inBackground = async () => false, completedSince = async () => false, finishes = () => [],
   held = () => new Map(), now = Date.now,
 }) {
   const folders = new Map(); // session -> {cwd, at}; the app reads the list on every change
@@ -61,6 +62,10 @@ export function createAsksRead({
   }
 
   const withMerged = (a) => [a, ...store.mergedInto(a.id).flatMap(withMerged)];
+
+  /** For a line done on the spot (no conversation of its own): the message of the main conversation that opened it. */
+  const openedAt = (ask, family) =>
+    ask.work_session ? null : (ask.opened_message ?? family.flatMap((a) => store.messagesOf(a.id)).filter((m) => m.how === "opened").sort((x, y) => x.at - y.at)[0]?.message_id);
 
   /** Everything the record holds about one ask, the asks merged into it included. */
   function gather(ask, jobs) {
@@ -132,7 +137,7 @@ export function createAsksRead({
     else if (queued) line = sub ?? "Waiting to start";
     else line = "Manta is picking this up"; // nothing says why it doesn't move: the sweep asks (work.mjs)
 
-    const messageId = work ? null : (ask.opened_message ?? family.flatMap((a) => store.messagesOf(a.id)).filter((m) => m.how === "opened").sort((x, y) => x.at - y.at)[0]?.message_id);
+    const messageId = openedAt(ask, family);
 
     return {
       id: ask.id,
@@ -148,7 +153,12 @@ export function createAsksRead({
       ...(state === "waiting" && isWaiting(ask, now()) && ask.wait_until ? { until: ask.wait_until } : {}),
       seen: ask.seen_at !== null,
       open: { sessionId: work ?? liveSession(ask.home_session), ...(messageId ? { messageId } : {}) },
-      runs: mine.map((r) => ({ id: r.job.id, line: runLine(r.job, r.said, agents, carried.get(r.job.id) === true), state: r.job.status })),
+      runs: mine.map((r) => ({
+        id: r.job.id,
+        ...(r.job.childSessionID ? { sessionId: r.job.childSessionID } : {}),
+        line: runLine(r.job, r.said, agents, carried.get(r.job.id) === true),
+        state: r.job.status,
+      })),
     };
   }
 
@@ -209,6 +219,18 @@ export function createAsksRead({
         filed: store.filed(project, FILED_MAX),
         finishes: await finishes(project),
       };
+    },
+
+    /** The line a conversation or a question (a card, or a work item with a question held on it) belongs to, or null. */
+    async find({ sessionId, question }) {
+      let ask;
+      if (question) {
+        const askId = store.link("card", question)?.ask_id ?? [...held()].find(([, waits]) => waits.some((w) => w.itemId === question))?.[0];
+        ask = askId ? store.survivor(askId) : null;
+      } else ask = askOfSession(sessionId);
+      if (!ask || !(await lineEnabled(ask.project_slug))) return null;
+      const messageId = openedAt(ask, withMerged(ask));
+      return { project: ask.project_slug, ask: ask.id, title: ask.title, ...(messageId ? { messageId } : {}) };
     },
 
     async seen(askId) {

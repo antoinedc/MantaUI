@@ -29,7 +29,41 @@ const byRequestId = (rows) => rows.sort((a, b) => a.request.requestId.localeComp
 const noBackend = () => refuse("unavailable", "Request tracking is unavailable on this box", 503);
 // The configured writer is whichever cheap model the box picked; many of them wrap the requested JSON in one Markdown code
 // fence. Strip exactly that wrapper before the strict parse (anything else around the JSON is still refused there).
-export function unfence(raw) { const m = typeof raw === "string" ? /^\s*```(?:json)?[ \t]*\n([\s\S]*?)\n\s*```\s*$/.exec(raw) : null; return m ? m[1] : raw; }
+export function unfence(raw) { const m = typeof raw === "string" ? /^\s*```(?:json)?[ \t]*\r?\n([\s\S]*?)\n\s*```\s*$/i.exec(raw) : null; return m ? m[1] : raw; }
+
+// Every place a reply quotes the question: [the object holding quote/start/end, the text it claims to be from].
+function quotes(kind, value, packet) {
+  const list = (v) => (Array.isArray(v) ? v : []);
+  return kind === "intent"
+    ? list(value?.intents).map((i) => [i?.span, packet.source.text])
+    : list(value?.answers).flatMap((a) => list(a?.findings)).map((f) => [f, packet.source.parts.find((p) => p.partId === f?.partId)?.text]);
+}
+
+// The attribution models copy quotes well but count UTF-16 offsets badly. The quoted words are the evidence, so offsets that
+// don't match are recomputed from them: the verbatim occurrence nearest the claimed start. Anything else (a quote that isn't
+// in the text, a reply that isn't JSON) is left as it is for the strict parse to refuse.
+export function locateQuotes(kind, raw, packet) {
+  let value;
+  try { value = JSON.parse(raw); } catch { return raw; } // parseExtraction refuses it
+  for (const [s, text] of quotes(kind, value, packet)) {
+    if (typeof text !== "string" || typeof s?.quote !== "string" || !s.quote || !Number.isInteger(s.start) || !Number.isInteger(s.end)) continue;
+    if (s.end - s.start === s.quote.length && text.slice(s.start, s.end) === s.quote) continue;
+    let best = -1;
+    for (let at = text.indexOf(s.quote); at >= 0; at = text.indexOf(s.quote, at + 1)) if (best < 0 || Math.abs(at - s.start) < Math.abs(best - s.start)) best = at;
+    if (best >= 0) { s.start = best; s.end = best + s.quote.length; }
+  }
+  return value;
+}
+
+// What the failure line says about a question, to count the causes: its size, the model, how long it took, and whether the
+// reply was refused over words that aren't in the text. Never the quote or the reply.
+function failureDetails(kind, packet, asked, error) {
+  const details = [`${(Buffer.byteLength(JSON.stringify(packet)) / 1024).toFixed(1)} KB`];
+  if (asked.startedAt !== undefined) details.push(`${((asked.endedAt - asked.startedAt) / 1000).toFixed(1)} s`, asked.model);
+  const unverified = ["Tracking couldn't verify the source spans", "Tracking couldn't verify the finding source"].includes(error?.message);
+  if (unverified && quotes(kind, asked.reply, packet).some(([s, text]) => typeof text === "string" && typeof s?.quote === "string" && !text.includes(s.quote))) details.push("quote not in the text");
+  return `(${details.join(", ")})`;
+}
 
 // The lead's last reply goes to the attribution model as a bounded excerpt: its tail, where a proposal ends up, at most
 // PRECEDING_ASSISTANT_MAX UTF-8 bytes and never splitting a character.
@@ -49,7 +83,8 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
   let calls = 0;
   let revived = false;
   const waiting = [];
-  async function model(kind, packet, sessionId, instruction = null) {
+  // `asked`, when given, is filled with the model's name and when the call started and ended (the wait for a slot not counted).
+  async function model(kind, packet, sessionId, instruction = null, asked = {}) {
     if (calls >= 2) await new Promise((resolve) => waiting.push(resolve));
     calls++;
     const controller = new AbortController();
@@ -57,13 +92,15 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
     try {
       const writer = await resolveWriter(sessionId);
       if (!writer) refuse("tracking_unavailable", "No connected attribution model is available", 503);
+      asked.model = `${writer.providerID}/${writer.modelID}`;
+      asked.startedAt = performance.now();
       const pending = Promise.resolve().then(() => generate({ instruction: instruction ?? extractionInstruction(kind, packet), model: writer, signal: controller.signal }));
       // An ignored abort must not let a third live provider call enter. The
       // caller gets a deadline; the provider slot is held until transport settles.
       pending.then(() => { calls--; waiting.shift()?.(); }, () => { calls--; waiting.shift()?.(); });
       return await Promise.race([pending, new Promise((_, reject) => { timer = setTimeout(() => { controller.abort(); reject(new RequestError("tracking_unavailable", "Request attribution timed out", 503)); }, timeoutMs); })]);
     } catch (e) { if (!timer) { calls--; waiting.shift()?.(); } throw e; }
-    finally { clearTimeout(timer); }
+    finally { clearTimeout(timer); asked.endedAt = performance.now(); }
   }
   const fault = (sid, error, state = "error") => {
     const message = error instanceof RequestError ? error.message : "Couldn't refresh — showing the last report";
@@ -118,8 +155,13 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       return empty;
     }
     if (q.next_at > now()) refuse("tracking_unavailable", "Couldn't attribute this source yet; retrying", 503);
+    const asked = {};
     try {
-      const output = q.output ?? parseExtraction(kind, unfence(await model(kind, packet, sid)), packet);
+      let output = q.output;
+      if (!output) {
+        asked.reply = locateQuotes(kind, unfence(await model(kind, packet, sid, null, asked)), packet);
+        output = parseExtraction(kind, asked.reply, packet);
+      }
       // Commit the accepted output BEFORE applying it. Reconnect reuses this
       // exact result even if applying the projection was interrupted.
       store.acceptExtraction(key, output);
@@ -127,7 +169,7 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       store.finishExtraction(key);
       return output;
     } catch (e) {
-      warn(`[requests] ${kind} attribution failed for ${sourceId} (attempt ${q.attempts + 1}):`, e?.code ?? "error", e?.message ?? e);
+      warn(`[requests] ${kind} attribution failed for ${sourceId} (attempt ${q.attempts + 1}):`, e?.code ?? "error", e?.message ?? e, failureDetails(kind, packet, asked, e));
       const delay = RETRY_DELAYS[Math.min(q.attempts, RETRY_DELAYS.length - 1)];
       store.failExtraction(key, delay);
       if (!retryTimers.has(key)) {
