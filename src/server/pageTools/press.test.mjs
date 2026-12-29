@@ -295,7 +295,7 @@ const HIDDEN = `<!doctype html><html><body>
     const el = $('[data-result="r-pulse"]');
     el.hidden = false;
     let n = 0;
-    (function beat() { if (++n < 40) { el.setAttribute("data-box", "0 " + ((window.scrolled ? 300 : 900) + n % 2) + " 100 20"); setTimeout(beat, 25); } })();
+    (function beat() { if (++n < 70) { el.setAttribute("data-box", "0 " + ((window.scrolled ? 300 : 900) + n) + " 100 20"); setTimeout(beat, 20); } })();
   };
 </script></body></html>`;
 const SHOWN = ["open", "dead", "slide", "pulse"].map((name) => ({ name, shows: `r-${name}`, when: [] }));
@@ -373,4 +373,18 @@ test("in Full size a result on the element around the boards is seen, and the vi
   window.dispatchEvent(e);
   for (let i = 0; i < 100 && !told.length; i++) await wait(20);
   assert.deepEqual([told, refits], [[{ seq: 1, verdict: "already" }], 0]);
+});
+
+test("a box still opening by a transition is waited for: the view is not moved under it", async () => {
+  const f = await hidden();
+  let running = [];
+  f.document.getAnimations = () => running;
+  // the result's own rectangle stays put while the box around it grows
+  f.document.querySelector('[data-manta-control="open"]').onclick = () => {
+    running = [{ playState: "running", effect: { target: f.$("fold"), getComputedTiming: () => ({ endTime: 250 }) } }];
+    setTimeout(() => { running = []; f.$("fold").setAttribute("data-box", "0 100 500 100"); }, 250);
+  };
+  assert.deepEqual(await f.ask("open"), verdict("done"));
+  // moved once by the look before the press, never while the box was opening
+  assert.deepEqual(f.moves, ["r-open"]);
 });
