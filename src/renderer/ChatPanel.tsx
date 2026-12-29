@@ -29,6 +29,7 @@ import type {
   PullRequest,
   QuestionRequest,
   OpencodeMessage,
+  NeedsYou,
 } from "../shared/types";
 import { useStore } from "./store";
 import { useModelsPicker } from "./modelsPicker";
@@ -101,6 +102,8 @@ import { DelegateApprovalCard, ReadOnlyJobBar, ScheduledTasksCard, SecretsCard, 
 import { CardStack, type PinnedCardRender } from "./components/CardStack";
 import { useSessionResources } from "./hooks/useSessionResources";
 import { LineHeader, StoppedCard } from "./asks/LineParts";
+import { LineNeeds } from "./asks/LineNeeds";
+import type { AgentsRead } from "./agents/useAgentsRead";
 import type { AskLine, AskState } from "../shared/askTypes";
 import type { MainAsks } from "./asks/model";
 import { useComposerController } from "./hooks/useComposerController";
@@ -240,6 +243,8 @@ type Props = {
     line: AskLine;
     project: string;
     show: (project: string, from: { sessionId: string; messageId: string }) => void;
+    /** Home's Needs-you read: the cards of the line's work items come from it. */
+    needs?: AgentsRead<NeedsYou>;
   };
   // What the main conversation shows about the lines, where the project's list is on.
   mainAsks?: MainAsks;
@@ -3523,6 +3528,19 @@ export function ChatPanel({
     return null;
   }, [planQuestions, planDataByQuestion, delegateSelectable, rememberedDelegateModel, sessionModel, activeModel, atDelegateCap, pendingAction, buildHere, keepPlanning, startPlanDelegate, rememberDelegateModel]);
 
+  // A line's tail also holds the cards of its work items' questions.
+  const lineNeeds = askLine?.needs;
+  const lineHeld = lineData?.held;
+  const tailCard = useMemo(
+    () => lineNeeds ? (
+      <>
+        <LineNeeds data={lineNeeds.data} error={lineNeeds.error} reload={lineNeeds.reload} held={lineHeld} />
+        {planCard}
+      </>
+    ) : planCard,
+    [lineNeeds?.data, lineNeeds?.error, lineNeeds?.reload, lineHeld, planCard],
+  );
+
   // Background-run cards in the transcript (v2-next N5), from the job store.
   // The transcript is only scanned for finished results when some job of this
   // session could still need a card, and the derived list keeps its identity
@@ -3961,10 +3979,10 @@ export function ChatPanel({
             planCard={
               routineRun && hasReportView(routineRun.run) ? <RoutineReportCard /> : askLine?.state === "stopped" && !running ? (
                 <>
-                  {planCard}
+                  {tailCard}
                   <StoppedCard send={sendFromUser} disabled={paused} />
                 </>
-              ) : planCard
+              ) : tailCard
             }
             backgroundCards={backgroundCards}
             insideLine={insideLine}

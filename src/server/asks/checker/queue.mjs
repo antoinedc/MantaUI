@@ -17,7 +17,7 @@ const key = (id) => `ask:check:${id}`;
 
 export function createChecker({
   on, handle, store, work, factsOf, generate, modelFor, rules, lineProjects, thread, readMessage, replyOf, isRunning, listInbox, publish,
-  tieLoose, method = versionA, limitMs = LIMIT_MS, now = Date.now, warn = console.warn,
+  tieLoose, held = () => new Map(), method = versionA, limitMs = LIMIT_MS, now = Date.now, warn = console.warn,
 }) {
   const due = new Map(); // line → {at: its last event, urgent}
   const overSeen = new Set(); // waits already named as over
@@ -49,6 +49,7 @@ export function createChecker({
 
   /** The leading conversation is idle with nothing queued, and no message of the project is still being read. */
   async function free(a) {
+    if (held().has(a.id)) return false; // a question on one of its work items waits for the user: looked at once it is settled
     if (store.pendingReadings(now() - PASS_MS).some((r) => r.project_slug === a.project_slug)) return false;
     const sid = leaderOf(a);
     if (work.outbox.list().some((e) => e.lines?.includes(a.id) || (e.kind === "prompt" && e.ask === a.id))) return false;
