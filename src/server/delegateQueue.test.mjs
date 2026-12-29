@@ -13,7 +13,7 @@ import { mkdtemp, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
+import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, sinkFakes, worldMaps, quietReadFakes } from "./fixtures/delegateWorldFakes.mjs";
 import { forgeLaunch, startJob, startQueued, reconcileV2Jobs, retryPendingDeliveries, continueJob, resumeJob, startSweeper, sweepDelegateJobs, deleteJob, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, CAP_ERROR, QUEUE_MAX_WAIT_MS, queuePositionOf, countsTowardCap } from "./delegate.mjs";
 import { takesBoxSlot } from "../shared/jobLimit.mjs";
 import { createRequestStore } from "./requests/store.mjs";
@@ -100,13 +100,7 @@ function world({ running = 0, tracker = 0, requestDelivery = null, extra = {} } 
       if (args.includes("diff")) return { stdout: "a.txt\n" };
       return { stdout: "" };
     },
-    readSession: async (sid) => {
-      const s = sessions.get(sid);
-      return s ? { state: "found", session: structuredClone(s) } : { state: "missing" };
-    },
-    listActiveIds: async () => [...active],
-    listChildSessions: async () => [],
-    ...timelineFakes({ timelines, inboxes }),
+    ...quietReadFakes({ sessions, active, timelines, inboxes }),
     createChildSession: async (input) => {
       calls.create.push(input);
       sessions.set(input.id, { id: input.id, parentID: input.parentID, directory: REPO, agent: input.agent });
@@ -129,11 +123,7 @@ function world({ running = 0, tracker = 0, requestDelivery = null, extra = {} } 
       calls.del.push(sid);
       sessions.delete(sid);
     },
-    postSynthetic: async (sid, body) => void calls.synth.push({ sid, body }),
-    listMessages: async (sid) => messages.get(sid) ?? [],
-    clearProgress: async () => {},
-    openCommandWindows: () => [],
-    abortSession: async (sid) => void calls.abort.push(sid),
+    ...sinkFakes({ calls, messages }),
     sessionExists: async () => true,
     oc: {},
     ...(requestDelivery ? { requestDelivery } : {}),

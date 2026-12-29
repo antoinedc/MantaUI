@@ -617,12 +617,17 @@ test("a skill change needs a trial: none is refused, and a description-only upda
   }
 });
 
+async function proposeNewWithSkill(f) {
+  const draft = { name: "CRO Reviewer", description: "Reviews landing pages.", model: "anthropic/claude-sonnet-5-5", isolation: "none", instructions: "You review landing pages for conversion problems.", skills: [writtenOp()] };
+  const r = await propose(f, { action: "create", agent: undefined, baseHash: undefined, draft });
+  assert.equal(r.ok, true, r.error);
+  return r;
+}
+
 test("a new agent can come with skills: the folder is made with them, Undo removes the folder", async () => {
   const f = await fixture();
   try {
-    const draft = { name: "CRO Reviewer", description: "Reviews landing pages.", model: "anthropic/claude-sonnet-5-5", isolation: "none", instructions: "You review landing pages for conversion problems.", skills: [writtenOp()] };
-    const r = await propose(f, { action: "create", agent: undefined, baseHash: undefined, draft });
-    assert.equal(r.ok, true, r.error);
+    const r = await proposeNewWithSkill(f);
     assert.equal(r.change.kind, "create");
     assert.equal(r.change.skillsDiff[0].op, "add");
     await release(f);
@@ -836,9 +841,7 @@ test("refresh: a team agent with no copied skill starts as always", async () => 
 
 // a create the server was writing when it stopped: saved `applying`, the folder claimed, agent.md written, nothing more
 async function crashedCreate(f) {
-  const draft = { name: "CRO Reviewer", description: "Reviews landing pages.", model: "anthropic/claude-sonnet-5-5", isolation: "none", instructions: "You review landing pages for conversion problems.", skills: [writtenOp()] };
-  const r = await propose(f, { action: "create", agent: undefined, baseHash: undefined, draft });
-  assert.equal(r.ok, true, r.error);
+  await proposeNewWithSkill(f);
   const doc = await store(f);
   const rec = doc.changes.at(-1);
   Object.assign(rec, { state: "applying", prior: { state: "pending", needsClick: false, reason: null }, intendedSlug: "cro-reviewer", decidedBy: "auto" });

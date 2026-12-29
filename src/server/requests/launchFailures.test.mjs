@@ -6,6 +6,7 @@ import { mkdtemp, mkdir, writeFile, symlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDelegateEngine, resolveDirectoryOwner, deliverJobResult, settleLeftoverReservation } from "../delegate.mjs";
+import { checkoutSessionFakes } from "../fixtures/delegateWorldFakes.mjs";
 import { createRequestStore } from "./store.mjs";
 import { createRequestDelivery, currentRequestLaunch } from "./delivery.mjs";
 import { git } from "./snapshots.mjs";
@@ -39,9 +40,7 @@ async function world(t, { links = false } = {}) {
     gitRemoveWorktree: async () => ({ removed: true }),
     createChildSession: async (input) => (hooks.createChildSession ?? createChild)(input),
     deleteSession: async (id) => (hooks.deleteSession ?? (async () => { sessions.delete(id); }))(id),
-    moveSession: async (id, directory) => { sessions.get(id).directory = directory; },
-    readSession: async (id) => sessions.has(id) ? { state: "found", session: sessions.get(id) } : { state: "missing" },
-    listActiveIds: async () => [], listChildSessions: async () => [], listInbox: async () => [],
+    ...checkoutSessionFakes(sessions),
     sendChildPrompt: async (input) => (hooks.sendChildPrompt ?? (async () => { messages.set(input.sessionId, []); }))(input),
     newWindow: async (a) => (hooks.newWindow ?? (async () => ({ windowIndex: ++seq })))(a), stampOwner: async () => {},
     listMessages: async (id) => messages.get(id) ?? [], clearProgress: async () => {},

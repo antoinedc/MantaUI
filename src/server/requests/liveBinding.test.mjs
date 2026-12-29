@@ -11,6 +11,7 @@ import { createAgentsEngine } from "../agents.mjs";
 import { createDelegateEngine, finishV2Job } from "../delegate.mjs";
 import { fakeConfigWriter } from "../fixtures/agentConfigFake.mjs";
 import { MODES } from "../../shared/autonomyShared.mjs";
+import { checkoutSessionFakes } from "../fixtures/delegateWorldFakes.mjs";
 import { createRequestStore } from "./store.mjs";
 import { createRequestDelivery, currentUntrackedLaunch } from "./delivery.mjs";
 import { git } from "./snapshots.mjs";
@@ -57,9 +58,7 @@ async function story(t, { builder, checker }) {
     },
     gitRemoveWorktree: async () => ({ removed: false, reason: "kept for the test" }),
     createChildSession: async (input) => { const s = { ...input, directory: jobs.find((j) => j.childSessionID === input.id).executionDirectory }; sessions.set(input.id, s); return s; },
-    moveSession: async (id, directory) => { sessions.get(id).directory = directory; },
-    readSession: async (id) => sessions.has(id) ? { state: "found", session: sessions.get(id) } : { state: "missing" },
-    listActiveIds: async () => [], listChildSessions: async () => [], listInbox: async () => [],
+    ...checkoutSessionFakes(sessions),
     sendChildPrompt: async (input) => { messages.set(input.sessionId, []); },
     newWindow: async () => ({ windowIndex: ++seq }), stampOwner: async () => {},
     listMessages: async (id) => messages.get(id) ?? [], clearProgress: async () => {},

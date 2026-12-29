@@ -75,13 +75,7 @@ function world({ parent = {}, jobs: seed = [] } = {}) {
     publish: (e) => published.push(e),
     now: () => state.now,
     listProjects: listProjectsFake({ windows, cwd: "/repo" }),
-    newWindow: async (i) => {
-      calls.window.push(i);
-      const idx = state.nextWindow++;
-      windows.push({ index: idx, opencodeSessionId: i.existingSessionId, paneCurrentPath: i.cwd });
-      return { sessionId: i.existingSessionId, windowIndex: idx };
-    },
-    ...windowFakes({ calls, windows }),
+    ...windowFakes({ calls, windows, state }),
     ...sessionReadFakes({ sessions, active, fail }),
     ...timelineFakes({ timelines, inboxes }),
     createChildSession: async (input) => {

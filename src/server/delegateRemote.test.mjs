@@ -35,7 +35,7 @@ import { createHandedActions } from "./work/handedActions.mjs";
 import { parseSetup } from "./tracker/setup.mjs";
 import { createNotesTrial } from "./knowledge/notesTrial.mjs";
 import { memState } from "./knowledge/testHelpers.mjs";
-import { jobStoreFakes, listProjectsFake, sayAndFinish, sessionReadFakes, timelineFakes, windowFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
+import { jobStoreFakes, listProjectsFake, sayAndFinish, windowFakes, worldMaps, quietReadFakes } from "./fixtures/delegateWorldFakes.mjs";
 
 /** The tracker's share of a box that sets no limit. */
 const TRACKER_SHARE = DEFAULT_MAX_RUNNING_JOBS - 2;
@@ -113,9 +113,7 @@ function world({ remote = fakeRemote(), jobs: seed = [] } = {}) {
       if (args.includes("diff")) return { stdout: "a.txt\nb.txt\n" };
       return { stdout: "" };
     },
-    ...sessionReadFakes({ sessions, active, fail: {} }),
-    listChildSessions: async () => [],
-    ...timelineFakes({ timelines, inboxes }),
+    ...quietReadFakes({ sessions, active, timelines, inboxes }),
     createChildSession: async (input) => {
       calls.create.push(input);
       sessions.set(input.id, { id: input.id, parentID: input.parentID, directory: REPO });
@@ -481,6 +479,22 @@ function handedOffWorld() {
   w.engine = w.newEngine();
   return w;
 }
+/** The box's own run of `job` ends well. */
+async function endOnTheBox(w, job) {
+  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]); // (its opening prompt arrived)
+  w.say(job.childSessionID, "Rewrote the tokenizer.");
+  w.finish(job.childSessionID, "succeeded");
+  await settleV2Job(w.job(job.id), w.deps);
+  await settled();
+}
+
+/** A follow-up round whose box is killed as the round is saved running, then restarted. */
+async function killMidRound(w, job) {
+  const restart = killAt(w, (next) => next.some((j) => j.attempt === 2 && j.launchState === "running"));
+  await assert.rejects(w.engine.continueJob(job.id, { prompt: "more", sessionID: PARENT }), /killed/);
+  restart();
+}
+
 const handOff = (w) => start(w, { agent: "agent-dev", specialist: true, autonomy: { load: async () => POLICY, check: () => null }, model: MODEL });
 // (a task is refused an "ask" kind the same way as a "Never" one: it has no one to ask)
 const refuses = (rules, command) => rules.some((r) => r.permission === "bash" && r.action === "deny" && r.pattern.includes(command));
@@ -505,11 +519,7 @@ test("a box task that moves to a machine without rules on its record is given it
   w.remote.refuse = "the machine limit";
   const job = await handOff(w);
   w.remote.refuse = null;
-  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]);
-  w.say(job.childSessionID, "Rewrote the tokenizer.");
-  w.finish(job.childSessionID, "succeeded");
-  await settleV2Job(w.job(job.id), w.deps);
-  await settled();
+  await endOnTheBox(w, job);
   const first = w.job(job.id).permission;
   cleanWorktree(w, w.job(job.id));
   forget(w, job.id, "permission");
@@ -536,9 +546,7 @@ test("a round with no rules is never sent to a machine, also when it is sent aga
   const w = handedOffWorld();
   const job = await handOff(w);
   await report(w, job);
-  const restart = killAt(w, (next) => next.some((j) => j.attempt === 2 && j.launchState === "running"));
-  await assert.rejects(w.engine.continueJob(job.id, { prompt: "more", sessionID: PARENT }), /killed/);
-  restart();
+  await killMidRound(w, job);
   forget(w, w.jobs[1].id, "permission");
   const sent = w.sent.length;
   await w.engine.reconcileV2();
@@ -1029,9 +1037,7 @@ test("killed before a round was sent: it is sent again under the same key", asyn
   const w = world();
   const job = await start(w);
   await report(w, job);
-  const restart = killAt(w, (next) => next.some((j) => j.attempt === 2 && j.launchState === "running"));
-  await assert.rejects(w.engine.continueJob(job.id, { prompt: "more", sessionID: PARENT }), /killed/);
-  restart();
+  await killMidRound(w, job);
   await w.engine.reconcileV2();
   assert.equal(w.jobs[1].launchState, "running");
   assert.equal(w.remote.runs.size, 2, "one per attempt");
@@ -2110,11 +2116,7 @@ async function ranOnTheBox(w) {
   // (only a task on a named Claude model ever goes to a machine)
   const job = await start(w, { model: "anthropic/claude-sonnet-4-6" });
   w.remote.refuse = null;
-  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]); // (its opening prompt arrived)
-  w.say(job.childSessionID, "Rewrote the tokenizer.");
-  w.finish(job.childSessionID, "succeeded");
-  await settleV2Job(w.job(job.id), w.deps);
-  await settled();
+  await endOnTheBox(w, job);
   assert.equal(w.job(job.id).status, "done");
   return w.job(job.id);
 }
