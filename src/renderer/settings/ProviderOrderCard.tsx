@@ -25,7 +25,7 @@ const STALE_UNREAD = "Not saved: the providers changed since you opened this, an
 const UNREAD = "Saved, but the models below couldn't be read again. They update when you reopen this page.";
 
 // the design's second-line and explanation text
-const HELP = "text-[12.5px] leading-[1.5] text-text-faint";
+const HELP = "wm-help text-text-faint";
 
 type Load = { kind: "loading" } | { kind: "older" } | { kind: "error"; message: string } | { kind: "ok" };
 type Notice = { tone: "ok" | "error"; text: string } | null;
@@ -276,7 +276,7 @@ export function ProviderOrderCard({ budget }: { budget: ReactNode }) {
           })}
         </ol>
         <div>
-          <p role="status" data-testid="provider-order-notice" data-tone={notice?.tone} className={`m-0 text-[12.5px] ${notice?.tone === "error" ? "text-danger" : "text-ok"}`}>
+          <p role="status" data-testid="provider-order-notice" data-tone={notice?.tone} className={`wm-help m-0 ${notice?.tone === "error" ? "text-danger" : "text-ok"}`}>
             {notice?.text}
           </p>
           <p className={`m-0 ${HELP}`}>
