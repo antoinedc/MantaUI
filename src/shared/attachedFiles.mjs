@@ -6,7 +6,7 @@
 export const OPEN = "<manta-attached-files>";
 export const CLOSE = "</manta-attached-files>";
 // A slash command's arguments can be substituted into a shell line, so there the note travels as this file.
-const NOTE_FILE = "manta-attached-files.txt";
+export const NOTE_FILE = "manta-attached-files.txt";
 // What the model is told about a spoken message travels as this file of the message, so removing the message removes it too.
 const SPOKEN_FILE = "manta-spoken-note.txt";
 const INTRO = "Files attached to this message. They are saved on this computer and not included here: open them with your tools when you need them.";

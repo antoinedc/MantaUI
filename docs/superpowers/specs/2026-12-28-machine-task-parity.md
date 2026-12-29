@@ -107,7 +107,7 @@ program is searched for the values of Manta's stored secrets. A hit is left out,
 **Same paths.** When the machine starts, the box's home path leads to the worker's home (a link on a sandbox, a second bind of the same folder on an own server), and the project's path leads to its checkout.
 A path that already exists is never replaced: with a box that runs as `root`, `~/…` works and literal `/root/…` does not. Rules that name a home path are sent in both spellings, so no rule can be avoided by using the other one.
 
-**Attached files** are sent by hash to the path the brief names. Exactly those listed in the job's record; never a path found in text.
+**Attached files** are sent by hash to the path the brief names: exactly those in the job's record. An @mention lists its files; a handoff or a follow-up lists a file only when the user attached it in the conversation handing off (its own messages) and the new text names its exact path, never a path that is merely written there.
 
 **As built (step 2).**
 - An own server still gets one file when a project is prepared. With commands to install, that file is a tar of the project bundle, the install script and the programs. A server says in `list` that it knows `commands`; one that doesn't is sent the bundle alone.

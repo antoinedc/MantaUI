@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, readFile, readdir, symlink, rm, realpath } from "node:fs/promises";
 import fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createAgentsEngine, HANDOFF_NEEDS_PROJECT, OWN_CHAT_ONLY } from "./agents.mjs";
 import { createDelegateEngine } from "./delegate.mjs";
 import { DEFAULT_MAX_RUNNING_JOBS } from "../shared/jobLimit.mjs";
@@ -15,6 +15,10 @@ import { createSecretAccess } from "./secretAccess.mjs";
 import { createRemoteJobs } from "../coordinator/runs/remoteJobs.mjs";
 import { buildPack } from "../coordinator/workers/packs.mjs";
 import { createSecretScanner } from "./knowledge/secretScan.mjs";
+import { attachedFilesNoteFile, withAttachedFiles } from "../shared/attachedFiles.mjs";
+import { uploadRoot } from "../shared/paths.mjs";
+import { _resetDbHandle } from "./opencodeDb.mjs";
+import { createFixtureDb, withFixtureDb } from "./fixtures/opencodeV2DbFixture.mjs";
 import { validateEntry, projectPatterns } from "./projectActions.mjs";
 import { createIdentityResolver, createProjectRegistry, emptyRegistry } from "./knowledge/identity.mjs";
 import { execGitRunner } from "./knowledge/testHelpers.mjs";
@@ -959,7 +963,7 @@ for (const old of [false, true]) {
 }
 
 // More skill files than a pack holds. The launch is the real one; the pack is built from what it sends the link, as the link
-// does (coordinator/link/client.mjs). `agent_handoff` carries no attached file: the user's @mention is the launch that does.
+// does (coordinator/link/client.mjs).
 for (const mention of [false, true]) {
   test(`600 skill files don't push out a script or an attached file: ${mention ? "an @mention with a file" : "a handoff"}`, async (t) => {
     let home;
@@ -1002,4 +1006,112 @@ test("a follow-up of a handed-off task keeps the secret tools", async (t) => {
   const next = f.d._jobs.find((j) => j.id === res.jobId);
   assert.equal(next.secretTools, true);
   for (const tool of SECRET_PERMISSIONS) assert.ok(next.permission.some((r) => r.permission === tool && r.action === "allow"), tool);
+});
+
+// ---------------------------------------------------------------------------
+// Files the user attached in the chat that hands off: listed for the task only when the brief names their exact path.
+// ---------------------------------------------------------------------------
+
+/** A history holding the user's messages of each session: `{ [sessionID]: [messageData] }`. */
+async function history(t, bySession) {
+  const messages = Object.entries(bySession).flatMap(([sessionId, list]) =>
+    list.map((data, i) => ({ id: `msg_${sessionId}_${i}`, sessionId, timeCreated: i + 1, v2: { type: "user", data } })));
+  const fixture = await createFixtureDb({ sessions: Object.keys(bySession).map((id) => ({ id })), messages });
+  t.after(() => fixture.close());
+  return fixture;
+}
+
+/** The three ways a message records an attached file (promptAttachments.mjs, and the file OpenCode keeps of an inline one). */
+const attachedAs = {
+  note: (path) => ({ text: withAttachedFiles("here", [{ path, mime: "text/csv", bytes: 9 }]) }),
+  noteFile: (path) => ({ text: "go", files: [{ name: "manta-attached-files.txt", data: attachedFilesNoteFile([{ path, mime: "text/csv", bytes: 9 }]).uri.split(",")[1], source: { type: "inline" } }] }),
+  inline: (path) => ({ text: "look", files: [{ name: "a.png", mime: "image/png", data: "aGk=", source: { type: "uri", uri: `file://${path}` } }] }),
+};
+
+const upload = async (path, text) => {
+  await mkdir(join(path, ".."), { recursive: true });
+  await writeFile(path, text);
+  return path;
+};
+
+/** What the machine is sent of `submit`'s listed files. */
+async function sentFiles(submit, home) {
+  const blobs = new Map();
+  const { pack, skipped } = await buildPack({ ...submit.packSources, home, store: { tx: (fn) => fn(), putBlob: (sha, data) => blobs.set(sha, data) }, scanner: createSecretScanner({ secretValues: () => [] }), secretValues: () => [] });
+  return { files: Object.fromEntries(pack.filter((p) => p.path.startsWith(".manta-uploads/")).map((p) => [join(home, p.path), blobs.get(p.sha256).toString()])), skipped };
+}
+
+for (const [how, record] of Object.entries(attachedAs)) {
+  test(`a handed-off task on a machine gets the file the user attached (${how}) and the brief names, at the same path`, async (t) => {
+    const path = await upload(join(uploadRoot(), "p", "kept", "ses_x", `${how}-1`, "my data.csv"), `made-up ${how}\n`);
+    const home = dirname(uploadRoot());
+    const machines = fakeMachines({ packFor: async () => ({ home, agent: "dev", seat: `${MANTAUI}.md` }) });
+    const db = await history(t, { [LEAD_SES]: [record(path)] });
+    await withFixtureDb(db, async () => {
+      await handedOff(t, { machine: true, machines, start: (f) => f.engine.handoff(hCall(f, { project: RONDA, model: `${CLAUDE.providerID}/${CLAUDE.id}`, brief: `Read ${path}.` })) });
+    });
+    assert.deepEqual((await sentFiles(machines.submits[0], home)).files, { [path]: `made-up ${how}\n` });
+  });
+}
+
+test("a handed-off task on the box lists only what was attached here and named: not another conversation's, not a path only written, not one outside uploads", async (t) => {
+  const mine = join(uploadRoot(), "p", "1700000000", "mine.txt");
+  const unnamed = join(uploadRoot(), "p", "1700000000", "unnamed.txt");
+  const theirs = join(uploadRoot(), "p", "1700000000", "theirs.txt");
+  const written = join(uploadRoot(), "p", "1700000000", "written.txt");
+  const longer = join(uploadRoot(), "p", "1700000000", "notes.txt");
+  const outside = "/tmp/made-up/elsewhere.txt";
+  const db = await history(t, {
+    [LEAD_SES]: [attachedAs.inline(mine), attachedAs.inline(unnamed), attachedAs.inline(outside), attachedAs.inline(longer), { text: `typed: ${written}` }],
+    [PROJ_SES]: [attachedAs.note(theirs)],
+  });
+  await withFixtureDb(db, async () => {
+    const brief = `Read ${mine}, ${theirs}, ${written}, ${outside} and ${longer}.bak`;
+    const { job, reached } = await handedOff(t, { start: (f) => f.engine.handoff(hCall(f, { project: RONDA, brief })) });
+    assert.deepEqual(job().attachedFiles, [mine]);
+    // the box's task may open it: its rules allow any folder outside its worktree
+    assert.ok(reached().includes("external_directory") && reached().includes("read"));
+  });
+});
+
+test("a chat continued by a handoff counts as the same conversation", async (t) => {
+  const path = join(uploadRoot(), "p", "kept", "ses_old", "1-2", "a.csv");
+  const db = await history(t, { ses_old: [attachedAs.note(path)], [LEAD_SES]: [{ text: "continue" }] });
+  await withFixtureDb(db, async () => {
+    const { job } = await handedOff(t, { deps: { replacementChain: (sid) => [sid, "ses_old"] }, start: (f) => f.engine.handoff(hCall(f, { project: RONDA, brief: `Read ${path}` })) });
+    assert.deepEqual(job().attachedFiles, [path]);
+  });
+});
+
+for (const via of ["continueJob", "delegate_send"]) {
+  test(`a follow-up (${via}) naming a newly attached file sends it, beside the ones the task had`, async (t) => {
+    const first = join(uploadRoot(), "p", "kept", "ses_x", "3-4", "first.csv");
+    const later = join(uploadRoot(), "p", "kept", "ses_x", "5-6", "later.csv");
+    const db = await history(t, { [LEAD_SES]: [attachedAs.note(first), attachedAs.note(later)] });
+    await withFixtureDb(db, async () => {
+      const { f, job } = await handedOff(t, { start: (f) => f.engine.handoff(hCall(f, { project: RONDA, brief: `Read ${first}` })) });
+      const old = job();
+      Object.assign(f.d._jobs[0], { status: "done", finishedAt: 1_700_000_000_000 });
+      const brief = `Now ${later} too.`;
+      const res = via === "continueJob"
+        ? await f.engine.handoff(hCall(f, { project: RONDA, continueJob: old.id, brief }))
+        : await f.d.continueJob(old.id, { prompt: brief, sessionID: LEAD_SES });
+      assert.equal(res.ok, true, JSON.stringify(res));
+      const next = f.d._jobs.find((j) => j.id === (res.jobId ?? res.job.id));
+      assert.deepEqual(next.attachedFiles, [first, later]);
+    });
+  });
+}
+
+test("a history that can't be read does not fail the launch", async (t) => {
+  const path = join(uploadRoot(), "p", "1", "a.txt");
+  const prev = process.env.MANTA_OPENCODE_DB;
+  process.env.MANTA_OPENCODE_DB = join(uploadRoot(), "no-such.db");
+  _resetDbHandle();
+  t.after(() => (prev === undefined ? delete process.env.MANTA_OPENCODE_DB : (process.env.MANTA_OPENCODE_DB = prev), _resetDbHandle()));
+  const warned = t.mock.method(console, "warn", () => {});
+  const { job } = await handedOff(t, { start: (f) => f.engine.handoff(hCall(f, { project: RONDA, brief: `Read ${path}` })) });
+  assert.ok(job(), "the task started");
+  assert.equal(job().attachedFiles, undefined);
+  assert.ok(warned.mock.calls.some((c) => String(c.arguments[0]).includes("attached files")));
 });
