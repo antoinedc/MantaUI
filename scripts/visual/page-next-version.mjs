@@ -27,7 +27,7 @@ function mockup(v4 = {}) {
   const board = (n) => {
     const k = (part) => `${n}.${part}`;
     const meter = there(k("meter"), `<div class="meter"${keep(k("meter"))}${style(k("meter"))}><i></i></div>`);
-    const rows = there(k("rows"), `<ul class="rows">${ROWS.map((r, i) => `<li class="row"${keep(k("row" + i))}${style(k("row" + i))}><b>${r[0]}</b><span class="st">Running</span><span class="age">${r[1]}</span></li>`).join("")}<li class="more"><span>and <span>5</span> more</span></li></ul>`);
+    const rows = there(k("rows"), `<ul class="rows">${ROWS.map((r, i) => there(k("row" + i), `<li class="row"${keep(k("row" + i))}${style(k("row" + i))}><b>${r[0]}</b><span class="st">Running</span><span class="age">${r[1]}</span></li>`)).join("")}<li class="more"><span>and <span>5</span> more</span></li></ul>`);
     const go = there(k("go"), `<button type="button" class="go"${keep(k("go"))}>${words(k("go"), "Start a sandbox")}</button>`);
     const body = [meter, rows, go];
     if (v4.goFirst === n) body.splice(1, 2, go, rows);
@@ -317,6 +317,7 @@ await rowsAfter("identical words, one deleted", [twin], FOUR, TWINS.slice(1), ["
 await rowsAfter("nothing deleted", rowJobs, FOUR, TWINS, ["not built", "not built", "not built"]);
 
 // ---------------------------------------------------------------- the markers of those changes on the visible v4
+await page.evaluate((views) => Object.assign(window.app, { changes: [], views }), VIEWS);
 pages.set("/v4-visible", mockup(builds));
 frame = await load("/v4-visible");
 const marks = (names, plain) => names.map((name, i) => {
