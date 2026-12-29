@@ -130,9 +130,9 @@ enum WorkWords {
         return (parts.joined(separator: " · "), line2)
     }
 
-    /// The name of a `provider/model` key from the client's catalogue; a task with no model is on Auto.
+    /// The name of a `provider/model` key from the client's catalogue; an older box can still send none.
     static func modelLabel(_ key: String?, catalogue: [String: String] = [:]) -> String {
-        guard let key, !key.isEmpty else { return "Auto" }
+        guard let key, !key.isEmpty else { return "Model not set" }
         if let name = catalogue[key], !name.isEmpty { return name }
         guard let slash = key.firstIndex(of: "/") else { return key }
         return String(key[key.index(after: slash)...])

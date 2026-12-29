@@ -29,7 +29,6 @@ struct WorkActivityRow: Decodable, Equatable, Sendable {
     var agent: String?
     var agentName: String?
     var model: String?
-    var auto: Bool?
     var status: String?
     var artifactId: String?
     var requestId: String?
@@ -62,7 +61,6 @@ struct WorkItem: Decodable, Equatable, Sendable {
         var agent: String?
         var agentName: String?
         var model: String?
-        var auto: Bool?
         var startedAt: Double
         var line: String?
     }
@@ -85,7 +83,6 @@ struct WorkItem: Decodable, Equatable, Sendable {
         var agent: String?
         var agentName: String?
         var model: String?
-        var auto: Bool?
         var text: String?
         var status: String?
         var durationMs: Double?
@@ -152,15 +149,14 @@ enum TaskWords {
         return min < 60 ? "\(min) min" : "\(min / 60) h \(min % 60) min"
     }
 
-    static func modelText(_ model: String?, auto: Bool?, _ catalogue: [String: String]) -> String? {
+    static func modelText(_ model: String?, _ catalogue: [String: String]) -> String? {
         guard let model, !model.isEmpty else { return nil }
-        let name = WorkWords.modelLabel(model, catalogue: catalogue)
-        return auto == true ? "\(name) (auto)" : name
+        return WorkWords.modelLabel(model, catalogue: catalogue)
     }
 
-    static func whoLine(_ agent: String?, _ model: String?, _ catalogue: [String: String], auto: Bool? = nil) -> String? {
+    static func whoLine(_ agent: String?, _ model: String?, _ catalogue: [String: String]) -> String? {
         guard let agent, !agent.isEmpty else { return nil }
-        return [agent, modelText(model, auto: auto, catalogue)].compactMap { $0 }.joined(separator: " · ")
+        return [agent, modelText(model, catalogue)].compactMap { $0 }.joined(separator: " · ")
     }
 
     // MARK: Waiting and Next
@@ -334,10 +330,10 @@ enum TaskWords {
     }
 
     /// Who is on the task or last was.
-    static func agent(of task: WorkItem) -> (name: String, model: String?, auto: Bool)? {
-        if let now = task.now, let name = now.agentName ?? now.agent { return (name, now.model, now.auto == true) }
+    static func agent(of task: WorkItem) -> (name: String, model: String?)? {
+        if let now = task.now, let name = now.agentName ?? now.agent { return (name, now.model) }
         let run = task.history.first { ($0.kind == "run-started" || $0.kind == "run-ended") && $0.agentName != nil }
-        return run.flatMap { r in r.agentName.map { ($0, r.model, r.auto == true) } }
+        return run.flatMap { r in r.agentName.map { ($0, r.model) } }
     }
 
     struct Fact: Equatable, Sendable {
@@ -364,7 +360,7 @@ enum TaskWords {
         }
         if let agent = agent(of: task) {
             out.append(Fact(label: "Who", value: agent.name))
-            if let model = modelText(agent.model, auto: agent.auto, catalogue) {
+            if let model = modelText(agent.model, catalogue) {
                 let note = pill == "done" ? "ran on" : pill == "next" || pill == "waiting" ? "will run on" : nil
                 out.append(Fact(label: "Model", value: model, note: note))
             }
@@ -402,7 +398,7 @@ enum TaskWords {
             }
             let run = h.kind == "run-started" || h.kind == "run-ended"
             return WorkRowView(id: "\(h.at):\(h.kind):\(i)", logo: logo, title: text,
-                               sub: run ? whoLine(h.agentName ?? h.agent, h.model, catalogue, auto: h.auto) : nil,
+                               sub: run ? whoLine(h.agentName ?? h.agent, h.model, catalogue) : nil,
                                time: HomeWords.timeText(h.at, now: now))
         }
     }
