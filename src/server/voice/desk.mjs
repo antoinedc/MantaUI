@@ -8,6 +8,7 @@ import { checkChoice, isClearYes, stopsHold } from "./chooser.mjs";
 import { SAY_MAX } from "./lookup.mjs";
 import { labelOf, projectIn } from "./names.mjs";
 import { followOpenNote, leftNoteOf, screenForChooser } from "./commands.mjs";
+import { createTimings } from "./log.mjs";
 import { createNews } from "./news.mjs";
 import { textsFor } from "./text.mjs";
 
@@ -19,7 +20,10 @@ const TICK_MS = 1000;
 const ACK_WAIT_MS = 400;
 const BYE_PLAYED_MS = 4000;
 const NEWS_REACT_MS = 15_000; // news doesn't restart the minute of silence: it only leaves him this long to react
-const SHOWN_MAX = 700; // the bar scrolls; what is spoken stays short
+const SHOWN_MAX = 1200; // the bar scrolls; what is spoken stays short
+export const LIST_MS = 1000; // then the last project list read in this call is used
+export const CHOICE_WAIT_MS = 3000; // from the end of his words: a filler while the command is still being chosen
+export const FILL_MS = 3000; // after `played`: a filler while he still waits for a first answer
 export const realClock = {
   now: () => Date.now(),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -34,11 +38,19 @@ const placeOf = (screen) => JSON.stringify([screen.view, screen.project, screen.
 // Only an error written for a person goes on the bar; anything else is logged by its code and the bar says no more than "That didn't work.".
 const reasonOf = (e) => (e && (e.name === "AgentError" || e.name === "ArtifactError") && typeof e.message === "string" ? e.message : undefined);
 
-const clip = (text, max = SAY_MAX) => {
-  const s = String(text ?? "").replace(/https?:\/\/\S+/g, "").replace(/[*_`#]+/g, "").replace(/\s+/g, " ").trim();
+/** `shown`: for the bar, which keeps line breaks and numbers such as "#12". */
+const clip = (text, max = SAY_MAX, { shown = false } = {}) => {
+  const plain = String(text ?? "").replace(/https?:\/\/\S+/g, "").replace(shown ? /[*_`]+|#+(?!\d)/g : /[*_`#]+/g, "");
+  const s = (shown ? plain.replace(/[^\S\n]+/g, " ").replace(/ ?\n\s*/g, "\n") : plain.replace(/\s+/g, " ")).trim();
   if (s.length <= max) return s;
   const cut = s.slice(0, max);
-  return cut.slice(0, Math.max(cut.lastIndexOf(". ") + 1, cut.lastIndexOf(" "))).trim();
+  return cut.slice(0, Math.max(cut.lastIndexOf(". ") + 1, cut.lastIndexOf(" "), cut.lastIndexOf("\n"))).trim();
+};
+
+/** A line as the bar shows it: what is spoken, then what is only shown. */
+const barText = (text, detail) => {
+  const said = clip(text, SAY_MAX, { shown: true });
+  return clip(detail ? `${said} ${detail}` : said, SHOWN_MAX, { shown: true });
 };
 
 /**
@@ -61,8 +73,9 @@ const clip = (text, max = SAY_MAX) => {
  * @param {() => void} [deps.onEnd]
  * @param {{ question(input: object): Promise<object>, itemWait(input: object): Promise<object> }} [deps.answers]  the engines' answer calls
  * @param {(questionId: string) => Promise<void>} [deps.classify]  the settle check's classification of a stored question
+ * @param {object} [deps.records]  what the box's own records say moved (records.mjs), for the commands
  */
-export function createCall({ callId, socket, openService, choose, commands, rpc, summaryOf, lookup, projects, log, clock = realClock, onEnd = () => {}, language = "en", translate = null, redactor = null, answers = null, classify = async () => {} }) {
+export function createCall({ callId, socket, openService, choose, commands, rpc, summaryOf, lookup, projects, log, clock = realClock, onEnd = () => {}, language = "en", translate = null, redactor = null, answers = null, classify = async () => {}, records = null }) {
   const t = textsFor(language);
   const endMessage = (code) => (code === "service_refused" || code === "service_lost" ? t.serviceStopped : t.ends[code] ?? t.ends.user);
   let screen = { view: "other", project: null, page: null };
@@ -83,7 +96,8 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
   let running = 0;
 
   // speech out
-  const queue = []; // { id, text, shown, end }
+  const queue = []; // { id, barId, text, shown, kind, turn, end, owed?, news? }
+  let lastLine = null; // the id of the line on the bar
   let speaking = null; // the sentence at the service
   let playing = false; // the window may still be playing
   let flushNo = 0;
@@ -105,7 +119,16 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
   const talk = { project: null, last: null, lookup: null };
   let carry = null; // { words, question } after an `unclear`
 
-  // the answer shown for 4 s: { id, send, timer, due }
+  // answers that come after their turn: `owed` until heard or on the bar, `lates` once there and waiting for a quiet moment
+  const owed = new Set(); // { turn, command, answer }
+  const lates = [];
+  const waits = new Set(); // turns of `check` commands still waiting for a first answer
+  let fill = null;
+  const callAbort = new AbortController();
+
+  let lastList = null; // the last project list read in this call
+
+  // the answer shown for 4 s: { id, kind, title, send, timer, due, turn, command }
   let held = null;
   let holdNo = 0;
 
@@ -117,11 +140,31 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     if (!ended) socket.send(msg);
   };
 
+  const timings = createTimings({ clock, log, billed: () => service?.seconds() ?? 0 });
+
+  const show = (id, text) => {
+    lastLine = id;
+    send({ t: "said", id, text });
+  };
+
+  /** A turn's line is written once it is over and no answer of it is still to be heard. */
+  const settle = () => {
+    for (const turn of timings.open()) {
+      const coming = [speaking, ...queue].some((l) => l?.turn === turn && !l.logged && (l.kind === "answer" || l.kind === "partial"));
+      if (turn.over && !coming) timings.write(turn);
+    }
+  };
+
   function updateState() {
     if (!started || ended) return;
     const next = speaking || queue.length ? "speaking" : request?.state === "choosing" || running > 0 ? "thinking" : "listening";
     if (next !== state) send({ t: "state", state: (state = next) });
-    if (news) queueMicrotask(news.wake); // later: news must not start in the middle of what changed the state
+    if (news || lates.length) queueMicrotask(wake); // later: nothing must start in the middle of what changed the state
+  }
+
+  function wake() {
+    deliverLate();
+    news?.wake();
   }
 
   // ---------- news (news.mjs) ----------
@@ -142,7 +185,9 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
   /** Says a line of news now (only asked when quiet). `done(true)`: said uncut and played. Returns how to take it back. */
   function read(text, done) {
     const item = (reading = { done, sounded: false, said: false });
-    queue.push({ id: `s${++saidNo}`, text, shown: text, end: null, news: item });
+    const id = `s${++saidNo}`;
+    const line = { id, barId: id, text, shown: text, kind: "news", turn: null, end: null, news: item };
+    queue.push(line);
     try {
       pump();
     } catch (e) {
@@ -159,7 +204,9 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       if (playing && (!speaking || speaking.news === item)) {
         send({ t: "flush", n: ++flushNo });
         playing = false;
+        timings.interrupt("stop");
       }
+      timings.drop(line, "stop");
       updateState();
     };
   }
@@ -171,30 +218,71 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
   function pump() {
     if (ended || speaking || userSpeaking || !queue.length) return updateState();
     speaking = queue.shift();
-    send({ t: "said", id: speaking.id, text: speaking.shown });
+    show(speaking.barId, speaking.shown);
     updateState();
     service.say(speaking.id, speaking.text);
   }
 
-  function speak(text, { detail = "", end = null } = {}) {
+  /** `kind`: the log's. `turn`: whose line it is. `barId`: the line on the bar it replaces. */
+  function speak(text, { detail = "", end = null, kind = "other", turn = null, barId = null, shown = null, owed: debt = null } = {}) {
     if (ended) return;
-    const said = clip(text);
-    queue.push({ id: `s${++saidNo}`, text: said, shown: clip(detail ? `${said} ${detail}` : said, SHOWN_MAX), end });
+    const id = `s${++saidNo}`;
+    if (turn && (kind === "answer" || kind === "partial")) waits.delete(turn); // answered: no more fillers
+    if (turn && kind !== "ack" && kind !== "wait") {
+      // a filler not yet started gives way to what else this turn has to say
+      for (let i = queue.length - 1; i >= 0; i--) {
+        if (queue[i].turn === turn && queue[i].kind === "wait") timings.drop(queue.splice(i, 1)[0], null);
+      }
+    }
+    queue.push({ id, barId: barId ?? id, text: clip(text), shown: shown ?? barText(text, detail), kind, turn, end, owed: debt });
     pump();
   }
 
-  /** Stops what is being said at once. What was still to be said stays on the bar. */
-  function hush() {
+  /** `ctx.speak`: a sentence of this turn's answer, said now. The sentences of one answer share one line on the bar. */
+  function speakAnswer(turn, text, { kind = "answer", detail = "" } = {}) {
+    if (ended) return;
+    const same = turn.barId && (lastLine === turn.barId || [speaking, ...queue].some((l) => l?.barId === turn.barId));
+    const part = barText(text, detail);
+    turn.shown = turn.full ?? (same ? clip(`${turn.shown} ${part}`, SHOWN_MAX, { shown: true }) : part);
+    if (!same) turn.barId = `s${++saidNo}`;
+    turn.lines.push(clip(text));
+    waits.delete(turn); // also when this sentence only goes on the bar
+    // told to stop, or spoken over: the rest of this answer goes on the bar only
+    if (stops !== turn.stops || turn.muted) return show(turn.barId, turn.shown);
+    speak(text, { kind, turn, barId: turn.barId, shown: turn.shown });
+  }
+
+  /** `ctx.show`: the bar's text of this turn's answer, while it is still the line on the bar. */
+  function showAnswer(turn, text) {
+    if (ended) return;
+    turn.full = turn.shown = clip(text, SHOWN_MAX, { shown: true });
+    if (!turn.barId) return;
+    for (const line of [speaking, ...queue]) if (line?.barId === turn.barId) line.shown = turn.full;
+    if (lastLine === turn.barId) show(turn.barId, turn.full);
+  }
+
+  /** Stops what is being said at once. What was still to be said stays on the bar. `cut`: why, for the log. */
+  function hush(cut) {
     heardNews(false);
     if (speaking) service.hush();
+    let cutOff = [];
     if (speaking || playing) {
       send({ t: "flush", n: ++flushNo });
       playing = false;
+      cutOff = timings.interrupt(cut);
     }
-    for (const item of queue.splice(0)) {
-      send({ t: "said", id: item.id, text: item.shown });
+    const waiting = queue.splice(0);
+    for (const line of [...cutOff, speaking, ...waiting]) {
+      if (!line) continue;
+      if (line.turn && (line.kind === "answer" || line.kind === "partial")) line.turn.muted = true;
+      if (line.owed) owed.delete(line.owed); // it is on the bar
+      timings.drop(line, cut);
+    }
+    for (const item of waiting) {
+      if (item.kind !== "wait") show(item.barId, item.shown);
       if (item.end) end(item.end);
     }
+    settle();
     updateState();
   }
 
@@ -202,6 +290,8 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     if (speaking?.id !== id) return;
     const item = speaking;
     speaking = null;
+    timings.done(item);
+    settle();
     if (!item.news) lastAddressed = clock.now();
     if (item.news && item.news === reading) {
       reading.said = true;
@@ -210,6 +300,60 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     }
     if (item.end) return endAfterPlayback(item.end);
     pump();
+    armFill(FILL_MS);
+  }
+
+  // ---------- fillers: no long silence while he waits for a first answer ----------
+
+  /** The turn he waits on: the one being chosen, else the newest `check` command he hasn't told Manta to stop about. */
+  const awaited = () => (request?.state === "choosing" ? request.record : [...waits].reverse().find((turn) => turn.stops === stops) ?? null);
+
+  const silent = () => !ended && !ending && !userSpeaking && !speaking && !queue.length && !playing && !carry;
+
+  function armFill(ms) {
+    if (!silent() || !awaited()) return;
+    clock.clearTimeout(fill);
+    fill = clock.setTimeout(() => {
+      const turn = awaited();
+      if (!turn || !silent()) return;
+      speak((turn.fills = (turn.fills ?? 0) + 1) % 2 ? t.stillLooking : t.stillSlow, { kind: "wait", turn });
+    }, ms);
+  }
+
+  // ---------- answers that come after their turn ----------
+
+  function follow(later, turn, command) {
+    const debt = { turn, command, answer: null };
+    owed.add(debt);
+    const arrived = (answer) => {
+      if (ended) return;
+      waits.delete(turn);
+      if (!answer?.say) return void owed.delete(debt);
+      debt.answer = answer;
+      lates.push(debt);
+      wake();
+    };
+    Promise.resolve(later)
+      .then(arrived, (e) => {
+        log({ event: "command_failed", turn: turn.id, command, error: String(e?.code ?? e?.name ?? "error") });
+        arrived({ say: t.couldntFinish });
+      })
+      .catch(failed);
+  }
+
+  /** Says the oldest late answer, at a quiet moment only. After "stop" it goes on the bar. */
+  function deliverLate() {
+    while (lates.length && quiet()) {
+      const debt = lates.shift();
+      const { say, detail, remember } = debt.answer;
+      debt.turn.exchange.said = remember ?? say;
+      if (stops === debt.turn.stops) return speak(say, { detail, kind: "late", turn: debt.turn, owed: debt });
+      owed.delete(debt);
+      const id = `s${++saidNo}`;
+      show(id, barText(say, detail));
+      timings.drop({ id, kind: "late", turn: debt.turn }, "stop");
+      leaveTimeToReact();
+    }
   }
 
   function endAfterPlayback(code) {
@@ -221,25 +365,25 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
 
   const wordsPending = () => userSpeaking || (!!request && request.state !== "done" && !!wordsOf(request));
 
-  function hold({ title, text, send: go }) {
+  function hold({ kind = "answer", title, text, send: go }, turn, command) {
     if (ended || ending) return;
-    if (held) clock.clearTimeout(held.timer);
-    const item = (held = { id: `p${++holdNo}`, send: go, due: false, timer: null });
+    dropHeld("replaced");
+    const item = (held = { id: `p${++holdNo}`, kind, title, send: go, due: false, timer: null, turn, command });
     item.timer = clock.setTimeout(() => {
       item.due = true;
       sendHeld();
     }, PENDING_MS);
-    send({ t: "pending", id: item.id, title, text, ms: PENDING_MS });
+    send({ t: "pending", id: item.id, title, text, ms: PENDING_MS, ...(kind === "answer" ? {} : { kind }) });
   }
 
-  /** The held answer doesn't go: the question stays open. */
+  /** What is held doesn't go: an answer's question stays open. */
   function dropHeld(why) {
     if (!held) return;
-    const { id, timer } = held;
+    const { id, kind, timer } = held;
     clock.clearTimeout(timer);
     held = null;
     send({ t: "pending_done", id, outcome: "not_sent" });
-    log({ event: "answer", outcome: "not_sent", why });
+    log({ event: kind, outcome: "not_sent", why });
     updateState();
   }
 
@@ -264,8 +408,10 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       try {
         result = await item.send(commit);
       } catch (e) {
-        log({ event: "command_failed", command: "answer_question", error: String(e?.code ?? e?.name ?? "error") });
-        result = { outcome: "failed", say: t.didntWork, detail: await reasonInLanguage(reasonOf(e)) };
+        log({ event: "command_failed", command: item.command, error: String(e?.code ?? e?.name ?? "error") });
+        // a message that failed after it could go may have gone
+        const say = item.kind === "message" && committed ? t.unknownIfSent(item.title) : t.didntWork;
+        result = { outcome: "failed", say, detail: await reasonInLanguage(reasonOf(e)) };
       }
       running--;
       item.reading = false;
@@ -277,10 +423,10 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
         }
         held = null; // settled by the read alone: the engine isn't asked
       }
-      log({ event: "answer", outcome: result.outcome });
+      log({ event: item.kind, outcome: result.outcome });
       if (ended) return;
       send({ t: "pending_done", id: item.id, outcome: result.outcome, ...(result.say ? { message: result.say } : {}) });
-      if (result.say) speak(result.say, { detail: result.detail });
+      if (result.say) speak(result.say, { detail: result.detail, turn: item.turn });
       else updateState();
     })().catch(failed);
   }
@@ -310,11 +456,14 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
 
   function openRequest() {
     if (request && request.state !== "done") return request;
-    request = { id: ++requestNo, segments: new Map(), typed: [], state: "open", seq: 0, stash: null, endAt: null };
+    request = { id: ++requestNo, segments: new Map(), typed: [], state: "open", seq: 0, stash: null, record: null };
     return request;
   }
 
-  const heard = (r, final) => send({ t: "heard", id: `h${r.id}`, text: wordsOf(r), final });
+  const heard = (r, final) => {
+    lastLine = `h${r.id}`;
+    send({ t: "heard", id: lastLine, text: wordsOf(r), final });
+  };
 
   // Nothing here is expected to throw. If it does, he is told: a request never just disappears.
   function failed(e) {
@@ -333,30 +482,50 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     }
   }
 
+  /** The project list, or after `LIST_MS` the last one read in this call. With none read yet, the read is waited for. */
+  async function projectList() {
+    const read = projects().then((list) => (lastList = list));
+    if (!lastList) return read;
+    let timer;
+    const late = new Promise((resolve) => (timer = clock.setTimeout(() => resolve(null), LIST_MS)));
+    try {
+      const list = await Promise.race([read, late]);
+      if (list) return list;
+      log({ event: "projects_slow" });
+      return lastList;
+    } finally {
+      clock.clearTimeout(timer);
+    }
+  }
+
   async function chooseFor(r) {
     const words = wordsOf(r);
     const stop = held ? stopsHold(words) : null;
+    const notSent = held?.kind === "message" ? t.notSentMessage : t.notSentAnswer;
+    r.record ??= timings.turn(r.id, playing);
+    r.record.stops = stops;
     if (stop) dropHeld("said");
     if (stop === "only") {
       r.state = "done";
       lastAddressed = clock.now();
       carry = null;
       heard(r, true);
-      history.push({ words, said: t.notSentAnswer });
+      history.push({ words, said: notSent });
       while (history.length > 3) history.shift();
-      log({ event: "turn", turn: r.id, words, result: "not_sent", said: t.notSentAnswer });
-      return speak(t.notSentAnswer);
+      Object.assign(r.record, { over: true, entry: { event: "turn", turn: r.id, words, result: "not_sent", said: notSent } });
+      speak(notSent, { turn: r.record });
+      return settle();
     }
     const seq = ++r.seq;
     r.state = "choosing";
     r.stash = null;
-    r.endAt ??= clock.now();
     updateState();
     heard(r, true);
+    armFill(CHOICE_WAIT_MS);
     let result;
     const list = { projects: [] };
     try {
-      list.projects = await projects();
+      list.projects = await projectList();
       // the slowest read of an answer starts while the command is being chosen
       const about = projectIn(list.projects, words)?.slug ?? talk.project ?? screen.project;
       if (about) lookup?.ahead?.(about);
@@ -377,9 +546,11 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
 
   async function act(r, words, result, list) {
     r.state = "done";
+    clock.clearTimeout(fill);
     const at = clock.now();
-    const entry = { event: "turn", turn: r.id, words, choiceMs: at - r.endAt };
-    const exchange = { words, said: "" };
+    const turn = r.record;
+    const entry = (turn.entry = { event: "turn", turn: r.id, words, choiceMs: at - turn.endAt });
+    const exchange = (turn.exchange = { words, said: "" });
     history.push(exchange);
     while (history.length > 3) history.shift();
 
@@ -387,17 +558,23 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     const asked = carry;
     if (asked?.question === t.sendOrNot) carry = null;
 
-    const stopsBefore = stops;
+    turn.stops = stops;
+    /** The turn is over: its line is written now, or when its answer is first heard. */
+    const over = () => {
+      turn.over = true;
+      settle();
+      armFill(FILL_MS);
+    };
     // `remember`: what later choices are told was said, when the sentence itself must not go back to the voice service's maker
-    const finish = (text, { detail = "", end: code = null, remember = null } = {}) => {
+    const finish = (text, { detail = "", end: code = null, remember = null, kind = "other" } = {}) => {
       exchange.said = remember ?? text;
-      log({ ...entry, said: detail ? `${text} ${detail}` : text, resultMs: clock.now() - r.endAt, billedSeconds: service.seconds() });
+      Object.assign(entry, { said: detail ? `${text} ${detail}` : text, resultMs: clock.now() - turn.endAt });
       // told to stop while this was on its way: it goes on the bar and isn't spoken
-      if (stops !== stopsBefore && !code) {
-        send({ t: "said", id: `s${++saidNo}`, text: clip(detail ? `${clip(text)} ${detail}` : text, SHOWN_MAX) });
-        return updateState();
-      }
-      speak(text, { detail, end: code });
+      if (stops !== turn.stops && !code) {
+        show(`s${++saidNo}`, barText(text, detail));
+        updateState();
+      } else speak(text, { detail, end: code, kind, turn });
+      over();
     };
 
     if (result.failed) {
@@ -424,7 +601,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       else if (!asksElse && !asked) {
         // the yes was for the card: whatever the model made of it isn't run or said
         lastAddressed = at;
-        log({ ...entry, billedSeconds: service.seconds() });
+        over();
         sendHeld();
         return updateState();
       }
@@ -432,7 +609,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
 
     if (choice.kind === "not_for_manta") {
       if (choice.declined) carry = null;
-      log({ ...entry, billedSeconds: service.seconds() });
+      over();
       sendHeld();
       return updateState();
     }
@@ -443,22 +620,28 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     }
     carry = null;
     if (choice.kind === "declined") return finish(t.leftIt);
-    if (choice.kind === "no_such_command") {
+    const unmatched = choice.kind === "no_such_command";
+    const fallback = unmatched ? commands.find((c) => c.fallback) : null;
+    if (unmatched && !fallback) {
       finish(choice.wanted ? t.cant(choice.wanted) : t.cantThat);
       return sendHeld();
     }
 
-    const command = commands.find((c) => c.name === choice.name);
+    const command = fallback ?? commands.find((c) => c.name === choice.name);
+    const args = unmatched ? { wanted: choice.wanted, ...(choice.project ? { project: choice.project } : {}) } : choice.args;
     const ack = command.ack === "check" ? t.letMeCheck : command.ack === "doing" ? t.acks[ackNo++ % t.acks.length] : null;
     const ctx = {
-      screen, projects: list, callId, turn: r.id, at: r.endAt, t, log, language, talk, clock,
+      screen, projects: list, callId, turn: r.id, at: turn.endAt, t, log, language, talk, clock, records, callSignal: callAbort.signal,
       words: prior ? `${prior} ${words}` : words,
       translate: translate ? (text) => translate(text, list.map((p) => p.name)) : null,
-      rpc, summaryOf, lookup, window: inWindow, answers, classify, hold,
+      rpc, summaryOf, lookup, window: inWindow, answers, classify,
+      hold: (card) => hold(card, turn, command.name),
+      speak: (text, options) => speakAnswer(turn, text, options),
+      show: (text) => showAnswer(turn, text),
       hush: () => {
         stops++;
         news?.giveUp();
-        hush();
+        hush("stop");
       },
     };
     // another answer replaces the held one, which doesn't go while this one is looked at
@@ -468,41 +651,50 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       replaced.due = false;
     }
     running++;
+    if (command.ack === "check") {
+      waits.add(turn);
+      turn.command = command.name;
+    }
     updateState();
     if (!replaced) sendHeld();
     let outcome = null;
     const run = (async () => {
       try {
-        return await command.run(ctx, choice.args);
+        return await command.run(ctx, args);
       } catch (e) {
         log({ event: "command_failed", turn: r.id, command: command.name, error: String(e?.code ?? e?.name ?? "error") });
-        return { say: t.didntWork, detail: await reasonInLanguage(reasonOf(e)), plain: true };
+        return { say: t.didntWork, detail: await reasonInLanguage(reasonOf(e)), plain: true, kind: "other" };
       }
     })().then((o) => (outcome = o));
 
     let acked = false;
     if (ack) {
       await Promise.race([run, new Promise((resolve) => clock.setTimeout(resolve, ACK_WAIT_MS))]);
-      if (!outcome && !ended) {
+      if (!outcome && !ended && !turn.lines.length) {
         acked = true;
-        speak(ack);
+        speak(ack, { kind: "ack", turn });
       }
     }
     await run;
     running--;
     if (replaced && held === replaced) dropHeld("replaced");
+    if (!outcome.later) waits.delete(turn);
     if (ended) {
-      log({ ...entry, said: "", ended: true });
+      // the call's end wrote this turn and what it still owed; the promise is only kept from failing unheard
+      outcome.later?.catch((e) => log({ event: "command_failed", turn: r.id, command: command.name, error: String(e?.code ?? e?.name ?? "error") }));
       return;
     }
-    if (!outcome.say) {
-      log({ ...entry, billedSeconds: service.seconds() });
-      return updateState();
+    if (outcome.later) follow(outcome.later, turn, command.name);
+    if (outcome.spoken || !outcome.say) {
+      exchange.said = outcome.remember ?? turn.lines.join(" ");
+      updateState();
+      return over();
     }
-    const prefix = ack && !acked && !outcome.plain ? `${ack} ` : "";
+    const prefix = ack && !acked && !outcome.plain && !turn.lines.length ? `${ack} ` : "";
     // the command asks him something back (which project?): the next words answer it, with these behind them
     if (outcome.ask && requestNo === r.id) carry = { words: [prior, words].filter(Boolean).join(" "), question: outcome.say };
-    finish(`${prefix}${outcome.say}`, { detail: outcome.detail, end: outcome.end ?? null, remember: outcome.remember });
+    const kind = outcome.kind ?? (outcome.ask || outcome.end ? "other" : "answer");
+    finish(`${prefix}${outcome.say}`, { detail: outcome.detail, end: outcome.end ?? null, remember: outcome.remember, kind });
   }
 
   // ---------- what the voice service hears ----------
@@ -510,7 +702,8 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
   const on = {
     speechStart() {
       userSpeaking = true;
-      hush();
+      clock.clearTimeout(fill);
+      hush("speech");
     },
     speechEnd() {},
     words({ turn, text }) {
@@ -537,12 +730,16 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       }
       sendHeld(); // speech that added no words
       pump();
+      armFill(FILL_MS);
     },
     audio(pcm) {
       if (ended || !speaking) return;
+      const wasSilent = !playing;
       playing = true;
       newsAudio = !!speaking.news;
       if (speaking.news) speaking.news.sounded = true;
+      timings.audio(speaking, pcm.length, wasSilent);
+      if (speaking.owed) owed.delete(speaking.owed);
       socket.sendAudio(pcm);
     },
     sayDone,
@@ -559,13 +756,13 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
   function typed(msg) {
     if (seenTexts.has(msg.id)) return;
     seenTexts.add(msg.id);
-    hush();
+    hush("typed");
     const r = openRequest();
     r.typed.push(msg.text);
     r.seq++;
     r.stash = null;
     r.state = "open";
-    r.endAt = null;
+    r.record = null; // the words end now
     chooseFor(r).catch(failed);
   }
 
@@ -581,7 +778,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
   async function start() {
     let list = [];
     try {
-      list = await projects();
+      list = lastList = await projects();
     } catch (e) {
       log({ event: "projects_failed", error: String(e?.name ?? "error") });
     }
@@ -615,7 +812,9 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     }
     if (!started) return;
     if (now - startedAt >= LIMIT_MS) return end("limit");
-    const busy = userSpeaking || speaking || queue.length || reading || held || running > 0 || request?.state === "choosing";
+    // an answer still being looked for keeps the call; one that only waits for him to answer a question of Manta's does not
+    const due = [...owed].some((debt) => !debt.answer) || (lates.length > 0 && !carry);
+    const busy = userSpeaking || speaking || queue.length || reading || held || running > 0 || request?.state === "choosing" || due;
     if (!busy && now - lastAddressed >= SILENCE_MS) end("silence");
   }
 
@@ -626,13 +825,22 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       // whatever ends the call, a held answer doesn't go
       clock.clearTimeout(held.timer);
       if (!silent) send({ t: "pending_done", id: held.id, outcome: "not_sent" });
-      log({ event: "answer", outcome: "not_sent", why: code });
+      log({ event: held.kind, outcome: "not_sent", why: code });
       held = null;
     }
+    timings.interrupt("ended");
+    for (const line of [speaking, ...queue]) if (line) timings.drop(line, "ended");
+    // answers he was still waiting for go with the call
+    const pendingTurns = new Map([...waits].map((turn) => [turn, turn.command]));
+    for (const debt of owed) pendingTurns.set(debt.turn, debt.command);
+    for (const turn of timings.open()) timings.write(turn, { ended: true });
+    for (const [turn, command] of pendingTurns) log({ event: "lookup", turn: turn.id, command, undelivered: true });
     if (!silent) send({ t: "ended", code, message: endMessage(code) });
     ended = true;
     news?.giveUp();
     talk.lookup?.abort();
+    callAbort.abort();
+    clock.clearTimeout(fill);
     clock.clearTimeout(helloTimer);
     clock.clearInterval(ticker);
     if (muteTimer) clock.clearInterval(muteTimer);
@@ -685,10 +893,12 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
         case "played":
         case "flushed":
           playing = msg.t === "flushed" ? msg.playing : false;
+          if (msg.t === "played") timings.played();
           if (msg.t === "played" && !newsAudio) lastAddressed = clock.now(); // the minute of silence starts when Manta has been heard out
           if (ending) return void end(ending.code);
           if (!playing && reading?.said) heardNews(true);
           updateState();
+          armFill(FILL_MS);
           return;
         case "did": {
           const resolve = pending.get(msg.id);

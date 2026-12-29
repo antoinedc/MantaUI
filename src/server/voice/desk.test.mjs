@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createDesk } from "./desk.mjs";
-import { command, fakeCall, HOME } from "./testKit.mjs";
+import { command, fakeCall, HOME, PROJECTS, timedVoice } from "./testKit.mjs";
 
 const AGENT_ERROR = Object.assign(new Error("That project's folder couldn't be found"), { name: "AgentError" });
 const chat = { "agents:open-project-chat": { sessionId: "ses_1" }, "opencode:prompt": {} };
@@ -523,4 +523,364 @@ test("words that only decline run nothing, even when the model picks a command f
     const c = await converse([ASKED, [words, command("go_back")]]);
     assert.deepEqual([c.dos(), c.spoken()[1]], [[], LEAVE], words);
   }
+});
+
+// ---------- never silent (spec 2026-12-29-voice-fluid-calls.md, steps 1 and 4) ----------
+
+const STILL = "Still looking.";
+const SLOW = "It's slow, I'm still on it.";
+const PARTIAL = "I can't read everything yet.";
+const LATE = "About Harbor: the export is merged.";
+
+/** A `check` command the test finishes by hand: `runs[n]` holds its `ctx`, `args` and `done(outcome)`. */
+function held(name = "ask") {
+  const runs = [];
+  const entry = { name, input: {}, sends: false, ack: "check", run: (ctx, args) => new Promise((done) => runs.push({ ctx, args, done })) };
+  return { entry, runs };
+}
+
+const later = () => {
+  let resolve, reject;
+  const promise = new Promise((a, b) => ((resolve = a), (reject = b)));
+  return { promise, resolve, reject };
+};
+
+/** A call with a voice that takes time, and one command `ask` that the test drives. */
+async function slowCall({ choices, ...more } = {}) {
+  const ask = held();
+  const c = fakeCall({ ...more, commands: [ask.entry, ...(more.commands ?? [])], choices: choices ?? { q: command("ask"), Stop: command("stop_talking"), hm: { kind: "not_for_manta" } } });
+  const sounds = timedVoice(c);
+  await c.hello();
+  const logged = (event) => c.calls.log.filter((e) => e.event === event);
+  return { ...c, ask, sounds, logged, heardTexts: () => sounds.map((s) => s.text) };
+}
+
+const longestGap = (from, sounds) => Math.max(...sounds.map((s, i) => s.from - (i ? sounds[i - 1].to : from)));
+
+test("from the end of words to the first answer no silence passes 5 s, with the list and the choice as slow as they may be", async () => {
+  let lists = 0;
+  let choose;
+  const c = await slowCall({ choices: { q: () => new Promise((r) => (choose = r)) }, projects: () => (lists++ ? new Promise(() => {}) : PROJECTS) });
+  const from = c.clock.now();
+  await c.say("q");
+  await c.clock.advance(5000); // 1 s for the list, 4 s for the choice
+  choose(command("ask"));
+  await c.clock.advance(20_000);
+  c.ask.runs[0].ctx.speak(PARTIAL, { kind: "partial" });
+  await c.clock.advance(8000);
+  const first = c.sounds.findIndex((s) => s.text === PARTIAL);
+  assert.ok(first > 0, JSON.stringify(c.heardTexts()));
+  const before = c.sounds.slice(0, first + 1);
+  assert.ok(longestGap(from, before) <= 5000, String(longestGap(from, before)));
+  assert.equal(before[0].text, STILL);
+  assert.ok(before.filter((s) => s.text === STILL || s.text === SLOW).map((s) => s.text).every((t, i) => t === (i % 2 ? SLOW : STILL)));
+  assert.equal(c.sounds.length, first + 1, "no filler once an answer has started");
+  const [turn] = c.logged("turn");
+  assert.equal(turn.answered, "partial");
+  assert.equal(turn.answerMs, c.sounds[first].from - from);
+  assert.equal(turn.silenceMs, longestGap(from, before));
+});
+
+const stopping = { name: "stop_talking", input: {}, sends: false, ack: null, run: async (ctx) => (ctx.hush(), {}) };
+
+test("no filler while he speaks or after stop", async () => {
+  const c = await slowCall({ commands: [stopping] });
+  await c.say("q");
+  await c.clock.advance(1000);
+  c.on().speechStart();
+  const heardSoFar = c.sounds.length;
+  await c.clock.advance(20_000);
+  assert.equal(c.sounds.length, heardSoFar);
+  c.on().turnEnd({ turn: 99 });
+  await c.say("Stop");
+  const afterStop = c.sounds.length;
+  await c.clock.advance(20_000);
+  assert.equal(c.sounds.length, afterStop);
+});
+
+test("the project list hangs: after 1 s the last list read in this call is used", async () => {
+  let lists = 0;
+  const c = await slowCall({ projects: () => (lists++ ? new Promise(() => {}) : PROJECTS) });
+  await c.say("q");
+  await c.clock.advance(999);
+  assert.equal(c.calls.choose.length, 0);
+  await c.clock.advance(1);
+  assert.deepEqual(c.calls.choose[0].projects, PROJECTS);
+});
+
+test("a late answer waits for a quiet moment, is said once, and a newer question doesn't cancel it", async () => {
+  const c = await slowCall();
+  const a = later();
+  const b = later();
+  await c.say("q");
+  await c.clock.advance(1000);
+  c.ask.runs[0].done({ say: PARTIAL, kind: "partial", later: a.promise, remember: "(answered about Harbor)" });
+  await c.say("q");
+  c.ask.runs[1].done({ say: "Lantern is slow too.", kind: "partial", later: b.promise });
+  await c.clock.advance(70_000); // what is still being looked for keeps the call open
+  assert.deepEqual(c.ends(), []);
+  c.on().speechStart();
+  a.resolve({ say: LATE });
+  await c.clock.advance(2000);
+  assert.ok(!c.heardTexts().includes(LATE), "not over him");
+  c.on().turnEnd({ turn: 99 });
+  b.resolve({ say: "About Lantern: done." });
+  await c.clock.advance(20_000);
+  assert.deepEqual(c.heardTexts().filter((t) => t.startsWith("About ")), [LATE, "About Lantern: done."]);
+  assert.deepEqual(c.logged("sound").filter((e) => e.kind === "late").map((e) => [e.turn, e.cut]), [[1, null], [2, null]]);
+});
+
+test("speaking over a late answer stops it for good and it stays on the bar", async () => {
+  const c = await slowCall();
+  const a = later();
+  await c.say("q");
+  c.ask.runs[0].done({ later: a.promise });
+  await c.clock.advance(100);
+  a.resolve({ say: LATE });
+  await c.clock.advance(1200); // 300 ms into it
+  c.on().speechStart();
+  c.on().turnEnd({ turn: 99 });
+  await c.clock.advance(20_000);
+  assert.equal(c.heardTexts().filter((t) => t === LATE).length, 1);
+  assert.equal(c.said().at(-1), LATE);
+  const [line] = c.logged("sound").filter((e) => e.kind === "late");
+  assert.equal(line.cut, "speech");
+  assert.equal(line.endMs - line.firstSoundMs, 300);
+});
+
+test("after stop, the late answer of an earlier question goes on the bar only", async () => {
+  const c = await slowCall({ commands: [stopping] });
+  const a = later();
+  await c.say("q");
+  c.ask.runs[0].done({ later: a.promise });
+  await c.say("Stop");
+  a.resolve({ say: LATE });
+  await c.clock.advance(5000);
+  assert.ok(!c.spoken().includes(LATE));
+  assert.equal(c.said().at(-1), LATE);
+});
+
+test("a later answer of null says nothing; a rejected one says it couldn't finish", async () => {
+  const c = await slowCall();
+  const none = later();
+  const bad = later();
+  await c.say("q");
+  c.ask.runs[0].done({ later: none.promise });
+  await c.say("q");
+  c.ask.runs[1].done({ later: bad.promise });
+  none.resolve(null);
+  bad.reject(new Error("gone"));
+  await c.clock.advance(20_000);
+  assert.deepEqual(c.spoken().filter((t) => t !== "Let me check." && t !== STILL && t !== SLOW), ["I couldn't finish looking that up."]);
+  assert.equal(c.logged("command_failed").length, 1);
+});
+
+test("the sentences of one answer share the bar's line, show replaces it until another line is shown, and spoken adds nothing", async () => {
+  const c = await slowCall();
+  await c.say("q");
+  const { ctx, done } = c.ask.runs[0];
+  ctx.speak("The fix is merged.");
+  ctx.speak("The export waits.");
+  await c.clock.advance(5000);
+  ctx.show("Fix #12 is merged.\nThe export waits.");
+  const said = c.sent.filter((m) => m.t === "said");
+  assert.equal(said.at(-1).text, "Fix #12 is merged.\nThe export waits.");
+  assert.equal(said.at(-1).id, said.at(-2).id);
+  done({ spoken: true });
+  await c.clock.advance(100);
+  assert.deepEqual(c.spoken(), ["The fix is merged.", "The export waits."]);
+  assert.equal(c.logged("turn")[0].answered, "full");
+  await c.say("hm");
+  const count = c.sent.filter((m) => m.t === "said").length;
+  ctx.show("Too late.");
+  assert.equal(c.sent.filter((m) => m.t === "said").length, count);
+});
+
+test("the call ending takes what is still owed with it: aborted, and logged as undelivered", async () => {
+  const records = { moved() {} };
+  const c = await slowCall({ records });
+  await c.say("q");
+  c.ask.runs[0].done({ later: later().promise });
+  await c.say("q");
+  const { ctx } = c.ask.runs[1];
+  assert.equal(ctx.records, records);
+  c.window({ t: "end" });
+  assert.equal(ctx.callSignal.aborted, true);
+  assert.deepEqual(c.logged("lookup"), [1, 2].map((turn) => ({ event: "lookup", turn, command: "ask", undelivered: true })));
+  assert.deepEqual(c.logged("turn").map((e) => e.answered), ["none", "none"]);
+  for (const line of c.logged("sound")) assert.deepEqual(Object.keys(line), ["event", "turn", "say", "kind", "firstSoundMs", "endMs", "cut"]);
+  assert.doesNotMatch(JSON.stringify(c.logged("sound")), /[A-Z]|Buffer|audio/);
+});
+
+test("a sentence followed by another ends by its audio's length, the last by the window's `played`", async () => {
+  const c = fakeCall({ autoSay: false, choices: { q: command("ask") }, commands: [{ name: "ask", input: {}, sends: false, ack: null, run: async (ctx) => (ctx.speak("One."), ctx.speak("Two."), { spoken: true }) }] });
+  await c.hello();
+  await c.say("q");
+  const start = c.clock.now();
+  const [first, second] = ["s2", "s3"];
+  c.on().audio(Buffer.alloc(48_000)); // 1 s
+  c.on().sayDone({ id: first, spoken: "", cut: false });
+  await c.clock.advance(200);
+  c.on().audio(Buffer.alloc(48_000));
+  c.on().sayDone({ id: second, spoken: "", cut: false });
+  await c.clock.advance(2300);
+  c.window({ t: "played" });
+  const ends = c.calls.log.filter((e) => e.event === "sound").map((e) => [e.say, e.firstSoundMs, e.endMs]);
+  assert.equal(c.clock.now(), start + 2500);
+  assert.deepEqual(ends, [[first, 0, 1000], [second, 200, 2000]]);
+});
+
+// What nothing does is passed on, with a card (step 4).
+const passing = (sent) => ({
+  name: "pass", input: {}, sends: true, ack: null, fallback: true,
+  async run(ctx, args) {
+    ctx.hold({ kind: "message", title: "Harbor", text: ctx.words, send: async (commit) => (commit() ? (sent.push([ctx.words, args]), { outcome: "sent", say: ctx.t.sentTo("Harbor") }) : { outcome: "waiting" }) });
+    return { say: ctx.t.passingOn("Harbor") };
+  },
+});
+const ARCHIVE = "Archive the old invoices in Harbor";
+const passChoices = { [ARCHIVE]: { kind: "no_such_command", wanted: "archive invoices", project: "Harbor" }, No: { kind: "not_for_manta" }, "Rename it": { kind: "no_such_command", wanted: null } };
+
+async function passCall() {
+  const sent = [];
+  const c = fakeCall({ commands: [passing(sent)], choices: passChoices });
+  await c.hello();
+  const of = (t) => c.sent.filter((m) => m.t === t);
+  return { ...c, sentOn: sent, pending: () => of("pending"), done: () => of("pending_done") };
+}
+
+test("what nothing does goes to the fallback: a card of kind message, then one message with his words", async () => {
+  const c = await passCall();
+  await c.say(ARCHIVE);
+  assert.deepEqual(c.spoken(), ["I can't do that myself. I'm passing it to Harbor's chat."]);
+  assert.deepEqual(c.pending(), [{ t: "pending", id: "p1", title: "Harbor", text: ARCHIVE, ms: 4000, kind: "message" }]);
+  await c.clock.advance(10_000);
+  assert.deepEqual(c.sentOn, [[ARCHIVE, { wanted: "archive invoices", project: "Harbor" }]]);
+  assert.equal(c.spoken().at(-1), "Sent to Harbor.");
+  assert.deepEqual(c.calls.log.filter((e) => e.event === "message"), [{ event: "message", outcome: "sent" }]);
+});
+
+for (const [what, stop] of [["Don't send", (c) => c.window({ t: "dont_send", id: "p1" })], ["no", (c) => c.say("No")], ["End", (c) => c.window({ t: "end" })]]) {
+  test(`${what} within the 4 s sends no message`, async () => {
+    const c = await passCall();
+    await c.say(ARCHIVE);
+    await c.clock.advance(3000);
+    await stop(c);
+    await c.clock.advance(10_000);
+    assert.deepEqual(c.sentOn, []);
+    assert.equal(c.done()[0].outcome, "not_sent");
+    assert.equal(c.calls.log.filter((e) => e.event === "message")[0].outcome, "not_sent");
+    assert.equal(c.calls.log.filter((e) => e.event === "answer").length, 0);
+  });
+}
+
+test("stopping a message by voice says only that it wasn't sent", async () => {
+  const c = fakeCall({ commands: [passing([])], choices: passChoices });
+  await c.hello();
+  await c.say(ARCHIVE);
+  await c.say("Don't send");
+  assert.equal(c.spoken().at(-1), "Not sent.");
+});
+
+test("a second card drops the first, which doesn't go", async () => {
+  const c = await passCall();
+  await c.say(ARCHIVE);
+  await c.say("Rename it");
+  await c.clock.advance(10_000);
+  assert.deepEqual(c.done().map((m) => [m.id, m.outcome]), [["p1", "not_sent"], ["p2", "sent"]]);
+  assert.deepEqual(c.sentOn.map(([words]) => words), ["Rename it"]);
+});
+
+test("a command that holds while a card is up drops the first too", async () => {
+  const c = fakeCall({ commands: [{ name: "two", input: {}, sends: false, ack: null, run: async (ctx) => {
+    for (const text of ["one", "two"]) ctx.hold({ kind: "message", title: "Harbor", text, send: async () => ({ outcome: "sent" }) });
+    return {};
+  } }], choices: { q: command("two") } });
+  await c.hello();
+  await c.say("q");
+  assert.deepEqual(c.sent.filter((m) => m.t.startsWith("pending")).map((m) => [m.t, m.id]), [["pending", "p1"], ["pending_done", "p1"], ["pending", "p2"]]);
+});
+
+test("a sentence that arrives after he spoke over the one before goes on the bar only", async () => {
+  const c = await slowCall();
+  await c.say("q");
+  const { ctx } = c.ask.runs[0];
+  ctx.speak("The fix is merged.");
+  await c.clock.advance(5000);
+  ctx.speak("It is long.");
+  await c.clock.advance(1200);
+  c.on().speechStart();
+  c.on().turnEnd({ turn: 99 });
+  ctx.speak("The export waits.");
+  await c.clock.advance(5000);
+  assert.ok(!c.spoken().includes("The export waits."));
+  assert.match(c.said().at(-1), /The export waits\.$/);
+});
+
+test("a partial answer returned by the command ends the fillers", async () => {
+  const c = await slowCall();
+  await c.say("q");
+  await c.clock.advance(5000);
+  c.ask.runs[0].done({ say: PARTIAL, kind: "partial", later: later().promise });
+  await c.clock.advance(30_000);
+  assert.equal(c.heardTexts().at(-1), PARTIAL);
+});
+
+test("typed words get a filler too while they are being chosen", async () => {
+  const c = await slowCall({ choices: { q: () => new Promise(() => {}) } });
+  c.window({ t: "text", id: "t1", text: "q" });
+  await c.clock.advance(3000);
+  assert.deepEqual(c.spoken(), [STILL]);
+});
+
+test("while Manta waits for his answer there is no filler, and a late answer waits too", async () => {
+  const c = await slowCall({ choices: { q: command("ask"), hm: { kind: "unclear", question: "Which one?" }, "that one": { kind: "not_for_manta" } } });
+  const a = later();
+  await c.say("q");
+  c.ask.runs[0].done({ later: a.promise });
+  await c.say("q");
+  await c.clock.advance(500);
+  await c.say("hm");
+  a.resolve({ say: LATE });
+  await c.clock.advance(20_000);
+  assert.equal(c.heardTexts().at(-1), "Which one?");
+});
+
+test("a late answer waits while a newer question is being looked at", async () => {
+  const c = await slowCall();
+  const a = later();
+  await c.say("q");
+  c.ask.runs[0].done({ later: a.promise });
+  await c.say("q");
+  await c.clock.advance(5000);
+  a.resolve({ say: LATE });
+  await c.clock.advance(2000);
+  assert.ok(!c.heardTexts().includes(LATE));
+  c.ask.runs[1].done({ say: "Lantern is fine." });
+  await c.clock.advance(10_000);
+  assert.deepEqual(c.heardTexts().slice(-2), ["Lantern is fine.", LATE]);
+});
+
+test("a late answer he spoke over before its first sound is on the bar, not undelivered", async () => {
+  const c = await slowCall();
+  const a = later();
+  await c.say("q");
+  c.ask.runs[0].done({ say: PARTIAL, kind: "partial", later: a.promise });
+  await c.clock.advance(5000);
+  a.resolve({ say: LATE });
+  await c.clock.advance(100); // asked of the service, no audio yet
+  c.on().speechStart();
+  c.window({ t: "end" });
+  assert.equal(c.said().at(-1), LATE);
+  assert.deepEqual(c.logged("lookup"), []);
+});
+
+test("no filler behind something Manta is already saying", async () => {
+  const c = await slowCall();
+  await c.say("q");
+  c.ask.runs[0].done({ later: later().promise });
+  await c.clock.advance(7500); // one filler heard out at 5.4 s, the next due at 8.4 s
+  c.call.offer({ body: "Backup finished." }, { signal: new AbortController().signal, project: async () => null });
+  await c.clock.advance(2000); // the filler falls due while the news is being said
+  assert.deepEqual(c.spoken(), [STILL, "Backup finished."]);
 });

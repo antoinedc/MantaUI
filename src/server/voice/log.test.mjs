@@ -1,9 +1,11 @@
 // The voice log (spec §5.4): a day per file, this user only, 14 days, words in the file and never in the server log.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { createVoiceLog } from "./log.mjs";
 import { createVoice } from "./wiring.mjs";
 
@@ -66,4 +68,24 @@ test("no folder: nothing is created or said; another failure is said without wor
   await createVoiceLog({ dir: join(root, "file"), now: () => NOW, warn: (l) => warnings.push(l) }).prune();
   assert.deepEqual(warnings, ["[voice] couldn't delete old voice log files: ENOTDIR"]);
   rmSync(root, { recursive: true, force: true });
+});
+
+test("times.mjs gives each command's times and counts, and no words", () => {
+  const dir = mkdtempSync(join(tmpdir(), "voice-log-"));
+  const file = join(dir, "2026-12-27.jsonl");
+  const turn = (n, answerMs, silenceMs, answered) => ({ event: "turn", turn: n, words: "secret words", said: "secret answer", result: "ask_project", answerMs, silenceMs, answered });
+  const sound = (n, kind, cut) => ({ event: "sound", turn: n, say: "s1", kind, firstSoundMs: 1, endMs: 2, cut });
+  writeFileSync(file, [
+    turn(1, 4000, 3000, "full"), sound(1, "answer", "speech"), sound(1, "wait", "speech"),
+    turn(2, 8000, 4400, "partial"), sound(2, "partial", null), sound(2, "late", null),
+    { event: "ended", code: "user" },
+    turn(1, 5000, 1000, "full"), { event: "turn", turn: 2, result: "not_for_manta", answerMs: null, silenceMs: 200, answered: "none" },
+  ].map((e) => JSON.stringify(e)).join("\n"));
+  const out = execFileSync(process.execPath, [fileURLToPath(new URL("../../../scripts/voice/times.mjs", import.meta.url)), file], { encoding: "utf8" });
+  assert.equal(out, [
+    "ask_project: count 3 | answerMs median 5000 max 8000 | silenceMs median 3000 max 4400 | partial 1 late 1 cut 1",
+    "not_for_manta: count 1 | answerMs median - max - | silenceMs median 200 max 200 | partial 0 late 0 cut 0",
+    "",
+  ].join("\n"));
+  rmSync(dir, { recursive: true, force: true });
 });
