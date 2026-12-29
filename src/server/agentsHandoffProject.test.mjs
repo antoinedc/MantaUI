@@ -4,12 +4,15 @@
 // stored project, and `agent_projects` for the lead. Fakes for opencode, the delegate and the project registry; real folders; nothing live.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, readFile, symlink, rm, realpath } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, readdir, symlink, rm, realpath } from "node:fs/promises";
 import fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAgentsEngine, HANDOFF_NEEDS_PROJECT, OWN_CHAT_ONLY } from "./agents.mjs";
 import { createDelegateEngine } from "./delegate.mjs";
+import { DEFAULT_MAX_RUNNING_JOBS } from "../shared/jobLimit.mjs";
+import { createSecretAccess } from "./secretAccess.mjs";
+import { createRemoteJobs } from "../coordinator/runs/remoteJobs.mjs";
 import { validateEntry, projectPatterns } from "./projectActions.mjs";
 import { createIdentityResolver, createProjectRegistry, emptyRegistry } from "./knowledge/identity.mjs";
 import { execGitRunner } from "./knowledge/testHelpers.mjs";
@@ -21,7 +24,7 @@ import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, check
 const LEAD_SES = "ses_lead"; // Manta's own conversation (its folder is ~/.manta/agents/manta/home)
 const PROJ_SES = "ses_mantaui"; // an ordinary chat in the MantaUI project
 
-async function fixture({ makeDelegate, requestDelivery, registry, topicsLead } = {}) {
+async function fixture({ makeDelegate, requestDelivery, registry, topicsLead, chatAutoAllow = true } = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-handoff-project-"));
   const home = join(base, "home");
   const root = join(home, ".manta", "agents"); // where the box keeps them: inside Manta's own folders
@@ -86,7 +89,7 @@ async function fixture({ makeDelegate, requestDelivery, registry, topicsLead } =
     tmux: { listProjects: async () => [], newWindow: async () => ({ windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
     registry: registry ?? projectRegistry(world),
     jobSessionState: async (sid, o) => (typeof delegate.jobSessionState === "function" ? delegate.jobSessionState(sid, o) : "none"), // the real delegate answers for a job's session
-    configGet: async () => ({ chatAutoAllow: true }),
+    configGet: async () => ({ chatAutoAllow }),
     autonomyPolicy: async () => MODES.balanced,
     listApprovedModels: async () => ["anthropic/claude-sonnet-5-5"],
     syncState: { refreshNow: async () => {} },
@@ -548,6 +551,7 @@ function realDelegate({ home, folders, world }, opts) {
       },
     },
     pinKnowledgeSession: async (a) => (rec.pin.push(a), opts.pin(a)),
+    ...opts.deps,
   };
   sessions.set(PROJ_SES, { id: PROJ_SES, directory: folders[MANTAUI], agent: "build" });
   sessions.set(LEAD_SES, { id: LEAD_SES, directory: leadHome, agent: "build" });
@@ -556,9 +560,10 @@ function realDelegate({ home, folders, world }, opts) {
   return Object.assign(engine, { _jobs: jobs, _rec: rec });
 }
 
-async function realFixture(opts) {
+async function realFixture(opts, fixtureOptions = {}) {
   const holder = {};
   const f = await fixture({
+    ...fixtureOptions,
     makeDelegate: (ctx) => {
       const o = opts(ctx);
       return (holder.d = realDelegate(ctx, o));
@@ -790,4 +795,176 @@ test("a handoff and its fix round pass the ask and sub-line to the task, and the
   } finally {
     await f.cleanup();
   }
+});
+
+// ---------------------------------------------------------------------------
+// The secret tools of a handed-off task, through the function `agent_handoff` calls: the rules that reach the session, on the box
+// and on a machine, and what the secrets code then gives that task.
+// ---------------------------------------------------------------------------
+
+/** The coordinator side over a fake link: the user's Freestyle account, which takes the RONDA project's tasks. */
+function fakeMachines() {
+  const submits = [];
+  const remote = createRemoteJobs({
+    link: {
+      prepare: async () => ({ ready: true }),
+      capacity: async () => ({ room: 1, machines: 0, spentUsd: 0 }),
+      submit: async (s) => (submits.push(s), { ok: true, fresh: true }),
+      holder: async () => null,
+    },
+    engine: () => ({}),
+    settings: () => ({ enabled: true, projects: { [RONDA]: { setup: "true" } }, agents: "all", maxMachines: 3, dailyUsd: 30 }),
+    home: "/home/me",
+    projectOf: async () => RONDA,
+    author: async () => ({ name: "n", email: "e@x" }),
+    git: async () => "",
+    loginFor: async () => ({ token: "box-login" }),
+    packFor: async () => undefined,
+    log: () => {},
+    onLoginChange: () => {},
+    liveRuns: async () => [],
+    keyOfSession: async () => null,
+  });
+  return { remote, submits };
+}
+
+const SECRET_PERMISSIONS = ["secrets_list", "secrets_provide"];
+const CLAUDE = { providerID: "anthropic", id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" };
+const stored = (project, key, value) => ({ id: `reg:${project}:${key}`, key, value, scope: "project", project, registered: true, hint: "", updatedAt: 1 });
+const SECRETS = [
+  stored(RONDA, "OWN_TOKEN", "own-value"),
+  stored(MANTAUI, "OTHER_TOKEN", "other-value"),
+  { id: "shared:EVERY", key: "EVERY", value: "shared-value", scope: "shared", project: null, hint: "", updatedAt: 1 },
+];
+
+/**
+ * A handoff to Dev in RONDA over the real agents and job engines. `trust`: the box's approval setting; `edit`: the grants the user
+ * leaves on the approval card. → the fixture, the answer, the task's record and the rules that reached its session.
+ */
+async function handedOff(t, { trust = true, machine = false, edit, before, deps = {} } = {}) {
+  const machines = fakeMachines();
+  const approvals = [];
+  const holder = {};
+  const f = await realFixture(
+    (ctx) => ({
+      git: new Set([ctx.folders[RONDA], ctx.folders[MANTAUI]]),
+      pin: async () => ({ slug: RONDA }),
+      deps: {
+        ...(machine ? { remote: machines.remote, resolveJobBase: async () => ({ ref: "origin/main", sha: "a".repeat(40), source: "remote" }) } : {}),
+        listModels: async () => [CLAUDE],
+        autonomyPolicy: async () => MODES.balanced,
+        publish: (e) => {
+          if (e.kind !== "delegate.approval.requested") return;
+          approvals.push(e.payload);
+          queueMicrotask(() => holder.d.approve(e.payload.id, edit));
+        },
+        ...deps,
+      },
+    }),
+    { chatAutoAllow: trust },
+  );
+  holder.d = f.d;
+  t.after(f.cleanup);
+  before?.(f.d);
+  const call = hCall(f, { project: RONDA, ...(machine ? { model: `${CLAUDE.providerID}/${CLAUDE.id}` } : {}) });
+  if (call.model) f.world.messages[LEAD_SES].at(-1).parts[0].state.input.model = call.model;
+  const res = await f.engine.handoff(call);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(approvals.length, trust ? 0 : 1, "the user is asked exactly when trust mode is off");
+  const reached = () => {
+    if (!machine) return f.d._rec.create.at(-1).permission.filter((r) => r.action === "allow").map((r) => r.permission);
+    return machines.submits.at(-1).params.session.ruleset.filter((r) => r.effect === "allow").map((r) => r.action);
+  };
+  return { f, res, machines, reached, job: () => f.d._jobs.find((j) => j.id === res.jobId) };
+}
+
+/** The box's secrets code, reading the task records of `f`'s job engine. */
+async function secretsOf(t, f) {
+  const dir = await mkdtemp(join(tmpdir(), "handoff-secrets-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const records = () => f.d._jobs;
+  const access = createSecretAccess({
+    projectScope: (sid) => f.engine.projectScope(sid),
+    taskScope: (task) => f.engine.taskScope(task),
+    taskProject: (job) => f.engine.taskProject(job),
+    listWorkspaces: async () => [],
+    configGet: async () => ({ projects: [] }),
+    registry: { lookup: async () => null, list: async () => [], removed: async () => [] },
+    readSession: async () => ({ state: "missing" }),
+    isJob: async () => true,
+    taskOfSession: async (sid) => records().findLast((j) => j.childSessionID === sid) ?? null,
+    taskOfRun: async (runKey) => records().findLast((j) => j.place?.key === runKey) ?? null,
+    load: () => structuredClone(SECRETS),
+    save: async () => {},
+    dir,
+    home: f.home,
+    warn: () => {},
+  });
+  return { access, dir };
+}
+
+for (const trust of [true, false]) {
+  for (const machine of [false, true]) {
+    test(`a handoff with trust mode ${trust ? "on" : "off"}, to ${machine ? "a machine" : "the box"}: the task has the secret tools, its own project's and the shared secrets, no other project's`, async (t) => {
+      const { f, reached, job } = await handedOff(t, { trust, machine });
+      const record = job();
+      assert.equal(record.place?.on === "machine", machine, "it runs where it should");
+      for (const tool of SECRET_PERMISSIONS) assert.ok(reached().includes(tool), `${tool} is allowed in the session's rules`);
+      assert.equal(record.secretTools, true);
+      // no file of the project's is opened to it by name: it is given copies of its own
+      assert.equal(record.projectSecrets, undefined);
+
+      const { access, dir } = await secretsOf(t, f);
+      const sessionID = record.childSessionID;
+      const listed = (await access.list({ sessionID, byDirectory: true, offBox: machine })).map((s) => s.key);
+      assert.deepEqual(listed.sort(), ["EVERY", "OWN_TOKEN"]);
+      const other = await access.provide({ key: "OTHER_TOKEN", sessionID, byDirectory: true, offBox: machine });
+      assert.equal(other.ok, false, "another project's secret is refused");
+      for (const [key, value] of [["OWN_TOKEN", "own-value"], ["EVERY", "shared-value"]]) {
+        const given = await access.provide({ key, sessionID, byDirectory: true, offBox: machine });
+        assert.equal(given.ok, true, JSON.stringify(given));
+        if (!machine) assert.equal(await readFile(given.path, "utf8"), value);
+      }
+      if (machine) {
+        const of = (key) => access.machineFiles({ runKey: record.place.key, sessionID, projectId: RONDA, key });
+        assert.deepEqual(await of("OWN_TOKEN"), [{ path: `sessions/${sessionID}/.project/OWN_TOKEN`, value: "own-value" }]);
+        assert.deepEqual(await of("EVERY"), [{ path: "EVERY", value: "shared-value" }]);
+        await assert.rejects(of("OTHER_TOKEN"), /No secret named/);
+        assert.deepEqual(await readdir(dir), [], "nothing is written on the box for a machine");
+      }
+    });
+  }
+}
+
+test("a handoff whose grants the user left without a shell on the approval card gets no secret tools", async (t) => {
+  const { reached, job } = await handedOff(t, { trust: false, edit: [{ permission: "read", pattern: "**" }] });
+  for (const tool of SECRET_PERMISSIONS) assert.ok(!reached().includes(tool), tool);
+  assert.equal(job().secretTools, undefined);
+});
+
+// a box with no free slot: the handoff waits and the box starts it from what the record kept. `old`: a record queued by the server
+// before this change, which kept no word of the secret tools
+for (const old of [false, true]) {
+  test(`a handoff that waited for a free slot${old ? ", queued before the update," : ""} starts with the secret tools`, async (t) => {
+    const busy = Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) => ({ id: `box${i}`, name: `box ${i}`, status: "running", origin: "delegate", launchState: "running", parentSessionID: "ses_other", childSessionID: `ses_box${i}`, completionOwner: "manta", engine: "v2" }));
+    const { f, res, reached, job } = await handedOff(t, { before: (d) => d._jobs.push(...busy) });
+    assert.equal(res.queued, true, JSON.stringify(res));
+    f.d._jobs.splice(0, busy.length);
+    if (old) delete job().queued.input.secretTools;
+    f.d.setQueueRestorer(f.engine.restoreQueuedInput);
+    await f.d.startQueued();
+    for (const tool of SECRET_PERMISSIONS) assert.ok(reached().includes(tool), tool);
+    assert.equal(job().secretTools, true);
+  });
+}
+
+test("a follow-up of a handed-off task keeps the secret tools", async (t) => {
+  const { f, job } = await handedOff(t);
+  const first = job();
+  Object.assign(f.d._jobs[0], { status: "done", finishedAt: 1_700_000_000_000 });
+  const res = await f.engine.handoff(hCall(f, { project: RONDA, continueJob: first.id, brief: "Now the dark one too." }));
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const next = f.d._jobs.find((j) => j.id === res.jobId);
+  assert.equal(next.secretTools, true);
+  for (const tool of SECRET_PERMISSIONS) assert.ok(next.permission.some((r) => r.permission === tool && r.action === "allow"), tool);
 });
