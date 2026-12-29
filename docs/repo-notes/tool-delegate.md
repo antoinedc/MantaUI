@@ -73,12 +73,15 @@ and worktree all belong to it.
 - **A task waits for its own commands, for up to an hour (#323; design `docs/reviews/2026-12-23-fix-design-task-waits-for-its-commands.md`).**
   OpenCode wakes a session when its background command ends, so a turn that ended is not the task's end. When a Manta task's turn ends well,
   `settleV2JobInner` asks `holdForCommands`, which reads (through `taskStillWorking`) and lets the shared, pure `decideEnd` (`src/shared/jobEnd.mjs`,
-  also the workers' rule) decide: `settle` (the last turn is the result), `hold` (the job stays `running` and keeps its slot), `nudge` or `stop`.
+  also the workers' rule) decide: `settle` (the last turn is the result), `hold` (the job stays `running` and keeps its slot), `nudge`, `wake` or `stop`.
   Held while a command of the task or of its subagents runs, a notice is in its inbox (a person's unread message is the ending gate's, not this),
   or the list can't be read. What is waited for is `commandWait` on the record (`idleSince`, `commands` with redacted first line, `goneAt`,
   `nudged`), written only when it changes, cleared when the task's own session runs a turn.
   - **The hour** runs from the end of the last turn (OpenCode's `time.idle`), so each wake starts a new one; the job's ceiling still bounds it.
-    At either, the task ends `done` with `Stopped after waiting for it: …`, or `Couldn't check…` if the list still can't be read. Just before that end, `ending` is set (the lock a send takes) and activity and inbox are read once more: a busy task is held, so an accepted message is answered.
+    At the hour the task's commands are stopped and it is told once to commit and say what is unverified (`commandWait.wake`). The next turn end settles,
+    with no second hour: `done`, that turn's text, `Stopped after waiting for it: …` for what the hour stopped and anything running then. A wake that
+    can't be delivered or gets no turn within 5 minutes ends it as before. No wake at the time limit, on a stop or pause, or when the list can't be
+    read: the task ends `done` with that line, or `Couldn't check…`. Just before an end, `ending` is set (the lock a send takes) and activity and inbox are read once more: a busy task is held, so an accepted message is answered.
   - **A woken turn that is cut.** The turn end the task moved on from is kept (`movedOnFrom`: a look saw a later turn, or, with its commands gone, the history has one). Idle on that end again = a cut run: `judgeLostRun`, so the one automatic resume starts.
   - **No wake** (commands gone, same turn end, e.g. an OpenCode restart): after two looks 30 s apart one message, under an id made of job and turn end.
   - **Stops.** The terminal write records `stopOwed {why, at}`; `finishOwedStop` carries it out: at once after a wait, Stop, time limit or stall
