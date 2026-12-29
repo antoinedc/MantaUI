@@ -2968,11 +2968,7 @@ test("box full, own server only: a box task's follow-up starts on the server", a
   w.deps.listModels = async () => MODELS;
   w.engine = w.newEngine();
   const job = await start(w, { model: CLAUDE }); // (the server has no place yet: it runs on the box)
-  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]);
-  w.say(job.childSessionID, "Rewrote the tokenizer.");
-  w.finish(job.childSessionID, "succeeded");
-  await settleV2Job(w.job(job.id), w.deps);
-  await settled();
+  await endOnTheBox(w, job);
   cleanWorktree(w, w.job(job.id));
   fill(w);
   machines.room = 1;
