@@ -2138,7 +2138,7 @@ export function ChatPanel({
     if (!autoSubmit || autoSubmitted.current) return;
     autoSubmitted.current = true;
     const { text, model, plan, attachments } = autoSubmit;
-    setModelOverride(model ?? null);
+    if (model) selectModel(model);
     // The draft's plan mode rides the same one-shot channel as the model
     // (the new panel can mount before the draft finishes handing off, and its
     // plan state is seeded once from storage at mount — a side-channel write
@@ -2178,7 +2178,7 @@ export function ChatPanel({
       // cleanup, so there is still exactly one submission per autoSubmit value.
       autoSubmitted.current = false;
     };
-  }, [autoSubmit, setModelOverride, setInput, syncPlan, setAttachments]);
+  }, [autoSubmit, selectModel, setInput, syncPlan, setAttachments]);
 
   // BET-795: inbox "Start a session" — seed the composer (setInput) but do NOT
   // submit. One-shot via the same ref guard idiom as autoSubmit. Clearing the
@@ -2319,7 +2319,7 @@ export function ChatPanel({
 
   // App-control (BET-840/841): expose this panel's `selectModel` to App so the
   // box's `switch-model` app-control event drives the override through the same
-  // path the picker uses (setModelOverride + setSessionChoice). Re-registers on
+  // path the picker uses. Re-registers on
   // session change; unregisters on unmount so a closed panel can't be reached.
   useEffect(() => {
     registerModelControl?.(sessionId, selectModel);
