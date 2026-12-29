@@ -332,7 +332,7 @@ app.whenReady().then(async () => {
 
     for (let i = 0; i < 200; i++) {
       const rows = await bodies();
-      if (rows.filter((c) => c.outcome).length >= 6) break;
+      if (rows.filter((c) => c.outcome).length >= 8) break;
       await sleep(100);
     }
     await b.until(`!document.querySelector('.wm-pcheck-frame')`, "the check ends", 15_000);
