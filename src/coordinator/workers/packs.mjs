@@ -49,8 +49,8 @@ export async function buildPack({ home, agent, seat, definition, store, scanner 
   for (const root of PACK_ROOTS) realRoots.push(await realpath(join(home, root)).catch(() => null));
   const inside = (p) => realRoots.some((r) => r && (p === r || p.startsWith(r + sep)));
   const FULL = "the pack is full";
-  const skip = (path, reason) => {
-    skipped.push({ path, reason });
+  const skip = (path, reason, more) => {
+    skipped.push({ path, reason, ...more });
     if (reason !== FULL) log("warn", `pack: ${path} is left out (${reason})`);
   };
   let total = 0;
@@ -91,20 +91,21 @@ export async function buildPack({ home, agent, seat, definition, store, scanner 
   /** A file of the uploads folder, named by the job's record. It may be larger than an instruction file; the pack's total holds. */
   async function takeAttached(file) {
     const path = relative(home, file);
+    const leftOut = (reason) => skip(path, reason, { attached: true }); // always named in the result's note
     let data;
     try {
       const real = await realpath(file);
       const uploads = await realpath(join(home, UPLOAD_DIRNAME));
-      if (!path.startsWith(`${UPLOAD_DIRNAME}/`) || !real.startsWith(uploads + sep)) return skip(path, "attached from outside the uploads folder");
-      if (full((await stat(real)).size)) return skip(path, FULL);
+      if (!path.startsWith(`${UPLOAD_DIRNAME}/`) || !real.startsWith(uploads + sep)) return leftOut("attached from outside the uploads folder");
+      if (full((await stat(real)).size)) return leftOut(FULL);
       data = await readFile(real);
     } catch (e) {
-      return skip(path, e.code === "ENOENT" ? "it is no longer there" : "unreadable");
+      return leftOut(e.code === "ENOENT" ? "it is no longer there" : "unreadable");
     }
     // a binary file is searched for the stored secrets only
-    if (data.includes(0) && secretValues().some((v) => data.includes(v))) return skip(path, HOLDS_SECRET);
+    if (data.includes(0) && secretValues().some((v) => data.includes(v))) return leftOut(HOLDS_SECRET);
     const why = keep(path, data.includes(0) ? { data, sha256: createHash("sha256").update(data).digest("hex") } : await check(data, Infinity));
-    if (why) skip(path, why);
+    if (why) leftOut(why);
   }
 
   /** → { data, sha256 }, or { why } when it may not leave this box. */

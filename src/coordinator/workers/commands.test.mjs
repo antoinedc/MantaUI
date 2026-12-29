@@ -5,7 +5,7 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { installPack } from "../../worker/pack.mjs";
-import { commandScript, notSentNote, surveyCommands } from "./commands.mjs";
+import { commandScript, notSentNote, surveyCommands, withNotTaken } from "./commands.mjs";
 import { buildPack } from "./packs.mjs";
 
 const TOKEN = "made-up-secret-value-0123456789";
@@ -100,4 +100,16 @@ test("only the files the job lists are attached, from the uploads folder", async
   const { pack, skipped } = await sent(root, home, { commands: false, attached: [join(home, ".manta-uploads/p/kept/a.txt"), join(home, "notes.txt")] });
   assert.deepEqual(pack.map((f) => f.path), [".manta-uploads/p/kept/a.txt"]);
   assert.match(notSentNote(skipped), /`~\/notes\.txt` \(attached from outside the uploads folder\)/);
+});
+
+test("an attached file that isn't sent is named, with why, whatever else was left out", async (t) => {
+  const { root, home, put } = await sampleHome(t);
+  for (let i = 0; i < 10; i++) await put(`bin/notes-${i}`, "plain text, not a command");
+  await put(".manta-uploads/p/kept/video.mp4", Buffer.alloc(16 * 1024 * 1024 + 1), 0o644);
+  const { skipped } = await sent(root, home, { attached: [join(home, ".manta-uploads/p/kept/video.mp4")] });
+  assert.equal(skipped.filter((s) => !s.attached).length, 10);
+  assert.match(notSentNote(skipped), /`~\/\.manta-uploads\/p\/kept\/video\.mp4` \(the pack is full\)/);
+  // a worker too old to take it
+  assert.match(withNotTaken(notSentNote(skipped), [".manta-uploads/p/kept/a.txt"]), /kept\/a\.txt` \(the machine's software is too old/);
+  assert.match(withNotTaken(undefined, Array.from({ length: 11 }, (_, i) => `.manta-uploads/p/kept/${i}.txt`)), /kept\/10\.txt`/);
 });

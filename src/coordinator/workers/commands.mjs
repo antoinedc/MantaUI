@@ -148,7 +148,7 @@ const NAMED = 10;
 const TOO_OLD = "the machine's software is too old to receive it";
 /** The result's line, with the attached files its worker could not be sent (`attachedNotTaken`) named in it too. */
 export function withNotTaken(line, paths) {
-  const more = notSentNote(paths?.map((path) => ({ path, reason: TOO_OLD })));
+  const more = notSentNote(paths?.map((path) => ({ path, reason: TOO_OLD, attached: true })));
   if (!line || !more) return line ?? more;
   return `${line.slice(0, -1)}, ${more.slice(more.indexOf("`"))}`;
 }
@@ -157,6 +157,9 @@ export function withNotTaken(line, paths) {
 export function notSentNote(left) {
   if (!left?.length) return undefined;
   const name = ({ path }) => (COMMAND_FOLDERS.some((f) => path.startsWith(`${f}/`)) ? path.slice(path.lastIndexOf("/") + 1) : `~/${path}`);
-  const more = left.length - NAMED;
-  return `Not sent to the machine: ${left.slice(0, NAMED).map((s) => `\`${name(s)}\` (${s.reason})`).join(", ")}${more > 0 ? ` and ${more} more` : ""}.`;
+  // every attached file is named: the task was asked to use it. The limit is for the rest
+  const rest = left.filter((s) => !s.attached);
+  const named = [...left.filter((s) => s.attached), ...rest.slice(0, NAMED)];
+  const more = rest.length - NAMED;
+  return `Not sent to the machine: ${named.map((s) => `\`${name(s)}\` (${s.reason})`).join(", ")}${more > 0 ? ` and ${more} more` : ""}.`;
 }
