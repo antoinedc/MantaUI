@@ -24,10 +24,13 @@ const SAME_SOURCE_CHARS = 400;
 const RESULT_MAX = 300;
 export const SAY_MAX = 400; // of one spoken sentence, whatever says it (the desk's cut)
 const ROOM = 180; // of a spoken answer
-const FIRST_MAX = 380; // of its first sentence, which is said whole when it is longer than the room
+export const FIRST_MAX = 380; // of its first sentence, which is said whole when it is longer than the room
 const BAR_MAX = 1200; // of the answer shown on the bar
-// a sentence ends at its mark, but not at the dot of a shortened month ("déc. 3"), title, abbreviation or initial ("M. Martin")
-const SENTENCE_END = /(?<=[.!?…])(?<!\b(?:janv|févr|avr|juil|sept|oct|nov|déc|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec|Mr|Mrs|Dr|env|p|p\. ex)\.)(?<!(?<![\p{L}\p{N}])\p{Lu}\.)\s+/u;
+// a sentence ends at its mark, but not at the dot of a shortened month ("déc. 3"), title, abbreviation or initial ("M. Martin"), nor at
+// a dot a small letter follows ("5 p.m. and")
+export const SENTENCE_END = /(?<=[.!?…])(?<!\b(?:janv|févr|avr|juil|sept|oct|nov|déc|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec|Mr|Mrs|Dr|env|p|p\. ex)\.)(?<!(?<![\p{L}\p{N}])\p{Lu}\.)(?!(?<=\.)\s+\p{Ll})\s+/u;
+// a sentence holding one of these is never shortened: what was cut off could turn it round
+const CONTRAST_OR_NEGATION = /(?<![\p{L}\p{N}])(?:but|except|unless|without|not|no|nothing|none|never|although|however|mais|sauf|sans|pas|rien|aucune?|jamais|cependant)(?![\p{L}\p{N}])|n['’]t(?![\p{L}\p{N}])/iu;
 const NOTE_KINDS = new Set(["commented", "suggested", "handler-report", "label-removed"]);
 const DAY_MS = 24 * 60 * 60_000;
 const QUESTIONS_MAX = 10;
@@ -473,19 +476,16 @@ const atWords = (text, max) => (text.length <= max ? text : text.slice(0, max + 
 
 /**
  * A list after a colon, of at least two separators, in at most `max` characters: its whole items that fit, then `more`; `rest` are the
- * others. Null when `sentence` is no such list or not one item fits.
+ * others. Null when `sentence` is no such list, holds a contrast or a negation, or not one item fits.
  */
 function shortList(sentence, max, more) {
   const colon = sentence.search(/:\s/);
-  if (colon < 0) return null;
+  if (colon < 0 || CONTRAST_OR_NEGATION.test(sentence)) return null;
   const items = sentence.slice(colon + 1);
   const cuts = [...items.matchAll(/[,;](?!\d)/g)].map((m) => m.index);
-  // the "and" before the last item is a separator too; a later one is part of that item
-  const from = cuts.length ? cuts.at(-1) + 1 : 0;
-  const last = items.slice(from);
-  const and = /^\s*(?:and|et)\s/.test(last) ? null : /\s(?:and|et)\s/.exec(last);
-  if (and) cuts.push(from + and.index);
-  if (cuts.length < 2) return null;
+  // the "and" before the last item is a separator too, but no place to cut: it may join two halves of one thing
+  const last = items.slice(cuts.length ? cuts.at(-1) + 1 : 0);
+  if (cuts.length + (/\s(?:and|et)\s/.test(last) && !/^\s*(?:and|et)\s/.test(last) ? 1 : 0) < 2) return null;
   const cut = cuts.findLast((i) => colon + 1 + i + more.length <= max);
   if (cut === undefined) return null;
   return { said: `${sentence.slice(0, colon + 1 + cut)}${more}`, rest: items.slice(cut).replace(/^[\s,;]+/, "") };

@@ -32,7 +32,7 @@ import { createEndpointHealth, createEndpointHealthStore } from "../../src/serve
 import { createEndpointAttemptRecorder, createEndpointAttemptsStore } from "../../src/server/endpointAttempts.mjs";
 import { createProviderHealth } from "../../src/server/providerHealth.mjs";
 import { buildAccountRowStates } from "../../src/server/accountsRowState.mjs";
-import { modelUsability } from "../../src/shared/modelRouter.mjs";
+import { modelUsability } from "../../src/shared/modelUsability.mjs";
 import { createUsageStopEngine } from "../../src/server/usageStopEnroll.mjs";
 import { createUsageResumeEngine, KEEP_GOING_PROMPT } from "../../src/server/usageResume.mjs";
 import { accountsFromSnapshots } from "../../src/server/routingServices.mjs";

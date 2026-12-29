@@ -2055,11 +2055,16 @@ export async function generateText({ instruction, model, signal } = {}) {
  */
 export async function lastUsedModel(sessionId) {
   try {
-    return newestAnswerModel(await readRecentOrAll({ listMessages }, sessionId, newestAnswerModel));
+    return await lastUsedModelStrict(sessionId);
   } catch {
     /* unreadable → no fallback */
   }
   return null;
+}
+
+/** `lastUsedModel` for a caller that must tell "no reply yet" (null) from "couldn't read the history" (throws). */
+export async function lastUsedModelStrict(sessionId) {
+  return newestAnswerModel(await readRecentOrAll({ listMessages }, sessionId, newestAnswerModel));
 }
 
 /** @param {any[]} messages oldest first */
@@ -2676,7 +2681,7 @@ async function readSoft(read, signal) {
  * nothing connected is cached for only `PROVIDERS_EMPTY_TTL_MS`. `unavailable: true` (with
  * `connected: []`) appears only when nothing good was ever read.
  *
- * @returns {Promise<{ connected: string[], all?: Array<{id:string, name?:string, models:Record<string,object>}>, default?: Record<string,string>, unavailable?: true }>}
+ * @returns {Promise<{ connected: string[], anonymous?: string[], all?: Array<{id:string, name?:string, models:Record<string,object>}>, default?: Record<string,string>, unavailable?: true }>}
  */
 export function getProviders() {
   if (providersSnapshot && providersSnapshot.gen === providersGen && providersNow() - providersSnapshot.at < providersSnapshot.ttl) {
@@ -2709,7 +2714,7 @@ export const PROVIDERS_EMPTY_TTL_MS = 30_000;
 /** After an opencode restart/reload, how long a read missing previously-connected providers is distrusted. */
 export const PROVIDERS_RESTART_GRACE_MS = 2 * 60_000;
 
-/** @typedef {{ connected: string[], all?: Array<{id:string, name?:string, models:Record<string,object>}>, default?: Record<string,string>, unavailable?: true }} ProvidersResult */
+/** @typedef {{ connected: string[], anonymous?: string[], all?: Array<{id:string, name?:string, models:Record<string,object>}>, default?: Record<string,string>, unavailable?: true }} ProvidersResult */
 
 /** @type {{ gen: number, promise: Promise<ProvidersResult> }|null} */
 let providersInFlight = null;
@@ -2719,6 +2724,8 @@ let providersGen = 0;
 let providersNow = () => Date.now();
 /** When opencode last restarted/reloaded (opens the PROVIDERS_RESTART_GRACE_MS window). */
 let providersRestartAt = -Infinity;
+/** When this process started: after an update or a reboot, opencode started with it. */
+let providersStartedAt = Date.now();
 /** Whether the current grace window has already logged a refused read. */
 let providersRestartWarned = false;
 /** The longest one catalogue read waits for opencode: every caller shares it, so a silent request would hold them all (#422). */
@@ -2746,9 +2753,24 @@ export function invalidateProvidersCache({ restarted = false, removed = false } 
   if (removed) providersRestartAt = -Infinity;
 }
 
-/** Test-only: drop the snapshot and any in-flight read; optionally inject the clock and the read limit. */
-/** @param {{ now?: () => number, readTimeoutMs?: number }} [opts] */
-export function _resetProvidersCacheForTests({ now, readTimeoutMs = PROVIDERS_READ_TIMEOUT_MS } = {}) {
+/**
+ * How long until the model list can be taken as complete, 0 when it can. A just-started opencode lists providers before their
+ * sign-ins and plugins have loaded, so a list read within the restart grace (of this server's start, or of an opencode
+ * restart or reload) may be partial. For a reader whose answer is SAVED for good.
+ */
+export function modelListSettlesInMs() {
+  return Math.max(0, Math.max(providersStartedAt, providersRestartAt) + PROVIDERS_RESTART_GRACE_MS - providersNow());
+}
+
+/** Resolves once the model list can be taken as complete (see `modelListSettlesInMs`). Await it before reading the list. */
+export async function whenModelListSettled({ sleep = (ms) => new Promise((r) => setTimeout(r, ms).unref()) } = {}) {
+  for (let ms = modelListSettlesInMs(); ms > 0; ms = modelListSettlesInMs()) await sleep(ms);
+}
+
+/** Test-only: drop the snapshot and any in-flight read; optionally inject the clock, the start time and the read limit. */
+/** @param {{ now?: () => number, startedAt?: number, readTimeoutMs?: number }} [opts] */
+export function _resetProvidersCacheForTests({ now, startedAt = -Infinity, readTimeoutMs = PROVIDERS_READ_TIMEOUT_MS } = {}) {
+  providersStartedAt = startedAt;
   providersReadTimeoutMs = readTimeoutMs;
   providersSnapshot = null;
   providersInFlight = null;
@@ -2820,19 +2842,35 @@ async function fetchProviders(previous) {
       modelsByProvider.set(m.providerID, bucket);
     }
     const connected = [];
+    const anonymous = [];
     const all = [];
     for (const p of prov.data) {
-      if (hasConnection.get(p.integrationID ?? p.id) || p.activation === "enabled") connected.push(p.id);
+      const linked = hasConnection.get(p.integrationID ?? p.id);
+      if (linked || p.activation === "enabled") connected.push(p.id);
+      // OpenCode's built-in provider serves its free models on the key "public" while nobody has a sign-in or key for it.
+      if (p.id === "opencode" && !linked && (!p.settings?.apiKey || p.settings.apiKey === "public")) anonymous.push(p.id);
       all.push({ id: p.id, name: p.name, models: modelsByProvider.get(p.id) ?? {} });
     }
     const d = def?.data;
     let defaults = d?.providerID && (d.modelID ?? d.id) ? { [d.providerID]: d.modelID ?? d.id } : undefined;
     // The default read failing (null) is not a failed refresh: keep the one we already had.
     if (!def && previous?.default) defaults = previous.default;
-    return { connected, all, ...(defaults ? { default: defaults } : {}) };
+    return { connected, all, ...(defaults ? { default: defaults } : {}), ...(anonymous.length ? { anonymous } : {}) };
   } catch {
     return null;
   }
+}
+
+/**
+ * The connected providers the user set up: every connected one but OpenCode's built-in provider while nobody has a sign-in
+ * or key for it (its free models answer anyone). For a choice that is SAVED or made on the user's behalf.
+ * Throws when the providers can't be read: that is not the same as nobody being signed in.
+ * @returns {Promise<string[]>}
+ */
+export async function getUserSetUpProviderIds() {
+  const { connected, anonymous = [], unavailable } = await getProviders();
+  if (unavailable) throw new Error("couldn't read the providers");
+  return connected.filter((id) => !anonymous.includes(id));
 }
 
 /**
@@ -2867,6 +2905,25 @@ async function readConfiguredModel() {
   }
 }
 
+/** The models a folder's config names: its own, and `agent`'s. */
+async function readFolderModels(location, agent) {
+  let folderModel;
+  let agentModel;
+  // documents come in precedence order: a later one wins
+  for (const doc of await readList("folderConfig", (c, o) => c.config.get({ location }, o))) {
+    folderModel = doc?.info?.model ?? folderModel;
+    agentModel = doc?.info?.agents?.[agent]?.model ?? agentModel;
+  }
+  return { folderModel, agentModel };
+}
+
+/** The model `agent`'s own block names in `directory`, or null when it names none. Throws when the config can't be read.
+ *  @returns {Promise<{ providerID: string, modelID: string }|null>} */
+export async function getAgentModel(directory, agent) {
+  const { agentModel } = await readFolderModels({ directory: expandTilde(directory) }, agent);
+  return agentModel ? { providerID: agentModel.providerID, modelID: agentModel.model } : null;
+}
+
 /**
  * The model a task of `agent` in `directory` runs on when none is named, as OpenCode picks it: the agent's configured model, else the
  * folder's, else OpenCode's default. Never cached. The configured ones are read from the folder's config, which answers at once; for a
@@ -2875,13 +2932,7 @@ async function readConfiguredModel() {
  */
 export async function getTaskModel(directory, agent, { tries = 20, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const location = { directory: expandTilde(directory) };
-  let folderModel;
-  let agentModel;
-  // documents come in precedence order: a later one wins
-  for (const doc of await readList("folderConfig", (c, o) => c.config.get({ location }, o))) {
-    folderModel = doc?.info?.model ?? folderModel;
-    agentModel = doc?.info?.agents?.[agent]?.model ?? agentModel;
-  }
+  const { folderModel, agentModel } = await readFolderModels(location, agent);
   const set = agentModel ?? folderModel;
   if (set) return { providerID: set.providerID, modelID: set.model };
   // nothing configured. A folder only just opened has no default yet, so ask again for a few seconds.

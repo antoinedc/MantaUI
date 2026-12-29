@@ -19,6 +19,8 @@ export function viewsKit(window, document) {
   /** Can a person see it: in the document and not hidden by `display`, `visibility` or `opacity` (its own or an ancestor's). */
   function showing(el) {
     if (!el || !el.isConnected) return false;
+    // a wrapper with `display: contents` has no box of its own (`checkVisibility` says no): what it holds is what is seen
+    if (window.getComputedStyle(el).display === "contents") return Array.prototype.some.call(el.children, showing);
     if (el.checkVisibility) return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true, opacityProperty: true, visibilityProperty: true });
     var first = window.getComputedStyle(el);
     if (first.visibility === "hidden" || first.visibility === "collapse") return false;

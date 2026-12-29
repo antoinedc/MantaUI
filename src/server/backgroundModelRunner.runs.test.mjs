@@ -8,7 +8,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   TASK_CLASSES,
-  TIER_TO_ROUTER_TIER,
   getTaskClass as getClass,
   escalateTier,
   estimateTokens,
@@ -21,7 +20,7 @@ import {
   runEphemeral as run,
   defaultResolveModel,
   resolveModelForClass,
-  strictBandRefusal,
+  setDefaultResolveReaders,
   readSnapshotsForRouting,
   EPHEMERAL_POLL_INTERVAL_MS,
   KNOWLEDGE_TITLE_PREFIX,
@@ -51,7 +50,7 @@ const createEphemeralReaper = ({ engineState, ...rest } = {}) => makeReaper({ ..
 // The resolveModel is injected in unit tests; modelID carries the ROUTER tier
 // so the cascade's escalation is observable without touching the real router.
 function tierModelResolver() {
-  return async ({ tier }) => ({ providerID: "p", modelID: TIER_TO_ROUTER_TIER[tier] ?? tier });
+  return async ({ tier }) => ({ providerID: "p", modelID: tier });
 }
 
 // ---------------------------------------------------------------------------
@@ -66,15 +65,6 @@ test("escalation: only ambient (nano) classes escalate exactly one tier", () => 
   assert.equal(escalateTier("nano"), "mid");
   assert.equal(escalateTier("mid"), null);
 });
-
-test("router-tier mapping never hardcodes a model", () => {
-  assert.equal(TIER_TO_ROUTER_TIER.nano, "fast");
-  assert.equal(TIER_TO_ROUTER_TIER.mid, "balanced");
-});
-
-// ---------------------------------------------------------------------------
-// Context budgets (§12.3) — pure truncation
-// ---------------------------------------------------------------------------
 
 test("assembleContext drops the LOWEST-priority blocks first", () => {
   const high = { priority: 3, text: "high " + "h".repeat(200) };
@@ -203,8 +193,8 @@ test("cascade fires ONCE and ONLY on validation failure, escalating nano→mid",
     },
   });
   assert.equal(calls.length, 2, "exactly one escalation");
-  assert.equal(calls[0], "fast", "first attempt on nano → cheapest fast");
-  assert.equal(calls[1], "balanced", "escalated one tier to mid → balanced");
+  assert.equal(calls[0], "nano", "first attempt on the class's own strength");
+  assert.equal(calls[1], "mid", "escalated one tier");
   assert.equal(out.text, "reply-2");
   assert.equal(out.tier, "mid");
 });
@@ -361,34 +351,16 @@ test("createEphemeralReaper requires listSessions + deleteSession", () => {
 // an injected catalogue, so no live opencode is touched.
 // ---------------------------------------------------------------------------
 
-// @ts-expect-error — server .mjs has no bundled declarations.
-import { _normalizeProviderModel } from "./opencode.mjs";
-// @ts-expect-error — the real subagent routing wrapper (module-level import).
-import { chooseSubagentModel } from "./delegate.mjs";
-// Shared routing-test fixtures (BET-1535 Block 3 — one factory, no per-file
-// re-derivations for the duplication gate to flag).
-import { rawProviderModel, routingServicesFor } from "./fixtures/routingTestFixtures.mjs";
-
-// The resolver shape defaultResolveModel builds: the REAL router, the class
-// tier forced through perAgent, no incumbent (a background run has none).
-function routerResolver({ catalog, services }) {
-  return async ({ taskClass, tier }) =>
-    chooseSubagentModel({
-      incumbent: null,
-      catalog,
-      policy: { perAgent: { [`background:${taskClass}`]: TIER_TO_ROUTER_TIER[tier] } },
-      agent: `background:${taskClass}`,
-      services,
-    });
-}
+const candidate = (key, over = {}) => {
+  const [providerID, modelID] = key.split("/");
+  return { key, providerID, modelID, tier: "fast", context: 200_000, writesText: true, usable: true, atLimit: false, reason: null, price: 1, ...over };
+};
+const outOfCredit = { usable: false, reason: "account out-of-credit" };
+// defaultResolveModel over fixed candidates, in the order their providers first appear.
+const hiddenResolver = (candidates) => (args) =>
+  defaultResolveModel(args, { inputs: async () => ({ candidates, order: [...new Set(candidates.map((c) => c.providerID))] }) });
 
 test("BET-1535: a background run does not select an endpoint the router knows is excluded", async () => {
-  // Same model on two providers; anthropic is CHEAPER (would win on cost) but
-  // out of credit. The run must land on the healthy openai endpoint.
-  const catalog = [
-    _normalizeProviderModel("anthropic", "claude-haiku-4", rawProviderModel({ id: "claude-haiku-4", cost: { input: 1, output: 2, cache: { read: 0.3, write: 3 } } })),
-    _normalizeProviderModel("openai", "claude-haiku-4", rawProviderModel({ id: "claude-haiku-4", cost: { input: 10, output: 20, cache: { read: 3, write: 30 } } })),
-  ];
   const seenModels = [];
   const oc = {
     async runEphemeralSession({ model, onCreated }) {
@@ -398,16 +370,13 @@ test("BET-1535: a background run does not select an endpoint the router knows is
     },
   };
   const out = await runEphemeral({
-    taskClass: "nano-a",
+    taskClass: "knowledge-capture",
     context: [],
     deps: {
       preflight: allow,
       oc,
       engineState: fakeEngineState(),
-      resolveModel: routerResolver({
-        catalog,
-        services: routingServicesFor(catalog, { health: { anthropic: "out-of-credit" } }),
-      }),
+      resolveModel: hiddenResolver([candidate("anthropic/claude-haiku-4", outOfCredit), candidate("openai/claude-haiku-4", { price: 10 })]),
     },
   });
   assert.equal(out.text, "reply");
@@ -416,9 +385,6 @@ test("BET-1535: a background run does not select an endpoint the router knows is
 });
 
 test("BET-1535: with every candidate excluded the run FAILS with code no-healthy-endpoint (no default dispatch, no escalation)", async () => {
-  const catalog = [
-    _normalizeProviderModel("anthropic", "claude-haiku-4", rawProviderModel({ id: "claude-haiku-4" })),
-  ];
   let prompted = 0;
   let validated = 0;
   const oc = {
@@ -428,7 +394,7 @@ test("BET-1535: with every candidate excluded the run FAILS with code no-healthy
     },
   };
   const out = await runEphemeral({
-    taskClass: "nano-a",
+    taskClass: "knowledge-capture",
     context: [],
     deps: {
       preflight: allow,
@@ -438,10 +404,7 @@ test("BET-1535: with every candidate excluded the run FAILS with code no-healthy
         validated += 1;
         return true;
       },
-      resolveModel: routerResolver({
-        catalog,
-        services: routingServicesFor(catalog, { health: { anthropic: "out-of-credit" } }),
-      }),
+      resolveModel: hiddenResolver([candidate("anthropic/claude-haiku-4", outOfCredit)]),
     },
   });
   assert.equal(out.ok, false, "the run fails — it must not dispatch on the box default");
@@ -508,11 +471,6 @@ test("knowledge task classes: tiers, budgets, timeouts, strictness", () => {
   assert.equal(trial.strict, undefined);
 });
 
-test("only the project-actions scan and the upgrade's test turn ask for the cheapest endpoint of their band", () => {
-  const cheapest = Object.keys(TASK_CLASSES).filter((name) => getTaskClass(name).cheapest === true);
-  assert.deepEqual(cheapest, ["knowledge-actions", "upgrade-verify"]);
-});
-
 test("every class that runs a one-shot session runs on an agent that answers the instruction, with tools denied (never the title agent)", async () => {
   // opencode's default one-shot agent (`title`) answers prompts with a thread title, which is no answer to a JSON request.
   const seen = {};
@@ -526,37 +484,6 @@ test("every class that runs a one-shot session runs on an agent that answers the
     assert.deepEqual([opts.agent, opts.denyTools], ["general", true], taskClass);
   }
   for (const c of ["knowledge-capture", "knowledge-corrections", "agent-learning", "knowledge-actions", "curator-notes", "curator-rules", "curator-skills"]) assert.ok(ran.includes(c), c);
-});
-
-test("a `cheapest` class is routed with the economy ordering whatever preset the user runs; the others keep the user's preset", async () => {
-  const seen = [];
-  const route = fakeRoute({ model: OPUS }, seen);
-  const cfg = async () => ({ modelRouting: { preset: "performance" } });
-  const resolve = (taskClass) => defaultResolveModel({ taskClass, tier: getTaskClass(taskClass).tier, meta: getTaskClass(taskClass), configGet: cfg }, { listModels: async () => [], route });
-  await resolve("knowledge-actions");
-  await resolve("knowledge-capture");
-  assert.equal(seen[0].policy.preset, "economy");
-  assert.equal(seen[0].policy.perAgent["background:knowledge-actions"], "fast", "still the class's own band");
-  assert.equal(seen[1].policy.preset, "performance", "an ordinary nano class is untouched");
-  assert.equal(seen[1].policy.perAgent["background:knowledge-capture"], "fast");
-});
-
-test("real router: the project-actions scan takes the cheapest model of the fast band, not its highest-quality one", async () => {
-  // Two fast-band models of equal family quality: the plan's own (alphabetically first, expensive) and a cheap mini. Under
-  // the quality ordering the tie falls to the key; the scan must land on the cheap one.
-  const dear = _normalizeProviderModel("anthropic", "claude-haiku-4", rawProviderModel({ id: "claude-haiku-4", cost: { input: 8, output: 40, cache: { read: 0.8, write: 10 } } }));
-  const cheap = _normalizeProviderModel("openai", "gpt-4o-mini", rawProviderModel({ id: "gpt-4o-mini", cost: { input: 0.15, output: 0.6, cache: { read: 0.07, write: 0.15 } } }));
-  const route = (args) => chooseSubagentModel({ ...args, services: routingServicesFor(args.catalog) });
-  const pick = (taskClass) => defaultResolveModel(
-    { taskClass, tier: getTaskClass(taskClass).tier, meta: getTaskClass(taskClass), configGet: async () => ({ modelRouting: { preset: "balanced" } }) },
-    { listModels: async () => [dear, cheap], route },
-  );
-  assert.equal((await pick("knowledge-actions")).modelID, "gpt-4o-mini");
-});
-
-test("deep maps to the deep router band and never escalates", () => {
-  assert.equal(TIER_TO_ROUTER_TIER.deep, "deep");
-  assert.equal(escalateTier("deep"), null);
 });
 
 test("runEphemeral on a deep class never cascades on validation failure", async () => {
@@ -631,104 +558,67 @@ test("runEphemeral reports cost for every knowledge class", async () => {
   assert.deepEqual(es.peek().activeEphemeral ?? [], []);
 });
 
-test("strictBandRefusal: null, widened, below-deep winner, deep winner", () => {
-  assert.match(strictBandRefusal({ model: null, trace: null }, "deep"), /no model/);
-  assert.match(strictBandRefusal({ model: OPUS, trace: winnerTrace(0.85, true) }, "deep"), /band is empty/);
-  assert.match(strictBandRefusal({ model: OPUS, trace: winnerTrace(0.55) }, "deep"), /below the band/);
-  assert.equal(strictBandRefusal({ model: OPUS, trace: winnerTrace(0.85) }, "deep"), null);
-  // a winner of unknown quality is not a deep winner
-  assert.match(strictBandRefusal({ model: OPUS, trace: { target: { widened: false }, winner: { quality: { score: 0, known: false } } } }, "deep"), /below the band/);
-});
+const DEEP_DOWN = { tier: "deep", usable: false, reason: "endpoint dead" };
+const resolveFor = (taskClass, candidates, args = {}) =>
+  hiddenResolver(candidates)({ taskClass, tier: getTaskClass(taskClass).tier, meta: getTaskClass(taskClass), ...args });
 
-// A fake router that honours withTrace the way chooseSubagentModel does.
-function fakeRoute(result, seen = []) {
-  return (args) => {
-    seen.push(args);
-    return args.withTrace ? result : result.model;
-  };
-}
-const resolveWith = (route, taskClass, deps = {}) => defaultResolveModel(
-  { taskClass, tier: getTaskClass(taskClass).tier, meta: getTaskClass(taskClass), configGet: async () => ({}) },
-  { listModels: async () => [], route, ...deps },
-);
-
-test("strict resolution: null result → no-qualifying-model", async () => {
-  await assert.rejects(
-    () => resolveWith(fakeRoute({ model: null, trace: null }), "curator-rules"),
-    (e) => e.code === "no-qualifying-model" && e.taskClass === "curator-rules" && e.tier === "deep",
-  );
-});
-
-test("strict resolution: empty (widened) band → no-qualifying-model", async () => {
-  await assert.rejects(
-    () => resolveWith(fakeRoute({ model: OPUS, trace: winnerTrace(0.85, true) }), "curator-skills"),
-    (e) => e.code === "no-qualifying-model",
-  );
-});
-
-test("strict resolution: winner below the deep band → no-qualifying-model", async () => {
-  await assert.rejects(
-    () => resolveWith(fakeRoute({ model: { providerID: "p", modelID: "small" }, trace: winnerTrace(0.3) }), "curator-rules"),
-    (e) => e.code === "no-qualifying-model",
-  );
-});
-
-test("strict resolution: a routing failure fails closed (never the box default)", async () => {
-  const route = () => { throw new Error("router exploded"); };
-  await assert.rejects(() => resolveWith(route, "curator-rules"), (e) => e.code === "no-qualifying-model");
-});
-
-test("strict resolution: a deep winner is returned, priced, and the router is asked for a trace", async () => {
-  const seen = [];
-  const catalog = [{ providerID: "anthropic", id: "claude-opus-4", cost: { input: 5, output: 25 } }];
-  const got = await resolveWith(fakeRoute({ model: OPUS, trace: winnerTrace(0.85) }, seen), "curator-rules", { listModels: async () => catalog });
+test("the default resolver answers the rule's model, with its cost for the budget", async () => {
+  const got = await resolveFor("curator-rules", [candidate("anthropic/claude-opus-4", { tier: "deep", model: { cost: { input: 5, output: 25 } } })]);
   assert.deepEqual(got, { ...OPUS, cost: { input: 5, output: 25 } });
-  assert.equal(seen[0].withTrace, true);
-  assert.equal(seen[0].policy.perAgent["background:curator-rules"], "deep");
-  assert.equal(seen[0].contextTokens, 24000);
 });
 
-test("non-strict classes are unchanged: widened band and null still resolve (null → box default)", async () => {
-  const seen = [];
-  const widened = await resolveWith(fakeRoute({ model: OPUS, trace: winnerTrace(0.85, true) }, seen), "curator-notes");
-  assert.deepEqual(widened, OPUS);
-  assert.equal(seen[0].withTrace, undefined, "non-strict callers get the bare model, no trace requested");
-  assert.equal(await resolveWith(fakeRoute({ model: null, trace: null }), "knowledge-capture"), null);
-  assert.equal(await resolveWith(() => { throw new Error("boom"); }, "nano-a"), null);
+test("the default resolver never answers the box default: nothing fits, or the models can't be read, is a typed error", async () => {
+  for (const taskClass of ["curator-rules", "knowledge-capture"]) {
+    await assert.rejects(resolveFor(taskClass, []), (e) => e.code === "no-qualifying-model" && e.taskClass === taskClass);
+  }
+  const unreadable = defaultResolveModel(
+    { taskClass: "curator-notes", tier: "mid", meta: getTaskClass("curator-notes") },
+    { inputs: async () => { throw new Error("down"); } },
+  );
+  await assert.rejects(unreadable, (e) => e.code === "no-qualifying-model");
 });
 
-test("empty catalogue + the real router under strict → no-qualifying-model", async () => {
-  await assert.rejects(
-    () => defaultResolveModel(
-      { taskClass: "curator-rules", tier: "deep", meta: getTaskClass("curator-rules"), configGet: async () => ({}) },
-      { listModels: async () => [] },
-    ),
-    (e) => e.code === "no-qualifying-model",
-  );
+test("health removed every candidate: one last-resort probe, then the alarm; a probe that passes resolves again", async () => {
+  const probed = [];
+  const alarms = [];
+  const down = candidate("anthropic/claude-opus-4", DEEP_DOWN);
+  const candidates = [down];
+  let passes = false;
+  setDefaultResolveReaders({
+    endpointHealth: {
+      lastResortRecovery: async (keys) => {
+        probed.push(keys);
+        if (passes) candidates[0] = { ...down, usable: true, reason: null };
+        return passes;
+      },
+      raiseSelfDoubtAlarm: async ({ excluded }) => void alarms.push(excluded),
+    },
+  });
+  try {
+    await assert.rejects(resolveFor("curator-rules", candidates), (e) => e.code === "no-healthy-endpoint");
+    assert.deepEqual([probed, alarms], [[["anthropic/claude-opus-4"]], [["anthropic/claude-opus-4"]]]);
+    passes = true;
+    assert.deepEqual(await resolveFor("curator-rules", candidates), OPUS);
+    assert.equal(alarms.length, 1);
+  } finally {
+    setDefaultResolveReaders({ endpointHealth: null });
+  }
 });
 
-test("real router: haiku-only catalogue is a widened band for a deep strict class; opus qualifies", async () => {
-  const haiku = _normalizeProviderModel("anthropic", "claude-haiku-4", rawProviderModel({ id: "claude-haiku-4" }));
-  const opus = _normalizeProviderModel("anthropic", "claude-opus-4", rawProviderModel({ id: "claude-opus-4" }));
-  const route = (args) => chooseSubagentModel({ ...args, services: routingServicesFor(args.catalog) });
-  await assert.rejects(
-    () => defaultResolveModel(
-      { taskClass: "curator-rules", tier: "deep", meta: getTaskClass("curator-rules"), configGet: async () => ({}) },
-      { listModels: async () => [haiku], route },
-    ),
-    (e) => e.code === "no-qualifying-model",
-  );
-  const ok = await defaultResolveModel(
-    { taskClass: "curator-rules", tier: "deep", meta: getTaskClass("curator-rules"), configGet: async () => ({}) },
-    { listModels: async () => [haiku, opus], route },
-  );
-  assert.equal(ok.modelID, "claude-opus-4");
-  // the same haiku-only catalogue is fine for a non-strict deep-ish class
-  const lenient = await defaultResolveModel(
-    { taskClass: "curator-notes", tier: "mid", meta: getTaskClass("curator-notes"), configGet: async () => ({}) },
-    { listModels: async () => [haiku], route },
-  );
-  assert.equal(lenient.modelID, "claude-haiku-4");
+test("a failover with no other model is no-alternate-endpoint for a class that isn't strict", async () => {
+  const oc = { async runEphemeralSession() { return { ok: false, code: "model-error-429", httpStatus: 429, errorName: "APIError", retryable: true }; } };
+  const outcomes = [];
+  const out = await runEphemeral({
+    taskClass: "knowledge-capture",
+    deps: {
+      preflight: allow,
+      oc,
+      engineState: fakeEngineState(),
+      resolveModel: hiddenResolver([candidate("p/a")]),
+      onOperation: async (o) => void outcomes.push(o.code),
+    },
+  });
+  assert.equal(out.code, "no-alternate-endpoint");
 });
 
 test("runEphemeral maps no-qualifying-model to a run outcome (no throw, no session, no cascade)", async () => {
@@ -740,18 +630,18 @@ test("runEphemeral maps no-qualifying-model to a run outcome (no throw, no sessi
       preflight: allow,
       oc,
       engineState: fakeEngineState(),
-      resolveModel: (a) => resolveWith(fakeRoute({ model: null, trace: null }), "curator-rules"),
+      resolveModel: hiddenResolver([]),
     },
   });
   assert.deepEqual(out, { ok: false, code: "no-qualifying-model", taskClass: "curator-rules", tier: "deep" });
   assert.equal(prompted, 0);
 });
 
-test("resolveModelForClass: model, null (non-strict default), and typed verdicts", async () => {
+test("resolveModelForClass: model, an injected null, and typed verdicts", async () => {
   const got = await resolveModelForClass("knowledge-trial", { resolveModel: async ({ tier }) => ({ providerID: "p", modelID: tier }) });
   assert.deepEqual(got, { providerID: "p", modelID: "mid" });
   assert.equal(await resolveModelForClass("knowledge-trial", { resolveModel: async () => null }), null);
-  const strictFail = await resolveModelForClass("curator-skills", { resolveModel: (a) => resolveWith(fakeRoute({ model: null }), "curator-skills") });
+  const strictFail = await resolveModelForClass("curator-skills", { resolveModel: hiddenResolver([]) });
   assert.deepEqual(strictFail, { ok: false, code: "no-qualifying-model", taskClass: "curator-skills", tier: "deep" });
   const health = await resolveModelForClass("knowledge-trial", {
     resolveModel: async () => { const e = new Error("dead"); e.code = "no-healthy-endpoint"; throw e; },

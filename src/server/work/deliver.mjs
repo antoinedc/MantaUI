@@ -27,7 +27,29 @@ export const REPORT_MAX_BYTES = 256 * 1024;
 export const URL_MAX = 2048;
 export const PREVIEW_CHARS = 240;
 export const CHANGES_MAX = 300;
-const ARGS = ["kind", "title", "body", "url", "path", "for_user", "changes"];
+export const ANSWERS_MAX = 100;
+export const ANSWER_MAX = 300;
+const ARGS = ["kind", "title", "body", "url", "path", "for_user", "changes", "answers"];
+
+/** The agent's answer per numbered change. Never a refusal: what can't be kept is left out, and `dropped` says which and why. Pure. */
+function parseAnswers(kind, answers) {
+  if (kind !== "page") return { kept: [], dropped: ['only kind "page" takes `answers`'] };
+  if (!Array.isArray(answers)) return { kept: [], dropped: ["`answers` is not a list"] };
+  const kept = new Map(), why = new Map();
+  const drop = (reason, what) => why.set(reason, [...(why.get(reason) ?? []), what]);
+  for (const a of answers.slice(0, ANSWERS_MAX)) {
+    const n = a?.n, text = typeof a?.text === "string" ? a.text.trim() : "";
+    if (!Number.isInteger(n) || n < 1) drop("no change number", null);
+    else if (!text) drop("no text", n);
+    else if (text.length > ANSWER_MAX) drop(`over ${ANSWER_MAX} characters`, n);
+    else if (kept.has(n)) drop("answered twice", n);
+    else kept.set(n, text);
+  }
+  const dropped = [...why].map(([reason, which]) => `${which[0] === null ? `${which.length} ${which.length === 1 ? "entry" : "entries"}` : which.join(", ")} (${reason})`);
+  const over = answers.length - ANSWERS_MAX;
+  if (over > 0) dropped.push(`${over} ${over === 1 ? "answer" : "answers"} (over the limit of ${ANSWERS_MAX})`);
+  return { kept: [...kept].map(([n, text]) => ({ n, text })), dropped };
+}
 
 function boardsIn(html, document) {
   try { return readPageBoards(html, document); }
@@ -58,7 +80,7 @@ export const normaliseTitle = (title) => String(title).toLowerCase().replace(/[^
 export function parseDeliverArgs(args) {
   if (!args || typeof args !== "object" || Array.isArray(args)) throw bad("deliver needs its arguments");
   for (const k of Object.keys(args)) if (!ARGS.includes(k)) throw bad(`Unknown argument "${k}"`);
-  const { kind, title, body, url, path, for_user: forUser, changes } = args;
+  const { kind, title, body, url, path, for_user: forUser, changes, answers } = args;
   if (!DELIVER_KINDS.includes(kind)) throw bad(`kind must be one of ${DELIVER_KINDS.join(", ")}`);
   if (typeof title !== "string" || !title.trim()) throw bad("title is required");
   if (title.trim().length > TITLE_MAX) throw bad(`title is at most ${TITLE_MAX} characters`);
@@ -68,7 +90,10 @@ export function parseDeliverArgs(args) {
   for (const k of ["body", "url", "path"]) {
     if (args[k] !== undefined && !only.includes(k)) throw bad(`${k} is not used by kind "${kind}" (it takes ${only[0]})`);
   }
-  const spec = { kind, title: title.trim(), forUser: forUser !== false, ...(changes !== undefined ? { changes: changes.trim() } : {}) };
+  const spec = {
+    kind, title: title.trim(), forUser: forUser !== false, ...(changes !== undefined ? { changes: changes.trim() } : {}),
+    ...(answers !== undefined ? { answers: parseAnswers(kind, answers) } : {}),
+  };
   if (kind === "text" || kind === "report") {
     if (typeof body !== "string" || !body.trim()) throw bad(`body is required for kind "${kind}"`);
     const max = kind === "text" ? TEXT_MAX_BYTES : REPORT_MAX_BYTES;
@@ -230,12 +255,22 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
         if (wroteBody) await removeBody(id).catch((r) => console.warn("[deliver] couldn't remove an unused body:", r?.message ?? r));
         if (pageId) await removePage(pageId).catch((r) => console.warn("[deliver] couldn't remove an unused page:", r?.message ?? r));
       };
+      const versionKey = `deliver:${who.scope}:${spec.kind === "page" ? "page:" : ""}${normaliseTitle(spec.title)}`; // (a page's versions are pages: the picker lists them)
+      const dropped = [...(spec.answers?.dropped ?? [])];
       let out;
       try {
+        // only a number that was sent for this page has somewhere to be shown
+        let answers = spec.answers?.kept ?? [];
+        if (answers.length) {
+          const sent = new Set(book.sentNumbers(versionKey));
+          const unsent = answers.filter((a) => !sent.has(a.n));
+          if (unsent.length) dropped.push(`${unsent.map((a) => a.n).join(", ")} (not a sent change of this page)`);
+          answers = answers.filter((a) => sent.has(a.n));
+        }
         out = book.record({
-          id, sourceKey: `deliver:${sessionID}:${messageID}:${callID}`, versionKey: `deliver:${who.scope}:${spec.kind === "page" ? "page:" : ""}${normaliseTitle(spec.title)}`, // (a page's versions are pages: the picker lists them)
+          id, sourceKey: `deliver:${sessionID}:${messageID}:${callID}`, versionKey,
           project: who.project, itemId: who.itemId, requestId: who.requestId, jobId: who.jobId, sessionId: sessionID,
-          kind: spec.kind, source: "deliver", title: spec.title, preview, payload: spec.changes ? { ...payload, changes: spec.changes } : payload, size,
+          kind: spec.kind, source: "deliver", title: spec.title, preview, payload: { ...payload, ...(spec.changes ? { changes: spec.changes } : {}), ...(answers.length ? { answers } : {}) }, size,
           agent: who.agent, agentName: who.agentName, model: who.model, forUser, createdAt: now(), expiresAt,
         });
       } catch (e) {
@@ -246,7 +281,8 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
       if (!out.created) await discard();
       // a later version of a page with no `changes`: it is delivered, and the model is told (only a page's screen shows the text)
       const noChanges = spec.kind === "page" && !spec.changes && out.previous;
-      return { status: 200, body: { ok: true, id: out.row.id, title: out.row.title, ...(noChanges ? { noChanges: true } : {}), ...(controls ? { controls } : {}), ...(boards ? { boards } : {}) } };
+      const answersDropped = dropped.length ? `Answers not kept: ${dropped.join(", ")}.` : null;
+      return { status: 200, body: { ok: true, id: out.row.id, title: out.row.title, ...(noChanges ? { noChanges: true } : {}), ...(controls ? { controls } : {}), ...(boards ? { boards } : {}), ...(answersDropped ? { answersDropped } : {}) } };
     } catch (e) {
       if (e instanceof DeliverError) return { status: e.status, body: { error: e.message } };
       throw e;

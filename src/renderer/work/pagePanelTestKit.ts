@@ -1,7 +1,7 @@
 // What the two PagePanel test files share (`PagePanel.test.tsx`, `PagePanel.pins.test.tsx`): the page's rows and addresses, and the hands that press and type in the panel.
 import { act } from "react";
 import { vi } from "vitest";
-import type { ArtifactFeedbackTarget, ArtifactRow } from "../../shared/workTypes";
+import type { ArtifactFeedbackTarget, ArtifactGet, ArtifactRow } from "../../shared/workTypes";
 import { installDialogShim } from "./dialogShim";
 import { art } from "./homeFixtures";
 import { openArtifactPage } from "./pagePanelStore";
@@ -12,6 +12,11 @@ export const rowOf = (n: N, over: Partial<ArtifactRow> = {}): ArtifactRow =>
   art({ id: `art_p${n}`, kind: "page", action: "open", title: "Onboarding checklist: mockup", itemId: "itm_212", number: 212, agent: "product-designer", agentName: "Product designer", createdAt: NOW - [20 * 60, 120, 25, 2][n - 1] * 60_000, ready: n === 3, ...over });
 const address = (n: N) => "https://box.test/artifact-pages/" + String(n).repeat(64);
 export const URLS = { 1: address(1), 2: address(2), 3: address(3), 4: address(4) } as const;
+/** What the box answers for version `n` of one page with three versions (v3 the latest). */
+export const pageGot = (lineage: string, n: N, answers?: { n: number; text: string }[]): ArtifactGet => ({
+  row: rowOf(n), context: null, availability: "available",
+  page: { url: URLS[n], lineage, version: n, latestId: "art_p3", versions: [3, 2, 1].map((v) => ({ id: `art_p${v}`, version: v, createdAt: 1 })), feedback: [], ...(answers ? { answers } : {}) },
+});
 
 export const dialog = () => document.querySelector<HTMLDialogElement>('dialog[data-testid="wm-artifact-page"]')!;
 export const frame = () => dialog().querySelector<HTMLIFrameElement>("iframe")!;

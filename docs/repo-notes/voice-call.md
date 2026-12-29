@@ -39,9 +39,9 @@ Spec `docs/superpowers/specs/2026-12-27-voice-mode-v1.md`; code `src/server/voic
   are read again at each `ahead`, so that nothing he has settled since still waits. A lookup uses what was read ahead once.
   "Not found" is final, after one call. A refused reply is asked once more with the same sources; the `lookup` log line says why as a code
   (`retry`), and `attempts`. A writer call with no whole reply in 35 s is made again; 3 writer calls at most per question. The lookup stops
-  only on its caller's signal; today the command gives that signal at 15 s or for a newer question.
+  only on its caller's signal: the end of the call, an objection to that question, or the command's 120 s.
   What it resolves (once, after every check): `say`, what is spoken; `detail`, what the words leave out, then the writer's; `full`, for the
-  bar, the whole answer with its numbers then the writer's detail, at most 1,200. `say` is whole sentences within `room` (180), without task,
+  bar, the whole answer with its numbers then the writer's detail, at most 1,200. `say` is whole sentences within `room` (180 less "About <project>: "), without task,
   PR or commit numbers, chosen in this order: the first sentence of `happened` (with its date), the sentences of `open` that fit, more of
   `happened`; `happened` is said before `open`. A sentence too long that is a list after a colon (two separators or more) keeps its whole
   items and ends in ", and more on screen." / ", et d'autres à l'écran.". Any other first sentence longer than `room` is said alone and
@@ -50,16 +50,27 @@ Spec `docs/superpowers/specs/2026-12-27-voice-mode-v1.md`; code `src/server/voic
   his other projects' names: a source may speak of them, and their news is not this project's.
   The writer is Claude Sonnet 5.5 at `low` effort when the box lists it under the Summary model's provider, else the Summary model
   (`answerWriter`); a call with an effort that fails, other than by abort or timeout, is asked once without it.
+- **A slow question** (`ask_project`): a partial answer from the box's records at 8 s, then the late answer, which settles by 120 s on the command's
+  own timer. A newer question leaves older lookups running; an objection stops the one it replaces.
+- **All projects** (`ask_all_projects`): answered from the box's records (`records.mjs`), no model. Chosen only when he says all or my projects, or
+  when no project is on screen or was just talked about.
+- **What no command does** (`pass_to_chat`, the `fallback` command; never offered to the model) goes to the project's chat in his own words, on the
+  card that sends unless stopped: a wrong `no_such_command` counts as harmful in the chooser test. After "Which project?", a bare project name sends
+  the first words alone, any other reply sends all his words, and a refusal opens no card. A message's 4 s start when Manta's sentence is heard out
+  or cut off (15 s after the card if neither happens); an answer's start with the card. A chat not open after 10 s gets nothing, and a message is
+  never sent again.
+- Answers and summaries of a project are spoken in at most 180 characters, without task or PR numbers, but for a single longer first
+  sentence, said whole. The bar shows the whole answer.
 - **No silence** (`desk.mjs`, spec `2026-12-29-voice-fluid-calls.md` §3): while the command is chosen (3 s after his words) and while a
   `check` command runs (3 s after `played`), a short filler fills the wait. A command may speak itself (`ctx.speak`, `ctx.show`) and may return
   `later`, whose result is said once at the next quiet moment (after "stop", only shown); the call stays open for it. An unanswered question
   of Manta's holds back fillers and late answers for 8 s. A project list slower than 1 s gives way to the last one read in the call. A
-  command marked `fallback` would run when none does what he asked; none is marked yet, so no command uses it, nor `later`.
+  `ask_project` uses `later`; `pass_to_chat` is the `fallback` command.
 - **Times**: besides `turn` (with `answerMs`, `silenceMs`, `answered`), the log holds one `sound` line per sentence (numbers, codes and ids
   only). `node scripts/voice/times.mjs <file.jsonl>` sums them per command.
 - **What moved** (`records.mjs`, `createRecords`, built in `wiring.mjs`): what was merged, finished, runs or waits, per project, from the
   tracker, the work feed and local `git log` on the default branch (no fetch, no model, no OpenCode), with the sentences that say it in both
-  languages. No command uses it yet.
+  languages. `ask_all_projects` and the partial answer of `ask_project` use it.
 - **The bar** (`src/renderer/voiceCall/`): a `pending` card may be `kind: "message"` (wire `voiceWire.mjs`), and a line keeps its line breaks.
 - **News** (`news.mjs`, spec §7): push.mjs offers each notification before sending it (`setNewsOffer`); `desk.offer` answers null with no
   live call, so nothing waits. Otherwise a send can take up to 30 s: don't await `fireNotify` where the caller has a shorter time limit.

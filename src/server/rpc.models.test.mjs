@@ -118,9 +118,12 @@ describe("WS09 channels (M-09-srv-1)", () => {
     assert.equal(modelsUpdated(published), 1);
 
     const m = await h["models:set-main"]({ key: "anthropic/claude-opus-4-7", on: false });
-    assert.equal(m.ok, true);
-    assert.equal(applied.at(-1).defaultModel, undefined, "hiding the default clears it in the pushed config");
-    assert.deepEqual(applied.at(-1).deactivatedMainModels, ["anthropic/claude-opus-4-7"]);
+    assert.equal(m.code, "default-required", "the default can't be hidden");
+    assert.equal(modelsUpdated(published), 1);
+    const other = await h["models:set-main"]({ key: "anthropic/claude-haiku-4", on: false });
+    assert.equal(other.ok, true);
+    assert.deepEqual(applied.at(-1).defaultModel, { providerID: "anthropic", modelID: "claude-opus-4-7" });
+    assert.deepEqual(applied.at(-1).deactivatedMainModels, ["anthropic/claude-haiku-4"]);
     assert.equal(modelsUpdated(published), 2);
 
     const s = await h["models:set-sub"]({ key: "anthropic/claude-haiku-4", on: false });

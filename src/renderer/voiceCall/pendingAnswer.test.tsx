@@ -95,9 +95,9 @@ describe("the card of a message passed to a project's chat", () => {
 
   it.each([
     ["en", "answer", "Your answer", "Goes in 4 seconds", "Don’t send", "Answered.", "Not sent. The question is still open."],
-    ["en", "message", "Your message", "Goes in 4 seconds", "Don’t send", "Sent.", "Not sent."],
+    ["en", "message", "Your message", "Goes in a few seconds", "Don’t send", "Sent.", "Not sent."],
     ["fr", "answer", "Ta réponse", "Envoi dans 4 secondes", "Ne pas envoyer", "Répondu.", "Pas envoyé. La question reste ouverte."],
-    ["fr", "message", "Ton message", "Envoi dans 4 secondes", "Ne pas envoyer", "Envoyé.", "Pas envoyé."],
+    ["fr", "message", "Ton message", "Envoi dans quelques secondes", "Ne pas envoyer", "Envoyé.", "Pas envoyé."],
   ] as const)("%s %s: its label, the one button, then what became of it", async (language, kind, label, waiting, stop, sent, notSent) => {
     await speak(language);
     const f = await bar();

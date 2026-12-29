@@ -11,14 +11,11 @@ import { closeArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
 import { setPageTools } from "./pageTools";
 import { resetHistoryForTest } from "./usePageTools";
-import { boxMocks, byText, dialog, frame, installPageShims, opener, presser, rowOf, URLS, type N } from "./pagePanelTestKit";
+import { boxMocks, byText, dialog, frame, installPageShims, opener, pageGot, presser, rowOf, type N } from "./pagePanelTestKit";
 
 beforeAll(() => installPageShims(() => {}));
 const LINE = "lin_tools";
-const got = (n: N): ArtifactGet => ({
-  row: rowOf(n), context: null, availability: "available",
-  page: { url: URLS[n], lineage: LINE, version: n, latestId: "art_p3", versions: [3, 2, 1].map((v) => ({ id: `art_p${v}`, version: v, createdAt: 1 })), feedback: [] },
-});
+const got = (n: N): ArtifactGet => pageGot(LINE, n);
 const target = (path = "body > button") => ({ anchor: { tag: "button", path, text: "Start", quote: { exact: "Start", prefix: "", suffix: "" }, ox: 0, oy: 0 }, name: "Button “Start”", board: "A", shape: "button", screen: null, view: { w: 800, h: 600 } });
 const resize = (seq: number, w = 274, path?: string) => ({ edit: { seq, target: target(path), set: { size: { from: { w: 290, h: 40 }, to: { w } } } } });
 
@@ -320,6 +317,117 @@ describe("editing tools in the page panel", () => {
     await from({ esc: true });
     expect(pinsSaid()).toMatchObject({ open: false });
     expect(focused).toHaveBeenCalled();
+  });
+
+  it("after Undo or Redo pressed in the head, Esc goes to the mockup, not to the panel", async () => {
+    await open();
+    await from({ tool: { ask: "move" } });
+    await from(resize(1));
+    await from(resize(2, 260));
+    const inPage = vi.spyOn(frame(), "focus");
+    const esc = async () => {
+      const e = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      await act(async () => void (document.activeElement ?? document.body).dispatchEvent(e));
+      return e.defaultPrevented;
+    };
+    // by pointer: the keys go back to the mockup at once
+    await act(async () => void bar("Undo")!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
+    expect(inPage).toHaveBeenCalledTimes(1);
+    // by keyboard: the button keeps them, and the Esc that follows is not the panel's
+    bar("Redo")!.focus();
+    await press(bar("Redo"));
+    expect(inPage).toHaveBeenCalledTimes(1);
+    expect(await esc()).toBe(true);
+    expect(inPage).toHaveBeenCalledTimes(2);
+    expect(dialog().open).toBe(true);
+  });
+
+  const clickByMouse = async (el: Element) => {
+    await act(async () => void el.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
+    await flush();
+  };
+  const escIn = async () => {
+    const e = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    await act(async () => void (document.activeElement ?? document.body).dispatchEvent(e));
+    return e.defaultPrevented;
+  };
+  const fullButton = () => dialog().querySelector<HTMLButtonElement>(".wm-pbar .wm-pfull")!;
+  const presses = () => said.map((m) => m.mantaTools?.do?.kind).filter((k) => k === "full" || k === "unfull");
+  const isFull = (full: boolean) => from({ canvas: { v: 1, boards: 2, narrow: false, full, zoom: true } });
+
+  it("Full size pressed with the mouse hands the keys to the mockup, and Esc there leaves full size, not the panel", async () => {
+    await open();
+    const inPage = vi.spyOn(frame(), "focus");
+    await clickByMouse(fullButton());
+    expect(inPage).toHaveBeenCalledTimes(1);
+    await isFull(true);
+    await from({ esc: true });
+    expect(presses()).toEqual(["full", "unfull"]);
+    expect(dialog().open).toBe(true);
+    await isFull(false);
+    await from({ esc: true });
+    expect(presses()).toEqual(["full", "unfull"]);
+  });
+
+  it("an Esc from the page closes what is open before it leaves full size", async () => {
+    await open();
+    await from({ tool: { ask: "move" } });
+    await from(resize(1));
+    await isFull(true);
+    await press(bar("1 change"));
+    await act(async () => void dialog().querySelector("dialog.wm-pnotes")!.dispatchEvent(Object.assign(new Event("toggle"), { newState: "open" })));
+    await from({ esc: true });
+    expect(presses()).toEqual([]);
+    await from({ esc: true });
+    expect(presses()).toEqual(["unfull"]);
+  });
+
+  it("Full size pressed by keyboard keeps the focus, and the next Esc goes to the mockup", async () => {
+    await open();
+    const inPage = vi.spyOn(frame(), "focus");
+    fullButton().focus();
+    await press(fullButton());
+    expect(inPage).not.toHaveBeenCalled();
+    expect(await escIn()).toBe(true);
+    expect(inPage).toHaveBeenCalledTimes(1);
+    expect(dialog().open).toBe(true);
+  });
+
+  it("Send pressed with the mouse or by keyboard leaves Esc with the mockup", async () => {
+    await open();
+    await from({ tool: { ask: "move" } });
+    await from(resize(1));
+    const inPage = vi.spyOn(frame(), "focus");
+    await clickByMouse(sendButton()!);
+    expect(inPage).toHaveBeenCalledTimes(1);
+    await from({ tool: { ask: "move" } });
+    await from(resize(2, 200, "body > p"));
+    sendButton()!.focus();
+    await press(sendButton());
+    expect(inPage).toHaveBeenCalledTimes(1);
+    // the list that opened by itself closes first
+    await act(async () => void dialog().querySelector<HTMLElement>("dialog.wm-pnotes")!.hidePopover());
+    await flush();
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(await escIn()).toBe(true);
+    expect(inPage).toHaveBeenCalledTimes(2);
+    expect(dialog().open).toBe(true);
+  });
+
+  it("switch off: today's note box still drops typed words when dismissed", async () => {
+    setPageTools(false);
+    await open(3, -1);
+    await press(bar("Add a note"));
+    await from({ pin: { x: 5, y: 5, rect: { x: 0, y: 0, w: 10, h: 10 }, anchor: target().anchor } });
+    const pop = () => dialog().querySelector<HTMLDialogElement>("dialog.wm-pnote-pop");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(pop()!.querySelector("textarea")!, "typed but dropped");
+      pop()!.querySelector("textarea")!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => void pop()!.hidePopover());
+    await flush();
+    expect(pop()).toBeNull();
+    expect(notes()).toHaveLength(0);
   });
 
   it("switch off: nothing says `open`, and × closes at once", async () => {

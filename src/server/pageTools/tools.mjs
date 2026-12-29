@@ -330,7 +330,7 @@ export function toolsKit(window, document, parent, canvas) {
     var had = editsOf(el).text;
     deps.layer.pause();
     var nodes = Array.prototype.slice.call(el.childNodes);
-    edit = { el: el, s: s, was: el.textContent, from: had ? had.from : el.textContent, nodes: nodes, data: nodes.map(function (n) { return n.data; }), attr: el.getAttribute("contenteditable") };
+    edit = { el: el, s: s, was: el.textContent, from: had ? had.from : el.textContent, nodes: nodes, data: nodes.map(function (n) { return n.data; }), attr: el.getAttribute("contenteditable"), styled: el.hasAttribute("style") };
     el.setAttribute("contenteditable", "plaintext-only");
     if (el.contentEditable !== "plaintext-only") el.contentEditable = "true";
     hovered = null;
@@ -356,6 +356,8 @@ export function toolsKit(window, document, parent, canvas) {
     var typed = e.el.textContent; // read before anything takes the previews back
     if (e.attr === null) e.el.removeAttribute("contenteditable");
     else e.el.setAttribute("contenteditable", e.attr);
+    // typing can leave an empty `style` on the element (Chromium, seen by touch): the page gets back what it had
+    if (!e.styled && e.el.getAttribute("style") === "") e.el.removeAttribute("style");
     var s = window.getSelection();
     if (s) s.removeAllRanges();
     // the element's own text nodes, as they were: the layer takes its writes back from them
@@ -435,7 +437,7 @@ export function toolsKit(window, document, parent, canvas) {
       ".hov,.sel{position:fixed;pointer-events:none;border:1.5px solid var(--a)}[data-tool=move] .sel{pointer-events:auto;touch-action:none;cursor:grab}.drop{position:fixed;pointer-events:none;border-radius:2px;background:var(--a);box-shadow:0 0 0 2px var(--card)}" +
       ".sname{position:fixed;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:1.2;color:var(--on);background:var(--a);padding:2px 4px;border-radius:3px;pointer-events:none}" +
       ".ssize{position:fixed;translate:-50% 0;padding:3px 5px;border-radius:3px;background:var(--a);color:var(--on);font-size:11px;line-height:1;white-space:nowrap;pointer-events:none}.ssize.warn{background:var(--warn)}" +
-      ".h{position:fixed;touch-action:none;pointer-events:auto}.c{width:8px;height:8px;margin:-4px 0 0 -4px;background:var(--card);border:1.5px solid var(--a)}.c::after{content:'';position:absolute;inset:-9.5px}" +
+      ".h{position:fixed;touch-action:none;pointer-events:auto}.c{width:8px;height:8px;margin:-4px 0 0 -4px;background:var(--card);border:1.5px solid var(--a)}.c::after{content:'';position:absolute;inset:var(--t,-9.5px) var(--r,-9.5px) var(--b,-9.5px) var(--l,-9.5px)}" +
       "[data-h=nw],[data-h=se]{cursor:nwse-resize}[data-h=ne],[data-h=sw]{cursor:nesw-resize}[data-h=n],[data-h=s]{cursor:ns-resize}[data-h=e],[data-h=w]{cursor:ew-resize}" +
       ".dock{position:fixed;display:flex;flex-direction:column;align-items:center;gap:6px;width:max-content;max-width:calc(100vw - 16px)}" +
       ".tb{display:flex;align-items:center;gap:2px;padding:4px;pointer-events:auto;border:1px solid var(--line);border-radius:12px;background:var(--card);box-shadow:0 6px 20px rgba(13,17,24,.16)}" +
@@ -444,7 +446,7 @@ export function toolsKit(window, document, parent, canvas) {
       "button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}" +
       ".sep{width:0;height:20px;margin:0 4px;border-left:1px solid var(--line)}" +
       "button::after{content:attr(data-tip);position:absolute;left:50%;bottom:calc(100% + 10px);translate:-50% 0;padding:5px 8px;border-radius:6px;background:var(--tx);color:var(--card);font-size:12px;line-height:1;white-space:nowrap;pointer-events:none;opacity:0}" +
-      "@media (hover:hover){button:hover::after{opacity:1}}button:focus-visible::after{opacity:1}@media (pointer:coarse){button{min-width:44px;min-height:44px}.c::after{inset:-19.5px}}" +
+      "@media (hover:hover){button:hover::after{opacity:1}}button:focus-visible::after{opacity:1}@media (pointer:coarse){button{min-width:44px;min-height:44px}.c::after{inset:var(--t,-19.5px) var(--r,-19.5px) var(--b,-19.5px) var(--l,-19.5px)}}" +
       ".status{max-width:min(560px,calc(100vw - 32px));padding:7px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--tx);font-size:13px;line-height:1.35;pointer-events:auto}.status:empty{display:none}" +
       ".vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}";
   }
@@ -651,12 +653,18 @@ export function toolsKit(window, document, parent, canvas) {
     ui.ssize.textContent = now.w + " × " + now.h + (off2.length ? " · asked " + off2.map(function (a) { return size.to[a[0]] + " " + a[2]; }).join(", ") : "");
     at(ui.ssize, r.left + r.width / 2, r.bottom + 6);
     ui.ssize.classList.toggle("warn", off2.length > 0);
-    // an edge is grabbed from just outside, so a thin element can still be dragged by its middle
-    var out = window.matchMedia && window.matchMedia("(pointer: coarse)").matches ? 18 : 7;
+    // an edge is grabbed from just outside, and a corner's target moves out on a small element, so it can still be dragged by its middle
+    var coarse = !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+    var out = coarse ? 18 : 7, half = coarse ? 22 : 12; // half a corner's target; 2.5 is half of its square inside the border
     ui.handles.forEach(function (h) {
       var d = h.getAttribute("data-h");
       var css2;
-      if (d.length === 2) css2 = "left:" + (r.left + (d.charAt(1) === "e" ? r.width : 0)) + "px;top:" + (r.top + (d.charAt(0) === "s" ? r.height : 0)) + "px";
+      if (d.length === 2) {
+        var inx = Math.min(half, r.width / 4), iny = Math.min(half, r.height / 4);
+        var side = function (name, reach) { return ";--" + name + ":" + (2.5 - reach) + "px"; };
+        css2 = "left:" + (r.left + (d.charAt(1) === "e" ? r.width : 0)) + "px;top:" + (r.top + (d.charAt(0) === "s" ? r.height : 0)) + "px" +
+          side("l", d.charAt(1) === "e" ? inx : 2 * half - inx) + side("r", d.charAt(1) === "e" ? 2 * half - inx : inx) + side("t", d.charAt(0) === "s" ? iny : 2 * half - iny) + side("b", d.charAt(0) === "s" ? 2 * half - iny : iny);
+      }
       else if (d === "n" || d === "s") { var inn = r.height < 24 ? 0 : 3; css2 = "left:" + (r.left + 8) + "px;width:" + Math.max(0, r.width - 16) + "px;top:" + (d === "s" ? r.bottom - inn : r.top - out) + "px;height:" + (out + inn) + "px"; }
       else { var inn2 = r.width < 24 ? 0 : 3; css2 = "top:" + (r.top + 8) + "px;height:" + Math.max(0, r.height - 16) + "px;left:" + (d === "e" ? r.right - inn2 : r.left - out) + "px;width:" + (out + inn2) + "px"; }
       h.style.cssText = css2;

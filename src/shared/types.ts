@@ -190,6 +190,11 @@ export type AppConfig = {
   } | null;
   /** True = the user chose "None"; the box never auto-picks a Summary model. */
   readonly summaryModelOptOut?: boolean;
+  /**
+   * The user's order of providers (opencode provider ids) for Manta's own jobs. Written only by `providers:order-save`
+   * (`config:update` strips it); absent = never set.
+   */
+  readonly providerOrder?: string[];
   // BET-215: models the user has explicitly hidden from the chat main-agent
   // picker. Same shape and opt-out semantics as `deactivatedSubagents` — a
   // model whose "providerID/modelID" key is in this set is filtered out of
@@ -4674,6 +4679,41 @@ export interface ResearchSourceInput {
 }
 export type ResearchSourcesSaveResult = { ok: true; version?: string } | { ok: false; error: string; id?: string; stale?: boolean };
 export type ResearchSourcesTestResult = { ok: true; ms: number; count: number; first?: { title: string; url?: string }; sample?: string } | { ok: false; error: string };
+/** One connected provider of `providers:order-list`, in the order hidden work follows (array order = priority). */
+export interface ProviderOrderRow {
+  id: string;
+  name: string;
+  billing: "subscription" | "pay-per-token" | "unknown";
+  /** `no-model`: nothing of this provider is ticked for background work. */
+  state: "ready" | "at-limit" | "signed-out" | "no-credit" | "unavailable" | "no-model";
+  /** `at-limit` only, when known (epoch ms). */
+  resetsAt?: number;
+}
+/** What one kind of Manta's own jobs would use now. */
+export interface HiddenWorkRow {
+  id: string;
+  name: string;
+  strength: "light" | "standard" | "strong";
+  /** null: nothing fits now. */
+  model: { key: string; name: string; providerID: string } | null;
+  /** The model is one strength below the need. */
+  weaker?: true;
+  /** The providers higher in the order (all of them when `model` is null), and why each wasn't used. */
+  passedOver: { providerID: string; reason: ProviderOrderRow["state"] | "not-strong-enough" | "only-stronger" | "context" }[];
+}
+/** `providers:order-list` (server/providerOrder.mjs). */
+export interface ProviderOrderList {
+  providers: ProviderOrderRow[];
+  work: HiddenWorkRow[];
+  /** false = the user never set an order. */
+  custom: boolean;
+  /** Send it back with the save. */
+  version?: string;
+  /** A safe sentence; the lists are then empty. */
+  error?: string;
+}
+/** `providers:order-save` `{ order, version? }`: the whole list. A refusal wrote nothing. */
+export type ProviderOrderSaveResult = { ok: true; version: string } | { ok: false; error: string; stale?: true };
 /** The profile's Research tab line (`agents:profile` → `researchLine`): what every agent on the box searches, and the library's size. */
 export interface AgentResearchLine {
   sources: { id: string; name: string; private: boolean }[];

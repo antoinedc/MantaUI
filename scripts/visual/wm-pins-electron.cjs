@@ -37,7 +37,7 @@ const check = (name, ok, detail = "") => {
 // what a page can do to look at the markers: read its own closed shadow root, if it asks for it (it is no secret: the page can fake every pin anyway)
 const MARKER_HOOK = `<script>
   const attach = Element.prototype.attachShadow;
-  Element.prototype.attachShadow = function (init) { return (window.__pinShadow = attach.call(this, { ...init, mode: "open" })); };
+  Element.prototype.attachShadow = function (init) { const root = attach.call(this, { ...init, mode: "open" }); if (this.hasAttribute("data-manta-tools")) window.__toolShadow = root; else window.__pinShadow = root; return root; };
 </script>`;
 const IDS = { v1: "1".repeat(64), v2: "2".repeat(64), v3: "3".repeat(64), v4: "4".repeat(64), mock: "5".repeat(64) };
 
@@ -189,6 +189,15 @@ app.whenReady().then(async () => {
     };
     const panelOpen = () => js(`document.querySelector('${P}').open`);
 
+    // the page's toolbar (a page with no boards: Use and Comment) is what turns adding on and off
+    const tool = async (name) => {
+      const r = await inFrame(`(() => { const b = window.__toolShadow.querySelector('button[data-tool="${name}"]').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+      const off = await js(`(() => { const b = document.querySelector('${P} iframe').getBoundingClientRect(); return { x: b.left, y: b.top }; })()`);
+      for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await mouse(type, Math.round(off.x + r.x), Math.round(off.y + r.y));
+      await sleep(900);
+    };
+    const toolNow = () => inFrame(`window.__toolShadow.querySelector("button[aria-pressed=true]").dataset.tool`);
+
     // ---- notes closed: nothing drawn, the page is the page's; only the agent's questions wait ----
     let bar = await button();
     check(`${scheme}: one button, "Notes" with a hollow number while only the agent's questions wait; no Comment`, bar.text === "Notes2" && bar.name === "Notes, 2 questions from the agent" && bar.expanded === "false" && (await js(`!/Comment/.test(document.querySelector('${P} .wm-pbar').textContent) && !!document.querySelector('${BTN} [data-ask]')`)), JSON.stringify(bar));
@@ -197,7 +206,7 @@ app.whenReady().then(async () => {
     // ---- the list: pins are drawn and the page keeps working ----
     await press(BTN);
     await sleep(700);
-    check(`${scheme}: the list opens with focus on "Add a note", and draws the pins`, (await listOpen()) && (await focused()) === "Add a note" && (await markers())?.length === 2, JSON.stringify({ focus: await focused(), markers: await markers() }));
+    check(`${scheme}: the list opens with focus inside it, and draws the pins`, (await listOpen()) && (await focused()) === "Close notes" && (await markers())?.length === 2, JSON.stringify({ focus: await focused(), markers: await markers() }));
     await realClick("#intro");
     let c = await inFrame("window.__clicks");
     check(`${scheme}: with the list open a click in the page is the page's own, and the list stays`, c.intro === 1 && (await listOpen()) && (await editor()) === null, JSON.stringify(c));
@@ -210,12 +219,9 @@ app.whenReady().then(async () => {
     await inFrame("window.__clicks = { any: 0, ext: 0, nav: 0, intro: 0 }");
 
     // ---- adding: the marked spots ----
-    await press(BTN);
-    await sleep(500);
-    await press(`${P} .wm-pn-add`);
-    await sleep(700);
+    await tool("comment");
     bar = await button();
-    check(`${scheme}: "Add a note" closes the list and turns the crosshair on; the button says Done and has the focus`, !(await listOpen()) && bar.text === "Done" && bar.name === "Done adding notes" && (await focused()) === "Done adding notes" && (await inFrame("getComputedStyle(document.body).cursor")) === "crosshair", JSON.stringify(bar));
+    check(`${scheme}: the toolbar's Comment turns the crosshair on, with the list shut and no "Add a note" or "Done" in the head`, !(await listOpen()) && (await toolNow()) === "comment" && !/Add a note|Done/.test(bar.text) && (await inFrame("getComputedStyle(document.body).cursor")) === "crosshair", JSON.stringify(bar));
     const ms = await markers();
     check(`${scheme}: adding draws the marked spots: a numbered button each, named by what it asks`, !!ms && ms.length === 2 && ms[0].text === "1" && ms[1].text === "2" && /Asked for feedback 1: headline/.test(ms[0].label), JSON.stringify(ms));
     check(`${scheme}: each marked spot has a dashed outline`, (await boxes())?.length === 2 && (await boxes()).every((s) => s === "dashed"), JSON.stringify(await boxes()));
@@ -259,18 +265,18 @@ app.whenReady().then(async () => {
     await addNote("Welcome is generic. Say we get you paid.");
     await realClick("#tail");
     await addNote("Nice closing line.");
-    check(`${scheme}: three notes are drafts (the count says so) and the frame has them as filled markers`, (await button()).text === "Done" && (await markers()).filter((m) => /^Note \d$/.test(m.label)).length === 3, JSON.stringify(await markers()));
+    check(`${scheme}: three notes are drafts (the count says so) and the frame has them as filled markers`, (await toolNow()) === "comment" && (await markers()).filter((m) => /^Note \d$/.test(m.label)).length === 3, JSON.stringify(await markers()));
 
     // Esc inside the page: the note, then adding
     await realClick("#intro");
     await js(`document.querySelector('${P} iframe').focus()`);
     await inFrame("window.focus()");
     await escape();
-    check(`${scheme}: Esc inside the page closes the note and stays adding`, (await editor()) === null && (await button()).text === "Done" && (await panelOpen()));
+    check(`${scheme}: Esc inside the page closes the note and stays adding`, (await editor()) === null && (await toolNow()) === "comment" && (await panelOpen()));
     await inFrame("window.focus()");
     await escape();
     bar = await button();
-    check(`${scheme}: a second Esc stops adding: the button says Notes 3, the panel stays`, bar.text === "Notes3" && bar.name === "Notes, 3 notes" && (await panelOpen()) && !(await markers())?.length, JSON.stringify(bar));
+    check(`${scheme}: a second Esc goes back to Use: the button says Notes 3, the panel stays`, (await toolNow()) === "use" && bar.text === "Notes3" && bar.name === "Notes, 3 notes" && (await panelOpen()) && !(await markers())?.length, JSON.stringify(bar));
 
     // ---- a note opened from the list goes back to the list ----
     await press(BTN);
@@ -281,7 +287,7 @@ app.whenReady().then(async () => {
     check(`${scheme}: a note pressed in the list opens at its pin, and the page's clicks stay on`, !!ed && ed.open && !(await listOpen()) && (await inFrame("getComputedStyle(document.body).cursor")) !== "crosshair", JSON.stringify(ed));
     await press(`${P} dialog.wm-pnote-pop button[aria-label="Close"]`);
     await sleep(600);
-    check(`${scheme}: closing it returns to the list, on "Add a note", not adding`, (await listOpen()) && (await focused()) === "Add a note" && (await button()).text === "Notes3");
+    check(`${scheme}: closing it returns to the list, not adding`, (await listOpen()) && (await toolNow()) === "use" && (await button()).text === "Notes3");
     await js(`document.querySelector('${P} dialog.wm-pnotes').hidePopover()`);
 
     // ---- the Notes list ----
@@ -379,8 +385,7 @@ app.whenReady().then(async () => {
     await sleep(400);
     // every press of a control that is not a declared choice: reopening must add none
     await inFrame(`(() => { window.__pressed = []; document.addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) window.__pressed.push(b.textContent); }, true); })()`);
-    await press(BTN);
-    await sleep(600);
+    await tool("comment");
     await inFrame(`document.querySelector("#sandboxes .why, #sandboxes p").scrollIntoView({ block: "center" })`);
     await realClick("#sandboxes .why, #sandboxes p");
     await addNote("Make it calmer");
@@ -392,7 +397,7 @@ app.whenReady().then(async () => {
     await addNote("Say when this comes");
     const drawn = async () => (await markers())?.map((m) => m.label);
     check(`${scheme}: on its own screen the second note's marker is drawn`, (await drawn())?.includes("Note 2") === true, JSON.stringify(await drawn()));
-    await press(BTN); // Done
+    await tool("use");
     await choose("running");
     await sleep(500);
     await press(BTN);

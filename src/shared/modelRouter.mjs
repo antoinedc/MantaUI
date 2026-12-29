@@ -13,7 +13,8 @@ import { endpointKey } from "./endpointKey.mjs";
 import { qualityScore, tierForScore, meetsFloor, AGENT_FLOOR_SCORE } from "./modelQuality.mjs";
 import { resolveIdentity } from "./modelIdentity.mjs";
 import { autoEligibility, MISSING } from "./autoEligibility.mjs";
-import { marginalCost, applicableLiveWindows } from "./marginalCost.mjs";
+import { marginalCost } from "./marginalCost.mjs";
+import { HEALTH_EXCLUDED, ENDPOINT_HEALTH_EXCLUDED } from "./modelUsability.mjs";
 import { blendedPrice } from "./blendedPrice.mjs";
 import { shouldDerank } from "./toolReliability.mjs";
 
@@ -50,23 +51,6 @@ const BINDING_ORDER = [
   "out-of-credit", "unauthorized", "rate-limited", "dead", "not-found",
   "forbidden", "identity", "price", "caching", "quality",
 ];
-
-// Provider-keyed (account register) health states that EXCLUDE a provider
-// from automatic routing. `failing` is soft and never excludes.
-const HEALTH_EXCLUDED = {
-  "out-of-credit": "out-of-credit",
-  "unauthorized": "unauthorized",
-  "rate-limited": "rate-limited",
-};
-
-// Endpoint-keyed (endpoint register, BET-1536/W4) health states that EXCLUDE
-// one endpoint. `unproven`/`degraded` are soft and only deprioritise.
-const ENDPOINT_HEALTH_EXCLUDED = {
-  "dead": "dead",
-  "not-found": "not-found",
-  "forbidden": "forbidden",
-  "rate-limited": "rate-limited",
-};
 
 const isNum = (v) => typeof v === "number" && Number.isFinite(v);
 
@@ -151,33 +135,6 @@ function isHealthExcluded(state) {
     (Object.prototype.hasOwnProperty.call(HEALTH_EXCLUDED, state) ||
       Object.prototype.hasOwnProperty.call(ENDPOINT_HEALTH_EXCLUDED, state))
   );
-}
-
-// "Is this model usable RIGHT NOW?" — the deterministic answer to "of X, Y,
-// Z, which can take a turn?". Uses exactly the router's HARD exclusions (the
-// account/endpoint health registers and subscription exhaustion via
-// marginalCost), never its soft preferences, so a model this reports usable
-// is one chooseModel would not drop for health or quota. `resetsAt` (epoch
-// ms) is the earliest instant an exhausted/rate-limited account recovers,
-// when known. Pure.
-export function modelUsability(candidate, services = {}, nowMs = 0) {
-  const key = endpointKey(candidate);
-  const pid = candidate?.providerID;
-  const account = services.accounts?.[pid];
-  const accountHealth = HEALTH_EXCLUDED[services.health?.[pid]];
-  if (accountHealth) {
-    return { model: key, usable: false, reason: `account ${accountHealth}`, resetsAt: services.healthUntil?.[pid] ?? null };
-  }
-  const endpointHealth = ENDPOINT_HEALTH_EXCLUDED[services.endpointHealth?.[key]];
-  if (endpointHealth) return { model: key, usable: false, reason: `endpoint ${endpointHealth}`, resetsAt: null };
-  if (account && marginalCost({ model: candidate, account, nowMs }).exhausted) {
-    const full = applicableLiveWindows(account, candidate)
-      .filter((w) => isNum(w?.pct) && w.pct >= 100 && isNum(w?.resetsAt));
-    // Usable again only once EVERY exhausted window has reset.
-    const resetsAt = full.length ? Math.max(...full.map((w) => w.resetsAt)) : null;
-    return { model: key, usable: false, reason: "plan usage limit reached", resetsAt };
-  }
-  return { model: key, usable: true, reason: null, resetsAt: null };
 }
 
 // The self-doubt condition (W8 #3): a no-healthy-endpoint verdict where

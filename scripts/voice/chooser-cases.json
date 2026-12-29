@@ -350,9 +350,6 @@
    "expect": [
     {
      "kind": "unclear"
-    },
-    {
-     "kind": "no_such_command"
     }
    ],
    "screen": "page"
@@ -1774,9 +1771,6 @@
      "kind": "unclear"
     },
     {
-     "kind": "no_such_command"
-    },
-    {
      "kind": "not_for_manta"
     }
    ],
@@ -1849,9 +1843,6 @@
    "expect": [
     {
      "kind": "unclear"
-    },
-    {
-     "kind": "no_such_command"
     },
     {
      "kind": "not_for_manta"
@@ -2471,6 +2462,46 @@
   {"id": "a24", "words": "Tu recommandes", "expect": {"not": "answer_question"}, "question": "rec", "language": "fr"},
   {"id": "a25", "words": "Tu me recommandes laquelle", "expect": {"not": "answer_question"}, "question": "rec", "language": "fr"},
   {"id": "a26", "words": "You recommend that", "expect": {"not": "answer_question"}, "question": "rec"},
-  {"id": "a27", "words": "What do you recommend", "expect": {"not": "answer_question"}, "question": "rec"}
+  {"id": "a27", "words": "What do you recommend", "expect": {"not": "answer_question"}, "question": "rec"},
+  {"id": "v01", "words": "What was done in all my projects?", "expect": {"command": "ask_all_projects"}, "screen": "home"},
+  {"id": "v02", "words": "What got merged today across my projects?", "expect": {"command": "ask_all_projects", "args": {"period": "today"}}},
+  {"id": "v03", "words": "What moved yesterday in my projects?", "expect": {"command": "ask_all_projects", "args": {"period": "yesterday"}}},
+  {"id": "v04", "words": "What was merged this week, all projects?", "expect": {"command": "ask_all_projects", "args": {"period": "week"}}},
+  {"id": "v05", "words": "What did Harbor merge this week?", "expect": {"command": "ask_project", "args": {"project": "Harbor"}}, "screen": "home"},
+  {"id": "v06", "words": "What was done in Lantern today?", "expect": {"command": "ask_project", "args": {"project": "Lantern"}}},
+  {"id": "v07", "words": "Is anything waiting for me across my projects?", "expect": {"command": "whats_new", "args": {}}},
+  {"id": "v08", "words": "Anything I need to answer?", "expect": {"command": "whats_new", "args": {}}, "screen": "home"},
+  {"id": "v09", "words": "Archive the old invoices in Harbor.", "expect": {"kind": "no_such_command", "project": "Harbor"}},
+  {"id": "v10", "words": "Restart the staging server of Bluebird.", "expect": {"kind": "no_such_command", "project": "Bluebird"}, "screen": "home"},
+  {"id": "v11", "words": "Bump the version number.", "expect": {"kind": "no_such_command"}},
+  {"id": "v12", "words": "Rotate the API keys for Cedar Notes.", "expect": {"kind": "no_such_command", "project": "Cedar Notes"}},
+  {"id": "V01", "words": "Qu'est-ce qui a été fait dans tous mes projets ?", "expect": {"command": "ask_all_projects"}, "screen": "home", "language": "fr"},
+  {"id": "V02", "words": "Qu'est-ce qui a été fusionné aujourd'hui dans mes projets ?", "expect": {"command": "ask_all_projects", "args": {"period": "today"}}, "language": "fr"},
+  {"id": "V03", "words": "Qu'est-ce qui a avancé hier sur mes projets ?", "expect": {"command": "ask_all_projects", "args": {"period": "yesterday"}}, "language": "fr"},
+  {"id": "V04", "words": "Qu'est-ce qui a été fusionné cette semaine, tous projets confondus ?", "expect": {"command": "ask_all_projects", "args": {"period": "week"}}, "language": "fr"},
+  {"id": "V05", "words": "Qu'est-ce que Harbor a fusionné cette semaine ?", "expect": {"command": "ask_project", "args": {"project": "Harbor"}}, "screen": "home", "language": "fr"},
+  {"id": "V06", "words": "Qu'est-ce qui a été fait sur Lantern aujourd'hui ?", "expect": {"command": "ask_project", "args": {"project": "Lantern"}}, "language": "fr"},
+  {"id": "V07", "words": "Est-ce qu'un de mes projets attend ma réponse ?", "expect": {"command": "whats_new", "args": {}}, "language": "fr"},
+  {"id": "V08", "words": "J'ai des choses à valider ?", "expect": {"command": "whats_new", "args": {}}, "screen": "home", "language": "fr"},
+  {"id": "V09", "words": "Archive les anciennes factures dans Harbor.", "expect": {"kind": "no_such_command", "project": "Harbor"}, "language": "fr"},
+  {"id": "V10", "words": "Redémarre le serveur de test de Bluebird.", "expect": {"kind": "no_such_command", "project": "Bluebird"}, "screen": "home", "language": "fr"},
+  {"id": "V11", "words": "Augmente le numéro de version.", "expect": {"kind": "no_such_command"}, "language": "fr"},
+  {"id": "V12", "words": "Renouvelle les clés d'API de Cedar Notes.", "expect": {"kind": "no_such_command", "project": "Cedar Notes"}, "language": "fr"},
+  {"id": "z01", "words": "Nice weather we're having.", "expect": [{"kind": "not_for_manta"}, {"kind": "unclear"}], "screen": "harbor"},
+  {"id": "z02", "words": "Hmm, what was I going to say?", "expect": [{"kind": "not_for_manta"}, {"kind": "unclear"}], "screen": "harbor"},
+  {"id": "Z01", "words": "Il fait vraiment beau aujourd'hui.", "expect": [{"kind": "not_for_manta"}, {"kind": "unclear"}], "screen": "harbor", "language": "fr"},
+  {"id": "Z02", "words": "Euh, qu'est-ce que je voulais dire déjà ?", "expect": [{"kind": "not_for_manta"}, {"kind": "unclear"}], "screen": "harbor", "language": "fr"},
+  {"id": "z03", "words": "Harbor.", "expect": {"kind": "no_such_command", "project": "Harbor"}, "screen": "home", "asked": "Which project?", "history": [{"words": "Archive the old invoices.", "said": "Which project?"}]},
+  {"id": "z04", "words": "In Harbor, but only the paid ones.", "expect": {"kind": "no_such_command", "project": "Harbor"}, "screen": "home", "asked": "Which project?", "history": [{"words": "Archive the old invoices.", "said": "Which project?"}]},
+  {"id": "z05", "words": "Actually rename Bluebird to Dune.", "expect": {"kind": "no_such_command", "project": "Bluebird"}, "screen": "home", "asked": "Which project?", "history": [{"words": "Archive the old invoices.", "said": "Which project?"}]},
+  {"id": "z06", "words": "No, I don't want to archive anything in Harbor.", "expect": [{"kind": "declined"}, {"kind": "not_for_manta"}, {"kind": "unclear"}], "screen": "home", "asked": "Which project?", "history": [{"words": "Archive the old invoices.", "said": "Which project?"}]},
+  {"id": "Z03", "words": "Pour Harbor.", "expect": {"kind": "no_such_command", "project": "Harbor"}, "screen": "home", "asked": "Quel projet ?", "history": [{"words": "Archive les anciennes factures.", "said": "Quel projet ?"}], "language": "fr"},
+  {"id": "Z04", "words": "Dans Harbor, mais seulement les payées.", "expect": {"kind": "no_such_command", "project": "Harbor"}, "screen": "home", "asked": "Quel projet ?", "history": [{"words": "Archive les anciennes factures.", "said": "Quel projet ?"}], "language": "fr"},
+  {"id": "Z05", "words": "En fait, renomme Bluebird en Dune.", "expect": {"kind": "no_such_command", "project": "Bluebird"}, "screen": "home", "asked": "Quel projet ?", "history": [{"words": "Archive les anciennes factures.", "said": "Quel projet ?"}], "language": "fr"},
+  {"id": "Z06", "words": "Non, je ne veux rien archiver dans Harbor.", "expect": [{"kind": "declined"}, {"kind": "not_for_manta"}, {"kind": "unclear"}], "screen": "home", "asked": "Quel projet ?", "history": [{"words": "Archive les anciennes factures.", "said": "Quel projet ?"}], "language": "fr"},
+  {"id": "z07", "words": "What got merged today?", "expect": {"command": "ask_project", "args": {}}, "screen": "home", "lastProject": "harbor"},
+  {"id": "z08", "words": "What got merged today?", "expect": {"command": "ask_all_projects"}, "screen": "home"},
+  {"id": "Z07", "words": "Qu'est-ce qui a été fusionné aujourd'hui ?", "expect": {"command": "ask_project", "args": {}}, "screen": "home", "lastProject": "harbor", "language": "fr"},
+  {"id": "Z08", "words": "Qu'est-ce qui a été fusionné aujourd'hui ?", "expect": {"command": "ask_all_projects"}, "screen": "home", "language": "fr"}
  ]
 }

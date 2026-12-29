@@ -16,9 +16,9 @@ import { getSend } from "./pageDraftStore";
 import type { PageFrameHandle } from "./PageFrame";
 import { getPageNotes, getRetiredNumbers, getSentLine, newChangeId, patchNote, putNote, removeNote, subscribeNotes, type NoteVoice, type PageNote } from "./pageNotesStore";
 import type { Target } from "../../shared/pageChanges.mjs";
-import type { Tool } from "./pageTools";
+import { pageToolsOn, type Tool } from "./pageTools";
 import { draftFor, noteOn, tellMainCommentMode, withUndo } from "./usePageTools";
-import { askedSpots, askKey, frameViews, marksFor, nextNumber, noteGroups, noteKey, sameScreen, screenOfPin, screenWords, valueLabel, type Groups, type Spot } from "./pageNotesView";
+import { askedSpots, askKey, frameViews, marksFor, nextNumber, noteGroups, verdictsFor, noteKey, sameScreen, screenOfPin, screenWords, valueLabel, type Groups, type Spot } from "./pageNotesView";
 import type { FrameMessage, PinAnchor, Placement, Screen } from "./pagePins";
 import { sendPageNotes } from "./sendPageNotes";
 
@@ -111,7 +111,12 @@ export function usePagePins({ page, frameRef, loaded, shownId, tools }: { page: 
     [],
   );
 
-  const marks = useMemo(() => marksFor({ notes, spots, shown, retired }), [notes, spots, shown, retired]);
+  const on = pageToolsOn();
+  const latestId = page?.latestId ?? "";
+  const answers = page?.answers;
+  // what each sent change became on a newer version (empty with the editing tools off)
+  const verdicts = useMemo(() => (on ? verdictsFor({ notes, latest, latestId, shownId, mockup, answers }) : new Map<number, never>()), [on, notes, latest, latestId, shownId, mockup, answers]);
+  const marks = useMemo(() => marksFor({ notes, spots, shown, retired, verdicts, ...(on ? { findOn: shownId } : {}) }), [notes, spots, shown, retired, verdicts, on, shownId]);
   const marksJson = JSON.stringify(marks);
   const marksRef = useRef(marks);
   marksRef.current = marks;
@@ -346,14 +351,14 @@ export function usePagePins({ page, frameRef, loaded, shownId, tools }: { page: 
   }, []);
 
   const groups: Groups = useMemo(() => {
-    const all = noteGroups({ notes, spots, shown, latest, placement, retired });
+    const all = noteGroups({ notes, spots, shown, latest, placement, retired, verdicts });
     if (!mockup) return all;
     const older = (n: PageNote) => !n.sent && n.version < shown;
     return { ...all, yours: all.yours.filter((n) => !older(n)), notPlaced: all.notPlaced.filter((n) => !older(n)), madeOn: [...all.yours, ...all.notPlaced].filter(older).sort((a, b) => a.n - b.n) };
-  }, [notes, spots, shown, latest, placement, retired, mockup]);
+  }, [notes, spots, shown, latest, placement, retired, mockup, verdicts]);
   const drafts = useMemo(() => notes.filter((n) => !n.sent && !n.refused), [notes]);
 
-  return { lineage, shown, latest, spots, notes, retired, remove, adding, startAdding, stopAdding, listOpen, setListOpen, groups, drafts, sentLine, edit, dismissEdit, closeEdit, back, wentBack, saveEdit, onFrame, jumpToNote, jumpToAsk, attach, attaching, silent: silent && !answered, unsaved, openNote, leaveNote, onComment, removeComment, keepOpen };
+  return { verdicts, lineage, shown, latest, spots, notes, retired, remove, adding, startAdding, stopAdding, listOpen, setListOpen, groups, drafts, sentLine, edit, dismissEdit, closeEdit, back, wentBack, saveEdit, onFrame, jumpToNote, jumpToAsk, attach, attaching, silent: silent && !answered, unsaved, openNote, leaveNote, onComment, removeComment, keepOpen };
 }
 
 /**

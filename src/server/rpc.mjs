@@ -98,6 +98,7 @@ import { createOptimizerPrices, PRICES_PATH } from "./optimizer/prices.mjs";
 import { readJsonSync } from "./jsonStore.mjs";
 import { allModels as catalogAllModels, lookupModel as catalogLookupModel, matchModel as catalogMatchModel } from "./modelCatalog.mjs";
 import { createModelsTable } from "./modelsTable.mjs";
+import { createSessionModelResolver } from "./defaultModel.mjs";
 import { createModelsUnidentified } from "./modelsUnidentified.mjs";
 import { withLedgerView } from "./ledgerView.mjs";
 import { withSummaryView, withSeriesView } from "./optimizer/view.mjs";
@@ -790,6 +791,10 @@ export function buildHandlers({
   // actionable error, titles are skipped (never an opencode-chosen model), and
   // provider connect/disconnect has no reconciler to nudge.
   summaryModel = null,
+  // The user's provider order for hidden work (src/server/providerOrder.mjs). Null when not wired (tests): `providers:order-*` answer 503.
+  providerOrder = null,
+  // A provider connected or disconnected: the default model may now be settable (defaultModel.mjs, wired in index.mjs).
+  onModelsChanged = null,
 }) {
   function requireHandoff() {
     if (!handoff) throw Object.assign(new Error("auto-handoff isn't available on this box"), { code: "unavailable", name: "HandoffError" });
@@ -802,6 +807,7 @@ export function buildHandlers({
   // A provider connected / disconnected: the Summary model may need a new pick.
   // Detached — the connect response must not wait on (or fail with) the reconciler.
   const nudgeSummaryModel = () => {
+    onModelsChanged?.();
     void Promise.resolve(summaryModel?.reconcile?.()).catch((e) => console.warn("[summary-model] reconcile after a provider change failed:", e?.message ?? e));
   };
   // The project lists answered straight from tmux carry `threadId` like the session list does.
@@ -815,6 +821,24 @@ export function buildHandlers({
   const handoffViewOpts = (sessionId, opts) => (opts?.view === true && handoff?.handoffMessageOf ? { handoffMessage: handoff.handoffMessageOf(sessionId) } : {});
   function handoffExpired() {
     return Object.assign(new Error("This handoff has expired."), { code: "expired", name: "HandoffError" });
+  }
+  const sessionModels = createSessionModelResolver({
+    listModels: () => oc.listModels({}, { strict: true }),
+    configGet: () => local.configGet(),
+    getModelPrefs: () => modelPrefsGetStore(),
+    lastReplyModel: (sid) => oc.lastUsedModelStrict(sid),
+    readSession: (sid) => oc.readSession(sid),
+    agentModel: (directory, agent) => oc.getAgentModel(directory, agent),
+  });
+  const liveSessionOf = (sessionId) => handoff?.resolveAdmissionTarget?.(sessionId).target ?? sessionId;
+  // After the message was accepted: a save that fails is logged, since failing the call would have the client send it again.
+  async function saveFilledModel(sessionId, model) {
+    try {
+      // seed, not set: a model the user picked while the message was being sent stays
+      await handlers["model-prefs:seed"]({ sessions: { [sessionId]: model } });
+    } catch (e) {
+      console.warn(`[default-model] couldn't save the model of ${sessionId}: ${e?.message ?? e}`);
+    }
   }
   // K1: `delivery` is "steer" | "queue" or absent; anything else is refused
   // here rather than forwarded for V2 to reject with an opaque 400.
@@ -1127,6 +1151,16 @@ export function buildHandlers({
     }
   };
 
+  const providerOrderCall = async (route, fn) => {
+    if (!providerOrder) throw Object.assign(new Error("The provider order isn't available on this box."), { rpcStatus: 503 });
+    try {
+      return await fn(providerOrder);
+    } catch (e) {
+      console.warn(`[provider-order] ${route} failed:`, e?.message ?? e);
+      throw Object.assign(new Error("Something went wrong on the box — try again."), { rpcStatus: 500 });
+    }
+  };
+
   // The list of asks (side chats). `off`: what a box without the list answers. A refusal keeps its own sentence and status; anything else is
   // logged and answered with a safe literal.
   const asksCall = async (failed, value, fn, off) => {
@@ -1251,6 +1285,10 @@ export function buildHandlers({
         const { summaryModel: _s, summaryModelOptOut: _o, ...rest } = patch;
         patch = rest;
       }
+      // The provider order is written only by `providers:order-save` (providerOrder.mjs).
+      if (patch && typeof patch === "object" && Object.keys(patch).some((k) => k === "providerOrder" || k.startsWith("providerOrder."))) {
+        patch = Object.fromEntries(Object.entries(patch).filter(([k]) => k !== "providerOrder" && !k.startsWith("providerOrder.")));
+      }
       // The Knowledge settings are written only by `knowledge:settings-set` (validated, sole
       // writer): a generic config write can never set them. Dotted `knowledge.*` keys too.
       if (patch && typeof patch === "object" && Object.keys(patch).some((k) => k === "knowledge" || k.startsWith("knowledge."))) {
@@ -1289,6 +1327,12 @@ export function buildHandlers({
       if (patch?.cacheTtl === "5m" || patch?.cacheTtl === "1h" || patch?.cacheTtl === null) {
         const applied = await syncCacheTtl({ ttl: patch.cacheTtl ?? "5m" });
         if (!applied.ok) throw new Error(applied.error);
+      }
+      // The default model can be changed, never cleared (spec 2026-12-29-no-auto-model §4): an older client's null is
+      // ignored, and the reply shows the model that stays.
+      if (patch && typeof patch === "object" && patch.defaultModel === null) {
+        const { defaultModel: _d, ...rest } = patch;
+        patch = rest;
       }
       // The retired settings are also dropped from the stored config here: the next write of any kind cleans them.
       const next = await local.configUpdate(patch, { remove: RETIRED_CONFIG_KEYS });
@@ -1896,6 +1940,9 @@ export function buildHandlers({
       const userInput = input && { ...clientInput, origin: appGenerated === true ? "unknown" : "user" };
       if (userInput) delete userInput.cardAnswer; // the box's own mark for a press on a question card, never a client's to set
       const send = async (userInput) => {
+        // a message never goes without a model (spec 2026-12-29-no-auto-model §4); a steered one joins the running turn
+        const filled = userInput && !userInput.delivery && !userInput.model ? await sessionModels.resolve(liveSessionOf(userInput.sessionId)) : null;
+        if (filled) userInput = { ...userInput, model: filled.model };
         // A send into a topic names one of THIS chat's topics, or nothing is posted (consolidated work, phase 3a).
         if (userInput?.topicId) topics?.live?.validateSend(userInput);
         if (userInput && requests) Object.assign(userInput, requests.reserveSend(userInput));
@@ -1907,6 +1954,7 @@ export function buildHandlers({
         // has NOW (a background job was created under its parent and moved into its worktree), for the session the
         // message reached. Fire-and-forget: it can never delay or fail the send.
         if (userInput) pinForKnowledge(result?.deliveredTo ?? userInput.sessionId);
+        if (filled?.save) await saveFilledModel(result?.deliveredTo ?? liveSessionOf(userInput.sessionId), filled.model);
         return result;
       };
       if (userInput?.spoken === undefined) return send(userInput);
@@ -2680,7 +2728,11 @@ export function buildHandlers({
       if (input && (await isAlwaysBackground(input.sessionId, String(input.command ?? "").trim()))) {
         return oc.runCommand({ ...withoutBackground(typed), noSync: true });
       }
-      return oc.runCommand(typed && "background" in typed ? withoutBackground(typed) : typed);
+      const command = typed && "background" in typed ? withoutBackground(typed) : typed;
+      const filled = command && !command.delivery && !command.model ? await sessionModels.resolve(command.sessionId) : null;
+      const ran = await oc.runCommand(filled ? { ...command, model: filled.model } : command);
+      if (filled?.save) await saveFilledModel(command.sessionId, filled.model);
+      return ran;
     },
 
     // ---- one conversation across handoffs: which sessions it is made of, and what its handoff is doing ----
@@ -3050,6 +3102,10 @@ export function buildHandlers({
     "servers:setLimit": (input) => (servers ? servers.setLimit(input) : NO_SERVERS),
     "servers:time": () => (servers ? servers.time() : NO_SERVERS),
     "servers:timeSteps": (input) => (servers ? servers.timeSteps(input) : NO_SERVERS),
+    // ---- the user's provider order for hidden work (spec no-auto-model §5) ----
+    "providers:order-list": () => providerOrderCall("list", (p) => p.list()),
+    "providers:order-save": (input) => providerOrderCall("save", (p) => p.save(input)),
+
     "research:sources-list": () => researchCall("list", (r) => r.list()),
     "research:sources-save": (input) => researchCall("save", (r) => r.save(input)),
     "research:sources-test": (input) => researchCall("test", (r) => r.test(input)),

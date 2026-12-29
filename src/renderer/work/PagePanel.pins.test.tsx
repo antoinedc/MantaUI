@@ -15,6 +15,7 @@ import { resetDraftsForTest } from "./pageDraftStore";
 import { getPageNotes, markSent, putNote, resetNotesForTest, type PageNote } from "./pageNotesStore";
 import { closeArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
+import { setPageTools } from "./pageTools";
 import { getPageNotesOnScreen } from "../voiceCall/windowCommands";
 import { boxMocks, installPageShims, byText, dialog, frame, NOW, opener, presser, rowOf, type, URLS, SENT, type N } from "./pagePanelTestKit";
 
@@ -52,6 +53,8 @@ describe("pinned feedback in the page panel", () => {
   const heard = new Set<(p: { project: string }) => void>();
 
   beforeEach(() => {
+    // today's behaviour, with the editing tools switched off
+    setPageTools(false);
     resetStore();
     resetExpandedPanels();
     resetDraftsForTest();

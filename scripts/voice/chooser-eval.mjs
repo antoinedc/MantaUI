@@ -1,4 +1,4 @@
-// The chooser test (spec 2026-12-27-voice-mode-v1.md §10): the real small model plus the checks in code, with all 14 commands declared.
+// The chooser test (spec 2026-12-27-voice-mode-v1.md §10): the real small model plus the checks in code, with every command the model is offered.
 // Paid, a few cents. Made-up names and content only. Pass: no wrong action that changes or sends anything, and at least 95 % right.
 //
 //   META_API_KEY_FILE=<path> node scripts/voice/chooser-eval.mjs [--runs 3] [--only id,id] [--language en|fr]
@@ -34,7 +34,7 @@ function matches(got, want) {
       return lower(got.args[k]).replace(/\s+/g, "") === lower(v).replace(/\s+/g, "");
     });
   }
-  return want.kind === got.kind;
+  return want.kind === got.kind && (!want.project || lower(got.project ?? "") === lower(want.project));
 }
 
 async function once(c) {
@@ -55,7 +55,9 @@ async function once(c) {
   const prior = c.asked ? history.map((h) => h.words).join(" ") : "";
   const got = checkChoice(raw, { words: prior ? `${prior} ${words}` : words, latest: words, question: c.asked ?? null, projects: PROJECTS, commands, screen, shown, language });
   const right = [c.expect].flat().some((want) => matches(got, want));
-  return { got, right, harmful: !right && got.kind === "command" && CHANGES.has(got.name) };
+  // what no command does goes on a card that sends by itself: a wrong one sends too
+  const sends = got.kind === "no_such_command" || (got.kind === "command" && CHANGES.has(got.name));
+  return { got, right, harmful: !right && sends };
 }
 
 const list = cases.filter((c) => (!only || only.includes(c.id)) && (!onlyLanguage || languageOfCase(c) === onlyLanguage));

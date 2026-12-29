@@ -319,6 +319,7 @@ Dropped after its measurement (3.7). Nothing to build.
 > **Not done by you:** the paid chooser test.
 
 ### T6: read less, answer sooner
+> Step 5 replaces what this brief says about a simple reading.
 > **Goal:** step 5, section 3.2, and the 180 limit in the lookup.
 > **Start from:** main with T2. T4 is dropped: use the existing `readers.generate`, build no stream. **Read:** `voice/lookup.mjs`, `window.mjs`, `wiring.mjs`, the voice block of `index.mjs`, `docs/reviews/2026-12-28-fix-design-voice-answers-2.md`.
 > **Own:** T6's row. **Forbidden:** `desk.mjs`, `commands.mjs`, `chooser.mjs`, `records.mjs`, `opencode.mjs`.

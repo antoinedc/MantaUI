@@ -1,7 +1,7 @@
 // sessionContext.mjs — which model a session's context percentage is measured
 // against (WS11 D2 / audit T20). The box resolves it so both clients show the same
-// number: the model SELECTED for the session, else the configured default, else the
-// model of the last reply.
+// number: the model SELECTED for the session, else the model of the last reply, else
+// the configured default (the order a message with no model is filled in, defaultModel.mjs).
 
 import { computeContextBreakdown } from "../shared/streamInterpretation.mjs";
 
@@ -10,16 +10,16 @@ const validModel = (m) =>
   typeof m.modelID === "string" && m.modelID !== "";
 
 /**
- * Pure. Resolution order: model-prefs session record → config.defaultModel →
- * last-used (the interpreter's latest step model / the transcript's last reply).
+ * Pure. Resolution order: model-prefs session record → last-used (the interpreter's
+ * latest step model / the transcript's last reply) → config.defaultModel.
  * @returns {{providerID: string, modelID: string, basis: "selected"|"default"|"last-used"} | null}
  */
 export function contextModelFor({ sessionId, prefs, config, lastUsed }) {
   const sel = prefs?.sessions?.[sessionId];
   if (validModel(sel)) return { providerID: sel.providerID, modelID: sel.modelID, basis: "selected" };
+  if (validModel(lastUsed)) return { providerID: lastUsed.providerID, modelID: lastUsed.modelID, basis: "last-used" };
   const def = config?.defaultModel;
   if (validModel(def)) return { providerID: def.providerID, modelID: def.modelID, basis: "default" };
-  if (validModel(lastUsed)) return { providerID: lastUsed.providerID, modelID: lastUsed.modelID, basis: "last-used" };
   return null;
 }
 

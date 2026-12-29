@@ -17,7 +17,7 @@ export const cases = [
     surfaces: [
       "http:GET /api/peers", "http:POST /api/peers", "http:POST /api/notify", "http:POST /api/progress", "http:POST /api/app-control",
       "http:GET /api/plugins/docs", "http:GET /api/forge-rules", "http:POST /api/forge-rules", "http:GET /api/forge-rules/docs", "http:POST /api/session-links",
-      "http:POST /api/plan-render", "rpc:progress:get", "event:progress.updated", "event:appControl", "rpc:forge:rules-list",
+      "http:POST /api/plan-render", "http:GET /api/model-list", "rpc:progress:get", "event:progress.updated", "event:appControl", "rpc:forge:rules-list",
     ],
     async run(ctx) {
       await fixture(ctx);
@@ -47,6 +47,7 @@ export const cases = [
       await toolCall(ctx, CHAT, "box_read", { tool: "list_sessions", args: {} }, ["http:POST /api/box-read"], { mask: [/\/\S+/g, /ses_[A-Za-z0-9]+/g], record: true });
       await ctx.http("POST", "/api/box-read", { body: { tool: "no_such_verb", args: {}, sessionID: sid }, name: "box-read with an unknown verb", mode: "exact" });
       await ctx.http("GET", "/api/resource-snapshot", { name: "GET /api/resource-snapshot", mode: "status" });
+      await ctx.http("GET", "/api/model-list", { name: "GET /api/model-list", mode: "status" });
 
       await toolCall(ctx, CHAT, "plugin_docs", {}, ["http:GET /api/plugins/docs"], { mask: [/[\s\S]+/] });
       await toolCall(ctx, CHAT, "forge_rules_list", {}, ["http:GET /api/forge-rules"], { mask: [] });

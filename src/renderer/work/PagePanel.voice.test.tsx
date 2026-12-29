@@ -15,6 +15,7 @@ import { getPageNotes, markSent, putNote, resetNotesForTest, type PageNote } fro
 import { screenOf } from "../voiceCall/useVoiceWindow";
 import { closeArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
+import { setPageTools } from "./pageTools";
 import { boxMocks, byText, dialog, frame, installPageShims, opener, presser, rowOf, SENT, type, URLS, type N } from "./pagePanelTestKit";
 
 beforeAll(() => installPageShims(() => {}));
@@ -34,6 +35,8 @@ describe("notes on a page by voice", () => {
   let said: Array<Record<string, any>> = [];
 
   beforeEach(() => {
+    // today's behaviour, with the editing tools switched off
+    setPageTools(false);
     resetStore();
     resetExpandedPanels();
     resetDraftsForTest();

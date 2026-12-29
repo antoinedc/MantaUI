@@ -226,12 +226,11 @@ describe("createModelsTable writes", () => {
     assert.deepEqual(state.published, [{ kind: "models.updated", payload: {} }]);
   });
 
-  test("set-default {key:null} clears the default", async () => {
+  test("set-default {key:null} is refused: there is always a default", async () => {
     const { svc, state } = harness({ config: { defaultModel: { providerID: "anthropic", modelID: "claude-opus-4-7" } } });
     const r = await svc.setDefault({ key: null });
-    assert.equal(r.ok, true);
-    assert.equal(r.table.defaultKey, null);
-    assert.deepEqual(state.updates, [{ defaultModel: null }]);
+    assert.deepEqual(r, { ok: false, code: "default-required", message: "Pick another default first." });
+    assert.deepEqual(state.updates, []);
   });
 
   test("unknown key resolves ok:false unknown-model (no write, no frame)", async () => {
@@ -250,14 +249,11 @@ describe("createModelsTable writes", () => {
     assert.equal(state.published.length, 0);
   });
 
-  test("set-main off on the default clears it in ONE configUpdate", async () => {
+  test("hiding the default model is refused and nothing is written", async () => {
     const { svc, state } = harness({ config: { defaultModel: { providerID: "anthropic", modelID: "claude-opus-4-7" } } });
     const r = await svc.setMain({ key: "anthropic/claude-opus-4-7", on: false });
-    assert.equal(r.ok, true);
-    assert.equal(r.message, "Hidden from the model picker. The default was cleared.");
-    assert.deepEqual(state.updates, [{ deactivatedMainModels: ["anthropic/claude-opus-4-7"], defaultModel: null }]);
-    assert.equal(r.table.defaultKey, null);
-    assert.equal(r.table.rows.find((x) => x.key === "anthropic/claude-opus-4-7").isMain, false);
+    assert.deepEqual(r, { ok: false, code: "default-required", message: "Pick another default first." });
+    assert.deepEqual(state.updates, []);
   });
 
   test("set-main off on a non-default / on again", async () => {

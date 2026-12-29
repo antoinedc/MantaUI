@@ -13,4 +13,21 @@ describe("a change in the message", () => {
     expect(out).not.toContain("\u2028");
     expect(out).toContain('keep_id: "chg-9f2c41d0"');
   });
+
+  const message = (...notes: PageNote[]) => notesBlock(notes, { shown: 1, spots: [], audioUrl: (v) => v });
+
+  it("asks for the label only on elements still there: a deleted one has no keep_id", () => {
+    const out = message({ ...n, edits: { gone: true } });
+    expect(out).toContain("delete: yes");
+    expect(out).not.toContain("keep_id:");
+    expect(out).toContain("on each changed element that is still in the page");
+  });
+
+  it("says once what a drawing is, when there is one", () => {
+    const draw = { kind: "pen" as const, pts: [] as [number, number, number][], dx: 0, dy: 0, about: "on Box" };
+    const said = "A drawing points at a place: don’t build it as drawn. If no words come with one, ask what is meant.";
+    const out = message({ ...n, edits: undefined, draw }, { ...n, n: 4, edits: undefined, draw });
+    expect(out.split(said)).toHaveLength(2);
+    expect(message(n)).not.toContain("A drawing points");
+  });
 });

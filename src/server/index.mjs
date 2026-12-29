@@ -108,7 +108,9 @@ import { createSyncState } from "./syncState.mjs";
 import { createTopologyPersister } from "./topology.mjs";
 import { createStreamInterpreter } from "./streamInterp.mjs";
 import { createContextModelResolver } from "./sessionContext.mjs";
-import { loadModelPrefs } from "./modelPrefs.mjs";
+import { loadModelPrefs, getModelPrefs, seedModelPrefs } from "./modelPrefs.mjs";
+import { createDefaultModelKeeper } from "./defaultModel.mjs";
+import { createModelChoice, MODELS_UNAVAILABLE } from "./modelChoice.mjs";
 import { createCommandCorrelator, createOriginStore } from "./commandOrigins.mjs";
 import { createLifecycleAdapter, isQuestionForm } from "../shared/opencodeV2.mjs";
 import { handlePermissionAsk, createAutoAnswerLedger } from "./permissionAskPump.mjs";
@@ -283,6 +285,7 @@ import {
   catalogContextLimit,
 } from "./modelCatalog.mjs";
 import { createSummaryModel } from "./summaryModel.mjs";
+import { createProviderOrder } from "./providerOrder.mjs";
 import { createTopicsEngine } from "./topics/wiring.mjs";
 import { isOpenDecision } from "./openDecision.mjs";
 import { createContainerCheck, projectChatCandidate, projectForFirstSend } from "./topics/container.mjs";
@@ -720,7 +723,27 @@ async function connectedSubscriptionIds() {
   // The ids are opencode PROVIDER ids (the models' providerID): the Kimi row stands for its region providers.
   return new Set(SUBSCRIPTION_PROVIDERS.flatMap((p) => p.regions ?? [p.id]).filter((id) => held.has(id)));
 }
+// The user's provider order for hidden work (providerOrder.mjs); it reads the ticked models from modelChoice, built further
+// down, so both reach each other at call time.
+const providerOrder = createProviderOrder({
+  getProviders: oc.getProviders,
+  userProviderIds: () => oc.getUserSetUpProviderIds(),
+  readRows: () => modelChoice.readRows(),
+  configGet: () => local.configGet(),
+  configUpdate: async (patch) => {
+    const next = await local.configUpdate(patch);
+    syncState.applyConfig(next);
+    return next;
+  },
+  subscriptionIds: connectedSubscriptionIds,
+  listSnapshots,
+  adapterForProviderID,
+  publish: (evt) => bus.publish(evt),
+});
 const summaryModel = createSummaryModel({
+  providerOrder: () => providerOrder.ids(),
+  listSettlesInMs: () => oc.modelListSettlesInMs(),
+  whenListSettled: () => oc.whenModelListSettled(),
   listModels: () => oc.listModels({}, { strict: true }),
   configGet: () => local.configGet(),
   configUpdate: async (patch) => {
@@ -747,8 +770,45 @@ function reconcileSummaryModelAtBoot(attempt = 0) {
     .catch((e) => console.warn("[summary-model] boot reconcile failed:", e?.message ?? e));
 }
 reconcileSummaryModelAtBoot();
-onProviderOauthLanded(() => summaryModel.reconcile());
-onModelCatalogRefreshed(() => void summaryModel.reconcile());
+
+// The default model is set as soon as one can be used, and never moved afterwards (defaultModel.mjs).
+const defaultModelKeeper = createDefaultModelKeeper({
+  whenListSettled: () => oc.whenModelListSettled(),
+  userProviderIds: () => oc.getUserSetUpProviderIds(),
+  listModels: () => oc.listModels({}, { strict: true }),
+  configGet: () => local.configGet(),
+  configUpdate: async (patch) => {
+    const next = await local.configUpdate(patch);
+    syncState.applyConfig(next);
+    if (contextModels.setDefaultModel(next?.defaultModel)) streamInterp.reemitAllContext();
+    return next;
+  },
+  opencodeDefault: () => oc.getDefaultModel(),
+  getModelPrefs: () => getModelPrefs(),
+  seedModelPrefs: async (input) => {
+    await seedModelPrefs(input, { publish: (evt) => bus.publish(evt) });
+    contextModels.invalidatePrefs();
+  },
+  listChatSessions: async () =>
+    (await tmux.listProjects()).flatMap((p) => (p.windows ?? []).map((w) => w.opencodeSessionId).filter(Boolean)),
+  lastReplyModel: (sid) => oc.lastUsedModelStrict(sid),
+});
+// Boot retries while opencode isn't answering yet.
+function ensureDefaultModel(attempt = 0) {
+  defaultModelKeeper.ensure().catch((e) => {
+    console.warn("[default-model] not set yet:", e?.message ?? e);
+    if (attempt < 5) setTimeout(() => ensureDefaultModel(attempt + 1), 30_000).unref();
+  });
+}
+ensureDefaultModel();
+onProviderOauthLanded(() => {
+  ensureDefaultModel();
+  return summaryModel.reconcile();
+});
+onModelCatalogRefreshed(() => {
+  ensureDefaultModel();
+  void summaryModel.reconcile();
+});
 
 // Shared prompt-delivery engine (BET-375). ONE instance, shared by every
 // sender that injects a prompt into an opencode session: the scheduled-prompt
@@ -1548,9 +1608,29 @@ setDefaultResolveReaders({
   providerHealthState: (providerID) => providerHealth.state(providerID),
   endpointHealthSnapshot: () => providerHealth.engine.endpointSnapshot(),
   endpointHealth: providerHealth.engine,
+  hiddenWorkInputs: () => providerOrder.inputs(),
   snapshots: listSnapshots,
   endpointSummary: routingEndpointSummary,
   pacing: optimizerPacing,
+});
+
+// The models something new may run on (modelChoice.mjs): what the `model_list` tool reads.
+const modelChoice = createModelChoice({
+  providerOrder: () => providerOrder.ids(),
+  listModels: (overrides) => oc.listModels(overrides, { strict: true }),
+  configGet: () => local.configGet(),
+  listSnapshots,
+  providerHealthState: (providerID) => providerHealth.state(providerID),
+  endpointHealthSnapshot: () => providerHealth.engine.endpointSnapshot(),
+  // list prices, not opencode's live cost, which is $0 on a subscription
+  priceReader: async () => {
+    const config = await readOpencodeConfig().catch((e) => {
+      console.warn("[model-choice] opencode config unreadable, prices come from the catalogue:", e?.message ?? e);
+      return null;
+    });
+    const catalog = readJsonSync(PRICES_PATH, null);
+    return (m) => resolveListPrice({ providerID: m.providerID, modelID: m.id, config, catalog });
+  },
 });
 
 // BET-1252: the box's model catalogue (provider-agnostic, for routing
@@ -4289,6 +4369,8 @@ rpcHandlers = buildHandlers({
   delegate: { ...delegateEngine, stopJob: (id) => taskQuestions.userStop(id, () => delegateEngine.stopJob(id)) },
   handoff: handoffEngine,
   summaryModel,
+  providerOrder,
+  onModelsChanged: () => ensureDefaultModel(),
   delegateView,
   sessionStatus,
   // BET-1252: routing-services readers shared with delegate (the routing:choose
@@ -4879,6 +4961,8 @@ const stopOpencodePump = oc.subscribeEvents((onOpencodeEvent = (raw) => runAsOcS
   // the archive's own comings and goings are not a conversation being deleted or created
   if (historyArchive.swallows(raw)) return;
   pendingAsks.observe(raw);
+  // any sign-in ends here once opencode lists the new models, including one made outside Manta
+  if (raw?.type === "model.updated") ensureDefaultModel();
   locationUnloader.noteEvent(raw);
   abortedQuestions.observe(raw);
   requestsEngine.observeRaw(raw).catch((e) => console.warn("[requests] event bookkeeping failed:", e?.code ?? "unavailable"));
@@ -7126,6 +7210,18 @@ const handleRequest = async (req, res) => {
     return;
   }
 
+  // GET /api/model-list — the `model_list` tool's text (modelChoice.mjs).
+  if (req.method === "GET" && path === "/api/model-list") {
+    try {
+      respondJson(res, 200, { text: await modelChoice.describeChoices() });
+    } catch (e) {
+      console.warn("[model-choice] couldn't read the model list:", e?.message ?? e);
+      // class-2 (BET-1460): model_list opencode tool — the sentence goes to the model.
+      respondJson(res, 500, { error: MODELS_UNAVAILABLE });
+    }
+    return;
+  }
+
   // ---------- Resource snapshot (read-only headroom view) ----------
   // GET /api/resource-snapshot?directory=<optional absolute path>
   //                  → {ok, capturedAt, memory{…, opencodeCgroup}, cpu, disk, topProcesses,
@@ -7307,7 +7403,7 @@ const backgroundWork = {
 const upgradeV2 = createUpgradeV2(
   createUpgradeDeps({
     mantaHome: PROJECT_ROOT,
-    // the verify step's test turn runs on the router's cheapest usable model among the user's approved ones (none: the turn is skipped)
+    // the verify step's test turn runs on a light model of the user's approved ones, by their provider order (none: the turn is skipped)
     resolveVerifyModel: () => resolveModelForClass("upgrade-verify", { configGet: () => local.configGet() }),
     publish: (evt) => bus.publish(evt),
     notify: (args) => push.fireNotify({ ...args, source: "upgrade" }),

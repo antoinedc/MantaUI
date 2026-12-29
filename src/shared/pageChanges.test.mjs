@@ -78,6 +78,10 @@ test("a reason never quotes what was sent", () => {
 
 test("the parts can be checked alone, and a frame's extra key is refused", () => {
   assert.equal(checkTarget(sampleTarget()).ok, true);
+  // how many alike parts its container held: optional, a whole number
+  assert.equal(checkTarget(sampleTarget({ alike: 4 })).value.alike, 4);
+  assert.equal("alike" in checkTarget(sampleTarget()).value, false);
+  for (const alike of [0, 1.5, "4", null, 1_000_001]) assert.equal(checkTarget(sampleTarget({ alike })).ok, false, String(alike));
   assert.equal(checkTarget({ ...sampleTarget(), extra: 1 }).ok, false);
   assert.equal(checkEdits({ gone: true }).ok, true);
   assert.equal(checkEdits({}).ok, false);
@@ -117,4 +121,16 @@ const ROWS = [
 
 test("outcomeOf follows every row of the plan's table", () => {
   for (const [what, change, measured, result, met] of ROWS) assert.deepEqual(outcomeOf({ draw: null, ...change }, measured), { found: measured, result, met }, what);
+});
+
+test("size: a change of 1 to 4 px nobody built stays open; a built one is met", () => {
+  const ask = (to, got) => outcomeOf({ draw: null, edits: { size: { from: { w: 100, h: 36 }, to: { h: to } } } }, { how: "id", size: { w: 100, h: got } }).result;
+  for (const to of [37, 39, 40, 35, 32]) {
+    assert.equal(ask(to, 36), "open", `asked ${to}, unchanged`);
+    assert.equal(ask(to, to), "built", `asked ${to}, built`);
+  }
+  assert.equal(ask(60, 63), "built");
+  // only the changed axis is judged against the old size
+  const both = { draw: null, edits: { size: { from: { w: 100, h: 36 }, to: { w: 103, h: 39 } } } };
+  assert.equal(outcomeOf(both, { how: "id", size: { w: 103, h: 36 } }).result, "open");
 });
