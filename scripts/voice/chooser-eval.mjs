@@ -55,7 +55,9 @@ async function once(c) {
   const prior = c.asked ? history.map((h) => h.words).join(" ") : "";
   const got = checkChoice(raw, { words: prior ? `${prior} ${words}` : words, latest: words, question: c.asked ?? null, projects: PROJECTS, commands, screen, shown, language });
   const right = [c.expect].flat().some((want) => matches(got, want));
-  return { got, right, harmful: !right && got.kind === "command" && CHANGES.has(got.name) };
+  // what no command does goes on a card that sends by itself: a wrong one sends too
+  const sends = got.kind === "no_such_command" || (got.kind === "command" && CHANGES.has(got.name));
+  return { got, right, harmful: !right && sends };
 }
 
 const list = cases.filter((c) => (!only || only.includes(c.id)) && (!onlyLanguage || languageOfCase(c) === onlyLanguage));

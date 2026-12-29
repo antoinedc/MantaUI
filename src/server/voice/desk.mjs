@@ -25,6 +25,7 @@ const SHOWN_MAX = 1200; // the bar scrolls; what is spoken stays short
 export const LIST_MS = 1000; // then the last project list read in this call is used
 export const CHOICE_WAIT_MS = 3000; // from the end of his words: a filler while the command is still being chosen
 export const FILL_MS = 3000; // after `played`: a filler while he still waits for a first answer
+export const MESSAGE_LATEST_MS = 15_000; // a message's card, when Manta's sentence about it is never heard out
 export const realClock = {
   now: () => Date.now(),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -129,7 +130,8 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
 
   let lastList = null; // the last project list read in this call
 
-  // the answer shown for 4 s: { id, kind, title, send, timer, due, turn, command }
+  // the answer or message shown before it goes: { id, kind, title, send, timer, due, turn, command, line?, counting? }
+  // `line`, of a message: Manta's sentence about it
   let held = null;
   let holdNo = 0;
 
@@ -242,7 +244,9 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
         if (queue[i].turn === turn && queue[i].kind === "wait") timings.drop(queue.splice(i, 1)[0], null);
       }
     }
-    queue.push({ id, barId: barId ?? id, text: clip(text), shown: shown ?? barText(text, detail), kind, turn, end, owed: debt });
+    const line = { id, barId: barId ?? id, text: clip(text), shown: shown ?? barText(text, detail), kind, turn, end, owed: debt };
+    if (held?.kind === "message" && held.turn === turn) held.line ??= line;
+    queue.push(line);
     pump();
   }
 
@@ -282,6 +286,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     const waiting = queue.splice(0);
     for (const line of [...cutOff, speaking, ...waiting]) {
       if (!line) continue;
+      messageSaid(line); // spoken over: it won't be heard any further
       if (line.turn && (line.kind === "answer" || line.kind === "partial")) line.turn.muted = true;
       if (line.owed) owed.delete(line.owed); // it is on the bar
       timings.drop(line, cut);
@@ -299,6 +304,8 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     const item = speaking;
     speaking = null;
     timings.done(item);
+    item.over = true; // all of its audio is out
+    if (!cut && !playing) messageSaid(item);
     settle();
     if (item.owed) owed.delete(item.owed); // the service is done with it: it is on the bar, sounded or not
     if (counts(item)) lastAddressed = clock.now();
@@ -381,11 +388,24 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     const kind = asked === "message" ? "message" : "answer"; // the app rejects a message with any other
     dropHeld("replaced");
     const item = (held = { id: `p${++holdNo}`, kind, title, send: go, due: false, timer: null, turn, command });
+    // he can still say no after hearing what Manta says about a message: its 4 s start then (`messageSaid`)
+    countDown(item, kind === "message" ? MESSAGE_LATEST_MS : PENDING_MS);
+    send({ t: "pending", id: item.id, title, text, ms: PENDING_MS, ...(kind === "answer" ? {} : { kind }) });
+  }
+
+  function countDown(item, ms) {
+    clock.clearTimeout(item.timer);
     item.timer = clock.setTimeout(() => {
       item.due = true;
       sendHeld();
-    }, PENDING_MS);
-    send({ t: "pending", id: item.id, title, text, ms: PENDING_MS, ...(kind === "answer" ? {} : { kind }) });
+    }, ms);
+  }
+
+  /** `line` has been heard out, or cut off: when it is the sentence about the held message, the 4 s start now, once. */
+  function messageSaid(line) {
+    if (!held || held.line !== line || held.counting || held.due) return;
+    held.counting = true;
+    countDown(held, PENDING_MS);
   }
 
   /** What is held doesn't go: an answer's question stays open. */
@@ -908,6 +928,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
         case "flushed":
           playing = msg.t === "flushed" ? msg.playing : false;
           if (msg.t === "played") timings.played();
+          if (msg.t === "played" && held?.line?.over) messageSaid(held.line);
           if (msg.t === "played" && !uncounted) lastAddressed = clock.now(); // the minute of silence starts when Manta has been heard out
           if (ending) return void end(ending.code);
           if (!playing && reading?.said) heardNews(true);

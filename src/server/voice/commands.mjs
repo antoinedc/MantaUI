@@ -22,7 +22,7 @@
 
 import { needsCountsOf } from "../work/needsCounts.mjs";
 import { VOICE_CALL } from "../tracker/settle.mjs";
-import { parseWhich, thisNoteOf } from "./chooser.mjs";
+import { isJustName, parseWhich, thisNoteOf } from "./chooser.mjs";
 import { namesOf, projectByName } from "./names.mjs";
 import { sayMoved, sayPartial, withoutRefs } from "./records.mjs";
 import { whichOf } from "./text.mjs";
@@ -467,7 +467,7 @@ export const COMMANDS = [
   },
   {
     name: "ask_all_projects",
-    description: "Say what moved, was done or was merged across all his projects (\"what was done in my projects today?\", \"what got merged this week?\" about every project). Only when he names no project: with one named, it is ask_project.",
+    description: "Say what moved, was done or was merged across all his projects (\"what was done in my projects today?\", \"what got merged in all my projects this week?\"). Only when he says all or my projects, or when no project is on screen or was talked about: otherwise it is ask_project.",
     input: object({ period: { type: "string", enum: ["today", "yesterday", "week", "recent"], description: "The time he names: \"today\", \"yesterday\", \"week\" (the last 7 days), else \"recent\" (the last 24 hours)" } }, []),
     runs: "box",
     sends: false,
@@ -594,12 +594,13 @@ export const COMMANDS = [
     ack: null,
     async run(ctx, args) {
       const { talk } = ctx;
-      // after "Which project?", `ctx.words` also holds his reply: only the words before it go
-      // only for the very next words: a request abandoned earlier never shortens a later one
       const first = talk.passing;
       talk.passing = null;
-      const words = first?.turn === ctx.turn - 1 && ctx.words.startsWith(first.words) ? first.words : ctx.words;
       const p = projectOf(ctx, args.project);
+      // after "Which project?" `ctx.words` also holds his reply. Only when the very next words just name the project do the words
+      // before them go alone: any other reply may change what he asked, and then all of it goes.
+      const reply = first?.turn === ctx.turn - 1 && ctx.words.startsWith(first.words) ? ctx.words.slice(first.words.length) : "";
+      const words = !p.ask && reply && isJustName(reply, namesOf(ctx.projects.find((one) => one.slug === p.slug))) ? first.words : ctx.words;
       if (p.ask) {
         talk.passing = { words, turn: ctx.turn };
         return { say: p.ask, plain: true, ask: true };

@@ -461,8 +461,8 @@ test("a long summary: at most 180 spoken, the whole of it on the bar", async () 
 const ARCHIVE = "Archive the old invoices in Harbor";
 const nothingDoes = (project) => ({ kind: "no_such_command", wanted: "archive invoices", ...(project ? { project } : {}) });
 const chat = (over = {}) => ({ "agents:open-project-chat": { sessionId: "ses_1" }, "opencode:prompt": {}, ...over });
-async function passing({ rpcs = chat(), choices = {}, screen = null } = {}) {
-  const c = fakeCall({ rpcs, projects: PROJECTS, choices: { [ARCHIVE]: nothingDoes("harbor"), No: { kind: "not_for_manta" }, ...choices } });
+async function passing({ rpcs = chat(), choices = {}, screen = null, language } = {}) {
+  const c = fakeCall({ rpcs, language, projects: PROJECTS, choices: { [ARCHIVE]: nothingDoes("harbor"), No: { kind: "not_for_manta" }, ...choices } });
   await start(c, screenOf(screen));
   const prompts = () => c.calls.rpc.filter(([channel]) => channel === "opencode:prompt").map(([, arg]) => arg);
   return Object.assign(c, { prompts, cards: () => c.sent.filter((m) => m.t === "pending"), done: () => c.sent.filter((m) => m.t === "pending_done") });
@@ -510,9 +510,120 @@ test("with no project known it asks which, then shows the card with the first wo
   await say(c, "Harbour."); // no project's name: asked again, never sent to another one
   assert.equal(c.cards().length, 0);
   await say(c, "Harbor");
-  assert.deepEqual(c.cards().map((m) => [m.title, m.text]), [["Harbor", "Archive the old invoices"]]);
+  // the reply before was no project's name: what may have been more than a name goes along
+  const words = "Archive the old invoices Harbour.";
+  assert.deepEqual(c.cards().map((m) => [m.title, m.text]), [["Harbor", words]]);
   await c.clock.advance(10_000);
-  assert.equal(c.prompts()[0].text, "Archive the old invoices");
+  assert.equal(c.prompts()[0].text, words);
+});
+
+const FIRST = "Archive the old invoices";
+/** "Which project?" asked, then `reply`, which the chooser takes for what no command does in `project`. */
+async function replied(reply, project, { language } = {}) {
+  const c = await passing({ language, choices: { [FIRST]: nothingDoes(), [reply]: nothingDoes(project) } });
+  await say(c, FIRST);
+  await say(c, reply);
+  return c;
+}
+
+test("a reply to \"Which project?\" that only names a project sends the first words alone", async () => {
+  for (const reply of ["Harbor", "in Harbor.", "The Harbor project, please", "pour Harbor"]) {
+    const c = await replied(reply, "Harbor");
+    assert.deepEqual(c.cards().map((m) => [m.title, m.text]), [["Harbor", FIRST]], reply);
+  }
+});
+
+test("a reply that says more sends all his words", async () => {
+  for (const [reply, project] of [["Actually rename Lantern to Dune", "Lantern"], ["In Harbor, but only the paid ones", "Harbor"]]) {
+    const c = await replied(reply, project);
+    assert.deepEqual(c.cards().map((m) => [m.title, m.text]), [[project, `${FIRST} ${reply}`]]);
+  }
+});
+
+test("a reply that refuses opens no card, whatever the chooser made of it", async () => {
+  for (const [reply, language, said] of [["No, I don't want to archive anything in Harbor", "en", "Okay, I'll leave it."], ["Non, je ne veux rien archiver dans Harbor", "fr", "D'accord, je laisse tomber."]]) {
+    const c = await replied(reply, "Harbor", { language });
+    assert.deepEqual(c.cards(), [], reply);
+    assert.equal(spoken(c).at(-1), said);
+    await c.clock.advance(20_000);
+    assert.deepEqual(c.calls.rpc, []);
+  }
+});
+
+// ---------- the message's 4 s count from the end of Manta's sentence ----------
+
+/** A card for a message, with a voice that says Manta's sentence for `playMs` from 0.9 s on. */
+async function heardCard({ language = "en", playMs = 3700 } = {}) {
+  const c = await passing({ language });
+  const heard = timedVoice(c, { playMs });
+  c.window({ t: "text", id: "t1", text: ARCHIVE });
+  await c.clock.flush();
+  /** Past the sentence's end and the window's `played`, half a second later. */
+  return Object.assign(c, { heard, toEnd: () => c.clock.advance(900 + playMs + 600) });
+}
+
+for (const [language, playMs, no] of [["en", 3700, "No"], ["fr", 4800, "Non"]]) {
+  test(`[${language}] "${no}" just after the sentence ends sends nothing`, async () => {
+    const c = await heardCard({ language, playMs });
+    await c.toEnd();
+    assert.equal(c.heard.length, 1);
+    await c.clock.advance(2000);
+    c.on().speechStart();
+    c.on().words({ turn: 7, text: "No" });
+    c.on().turnEnd({ turn: 7 });
+    await c.clock.advance(30_000);
+    assert.deepEqual(c.calls.rpc, []);
+    assert.equal(c.done()[0].outcome, "not_sent");
+  });
+}
+
+test("silence after the sentence sends the message once, 4 s after it was heard out", async () => {
+  const c = await heardCard();
+  assert.equal(c.cards().length, 1); // shown at once
+  await c.toEnd(); // `played` 100 ms ago
+  await c.clock.advance(3800);
+  assert.equal(c.prompts().length, 0);
+  await c.clock.advance(200);
+  assert.equal(c.prompts().length, 1);
+  await c.clock.advance(60_000);
+  assert.equal(c.prompts().length, 1);
+});
+
+test("Don't send or End while the sentence is said or after it stop the message", async () => {
+  for (const at of [2000, 7000]) {
+    for (const stop of [(c) => c.window({ t: "dont_send", id: "p1" }), (c) => c.window({ t: "end" })]) {
+      const c = await heardCard();
+      await c.clock.advance(at);
+      stop(c);
+      await c.clock.advance(30_000);
+      assert.deepEqual(c.calls.rpc, []);
+      assert.equal(c.done()[0].outcome, "not_sent");
+    }
+  }
+});
+
+test("a sentence cut off by noise: the 4 s start at the cut", async () => {
+  const c = await heardCard();
+  await c.clock.advance(2000);
+  c.on().speechStart();
+  c.on().turnEnd({ turn: 7 });
+  await c.clock.advance(3900);
+  assert.equal(c.prompts().length, 0);
+  await c.clock.advance(200);
+  assert.equal(c.prompts().length, 1);
+});
+
+test("a sentence never played: the message goes once, 15 s after the card opened", async () => {
+  const c = await passing();
+  c.service.say = () => {};
+  c.window({ t: "text", id: "t1", text: ARCHIVE });
+  await c.clock.flush();
+  await c.clock.advance(14_900);
+  assert.equal(c.prompts().length, 0);
+  await c.clock.advance(200);
+  assert.equal(c.prompts().length, 1);
+  await c.clock.advance(60_000);
+  assert.equal(c.prompts().length, 1);
 });
 
 test("a request left at \"Which project?\" doesn't shorten a later one that starts the same way", async () => {

@@ -36,7 +36,7 @@ const RULES = [
   "A negation around an action (\"don't send the notes\") is unclear, never the action.",
   "Words are speech recognition and may be slightly wrong: match project names, and their other names, by sound. Use a project name exactly as listed, without what is in brackets.",
   "A message or note text is made of the user's own words, shortened at most: never add words he did not say.",
-  "What moved, was done or was merged across all his projects, with no project named, is ask_all_projects; a question that names a project is never ask_all_projects.",
+  "What moved, was done, was merged or went live is ask_all_projects only when he says all or my projects, or when `currentProject` and `lastProjectTalkedAbout` are both null. Otherwise it is ask_project, also when he names no project. A question that names a project is never ask_all_projects.",
   "A question about a project (what happened, what was done or went live, where something stands, whether someone replied, what was decided) is ask_project. project_status is only \"how is it doing?\". \"Ask X to\u2026\" and \"tell X\u2026\" are tell_project, never ask_project. A question never sends, approves or changes anything.",
   "Give ask_project or project_status a `project` only when he names one or says the one on screen. \"The same one\", or no project at all: leave it out.",
   "The one exception to never running earlier words again: if he says the answer was not what he asked, or to look again or in the conversations, call ask_project with `again` true. It only looks something up.",
@@ -464,6 +464,19 @@ function checkAnswer(choice, { latest, shown, t }) {
   return matches ? choice : ask(t.whichOne);
 }
 
+const asksWhich = (question, projects) => [TEXTS.en, TEXTS.fr].some((t) => question === t.whichProject
+  || projects.some((a) => projects.some((b) => question === t.orProject(a.name, b.name))));
+
+// what may be said around a project's name in a reply that only names it
+const AROUND_A_NAME = new Set("in for on to of the project please it's that's yes yeah um uh pour dans sur de le la projet c' est s' il te vous plait oui euh".split(" "));
+
+/** Whether `reply` is just one of a project's `names`, with at most small words around it. */
+export function isJustName(reply, names) {
+  const words = normalized(reply);
+  return names.map(normalized).some((name) => name.length > 0 && words.some((_, at) => name.every((w, i) => words[at + i] === w)
+    && words.filter((w, i) => i < at || i >= at + name.length).every((w) => AROUND_A_NAME.has(w))));
+}
+
 /**
  * The checks of section 4, on what the model chose. A failed one becomes `unclear`, and nothing runs.
  * `language`: the call's (chooses the sentences asked back). `words`: all the user's words of this request (with those of the question it answers); `latest`: the newest ones; `question`: the one
@@ -476,6 +489,8 @@ export function checkChoice(choice, { words, latest = words, question = null, pr
   const newest = normalized(latest);
   const answering = isSendOrNot(question);
   if (answering && refusals(newest) > 0 && newest.some((w) => AFFIRMATIONS.has(w))) return { kind: "declined" };
+  // a reply to "Which project?" that refuses opens no card for what no command does
+  if (choice.kind === "no_such_command" && asksWhich(question, projects) && refusals(newest) > 0) return { kind: "declined" };
   // to "send it or not" any don't is a no; another question is only declined by words that decline
   if (answering ? refusals(newest) > 0 : question && declines(newest)) {
     const command = choice.kind === "command" ? commands.find((c) => c.name === choice.name) : null;
