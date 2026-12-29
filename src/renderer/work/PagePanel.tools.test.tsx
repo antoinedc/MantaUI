@@ -11,14 +11,11 @@ import { closeArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
 import { setPageTools } from "./pageTools";
 import { resetHistoryForTest } from "./usePageTools";
-import { boxMocks, byText, dialog, frame, installPageShims, opener, presser, rowOf, URLS, type N } from "./pagePanelTestKit";
+import { boxMocks, byText, dialog, frame, installPageShims, opener, pageGot, presser, rowOf, type N } from "./pagePanelTestKit";
 
 beforeAll(() => installPageShims(() => {}));
 const LINE = "lin_tools";
-const got = (n: N): ArtifactGet => ({
-  row: rowOf(n), context: null, availability: "available",
-  page: { url: URLS[n], lineage: LINE, version: n, latestId: "art_p3", versions: [3, 2, 1].map((v) => ({ id: `art_p${v}`, version: v, createdAt: 1 })), feedback: [] },
-});
+const got = (n: N): ArtifactGet => pageGot(LINE, n);
 const target = (path = "body > button") => ({ anchor: { tag: "button", path, text: "Start", quote: { exact: "Start", prefix: "", suffix: "" }, ox: 0, oy: 0 }, name: "Button “Start”", board: "A", shape: "button", screen: null, view: { w: 800, h: 600 } });
 const resize = (seq: number, w = 274, path?: string) => ({ edit: { seq, target: target(path), set: { size: { from: { w: 290, h: 40 }, to: { w } } } } });
 

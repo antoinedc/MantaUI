@@ -12,7 +12,7 @@ import { closeArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
 import { setPageTools } from "./pageTools";
 import { resetHistoryForTest } from "./usePageTools";
-import { boxMocks, byText, dialog, installPageShims, opener, presser, rowOf, URLS, type N } from "./pagePanelTestKit";
+import { boxMocks, byText, dialog, installPageShims, opener, pageGot, presser, rowOf, type N } from "./pagePanelTestKit";
 
 beforeAll(() => installPageShims(() => {}));
 const LINE = "lin_check";
@@ -51,10 +51,7 @@ describe("checking a new version", () => {
     setPageTools(false);
   });
 
-  const got = (n: N): ArtifactGet => ({
-    row: rowOf(n), context: null, availability: "available",
-    page: { url: URLS[n], lineage: LINE, version: n, latestId: "art_p3", versions: [3, 2, 1].map((v) => ({ id: `art_p${v}`, version: v, createdAt: 1 })), feedback: [], ...(answers ? { answers } : {}) },
-  });
+  const got = (n: N): ArtifactGet => pageGot(LINE, n, answers);
   const flush = async () => {
     await h!.flush();
     await h!.flush();
