@@ -65,4 +65,49 @@ describe("notes kept on the box", () => {
     markSent("l", [built], 1, savedRevs("l"));
     expect(getPageNotes("l")[0].sent).toEqual({ version: 1 });
   });
+
+  it("a change edited while Send is in flight stays a draft with its new words", async () => {
+    connect();
+    putNote("l", note(1, "one"));
+    const built = getPageNotes("l")[0];
+    await flushNotes("l");
+    const revs = savedRevs("l");
+    putNote("l", { ...built, text: "changed meanwhile" });
+    markSent("l", [built], 1, revs);
+    await flushNotes("l");
+    expect(getPageNotes("l")[0]).toMatchObject({ text: "changed meanwhile", sent: null });
+    expect(api.artifactsPageChangesSent).not.toHaveBeenCalled();
+  });
+
+  it("the queue goes on with no panel, and opening it again neither loses nor repeats a change", async () => {
+    connect();
+    fail = () => 503;
+    putNote("l", note(1, "one"));
+    await vi.advanceTimersByTimeAsync(100);
+    // the panel is gone; it opens again while the box is still away
+    connect();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(getPageNotes("l")).toHaveLength(1);
+    fail = null;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(saved).toHaveLength(1);
+    expect(getPageNotes("l")).toHaveLength(1);
+  });
+
+  it("two pages opened one after the other never mix", async () => {
+    connect();
+    putNote("l", note(1, "one"));
+    connectNotes("m", { id: "art_2", versions: [{ id: "art_2", version: 1 }], keeps: false });
+    putNote("m", note(1, "two"));
+    expect(getPageNotes("l").map((n) => n.text)).toEqual(["one"]);
+    expect(getPageNotes("m").map((n) => n.text)).toEqual(["two"]);
+  });
+
+  it("an old box: kept in memory, nothing asked of it", async () => {
+    connectNotes("l", { id: "art_1", versions: [], keeps: false });
+    putNote("l", note(1, "one"));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(api.artifactsPageChangesWrite).not.toHaveBeenCalled();
+    expect(getPageNotes("l")).toHaveLength(1);
+  });
 });
