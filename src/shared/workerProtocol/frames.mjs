@@ -74,7 +74,13 @@ const ids = { jobId: str, attempt: pint, epoch: pint };
 // `delivered`: the coordinator holds every commit up to headSha (the worker's upload was answered). Never "pushed to a forge":
 // a worker has no forge login; publishing stays the coordinator's (R1 D8).
 // `uncommitted`: files changed or new (not ignored) and not in a commit; `paths` names the first ones. Left out = nobody could look.
-const gitShape = shape({ branch: nstr, baseSha: nstr, headSha: nstr, delivered: bool, commits: int }, { uncommitted: shape({ count: int, paths: arrOf(str) }) });
+// `kept`: the box holds what was in no delivered commit (HTTP.kept answered 200), as its commit `sha`. `left`: files still only on the
+// machine, so the save is not whole; `setAside`: files that can be made again; `notes`: what to say about how it was saved.
+const keptShape = shape({ sha: str }, { left: shape({ count: int, files: arrOf(shape({ path: str }, { bytes: int })) }), setAside: arrOf(str), notes: arrOf(str) });
+const gitShape = shape(
+  { branch: nstr, baseSha: nstr, headSha: nstr, delivered: bool, commits: int },
+  { uncommitted: shape({ count: int, paths: arrOf(str) }), kept: keptShape },
+);
 // Bytes that belong to a message but don't fit a frame, by hash; fetched from HTTP.attachment. A part names one as url `manta-attachment:<sha256>`.
 const attachments = arrOf(shape({ sha256: str, bytes: int }, { mime: str, name: str }));
 const commands = arrOf(shape({ id: str, command: str, startedAt: num }));

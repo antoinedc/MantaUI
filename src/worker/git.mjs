@@ -1,9 +1,13 @@
 // How the code comes onto the machine and the commits leave it (R1 D8): git bundles over HTTPS with the worker's own credential. The
-// machine has no forge login, its clone's remotes point nowhere, and nothing here ever commits: what is not committed stays.
+// machine has no forge login, its clone's remotes point nowhere, and nothing here commits to a branch: what is in no commit is saved
+// beside them (`keep`, saveWork.mjs).
 //
 //   checkout({ jobId, attempt, workdir, signal }) → { path, baseSha }
 //   deliver({ jobId, attempt, path, branch, baseSha }) → { headSha, commits, delivered }     delivered:false = the upload failed
 //   stranded({ path, branch, baseSha }) → string[]                                          commits that are on no branch `deliver` sends
+//   keep({ jobId, attempt, baseSha, path?, signal })                                        what the task left, sent to a reference of the box:
+//       { kept: { sha, left?, notes? } | null }   null = nothing was left
+//       { kept: null, failed: true, retry }       the box did not take it; `retry: false` = it will not. A save that can't be made rejects
 //   fetchCopy({ jobId, attempt, branch? }) → { ok: true, copyPath, updated, note? }          what `git_fetch` gives the agent: `HTTP.latest`
 //
 // `deliver` sends the branch as the machine has it, rewritten history included; the box decides what it takes (a 409 says why not).
@@ -16,6 +20,7 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
+import { KEPT_REF_PREFIX, createSaveWork } from "../shared/saveWork.mjs";
 import { BRANCH_DIFFERS_HEADER, HEAD_HEADER, HTTP, parseRefs, REFS_HEADER } from "../shared/workerProtocol/index.mjs";
 
 const run = promisify(execFile);
@@ -24,6 +29,10 @@ const NO_ADDRESS = "manta://no-address";
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 /** How many ref tips a request names as "already here". */
 const HAVE_LIMIT = 200;
+/** For the one call of a save that reads every changed file. */
+const SAVE_TIMEOUT_MS = 10 * 60_000;
+/** Answers to a saved state that the same upload would get again: no such route, not this machine's task, refused, too large, over quota. */
+const FINAL = [401, 403, 404, 409, 413, 429];
 // The daemon's own git runs nothing of the repository's (hooks, monitor), and downloads nothing: submodules stay empty and LFS
 // files stay pointers, so no step asks the network for a login.
 const SAFE_CONFIG = [
@@ -48,11 +57,9 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
     return p;
   };
 
-  async function git(dir, args, { signal } = {}) {
-    const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_SMUDGE: "1" };
-    const { stdout } = await run("git", ["-C", dir, ...SAFE_CONFIG, ...args], { env, signal, maxBuffer: 1 << 26 });
-    return stdout.trim();
-  }
+  const exec = (args, { signal, env, timeoutMs } = {}) =>
+    run("git", args, { env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_SMUDGE: "1", ...env }, signal, timeout: timeoutMs, maxBuffer: 1 << 26 });
+  const git = async (dir, args, { signal } = {}) => (await exec(["-C", dir, ...SAFE_CONFIG, ...args], { signal })).stdout.trim();
   const revParse = (dir, rev) => git(dir, ["rev-parse", "-q", "--verify", `${rev}^{commit}`]).catch((e) => (e.code === 1 ? null : Promise.reject(e)));
   const isAncestor = (dir, a, b) => git(dir, ["merge-base", "--is-ancestor", a, b]).then(() => true, (e) => (e.code === 1 ? false : Promise.reject(e)));
   const tips = async (dir) => (await git(dir, ["for-each-ref", `--count=${HAVE_LIMIT}`, "--sort=-committerdate", "--format=%(objectname)"])).split("\n").filter(Boolean);
@@ -90,6 +97,50 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
       await git(repo, ["remote", "set-url", name, NO_ADDRESS]);
       await git(repo, ["config", "--unset-all", `remote.${name}.pushurl`]).catch((e) => (e.code === 5 ? null : Promise.reject(e)));
     }
+  }
+
+  /** An upload of one bundle and the head it holds. */
+  async function put(route, ids, file, head, signal) {
+    return api(runPath(route, ids), {
+      method: "PUT",
+      headers: { "content-type": "application/octet-stream", "content-length": String((await stat(file)).size), [HEAD_HEADER]: head },
+      body: Readable.toWeb(createReadStream(file)),
+      duplex: "half",
+      signal,
+    });
+  }
+
+  const markOf = (jobId, attempt) => `refs/manta/delivered/${createHash("sha256").update(jobId).digest("hex").slice(0, 16)}-${attempt}`;
+  /** The branch tips of the copy `git_fetch` filled: the box sent them. */
+  const fetchedTips = async () => (existsSync(copy) ? lines(copy, ["for-each-ref", "--format=%(objectname)", "refs/heads"]) : []);
+
+  async function keep({ jobId, attempt, baseSha, path = repo, signal }) {
+    if (!existsSync(join(path, ".git")) || !(await revParse(path, "HEAD"))) return { kept: null }; // the code never came
+    // what the run's repository on the box holds: a bundle may build on these, and on nothing else
+    const onBox = [];
+    for (const rev of [baseSha, markOf(jobId, attempt)]) {
+      const sha = await revParse(path, rev);
+      if (sha) onBox.push(sha);
+    }
+    const saver = createSaveWork({ git: (args, opts) => exec([...SAFE_CONFIG, ...args], { ...opts, signal }), addTimeoutMs: SAVE_TIMEOUT_MS });
+    const saved = await saver.saveAnyway({ worktree: path, taskId: jobId, savedAt: Date.now(), base: baseSha, have: [...onBox, ...(await fetchedTips())] });
+    if (!saved) return { kept: null };
+    const failed = (what, retry) => {
+      log("warn", `what the task left could not be sent ${what}`);
+      return { kept: null, failed: true, retry };
+    };
+    return scratch("kept", async (file) => {
+      await git(path, ["bundle", "create", file, `${KEPT_REF_PREFIX}${jobId}`, ...onBox.map((sha) => `^${sha}`)], { signal });
+      let res;
+      try {
+        res = await put(HTTP.kept, { jobId, attempt }, file, saved.sha, signal);
+      } catch (e) {
+        return failed(`(${e?.cause?.code ?? e?.name})`, true);
+      }
+      if (!res.ok) return failed(`(HTTP ${res.status})`, !FINAL.includes(res.status));
+      // the box wrote its own commit of it: that is the one the result names
+      return { kept: { ...saved, sha: (await res.json()).sha } };
+    });
   }
 
   const lines = async (dir, args) => (await git(dir, args)).split("\n").filter(Boolean);
@@ -132,7 +183,7 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
     const own = `refs/heads/${branch}`;
     const headSha = await revParse(path, own);
     if (!headSha) throw failure("no_branch", `the task's branch ${branch} no longer exists; nothing was sent`);
-    const mark = `refs/manta/delivered/${createHash("sha256").update(jobId).digest("hex").slice(0, 16)}-${attempt}`;
+    const mark = markOf(jobId, attempt);
     const sent = await revParse(path, mark);
     const commits = Number(await git(path, ["rev-list", "--count", `${baseSha}..${headSha}`]));
     const done = { headSha, commits, delivered: true };
@@ -143,12 +194,7 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
       await git(path, ["bundle", "create", file, own, commits ? `^${baseSha}` : `^${headSha}^@`]);
       let res;
       try {
-        res = await api(runPath(HTTP.work, { jobId, attempt }), {
-          method: "PUT",
-          headers: { "content-type": "application/octet-stream", "content-length": String((await stat(file)).size), [HEAD_HEADER]: headSha },
-          body: Readable.toWeb(createReadStream(file)),
-          duplex: "half",
-        });
+        res = await put(HTTP.work, { jobId, attempt }, file, headSha);
       } catch (e) {
         log("warn", `the commits of ${branch} could not be sent: ${e?.cause?.code ?? e?.name}`);
         return { ...done, delivered: false };
@@ -166,7 +212,7 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
   /** Per other local branch (and a detached HEAD): how many of its commits are in neither the task's branch nor anything fetched. */
   async function stranded({ path, branch, baseSha }) {
     const own = `refs/heads/${branch}`;
-    const fetched = existsSync(copy) ? await lines(copy, ["for-each-ref", "--format=%(objectname)", "refs/heads"]) : [];
+    const fetched = await fetchedTips();
     const have = [baseSha];
     for (const rev of [own, ...fetched]) {
       const sha = await revParse(path, rev); // null: the branch is gone, or the agent never took that commit in
@@ -206,6 +252,7 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
     checkout: (args) => serial(() => checkout(args)),
     deliver: (args) => serial(() => deliver(args)),
     stranded: (args) => serial(() => stranded(args)),
+    keep: (args) => serial(() => keep(args)),
     fetchCopy: (args) => serial(() => fetchCopy(args)),
   };
 }

@@ -88,17 +88,33 @@ function clip(text, max) {
   return text.slice(0, n) + note;
 }
 
+/** What was saved beside the branch, its names and lists held to what a frame takes. */
+function clipKept({ sha, left, setAside, notes }) {
+  const texts = (list) => list.slice(0, 20).map((t) => clip(t, 1024));
+  return {
+    sha,
+    ...(left ? { left: { count: left.count, files: left.files.slice(0, 20).map((f) => ({ ...f, path: clip(f.path, 1024) })) } } : {}),
+    ...(setAside ? { setAside: texts(setAside) } : {}),
+    ...(notes ? { notes: texts(notes) } : {}),
+  };
+}
+
 /** The result as it travels. Whatever the engine or git said, it fits one frame (D15). */
 export function resultFrame(s, { outcome, endCode, endReason, resultText, git, at, complete, stoppedCommands, machine }) {
   const g = git ?? EMPTY_GIT;
   const left = g.uncommitted;
+  const sent = {
+    ...g,
+    ...(Array.isArray(left?.paths) ? { uncommitted: { ...left, paths: left.paths.slice(0, 100).map((p) => clip(p, 1024)) } } : {}),
+    ...(g.kept ? { kept: clipKept(g.kept) } : {}),
+  };
   return draft("job.result", {
     ...ids(s),
     outcome,
     endCode,
     ...(endReason ? { endReason: clip(endReason, 4096) } : {}),
     resultText: clip(resultText ?? "", RESULT_TEXT_BYTES),
-    git: Array.isArray(left?.paths) ? { ...g, uncommitted: { ...left, paths: left.paths.slice(0, 100).map((p) => clip(p, 1024)) } } : g,
+    git: sent,
     at,
     ...(machine ? { machine } : {}),
     ...(complete === false ? { complete } : {}),
