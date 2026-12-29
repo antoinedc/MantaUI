@@ -138,33 +138,70 @@ export function viewsKit(window, document) {
     var found = controlFor(choice.name, value);
     if (!found) return say("nothing");
     var el = found.el;
-    var changed = false;
-    function note(records) {
-      for (var i = 0; i < records.length; i++) if (!insideControl(records[i].target, choice.name)) changed = true;
-    }
-    var watcher = !result && window.MutationObserver ? new window.MutationObserver(note) : null;
-    if (watcher) watcher.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
-    busy = true;
-    try {
+    perform(choice.name, !result, function () {
       if (el.localName === "select") {
         el.value = found.raw;
         el.dispatchEvent(new window.Event("input", { bubbles: true }));
         el.dispatchEvent(new window.Event("change", { bubbles: true }));
       } else el.click();
+    }, function () { return reached(choice, value, result); }, function (ok) {
+      say(ok ? (result ? "done" : "changed") : "not-done");
+    });
+  }
+
+  /** Run `go`, then look for up to 600 ms: for `seen()`, or (`watch`, no result named) for a change outside the control `name`. */
+  function perform(name, watch, go, seen, say) {
+    var changed = false;
+    function note(records) {
+      for (var i = 0; i < records.length; i++) if (!insideControl(records[i].target, name)) changed = true;
+    }
+    var watcher = watch && window.MutationObserver ? new window.MutationObserver(note) : null;
+    if (watcher) watcher.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    busy = true;
+    try {
+      go();
     } finally {
       busy = false;
     }
     var waited = 0;
     (function check() {
       if (watcher) note(watcher.takeRecords());
-      var ok = result ? reached(choice, value, result) : changed;
+      var ok = watch ? changed : seen();
       if (!ok && waited < WAIT) {
         waited += STEP;
         return window.setTimeout(check, STEP);
       }
       if (watcher) watcher.disconnect();
-      say(ok ? (result ? "done" : "changed") : "not-done");
+      say(ok);
     })();
+  }
+
+  /** A declared action's button: marked without a value, enabled and in sight. */
+  function buttonFor(name) {
+    var all = members(name);
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      if (el.getAttribute("data-manta-value") === null && pressable(el) && !isRadio(el) && !el.disabled && showing(el)) return el;
+    }
+    return null;
+  }
+  /** `result` is showing and, when it belongs to a choice, no other result of that choice is. */
+  function arrived(result, views) {
+    if (!resultShowing(result)) return false;
+    return views.every(function (choice) {
+      return !choice.values.some(function (v) { return v[1] === result; }) || alone(choice, result);
+    });
+  }
+
+  /** Press a declared action (`{ name, shows }`) through the page's own button: "done", "changed", "not-done", "already" or "nothing", as `press` says them. */
+  function act(action, views, say) {
+    var result = action.shows;
+    if (result && arrived(result, views)) return say("already");
+    var el = buttonFor(action.name);
+    if (!el) return say("nothing");
+    perform(action.name, !result, function () { el.click(); }, function () { return arrived(result, views); }, function (ok) {
+      say(ok ? (result ? "done" : "changed") : "not-done");
+    });
   }
 
   /** Put a note's screen back, one choice after another; `done` gets the names of the choices that could not be set. Synchronous when nothing needs pressing. Once `stale()` says
@@ -207,6 +244,6 @@ export function viewsKit(window, document) {
     return false;
   }
 
-  return { screen: screen, press: press, restore: restore, showing: showing, elsewhere: elsewhere, pressing: function () { return busy; } };
+  return { screen: screen, press: press, act: act, restore: restore, showing: showing, elsewhere: elsewhere, pressing: function () { return busy; } };
 }
 /* eslint-enable */
