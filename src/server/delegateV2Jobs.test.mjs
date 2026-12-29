@@ -6869,7 +6869,7 @@ test("wait: at the hour the commands are stopped and the task is told once; its 
   await lastTurn(t, "Committed; the gate is unverified.", 62 * MINUTE);
   assert.equal(t.job().status, "done");
   assert.equal(t.job().result, "Committed; the gate is unverified.");
-  assert.match(t.text(), /^\[background job "[^"]+" ended\]\nIts own line: Committed; the gate is unverified\.\nStopped after waiting for it: `npm run dev` \(started 1 h before it ended\); `sleep 100000` \(started 1 h before it ended\)\n/);
+  assert.match(t.text(), /^\[background job "[^"]+" ended\]\nIts own line: Committed; the gate is unverified\.\nStopped after waiting for it: `npm run dev` \(started 1 h 2 min before it ended\); `sleep 100000` \(started 1 h 2 min before it ended\)\n/);
   assert.equal(t.w.calls.synth.length, 1);
   assert.equal(t.job().commandsAtEnd.stopped, "wait");
   assert.equal(t.job().stopOwed, undefined);
@@ -6894,11 +6894,7 @@ test("wait: a wake nothing answers ends the task done with its last message, as 
   await t.pass();
   t.at(5 + 60 * MINUTE);
   await t.pass();
-  t.w.finish(t.child, "interrupted", T0 + 61 * MINUTE); // the turn our stop started, cut
-  t.w.deps.readSession = ((read) => async (sid) => {
-    const got = await read(sid);
-    return sid === t.child ? { ...got, session: { ...got.session, time: { ...got.session.time, idle: t.job().commandWait?.wake?.from ?? got.session.time.idle } } } : got;
-  })(t.w.deps.readSession);
+  t.w.active.delete(t.child); // the message is taken, but no turn starts
   t.at(64 * MINUTE);
   await t.pass();
   assert.equal(t.job().status, "running");
@@ -7507,9 +7503,12 @@ const messageAtTheHour = async (after) => {
   t.at(5 + 60 * MINUTE);
   const list = t.w.deps.listRunningShells;
   let out;
+  let sent = false; // (once: a pass keeps the reader it started with)
   t.w.deps.listRunningShells = async (dir) => {
     t.w.deps.listRunningShells = list;
     const shells = await list(dir);
+    if (sent) return shells;
+    sent = true;
     out = await deliverToTask(t.id, "also check the docs", {}, t.w.deps);
     after(t);
     return shells;
@@ -7544,6 +7543,7 @@ test("wait: a message still unread in an idle session holds the hour's end once,
     t.w.inboxes.set(t.child, [{ id: "msg_stuck", type: "user" }]);
   });
   assert.equal(t.job().status, "running");
+  t.w.active.delete(t.child);
   t.at(5 + 66 * MINUTE); // no turn took the wake either: ended as before
   await t.pass();
   t.at(5 + 67 * MINUTE);
