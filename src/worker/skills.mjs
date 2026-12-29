@@ -29,7 +29,7 @@ export async function installSkills({ commit, home, fetchBundle, signal }) {
   const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
   // a file is unchanged when its size and modification time are: preparing or copying a machine's home changes its owner, change
   // time or inode, and git would then write every skill again
-  const config = ["core.hooksPath=/dev/null", "core.autocrlf=false", "core.checkStat=minimal", "core.trustctime=false"].flatMap((c) => ["-c", c]);
+  const config = ["core.hooksPath=/dev/null", "core.autocrlf=false", "core.checkStat=minimal", "core.trustctime=false", "core.fsmonitor=false"].flatMap((c) => ["-c", c]);
   const git = async (...args) => (await run("git", ["--git-dir", repo, ...config, ...args], { env, signal, maxBuffer: 1 << 26 })).stdout;
   await run("git", ["init", "-q", "--bare", repo], { env, signal });
   await mkdir(join(repo, "info"), { recursive: true });

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, renameSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
@@ -235,4 +235,58 @@ test("a machine whose copy only had its owner set again writes no file that didn
   await launch();
   assert.equal(statSync(file).mtimeMs, before.mtimeMs, "not written again");
   assert.deepEqual(tree(machine), tree(home));
+});
+
+test("a link to a hidden file or installed packages is left out and named; a linked skill outside the home still works", async (t) => {
+  const { home, machine, put, launch, tree } = rig(t);
+  put(".agents/skills/a/SKILL.md", "skill a");
+  put(".agents/skills/a/.env", "own-hidden");
+  put(".agents/skills/b/SKILL.md", "skill b");
+  put(".agents/skills/b/.env", "their-hidden");
+  put(".agents/skills/b/.git/config", "git-config");
+  put(".agents/skills/b/node_modules/pkg/index.js", "a package");
+  put(".agents/skills/b/plain.txt", "plain");
+  symlinkSync(".env", join(home, ".agents/skills/a/env.txt"));
+  symlinkSync("../b/.env", join(home, ".agents/skills/a/other.txt"));
+  symlinkSync("../b/.git", join(home, ".agents/skills/a/gitdir"));
+  symlinkSync("../b/node_modules/pkg", join(home, ".agents/skills/a/packages"));
+  symlinkSync("../b/plain.txt", join(home, ".agents/skills/a/fine.txt"));
+  put(".dotfiles/outside/SKILL.md", "kept elsewhere");
+  mkdirSync(join(home, ".claude/skills"), { recursive: true });
+  symlinkSync(join(home, ".dotfiles/outside"), join(home, ".claude/skills/outside"));
+  const { left } = await launch();
+  assert.deepEqual(left.map((l) => l.path).sort(), ["env.txt", "gitdir", "other.txt", "packages"].map((n) => `.agents/skills/a/${n}`).concat(".agents/skills/b/node_modules"));
+  assert.deepEqual(Object.keys(tree(machine)).sort(), [".agents/skills/a/SKILL.md", ".agents/skills/a/fine.txt", ".agents/skills/b/SKILL.md", ".agents/skills/b/plain.txt", ".claude/skills/outside/SKILL.md"]);
+});
+
+for (const [what, swap] of [
+  ["the file is swapped for a link", (home) => { rmSync(join(home, ".agents/skills/a/sub/data.txt")); symlinkSync(join(home, "private/data.txt"), join(home, ".agents/skills/a/sub/data.txt")); }],
+  ["its folder is swapped for a link", (home) => { renameSync(join(home, ".agents/skills/a/sub"), join(home, "moved")); symlinkSync(join(home, "private"), join(home, ".agents/skills/a/sub")); }],
+  ["it is rewritten", (home) => writeFileSync(join(home, ".agents/skills/a/sub/data.txt"), "rewritten, and longer")],
+]) {
+  test(`after the folders were listed ${what}: nothing of it is stored, and it is named`, async (t) => {
+    const { home, root, put, make } = rig(t);
+    put(".agents/skills/a/SKILL.md", "skill a");
+    put(".agents/skills/a/sub/data.txt", "listed");
+    put("private/data.txt", "outside-the-skills");
+    let swapped = false;
+    // the SKILL.md is read and checked first: the swap happens then, before the other file is opened
+    const scanner = { snapshot: () => ({ valuesId: "v", scan: async () => (swapped || (swap(home), (swapped = true)), { clean: true }) }) };
+    const { left } = await make({ scanner }).current();
+    assert.deepEqual(left.map((l) => [l.path, l.reason]), [[".agents/skills/a/sub/data.txt", "it changed while it was read"]]);
+    const objects = execFileSync("git", ["--git-dir", join(root, "snapshot/skills.git"), "cat-file", "--batch-all-objects", "--batch"]);
+    assert.ok(!objects.includes("outside-the-skills") && !objects.includes("rewritten"));
+  });
+}
+
+test("a program named in the machine's own copy as git's file monitor is not started", async (t) => {
+  const { root, machine, put, launch } = rig(t);
+  put(".agents/skills/a/SKILL.md", "one");
+  await launch();
+  const marker = join(root, "started");
+  writeFileSync(join(root, "monitor.sh"), `#!/bin/sh\ntouch "${marker}"\n`, { mode: 0o755 });
+  execFileSync("git", ["--git-dir", join(machine, ".manta-skills"), "config", "core.fsmonitor", join(root, "monitor.sh")]);
+  put(".agents/skills/a/SKILL.md", "two");
+  await launch();
+  assert.ok(!existsSync(marker));
 });

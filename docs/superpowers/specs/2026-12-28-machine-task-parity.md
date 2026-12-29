@@ -122,6 +122,8 @@ A path that already exists is never replaced: with a box that runs as `root`, `~
 - A changed skill doesn't rebuild an image. A machine whose copy the box doesn't know gets the whole snapshot.
 - Links are followed. One that leaves the three folders is followed only when it is an entry of a skills folder and leads to a folder with a `SKILL.md`. Hidden files and `node_modules` stay out. 100 MiB a file, 500 MiB in all. The executable bit is kept.
 - Each file passes the secret scanner once per content; a hit is left out and named. When a content already sent becomes suspect, the snapshot starts a new history, and that rebuilds the images.
+- Known limit: a deleted skill file stays in the snapshot's history until that history starts again (saving its value as a secret does that).
+- Known limit: a secret with a very common value, such as `password`, counts as public text.
 - The agent's own skills, definition and brief, the global instructions, scripts and attached files stay in the file pack.
 
 **Corrections after the first live task** (29 December 2026; they replace what this section says above).

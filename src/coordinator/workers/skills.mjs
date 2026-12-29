@@ -4,9 +4,9 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join, sep } from "node:path";
+import { constants, existsSync, readFileSync } from "node:fs";
+import { mkdir, open, readFile, readdir, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createSecretScanner, defaultSecretValues } from "../../server/knowledge/secretScan.mjs";
@@ -29,6 +29,33 @@ function scannerVersion() {
     if (existsSync(file)) hash.update(`${name}@${JSON.parse(readFileSync(file, "utf8")).version}`);
   }
   return hash.digest("hex");
+}
+
+const stampOf = (info) => [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join(":");
+
+/**
+ * The bytes of the very file the walk listed, or null when it is no longer that file at that place: a file or folder swapped for a
+ * link would otherwise bring one from elsewhere.
+ */
+async function readListed({ real, stamp }) {
+  let handle;
+  try {
+    handle = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (e) {
+    if (e.code === "ELOOP" || e.code === "ENOENT" || e.code === "ENOTDIR") return null;
+    throw e;
+  }
+  try {
+    const opened = await handle.stat();
+    // where the open file is: the system says so on Linux; without that (macOS), the path must still lead to it without a link
+    const where = await readlink(`/proc/self/fd/${handle.fd}`).catch((e) => (e.code === "ENOENT" ? realpath(real) : Promise.reject(e)));
+    const there = await stat(where);
+    if (where !== real || there.ino !== opened.ino || there.dev !== opened.dev || stampOf(opened) !== stamp) return null;
+    const data = await handle.readFile();
+    return stampOf(await handle.stat()) === stamp ? data : null;
+  } finally {
+    await handle.close();
+  }
 }
 
 /**
@@ -72,6 +99,12 @@ async function walk(home, limits) {
       const isSkill = !skill && info.isDirectory() && (await stat(join(real, "SKILL.md")).then((s) => s.isFile(), () => false));
       if (!isSkill) return void left.push({ path, reason: "a link that leaves the skill folders" });
     }
+    if (link) {
+      // only what lies below the skill or the skills folder counts: the folders themselves are under hidden ones
+      const base = [skill, ...roots].find((b) => b && within(real, b));
+      const below = base ? relative(base, real).split(sep) : [];
+      if (below.some((part) => part.startsWith(".") || part === "node_modules")) return void left.push({ path, reason: "a link to a hidden file or installed packages" });
+    }
     if (info.isDirectory()) {
       if (above.has(real)) return; // a link back up: it is there already
       if (above.size >= limits.depth) return void left.push({ path, reason: "nested too deeply" });
@@ -86,7 +119,7 @@ async function walk(home, limits) {
       return;
     }
     if (!info.isFile()) return void left.push({ path, reason: "not a file" });
-    const stamp = [info.ino, info.size, info.mtimeMs, info.ctimeMs].join(":");
+    const stamp = stampOf(info);
     files.push({ path, real, size: info.size, stamp, exec: (info.mode & 0o100) !== 0 });
   }
 
@@ -237,9 +270,13 @@ export function createSkills({ home, dir = statePath("coordinator-skills"), secr
         if (verdict?.stamp !== file.stamp || (verdict.why && verdict.valuesId !== scan.valuesId)) {
           let data;
           try {
-            data = await readFile(file.real);
+            data = await readListed(file);
           } catch {
             left.push({ path: file.path, reason: "unreadable" });
+            continue;
+          }
+          if (!data) {
+            left.push({ path: file.path, reason: "it changed while it was read" });
             continue;
           }
           const oid = createHash("sha1").update(`blob ${data.length}\0`).update(data).digest("hex");
