@@ -3,11 +3,11 @@
 // is one paid call to the writer a voice call would use (wiring.mjs `answerWriter`: Claude Sonnet 5.5 at low effort, else the Summary
 // model). It only reads: nothing is sent or tapped. Answers are printed, never written.
 //
-//   node scripts/voice/answer-eval.mjs --questions <file outside the repo> [--runs 3] [--full] [--sandbox]
+//   node scripts/voice/answer-eval.mjs --questions <file outside the repo> [--runs 3] [--ahead] [--sandbox]
 //
-// A simple question gets the shorter reading; `--full` reads everything for every question, to compare the two on the same ones. A question
-// makes more than one paid call, three at most, when the writer finds nothing, its reply is refused or it doesn't reply within 35 s.
-// The reading (`mode`), its times and sizes, the model and the effort asked for are printed with each answer.
+// `--ahead` asks as a call does: the reading starts, the question follows 1.7 s later, and the time is counted from there. A question
+// makes more than one paid call, three at most, when its reply is refused or the writer doesn't reply within 35 s. Printed with each
+// answer: its times and sizes, the length of what is said, why a reply was asked again, the model and the effort asked for.
 // `--sandbox` writes through a throwaway OpenCode running this checkout's Claude plugin (sandboxWriter.mjs), and prints the model and
 // effort that really went out. Nothing of the box's OpenCode is changed or restarted.
 //
@@ -48,10 +48,10 @@ import { statePath } from "../../src/shared/paths.mjs";
 import { readStoredSummaryModel } from "../../src/server/summaryModel.mjs";
 import { startSandboxWriter } from "./sandboxWriter.mjs";
 
-const { values } = parseArgs({ options: { questions: { type: "string" }, runs: { type: "string", default: "1" }, full: { type: "boolean", default: false }, sandbox: { type: "boolean", default: false } } });
+const { values } = parseArgs({ options: { questions: { type: "string" }, runs: { type: "string", default: "1" }, ahead: { type: "boolean", default: false }, sandbox: { type: "boolean", default: false } } });
 const runs = Number(values.runs);
 if (!values.questions || !Number.isInteger(runs) || runs < 1) {
-  console.error("usage: node scripts/voice/answer-eval.mjs --questions <file outside the repo> [--runs 3] [--full] [--sandbox]");
+  console.error("usage: node scripts/voice/answer-eval.mjs --questions <file outside the repo> [--runs 3] [--ahead] [--sandbox]");
   process.exit(2);
 }
 const repo = realpathSync(fileURLToPath(new URL("../..", import.meta.url)));
@@ -134,16 +134,21 @@ const lookup = createLookup({
   generate: sandbox ? sandbox.generate : (a) => oc.generateTextStrict(a),
 });
 
+const CHOICE_MS = 1700; // the median time the chooser takes
 const seconds = (ms) => `${(ms / 1000).toFixed(1)} s`;
 for (const [i, q] of questions.entries()) {
   for (let run = 1; run <= runs; run++) {
+    if (values.ahead) {
+      lookup.ahead(q.slug);
+      await new Promise((resolve) => setTimeout(resolve, CHOICE_MS));
+    }
     const started = Date.now();
-    const out = await lookup({ slug: q.slug, name: q.name, names: q.names ?? [q.name], others: q.others ?? [], question: q.question, words: q.words ?? q.question, lookFor: q.lookFor, previous: q.previous ?? null, again: q.again === true, language: q.language ?? "en", readAll: values.full });
+    const out = await lookup({ slug: q.slug, name: q.name, names: q.names ?? [q.name], others: q.others ?? [], question: q.question, words: q.words ?? q.question, lookFor: q.lookFor, previous: q.previous ?? null, again: q.again === true, language: q.language ?? "en" });
     const { stats } = out;
     console.log(`\n#${i + 1}.${run} ${q.question}\n  ${out.say}`);
     if (out.full && out.full !== out.say) console.log(`  on screen: ${out.full}`);
     console.log(`  total ${seconds(Date.now() - started)} · ${stats.model} · effort ${stats.effort}`);
-    console.log(`  mode ${stats.mode} · calls ${stats.attempts} · gatherMs ${stats.gatherMs} · writeMs ${stats.writeMs} · promptChars ${stats.promptChars} · replyChars ${stats.replyChars}`);
+    console.log(`  calls ${stats.attempts ?? "?"}${stats.retry ? ` (asked again: ${stats.retry})` : ""} · say ${out.say?.length ?? 0} chars · gatherMs ${stats.gatherMs} · writeMs ${stats.writeMs} · promptChars ${stats.promptChars} · replyChars ${stats.replyChars}`);
     if (sandbox) console.log(`  sent to the model: ${sandbox.sent().join(", then ") || "no request"}`);
     console.log(`  found ${out.found}${stats.failed ? ` · failed ${stats.failed} ${(stats.refused ?? []).join(",")}` : ""}${stats.unread.length ? ` · unread ${stats.unread.join(",")}` : ""}`);
     console.log(`  readers ${Object.entries(stats.readerMs).map(([name, ms]) => `${name} ${seconds(ms)}`).join(", ")}`);
