@@ -112,3 +112,45 @@ test("a prepared copy says whether its install failed; an older server says noth
     assert.deepEqual(await provider.prepared("web"), { setup: "true", failed });
   }
 });
+
+const route = {
+  domain: "models.example.com",
+  path: "/api/v1/chat/completions",
+  headers: { authorization: "Bearer MARKER-KEY-1234567890" },
+  config: { providers: { acme: { package: "p", settings: { baseURL: "https://models.example.com/api/v1", apiKey: "placeholder" }, models: {} } } },
+};
+
+test("a model route reaches a server that knows routes: in the proxy's file, under the workspace's placeholder", async () => {
+  const s = server();
+  const provider = createOwnServerProvider({ call: s.call, box: "box-1" });
+  const image = provider.imageName("proj", "0".repeat(64), "abc123");
+  s.image(image);
+  const { id } = await provider.make({ name: "t-route", image, limitMs: 60_000, login: route, made: () => {} });
+  const file = () => JSON.parse(readFileSync(join(s.paths.run, `${id}.json`), "utf8"));
+  assert.deepEqual([file().upstream, file().path, file().headers], ["https://models.example.com", route.path, route.headers]);
+  assert.deepEqual(JSON.parse(readFileSync(join(s.paths.state, "workspaces", `${id}.json`), "utf8")).engine, { provider: "acme", base: "/api/v1" });
+  // Claude again, as before
+  await provider.login(id, { token: "MARKER-token" });
+  assert.equal(file().token, "MARKER-token");
+});
+
+test("a server of an older release is never given a route, and still takes Claude", async () => {
+  const asked = [];
+  const call = async (argv, stdin) => (asked.push([argv[0], stdin]), { ok: true, knows: ["commands"], workspaces: [], images: [] });
+  const provider = createOwnServerProvider({ call, box: "box-1" });
+  const make = (login) => provider.make({ name: "t", image: "i", limitMs: 1000, login, made: () => {} });
+  for (const refused of [() => make(route), () => provider.login("t", route)]) {
+    await assert.rejects(refused(), (e) => /takes Claude only until it updates itself/.test(e.message) && !e.message.includes("MARKER"));
+  }
+  assert.deepEqual(asked.map(([verb]) => verb), ["list", "list"], "nothing made, no login sent");
+  await make({ token: "MARKER-token" });
+  assert.deepEqual(asked.slice(2), [["make", undefined], ["login", "MARKER-token\n"]]);
+});
+
+test("a route that can't be used is refused without quoting it", () => {
+  const provider = createOwnServerProvider({ call: async () => ({ ok: true }), box: "box-1" });
+  provider.checkLogin(route);
+  for (const bad of [{ ...route, config: undefined }, { ...route, headers: {} }, { ...route, headers: { authorization: "Bearer MARKER\n" } }, { headers: route.headers }]) {
+    assert.throws(() => provider.checkLogin(bad), (e) => e.message === "no usable model login for this task");
+  }
+});

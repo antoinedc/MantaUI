@@ -3,6 +3,9 @@
 // then `get` and `list` throw, and never answer "none". Ours = made from an image with this box's prefix.
 //
 //   call(argv, stdin?, { file }?) → the verb's answer `{ ok, … }`
+//
+// A `login` is Claude's `{ token }`, or a model route `{ domain, path, headers, config }` (src/server/modelRoute.mjs), which a server
+// takes only once its release says it knows routes.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -22,6 +25,22 @@ const KEEP_MS = 7 * 86_400_000;
 const TIMEOUT_MS = { prepare: 15 * 60_000, make: 10 * 60_000, wake: 5 * 60_000, rest: 5 * 60_000, remove: 5 * 60_000, start: 60_000, login: 60_000, room: 5000, readings: 5000 };
 
 const hash = (s) => createHash("sha256").update(s).digest("hex");
+
+/** → what `manta-workspace login` reads on its standard input. Its error names no value. */
+function loginInput(login) {
+  const unusable = () => new Error("no usable model login for this task");
+  if (/^[\x21-\x7e]{1,4096}$/.test(login?.token ?? "")) return `${login.token}\n`;
+  const [provider, block] = Object.entries(login?.config?.providers ?? {})[0] ?? [];
+  const headers = Object.values(login?.headers ?? {});
+  if (login?.token || !login?.domain || !login.path || !provider || !headers.length || !headers.every((v) => /^[\x20-\x7e]+$/.test(v))) throw unusable();
+  let base;
+  try {
+    base = new URL(block.settings.baseURL).pathname.replace(/\/+$/, "");
+  } catch {
+    throw unusable();
+  }
+  return JSON.stringify({ domain: login.domain, path: login.path, headers: login.headers, provider, base });
+}
 
 /** `dir/project.bundle` with the commands beside it → one tar. */
 async function packCommands(dir, script, programs) {
@@ -46,14 +65,18 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
     if (!answer?.ok) throw new Error(answer?.error ?? "the server gave no answer");
     return answer;
   }
-  const checkLogin = (login) => {
-    if (!/^[\x21-\x7e]{1,4096}$/.test(login?.token ?? "")) throw new Error("no usable model login for this task");
+  const checkLogin = (login) => void loginInput(login);
+  const knowsRoutes = async () => (await verb(["list"])).knows?.includes("routes") === true;
+  /** An older release could read a route as a Claude token, and send its key to Anthropic: it is never given one. */
+  const checkTaken = async (login) => {
+    checkLogin(login);
+    if (!login.token && !(await knowsRoutes())) throw new Error("the server's release takes Claude only until it updates itself");
   };
   const view = (w) => ({ id: w.name, name: w.name, state: w.state === "resting" ? "paused" : "running", cpu: 2, memoryGiB: 4, storageGiB: STORAGE_GIB });
   const workspace = async (ref) => (await verb(["get", ref])).workspace;
   const loginTo = async (id, login) => {
-    checkLogin(login);
-    await verb(["login", id], `${login.token}\n`);
+    await checkTaken(login);
+    await verb(["login", id], loginInput(login));
   };
   const lifetime = (limitMs) => ["--limit-ms", String(Math.ceil(limitMs)), "--keep-ms", String(KEEP_MS)];
   const images = async () => (await verb(["list"])).images;
@@ -73,6 +96,7 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
       return /has no room/.test(error?.message) ? "busy" : null;
     },
     checkLogin,
+    knowsRoutes,
     /** → the server's own readings, `walls` (its safety check since it started) among them. */
     readings: () => verb(["readings"]),
     sizes: ({ cpu, memoryGiB }) => ({ cpu, memoryGiB, storageGiB: STORAGE_GIB }),
@@ -113,7 +137,7 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
     },
 
     async make({ name, image, limitMs, login, made }) {
-      checkLogin(login);
+      await checkTaken(login);
       await verb(["make", name, "--image", image, ...lifetime(limitMs)]);
       made(name);
       await loginTo(name, login);
