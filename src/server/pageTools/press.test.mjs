@@ -229,22 +229,30 @@ test("a message from anyone else, or not in the shape, presses nothing and is no
   assert.deepEqual(f.told.filter((m) => m.pressed), []);
 });
 
-/** `pressKit` on its own, with a stand-in for the boards' canvas: what is inside `view` is seen, and `refit` does `back`. */
-async function onBoards(back) {
-  const { window } = new JSDOM(`<main><select data-manta-control="state"><option value="ok">Usual</option></select><p data-result="s-ok" data-box="900 0 50 50">Far off the boards</p></main>`, { pretendToBeVisual: true });
-  const el = window.document.querySelector("p");
+/** `pressKit` on its own, with a stand-in for the boards' canvas (`standIn(window)`); asked for the value it takes the page to be on, what it answers. */
+async function alone(html, standIn) {
+  const { window } = new JSDOM(html, { pretendToBeVisual: true });
   layOut(window);
-  let refits = 0;
-  const canvas = { ours: () => false, info: () => ({ cv: null }), clip: () => ({ left: 0, top: 0, right: 500, bottom: 500 }), refit: () => { refits++; back(el); } };
   const told = [];
   const app = { postMessage: (m) => told.push(m.pressed) };
-  pressKit(window, window.document, app, canvas, { typing: () => false }, viewsKit(window, window.document));
+  pressKit(window, window.document, app, { ours: () => false, ...standIn(window) }, { typing: () => false }, viewsKit(window, window.document));
   await wait(); // loaded before the words
   const e = new window.Event("message");
   e.data = { mantaPress: { v: 1, seq: 1, ageMs: 0, views: [{ name: "state", values: [["ok", "s-ok"]] }], actions: [], press: { kind: "value", choice: "state", value: "ok" } } };
   e.source = app;
   window.dispatchEvent(e);
   for (let i = 0; i < 100 && !told.length; i++) await wait(20);
+  return told;
+}
+
+/** What is inside the canvas's `view` is seen, and `refit` does `back`. */
+async function onBoards(back) {
+  let refits = 0;
+  const told = await alone(`<main><select data-manta-control="state"><option value="ok">Usual</option></select><p data-result="s-ok" data-box="900 0 50 50">Far off the boards</p></main>`, (window) => ({
+    info: () => ({ cv: null }),
+    clip: () => ({ left: 0, top: 0, right: 500, bottom: 500 }),
+    refit: () => { refits++; back(window.document.querySelector("p")); },
+  }));
   return { told, refits };
 }
 
@@ -356,22 +364,12 @@ test("a window that isn't drawn gives no verdict", async () => {
 });
 
 test("in Full size a result on the element around the boards is seen, and the view is left as it is", async () => {
-  const { window } = new JSDOM(`<div data-result="s-ok"><div id="canvas">boards</div></div>`, { pretendToBeVisual: true });
-  layOut(window);
-  const cv = window.document.getElementById("canvas");
   let refits = 0;
-  // as the canvas's own `clip` in Full size: what is not inside it is behind it
-  const canvas = { ours: () => false, info: () => ({ cv }), clip: (el) => (cv.contains(el) ? cv.getBoundingClientRect() : { left: 0, top: 0, right: 0, bottom: -1 }), refit: () => refits++ };
-  const told = [];
-  const app = { postMessage: (m) => told.push(m.pressed) };
-  pressKit(window, window.document, app, canvas, { typing: () => false }, viewsKit(window, window.document));
-  await wait(); // loaded before the words
-  window.document.querySelector("[data-result]").setAttribute("data-box", "0 40 500 50");
-  const e = new window.Event("message");
-  e.data = { mantaPress: { v: 1, seq: 1, ageMs: 0, views: [{ name: "state", values: [["ok", "s-ok"]] }], actions: [], press: { kind: "value", choice: "state", value: "ok" } } };
-  e.source = app;
-  window.dispatchEvent(e);
-  for (let i = 0; i < 100 && !told.length; i++) await wait(20);
+  const told = await alone(`<div data-result="s-ok" data-box="0 40 500 50"><div id="canvas">boards</div></div>`, (window) => {
+    const cv = window.document.getElementById("canvas");
+    // as the canvas's own `clip` in Full size: what is not inside it is behind it
+    return { info: () => ({ cv }), clip: (el) => (cv.contains(el) ? cv.getBoundingClientRect() : { left: 0, top: 0, right: 0, bottom: -1 }), refit: () => refits++ };
+  });
   assert.deepEqual([told, refits], [[{ seq: 1, verdict: "already" }], 0]);
 });
 

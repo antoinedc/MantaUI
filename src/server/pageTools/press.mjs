@@ -74,7 +74,7 @@ export function pressKit(window, document, parent, canvas, tools, kit) {
   }
   function clips(overflow) { return overflow === "hidden" || overflow === "clip"; }
   /** Scroll to `el` as far as a person could: a box that only clips is put back where it was. */
-  function scrollTo(el) {
+  function bring(el) {
     var root = document.documentElement;
     var held = [];
     for (var n = el.parentNode; n && n.nodeType === 1; n = n.parentNode) {
@@ -95,7 +95,7 @@ export function pressKit(window, document, parent, canvas, tools, kit) {
       found = flat(results(result));
     }
     var target = found.filter(function (el) { return !offBoards(el); })[0];
-    if (target && target.scrollIntoView) scrollTo(target);
+    if (target && target.scrollIntoView) bring(target);
   }
   /** Is a transition or an animation that ends still running on one of these, or around it? */
   function animating(list) {
