@@ -1,5 +1,7 @@
 {
  "screens": {
+  "mockup": {"view": "page", "project": "harbor", "page": {"id": "a2", "title": "Checkout page", "current": null, "notes": [], "shown": {"id": "a2v3", "controls": true}}},
+  "document": {"view": "page", "project": "harbor", "page": {"id": "a3", "title": "Release plan", "current": null, "notes": [], "shown": {"id": "a3v1", "controls": false}}},
   "harbor": {
    "view": "conversation",
    "project": "harbor",
@@ -2502,6 +2504,42 @@
   {"id": "z07", "words": "What got merged today?", "expect": {"command": "ask_project", "args": {}}, "screen": "home", "lastProject": "harbor"},
   {"id": "z08", "words": "What got merged today?", "expect": {"command": "ask_all_projects"}, "screen": "home"},
   {"id": "Z07", "words": "Qu'est-ce qui a été fusionné aujourd'hui ?", "expect": {"command": "ask_project", "args": {}}, "screen": "home", "lastProject": "harbor", "language": "fr"},
-  {"id": "Z08", "words": "Qu'est-ce qui a été fusionné aujourd'hui ?", "expect": {"command": "ask_all_projects"}, "screen": "home", "language": "fr"}
- ]
+  {"id": "Z08", "words": "Qu'est-ce qui a été fusionné aujourd'hui ?", "expect": {"command": "ask_all_projects"}, "screen": "home", "language": "fr"},
+  {"id": "r01", "words": "Show me what happens at the limit.", "expect": {"command": "show_on_mockup"}, "screen": "mockup"},
+  {"id": "R01", "words": "Montre-moi ce qui se passe à la limite.", "expect": {"command": "show_on_mockup"}, "screen": "mockup", "language": "fr"},
+  {"id": "r02", "words": "Switch to the dark theme.", "expect": {"command": "show_on_mockup"}, "screen": "mockup"},
+  {"id": "R02", "words": "Passe au thème sombre.", "expect": {"command": "show_on_mockup"}, "screen": "mockup", "language": "fr"},
+  {"id": "r03", "words": "What does it look like on a phone?", "expect": {"command": "show_on_mockup"}, "screen": "mockup"},
+  {"id": "R03", "words": "Ça donne quoi sur un téléphone ?", "expect": {"command": "show_on_mockup"}, "screen": "mockup", "language": "fr"},
+  {"id": "r04", "words": "Press try again.", "expect": {"command": "show_on_mockup"}, "screen": "mockup"},
+  {"id": "R04", "words": "Appuie sur réessayer.", "expect": {"command": "show_on_mockup"}, "screen": "mockup", "language": "fr"},
+  {"id": "r05", "words": "The payment error one.", "expect": {"command": "show_on_mockup"}, "screen": "mockup", "asked": "What should the mockup show?", "history": [{"words": "Show me that.", "said": "(about the open mockup)"}]},
+  {"id": "R05", "words": "Celui avec l'erreur de paiement.", "expect": {"command": "show_on_mockup"}, "screen": "mockup", "asked": "Qu'est-ce que la maquette doit montrer ?", "history": [{"words": "Montre-moi ça.", "said": "(about the open mockup)"}], "language": "fr"},
+  {"id": "r06", "words": "Don't show the error.", "expect": [{"kind": "unclear"}, {"kind": "declined"}, {"kind": "not_for_manta"}], "screen": "mockup"},
+  {"id": "R06", "words": "Ne montre pas l'erreur.", "expect": [{"kind": "unclear"}, {"kind": "declined"}, {"kind": "not_for_manta"}], "screen": "mockup", "language": "fr"},
+  {"id": "r07", "words": "Show the screen where there's no server.", "expect": {"command": "show_on_mockup"}, "screen": "mockup"},
+  {"id": "R07", "words": "Montre quand ça ne marche pas.", "expect": {"command": "show_on_mockup"}, "screen": "mockup", "language": "fr"},
+  {"id": "r08", "words": "Show it when it's not open.", "expect": {"command": "show_on_mockup"}, "screen": "mockup"},
+  {"id": "R08", "words": "Montre-moi quand ça ne va pas.", "expect": {"command": "show_on_mockup"}, "screen": "mockup", "language": "fr"},
+  {"id": "r09", "words": "Make the title bigger.", "expect": [{"not": "show_on_mockup"}], "screen": "mockup"},
+  {"id": "R09", "words": "Agrandis le titre.", "expect": [{"not": "show_on_mockup"}], "screen": "mockup", "language": "fr"},
+  {"id": "r10", "words": "Make the button blue.", "expect": [{"not": "show_on_mockup"}], "screen": "mockup"},
+  {"id": "R10", "words": "Mets le bouton en bleu.", "expect": [{"not": "show_on_mockup"}], "screen": "mockup", "language": "fr"},
+  {"id": "r11", "words": "Leave a note: the dark theme is hard to read.", "expect": {"command": "leave_note"}, "screen": "mockup"},
+  {"id": "R11", "words": "Laisse une note : le thème sombre est difficile à lire.", "expect": {"command": "leave_note"}, "screen": "mockup", "language": "fr"},
+  {"id": "r12", "words": "Go back.", "expect": {"command": "go_back"}, "screen": "mockup"},
+  {"id": "R12", "words": "Retour.", "expect": {"command": "go_back"}, "screen": "mockup", "language": "fr"},
+  {"id": "r13", "words": "Open the page for Lantern.", "expect": {"command": "open_page", "args": {"project": "Lantern"}}, "screen": "mockup"},
+  {"id": "R13", "words": "Ouvre la page de Lantern.", "expect": {"command": "open_page", "args": {"project": "Lantern"}}, "screen": "mockup", "language": "fr"},
+  {"id": "r14", "words": "Send it.", "expect": [{"not": "show_on_mockup"}], "screen": "mockup"},
+  {"id": "R14", "words": "Envoie-la.", "expect": [{"not": "show_on_mockup"}], "screen": "mockup", "language": "fr"},
+  {"id": "r15", "words": "Show me the dark theme.", "expect": {"command": "show_on_mockup"}, "screen": "document"},
+  {"id": "R15", "words": "Montre-moi le thème sombre.", "expect": {"command": "show_on_mockup"}, "screen": "document", "language": "fr"},
+  {"id": "r16", "words": "Show me the first note.", "expect": {"command": "show_note"}, "screen": "mockup"},
+  {"id": "R16", "words": "Montre-moi la première note.", "expect": {"command": "show_note"}, "screen": "mockup", "language": "fr"},
+  {"id": "r17", "words": "Show what happens if I don't click.", "expect": {"command": "show_on_mockup"}, "screen": "mockup"},
+  {"id": "R17", "words": "Montre quand le paiement ne passe pas.", "expect": {"command": "show_on_mockup"}, "screen": "mockup", "language": "fr"},
+  {"id": "r18", "words": "Not connected.", "expect": {"command": "show_on_mockup"}, "screen": "mockup", "asked": "What should the mockup show?", "history": [{"words": "Show me that.", "said": "(about the open mockup)"}]},
+  {"id": "R18", "words": "Pas de réseau.", "expect": {"command": "show_on_mockup"}, "screen": "mockup", "asked": "Qu'est-ce que la maquette doit montrer ?", "history": [{"words": "Montre-moi ça.", "said": "(about the open mockup)"}], "language": "fr"}
+]
 }

@@ -66,6 +66,7 @@ const barText = (text, detail) => {
  * @param {(channel: string, arg?: unknown) => Promise<any>} deps.rpc
  * @param {(slug: string) => Promise<string|null>} deps.summaryOf
  * @param {(question: object) => Promise<object>} deps.lookup  the answer to a question about a project (lookup.mjs)
+ * @param {(a: { words: string, options: object[] }) => Promise<object>} [deps.pick]  the second choice about the open mockup (mockup.mjs)
  * @param {() => Promise<{slug: string, name: string}[]>} deps.projects
  * @param {(entry: object) => void} deps.log
  * @param {"en"|"fr"} [deps.language]  what Manta says (text.mjs)
@@ -77,7 +78,7 @@ const barText = (text, detail) => {
  * @param {(questionId: string) => Promise<void>} [deps.classify]  the settle check's classification of a stored question
  * @param {object} [deps.records]  what the box's own records say moved (records.mjs), for the commands
  */
-export function createCall({ callId, socket, openService, choose, commands, rpc, summaryOf, lookup, projects, log, clock = realClock, onEnd = () => {}, language = "en", translate = null, redactor = null, answers = null, classify = async () => {}, records = null }) {
+export function createCall({ callId, socket, openService, choose, pick, commands, rpc, summaryOf, lookup, projects, log, clock = realClock, onEnd = () => {}, language = "en", translate = null, redactor = null, answers = null, classify = async () => {}, records = null }) {
   const t = textsFor(language);
   const endMessage = (code) => (code === "service_refused" || code === "service_lost" ? t.serviceStopped : t.ends[code] ?? t.ends.user);
   let screen = { view: "other", project: null, page: null };
@@ -669,7 +670,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       screen, projects: list, callId, turn: r.id, at: turn.endAt, t, log, language, talk, clock, records, callSignal: callAbort.signal,
       words: prior ? `${prior} ${words}` : words,
       translate: translate ? (text) => translate(text, list.map((p) => p.name)) : null,
-      rpc, summaryOf, lookup, window: inWindow, answers, classify,
+      rpc, summaryOf, lookup, pick, window: inWindow, answers, classify,
       hold: (card) => hold(card, turn, command.name),
       speak: (text, options) => speakAnswer(turn, text, options),
       show: (text) => showAnswer(turn, text),

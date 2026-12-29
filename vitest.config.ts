@@ -37,6 +37,7 @@ export default defineConfig({
       "src/cli/**", // node:test (the manta entry point)
       "src/worker/**/*.test.mjs", // node:test
       "scripts/**",
+      "docs/reviews/evidence/**", // probes a review ran by hand, node:test among them
       "tests/worker-conformance/**", // node:test and its own runner
       ".claude/**",
       "video/**",

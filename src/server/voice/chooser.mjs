@@ -26,7 +26,13 @@ const RESULTS = [
   { name: "not_for_manta", description: "Talk with someone else, fillers, thinking aloud: nothing is asked of the app.", input: object() },
 ];
 
-const RULES = [
+// The open mockup's two rules: sent only with its command, while a page is open.
+const MOCKUP_RULES = [
+  "A request to change the design is never show_on_mockup: moving, resizing, recolouring, rewording, adding or deleting something is not switching what the mockup shows.",
+  `If the question Manta just asked is "${TEXTS.en.mockupWhich}" or "${TEXTS.fr.mockupWhich}", a reply that names something to show is show_on_mockup.`,
+];
+
+const rulesFor = (pageOpen) => [
   "You turn what a user just said to a voice assistant of his work app into one tool call.",
   "Call one command, or one of no_such_command, unclear, not_for_manta. Always call a tool; write no text.",
   "Only the NEW words are a request. Earlier words were already handled; never run them again. They only help you understand a reply to the question Manta asked.",
@@ -34,6 +40,7 @@ const RULES = [
   "Use a command only when it does exactly what was asked. Never use the nearest command for something else: a request to remove, clear, archive, rename, edit or stop a task that no command does is no_such_command.",
   "A command is exact about its object too: opening some other thing inside a project is not opening the project. When the action asked for is one no command does, it is no_such_command even if what it applies to is vague: ask only when a command could do it.",
   "A negation around an action (\"don't send the notes\") is unclear, never the action.",
+  ...(pageOpen ? MOCKUP_RULES : []),
   "Words are speech recognition and may be slightly wrong: match project names, and their other names, by sound. Use a project name exactly as listed, without what is in brackets.",
   "A message or note text is made of the user's own words, shortened at most: never add words he did not say.",
   "What moved, was done, was merged or went live is ask_all_projects only when he says all or my projects, or when `currentProject` and `lastProjectTalkedAbout` are both null. Otherwise it is ask_project, also when he names no project. A question that names a project is never ask_all_projects.",
@@ -57,12 +64,17 @@ const FRENCH_RULES = [
 
 /** The request body for the small model (Meta supports only the default `tool_choice`, "auto"; a reply with no call is a question). `commands`: the entries offered; `projects`: [{ slug, name }]; `history`: [{ words, said }]. */
 export function buildRequest({ commands, words, screen, projects, history = [], question = null, behind = null, lastProject = null, shown = null, language = "en" }) {
+  // a mockup can only be switched on an open page: with none, the request is the one without the command (more commands, more wrong choices)
+  const pageOpen = Boolean(screen.page);
+  const offered = commands.filter((c) => !c.fallback && (pageOpen || c.name !== "show_on_mockup"));
+  const rules = rulesFor(pageOpen);
   const nameOf = (slug) => projects.find((p) => p.slug === slug)?.name ?? null;
   const data = {
     view: screen.view,
     currentProject: nameOf(screen.project),
     lastProjectTalkedAbout: nameOf(lastProject),
-    page: screen.page ? { title: screen.page.title, openNote: screen.page.current, notes: screen.page.notes } : null,
+    // of the version on screen, only whether it has controls: nothing written in the page reaches this request
+    page: screen.page ? { title: screen.page.title, openNote: screen.page.current, notes: screen.page.notes, mockupHasControls: screen.page.shown?.controls === true } : null,
     openQuestion: shown ? { text: shown.text, options: shown.options.map((o) => o.label) } : null,
     // what Manta said may quote a summary or a page title, so the exchanges and its question are data too
     earlierExchangesAlreadyHandled: history.slice(-HISTORY_MAX).map((h) => ({ user: h.words, manta: h.said })),
@@ -75,8 +87,8 @@ export function buildRequest({ commands, words, screen, projects, history = [], 
     store: false,
     parallel_tool_calls: false,
     // the fallback is run by the desk for no_such_command: it isn't the model's to call
-    tools: [...commands.filter((c) => !c.fallback), ...RESULTS].map((c) => ({ type: "function", name: c.name, description: c.description, parameters: c.input, strict: false })),
-    instructions: language === "fr" ? `${RULES}\n${FRENCH_RULES}` : question === TEXTS.en.sendOrNot ? `${RULES}\n${YES_TO_SEND}` : RULES,
+    tools: [...offered, ...RESULTS].map((c) => ({ type: "function", name: c.name, description: c.description, parameters: c.input, strict: false })),
+    instructions: language === "fr" ? `${rules}\n${FRENCH_RULES}` : question === TEXTS.en.sendOrNot ? `${rules}\n${YES_TO_SEND}` : rules,
     input: [
       `Projects: ${projects.map(labelOf).join(", ") || "(none)"}`,
       `<data>${JSON.stringify(data).replaceAll("<", "\\u003c")}</data>`, // so nothing in it can close the block
@@ -192,6 +204,27 @@ const ALL_WORDS = new Set(["all", "both", "every", "everything", "them", "tout",
 const ALL_PHRASES = /\b(?:the notes|les notes|les deux|envoie les|envoyer les|envoyez les)\b/;
 
 export const SEND_OR_NOT = TEXTS.en.sendOrNot;
+
+// "Don't show…", for the open mockup. Only an order not to show is refused; what describes the screen isn't an order. So: a negation on the
+// showing verb itself, not any negation; nothing after "when / if / where / who" ("show what happens if I don't click"); "passe" only with a
+// destination ("le paiement ne passe pas" is an error screen); a leading "pas" / "not" only alone or before "that", "le"… ("not connected").
+// Over `normalized` words, which have no accents and split "n'affiche".
+const SHOW_EN = "(?:show|see|press|click|switch|open|put|set|go|use|display)";
+const PASSE = "passe[srz]?(?= (?:(?:le|la|les) )?(?:pas|jamais) (?:\\S+ ){0,3}(?:a|au|aux|en|sur)\\b)";
+const SHOW_FR = `(?:montre[srz]?|affiche[srz]?|mets?|mettez|mettre|${PASSE}|appuie[sz]?|appuyez|appuyer|clique[srz]?|veux|voulez)`;
+const REFUSES_SHOWING = [
+  `\\b(?:don't|dont|do not|never) (?:(?:please|ever|me|want|to) )*${SHOW_EN}\\b`,
+  `\\b(?:ne|n') (?:(?:me|te|le|la|les|l'|m'|t'|en|y|lui|leur|nous|vous|un|une|des|du|moi) )*${SHOW_FR}\\b`,
+  // "s'affiche pas" says what a screen does, it isn't an order
+  `(?<!\\b(?:s'|se) )\\b${SHOW_FR} (?:(?:moi|le|la|les) )?(?:pas|jamais)\\b`,
+  "^surtout pas\\b",
+  "^(?:not|pas)(?: (?:the|that|this|these|those|it|le|la|les|l'|ca|cela|ce|cet|cette|ces|c'|celui|celle|ceux|celles)(?= |$)|$)",
+].map((pattern) => new RegExp(pattern));
+const DESCRIBES = /(?:^| )(?:when|if|where|who|quand|lorsqu\S*|si|ou|qui)(?= |$)/;
+const refusesShowing = (words) => {
+  const [order] = words.join(" ").split(DESCRIBES);
+  return REFUSES_SHOWING.some((re) => re.test(order));
+};
 
 // What counts against sending in his newest words: a negation, or words that decline.
 const DECLINE_PHRASES = /\b(?:leave it|never ?mind|forget it)\b/g;
@@ -511,6 +544,7 @@ export function checkChoice(choice, { words, latest = words, question = null, pr
   const { args } = choice;
   const unclear = (question) => ({ kind: "unclear", question });
   if (choice.name === "answer_question") return checkAnswer(choice, { latest, shown, t });
+  if (choice.name === "show_on_mockup" && refusesShowing(newest)) return { kind: "unclear", question: t.mockupWhich, drop: true };
   // "Send it or not?" is answered once: unless his next words are a clear yes, they are judged on their own.
   const alone = answering && !clearYes(newest, language);
   const said = alone ? newest : normalized(words);

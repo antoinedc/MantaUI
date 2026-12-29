@@ -26,10 +26,12 @@ export const TRANSCRIPT_INDEX_FILE = ["knowledge", "search-index.sqlite"];
 
 const DEFAULTS = Object.freeze({
   syncBatch: 500,
-  // Gap after a batch that indexed something (catching up / new activity) and after one that
-  // found nothing new (the cyclic re-read of history is hash-gated: cheap, so slow is fine).
+  // Until the index is caught up: the gap after a batch that indexed something, and after one that found nothing new,
+  // each pass re-reading a slice of history. Once caught up: a pass every `idleGapMs` (sooner only after a full batch
+  // of new rows) and a history slice at most every `historyGapMs` — the re-read is costly (seconds of CPU and disk).
   busyGapMs: 2_000,
   idleGapMs: 30_000,
+  historyGapMs: 2 * 60_000,
   errorGapMs: 60_000,
   unsupportedGapMs: 60 * 60_000,
   syncTimeoutMs: 15 * 60_000,
@@ -82,6 +84,9 @@ export function createTranscriptIndex(deps = {}) {
   let stopped = false;
   let timer = null;
   let last = null; // the last sync outcome, for status()
+  let caughtUp = false; // as the index last said
+  let fullBatch = false; // the last pass left new rows behind: the next one reads only new rows
+  let historyAt = -Infinity; // start of the last pass that read history
 
   function failAll(slot, error) {
     for (const [, p] of slot.pending) {
@@ -161,14 +166,23 @@ export function createTranscriptIndex(deps = {}) {
   async function syncOnce() {
     try {
       const ids = await internalIds();
-      const result = await call("sync", "sync", { limit: cfg.syncBatch, internalIds: ids }, cfg.syncTimeoutMs);
+      const startedAt = Date.now();
+      const history = !caughtUp || (!fullBatch && startedAt - historyAt >= cfg.historyGapMs);
+      const result = await call("sync", "sync", { limit: cfg.syncBatch, internalIds: ids, history }, cfg.syncTimeoutMs);
       last = { at: Date.now(), status: result?.status ?? "unknown", coverage: result?.coverage ?? null, size: result?.size ?? null, detail: result?.detail ?? null };
       if (result?.status === "unsupported" || result?.status === "source_unavailable") return { ok: false, gapMs: cfg.unsupportedGapMs, result };
       if (result?.status !== "ok") return { ok: false, gapMs: cfg.errorGapMs, result };
       const p = result.scanned?.parts ?? {};
       // An older index file is being upgraded (evidence_rows backfill): the next chunk is due soon.
-      const changed = (p.indexed ?? 0) + (p.removed ?? 0) > 0 || result.backfill?.done === false;
-      return { ok: true, gapMs: changed ? cfg.busyGapMs : cfg.idleGapMs, result };
+      const upgrading = result.backfill?.done === false;
+      if (!upgrading) {
+        if (history) historyAt = startedAt;
+        caughtUp = result.caughtUp === true;
+        fullBatch = caughtUp && result.newFull === true;
+      }
+      const changed = (p.indexed ?? 0) + (p.removed ?? 0) > 0;
+      const soon = upgrading || (caughtUp ? fullBatch : changed);
+      return { ok: true, gapMs: soon ? cfg.busyGapMs : cfg.idleGapMs, result };
     } catch (e) {
       last = { at: Date.now(), status: "error", detail: String(e?.message ?? e) };
       log("[transcriptIndex] sync failed:", e?.message ?? e);

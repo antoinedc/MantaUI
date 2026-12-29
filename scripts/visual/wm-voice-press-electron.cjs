@@ -8,7 +8,7 @@
 //
 // Checks: docs/screens/servers/freestyle-mockup.html, its controls read by the box, goes to "Sandbox limit reached" and to the dark theme (checked on what is visible); a click after the words
 // presses nothing. On a page with boards: boards dragged away are brought back; Move and Comment let the press through; a text being typed refuses it; its preview is still there afterwards. "Showing" means visible: the owner review's two pages
-// (docs/reviews/evidence/mockups-by-voice-v1-2026-12-29/), a folded panel inside a board dragged away, a drawer beside a box that only clips, and Full size. Exits 1 on a failed check.
+// (docs/reviews/evidence/mockups-by-voice-v1-2026-12-29/), a smooth-scrolling carousel and side panel (…-v1-round-2-2026-12-29/more.html), a folded panel inside a board dragged away, a drawer beside a box that only clips, and Full size. Exits 1 on a failed check.
 
 const { app, BrowserWindow } = require("electron");
 const { execFileSync } = require("node:child_process");
@@ -121,6 +121,8 @@ app.whenReady().then(async () => {
   const evidence = (name) => fs.readFileSync(path.join(ROOT, "docs/reviews/evidence/mockups-by-voice-v1-2026-12-29", name), "utf8");
   const common = await pageOf("7".repeat(64), evidence("common.html"));
   const rooted = await pageOf("8".repeat(64), evidence("boards.html"));
+  // the second round's page: a carousel and a side panel that only clip, in a page that scrolls smoothly
+  const smooth = await pageOf("4".repeat(64), fs.readFileSync(path.join(ROOT, "docs/reviews/evidence/mockups-by-voice-v1-round-2-2026-12-29/more.html"), "utf8"));
   const folded = await pageOf("9".repeat(64), FOLDED);
 
   const win = new BrowserWindow({ show: true, width: 1500, height: 940, webPreferences: { sandbox: false, contextIsolation: true, preload: path.join(ROOT, "out/preload/index.mjs") } });
@@ -293,6 +295,15 @@ app.whenReady().then(async () => {
     const before = await hits();
     const second = await ask(action(name));
     check(`${what}, asked again: already, nothing pressed`, second === "already" && (await hits()) === before, JSON.stringify({ second, hits: await hits() }));
+  }
+
+  for (const [name, what] of [["slide", "a carousel that clips and scrolls smoothly"], ["side", "a panel parked beside a smooth page that hides sideways overflow"]]) {
+    await open(smooth);
+    const verdict = await ask(action(name));
+    await sleep(1200);
+    const visible = await onScreen(`[data-result="r-${name}"]`);
+    check(`${what}: pressed, done, and still visible 1.2 s later`, verdict === "done" && (await hits()) === name && visible, JSON.stringify({ verdict, visible, hits: await hits() }));
+    await shot(`smooth-${name}`);
   }
 
   await open(folded);
