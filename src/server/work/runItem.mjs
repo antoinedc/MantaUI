@@ -281,7 +281,7 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
       if (!job) { settleGone(live.job_id); continue; }
       if (ENDED.has(job.status)) { runEnded(job); continue; }
       if (liveStatusOf(job) !== live.status) seam.tx(() => run(SQL.refreshRun, liveStatusOf(job), Number(job.startedAt) || now(), jobModelOf(job), job.childSessionID ?? null, job.branch ?? null, job.id), { projects: [live.project_slug] });
-      else if (live.model == null && jobModelOf(job)) seam.tx(() => run(SQL.learnModel, jobModelOf(job), job.id), { projects: [live.project_slug] }); // Auto's run turned out to run on this
+      else if (live.model == null && jobModelOf(job)) seam.tx(() => run(SQL.learnModel, jobModelOf(job), job.id), { projects: [live.project_slug] }); // none was recorded at launch: this is what it ran on
     }
     let bound = 0;
     for (const job of records) {
