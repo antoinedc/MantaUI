@@ -282,7 +282,7 @@ export function carryForward(prevSnapshots, adapterId, nowMs, maxAgeMs = MAX_CAR
  * Is this reading still worth showing after `nowMs`? Young enough, OR it holds a
  * used-up window whose reset is still ahead: that window stays used up until
  * its reset whatever happens to the polls (#96 — a lost reading reads as "no
- * limit", and Auto then picks the very provider that refuses work).
+ * limit", and the very provider that refuses work reads as usable).
  */
 function isCarryable(snap, nowMs, maxAgeMs = MAX_CARRY_FORWARD_MS) {
   if (nowMs - snap.fetchedAt <= maxAgeMs) return true;

@@ -6312,8 +6312,8 @@ export function createAgentsEngine({
     const wantScripts = !rec.scriptReview && changesScripts(rec);
     const wantContent = !rec.contentReview && needsContentReview(rec);
     if (!wantScripts && !wantContent) return;
-    // The model being checked is the one the round ACTUALLY ran on (the task record has it, Auto's pick included); the Architect's
-    // configured model is only the fallback (it is empty on Auto, so on its own it would exclude nothing).
+    // The model being checked is the one the round ACTUALLY ran on (the task record has it); the Architect's
+    // configured model is only the fallback.
     const originJob = rec.origin?.kind === "job" ? ((await readJobsStrict()) ?? []).find((j) => j.id === rec.origin.jobId) : null;
     const architectModel = jobModelOf(originJob) ?? (await scan()).entries.find(isArchitect)?.meta?.model ?? null;
     let verdict = null;
@@ -7832,7 +7832,7 @@ export function createAgentsEngine({
     }
   }
 
-  /** The models the profile's Model select offers: the ones the user approved for subagents. Unreadable → none (the select then offers only Auto and the current one). */
+  /** The models the profile's Model select offers: the ones the user approved for subagents. Unreadable → none (the select then offers only the current one). */
   async function approvedModels() {
     try {
       const list = typeof listApprovedModels === "function" ? await listApprovedModels() : [];

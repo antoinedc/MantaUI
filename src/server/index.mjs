@@ -1375,7 +1375,7 @@ const { stop: stopUsagePoller, tick: usagePollerTick } = startUsagePoller(bus, {
   onUnauthorized: usageOnUnauthorized,
   onSeatSignedOut: (args) => claudeSeatHealth.onSignedOut(args),
   onSeatOk: (args) => claudeSeatHealth.onSeatOk(args),
-  // A Go key the usage call rejects (401 / 403) reaches the Accounts row and Auto through the account health.
+  // A Go key the usage call rejects (401 / 403) reaches the Accounts row and launches through the account health.
   onReading: async ({ adapterId, ...reading }) => {
     const providerID = await providerIDForAdapter(adapterId);
     return providerID ? providerHealth.noteUsageRead({ providerID, ...reading }) : undefined;

@@ -2144,16 +2144,16 @@ export function buildHandlers({
 
     // BET-1250: the Accounts list's per-provider health snapshot. The renderer
     // builds its rows from usage readings + subscription status + the health
-    // states below — the same providerHealth engine that gates the router, so
-    // "what the UI shows" can never drift from "what blocks Auto" (one gate).
+    // states below — the same providerHealth engine that gates a launch, so
+    // "what the UI shows" can never drift from "what blocks a model" (one gate).
     // Degrades to { providers:{}, endpoints:{} } when the engines aren't wired
-    // (routing inert) — never throws. `retryInMs` is present only while a
+    // — never throws. `retryInMs` is present only while a
     // provider or endpoint is rate-limited.
     // BET-1537 (S5, §W9): the response gains the per-ENDPOINT detail map
     // (`endpoints`, keyed "providerID/modelID" — the resolved state, the
     // rate-limit deadline, and the last failure's reason) next to the
     // provider facade map (`providers`), both read from the ONE health
-    // engine, so the row/model badges cannot disagree with what blocks Auto.
+    // engine, so the row/model badges cannot disagree with what blocks a model.
     "accounts:health": async () => {
       const empty = { providers: {}, endpoints: {} };
       if (!providerHealth || typeof providerHealth.all !== "function") return empty;

@@ -1550,9 +1550,8 @@ async function routableCatalog(deps) {
 }
 
 /**
- * Resolve a caller-NAMED delegate `model` (BET-1275 11b). A named model is the
- * OFF SWITCH for Auto routing — the caller decided, and Auto only ever fills
- * silence — so the caller's choice is honoured verbatim and never routed over.
+ * Resolve a caller-NAMED delegate `model` (BET-1275 11b). The caller decided,
+ * so the choice is honoured verbatim.
  *
  * A named model must STILL respect the user's Sub ticks (rule 3): the value is
  * validated against the SUB-ticked (routable) catalogue

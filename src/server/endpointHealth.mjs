@@ -9,7 +9,7 @@
 // excludes the pair):
 //
 //   ACCOUNT (keyed by providerID)   — credential/billing states:
-//     out-of-credit  HTTP 402       excluded from Auto (never manual);
+//     out-of-credit  HTTP 402       unusable for a new launch;
 //                                   recovers ONLY by evidence
 //     unauthorized   HTTP 401       excluded after the SECOND consecutive
 //                                   observed 401 (arming counter, §4.5a);
@@ -684,9 +684,9 @@ export function createEndpointHealth({
    * register holds one, and the WINDOW ACTIVITY the aggregates already
    * carry: last success, attempts and success rate in the window (the very
    * measure deriveEndpointState uses for `degraded` — probe evidence
-   * excluded, exactly like routing sees it). The renderer renders this next
-   * to model names, so "what the UI shows" cannot drift from "what blocks
-   * Auto" (one gate).
+   * excluded, exactly like a launch sees it). The renderer renders this next
+   * to model names, so "what the UI shows" cannot drift from "what blocks a
+   * model" (one gate).
    */
   function endpointDetail() {
     const out = {};
@@ -1037,8 +1037,8 @@ export function createEndpointHealth({
   /**
    * A usage read of an opted-in provider (`reportsHealth`, usage.mjs `onReading`) as
    * account evidence: a 401 or 403 makes the account `unauthorized` (the Accounts row
-   * and Auto already read it: the row shows the reconnect state, Auto skips every
-   * model of the provider), a good reading clears it. Only a state THIS path set
+   * and launches already read it: the row shows the reconnect state, no model of
+   * the provider is usable), a good reading clears it. Only a state THIS path set
    * (`source: "usage"`) is cleared by it, and a billing state is never overwritten.
    * Any other failure (5xx, network) is no evidence either way.
    */

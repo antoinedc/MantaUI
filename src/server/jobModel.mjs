@@ -1,7 +1,7 @@
 // The model a task ran on, read off its record: "provider/model", or null when nothing was recorded.
 //
-// Three places hold it, newest knowledge first: `launch.model` (what the round was actually sent on, the model Auto routing picked
-// included), then `requestedModel` / `model` (the one the caller named). A continuation carries `launch.model` forward, so the
+// Three places hold it, newest knowledge first: `launch.model` (what the round was actually sent on, one Manta chose on an older
+// record included), then `requestedModel` / `model` (the one the caller named). A continuation carries `launch.model` forward, so the
 // newest round of a task always answers for the task.
 
 const key = (m) => (m && typeof m.providerID === "string" && m.providerID && typeof m.modelID === "string" && m.modelID ? `${m.providerID}/${m.modelID}` : null);

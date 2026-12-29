@@ -355,7 +355,7 @@ try {
   const e503 = await opencodeGoAdapter.fetch({ readKey, fetchImpl: toMock }).catch((e) => e);
   check("AC5: a failed read throws (the poller then keeps the last reading, never 0%)", e503?.status === 503);
 
-  // ---- a key the usage read refuses reaches the row and Auto (AC6) ----
+  // ---- a key the usage read refuses reaches the row and launches (AC6) ----
   const healthDir = await mkdtemp(join(tmpdir(), "go-health-"));
   const healthClock = () => Date.now();
   const attempts = createEndpointAttemptRecorder({
@@ -381,15 +381,15 @@ try {
   try {
     mock.setUsage(200, usageBody());
     await healthPoller.tick();
-    // The poller reports a reading's health without holding the tick, so wait for the row / Auto to follow.
+    // The poller reports a reading's health without holding the tick, so wait for the row and the usability answer to follow.
     const settles = (what, ok) => until(what, async () => ok(await goRow(), await goUsable()), 10_000, 200).then(() => true, () => false);
-    check("AC6: a good usage read leaves the row on its reading and Auto free to use Go", await settles("the reading", (r, usable) => r.text === "5h 30%" && usable), JSON.stringify(await goRow()));
+    check("AC6: a good usage read leaves the row on its reading and Go usable", await settles("the reading", (r, usable) => r.text === "5h 30%" && usable), JSON.stringify(await goRow()));
     mock.setUsage(401, UNAUTHORIZED_FIXTURE);
     await healthPoller.tick();
-    check("AC6: a usage 401 shows the reconnect state on the row (Disconnect, with the key hint) and Auto skips every Go model", await settles("the 401 state", (r, usable) => r.text === "Sign-in expired" && r.control === "disconnect" && !usable), JSON.stringify(await goRow()));
+    check("AC6: a usage 401 shows the reconnect state on the row (Disconnect, with the key hint) and every Go model is unusable", await settles("the 401 state", (r, usable) => r.text === "Sign-in expired" && r.control === "disconnect" && !usable), JSON.stringify(await goRow()));
     mock.setUsage(403, { type: "error", error: { type: "EntitlementError", message: "OpenCode Go subscription required." } });
     await healthPoller.tick();
-    check("AC6: a usage 403 shows the provider's message on the row and Auto skips every Go model", await settles("the 403 state", (r, usable) => r.text === "OpenCode Go subscription required." && !usable), JSON.stringify(await goRow()));
+    check("AC6: a usage 403 shows the provider's message on the row and every Go model is unusable", await settles("the 403 state", (r, usable) => r.text === "OpenCode Go subscription required." && !usable), JSON.stringify(await goRow()));
     mock.setUsage(503, { error: "down" });
     await healthPoller.tick();
     await sleep(1000);
