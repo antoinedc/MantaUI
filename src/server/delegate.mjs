@@ -8683,7 +8683,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     const withResearch = specialist && !architect && baseChosen ? withResearchToolAllows(baseChosen) : baseChosen;
     // a job in its own worktree publishes and fetches through Manta (also under a grant list edited on the approval card)
     const withGit = !architect && !readOnly && input?.isolation === "worktree" && withResearch ? withGitToolAllows(withResearch) : withResearch;
-    // (not a task started with explicit tool grants: those keep what they were granted. `input.secretTools`: a relaunch of a task that had them)
+    // (not a task started with explicit tool grants: those keep what they were granted. `input.secretTools`: a specialist's task
+    // started with the standard grants (agents.mjs `startSpecialistTask`), or a relaunch of a task that had the tools)
     const secretTools = specialist && !architect && !readOnly && input?.isolation === "worktree" && (!input?.permission || input?.secretTools === true) && !!withGit && hasShell(withGit);
     const basePermission = secretTools ? withToolAllows(withGit, SECRET_TOOLS) : withGit;
     // A specialist's autonomy denies are appended ONCE, last, after the base selection (caller ruleset → approval-resolved

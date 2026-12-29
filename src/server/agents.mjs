@@ -3483,7 +3483,10 @@ export function createAgentsEngine({
     return { stored };
   }
 
-  /** Writers use the box's approval setting and server-owned grants, regardless of who starts the task. */
+  /**
+   * Writers use the box's approval setting and server-owned grants, regardless of who starts the task. Those grants are the
+   * standard ones, not a narrowing someone asked for, so the task gets the secret tools (while its grants keep a shell).
+   */
   async function startSpecialistTask(job, writer) {
     if (!writer) return delegate.startJob(job);
     let trustMode = false;
@@ -3492,7 +3495,7 @@ export function createAgentsEngine({
     } catch {
       trustMode = false; // unreadable settings: ask
     }
-    return delegate.startJobWithApproval({ ...job, tools: WORKTREE_AGENT_GRANTS.map((g) => ({ ...g })), trustMode });
+    return delegate.startJobWithApproval({ ...job, tools: WORKTREE_AGENT_GRANTS.map((g) => ({ ...g })), trustMode, secretTools: true });
   }
 
   /** What the topics' floor reads off a handoff: the topic it names (already checked) and the user message its turn answers. */
@@ -4385,6 +4388,8 @@ export function createAgentsEngine({
     const restored = { ...input };
     const flags = input?.autonomyFlags;
     if (flags && typeof flags === "object") restored.autonomy = { load: () => autonomyPolicy(), check: (policy) => autonomyCheck(policy, { writer: flags.writer === true, handoff: flags.handoff === true }) };
+    // (a writer queued before it said so itself: it was started with the standard grants, see `startSpecialistTask`)
+    if (flags?.writer === true) restored.secretTools = true;
     const owner = input?.chatOwner;
     if (owner && typeof owner.sessionID === "string" && typeof owner.slug === "string") restored.admit = chatOwnershipCheck(owner.sessionID, owner.slug);
     return restored;
