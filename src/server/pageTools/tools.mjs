@@ -679,7 +679,8 @@ export function toolsKit(window, document, parent, canvas) {
     glass(t);
     ink(t);
     selection(t);
-    box(ui.hov, hovered && shown(hovered) && !edit ? hovered.getBoundingClientRect() : null);
+    var outlined = gesture && gesture.kind === "move" && gesture.started ? gesture.into : hovered;
+    box(ui.hov, outlined && shown(outlined) && !edit ? outlined.getBoundingClientRect() : null);
     if (!(gesture && gesture.kind === "move" && gesture.started)) ui.drop.hidden = true;
     dock();
   }
@@ -791,12 +792,12 @@ export function toolsKit(window, document, parent, canvas) {
       var zoom = deps.ink.zoomOf(g.el.closest("[data-manta-board]"));
       g.el.style.setProperty("translate", dx / zoom + "px " + dy / zoom + "px", "important");
       var s = (g.slot = deps.parts.slotAt(e.clientX, e.clientY, g.el));
-      draw();
       var seen = s && !deps.parts.same(g.el, s);
+      g.into = seen && s.p.closest("[data-manta-board]") ? s.p : null; // outlined while it is dragged over
+      draw();
       ui.drop.hidden = !seen;
       if (!seen) return;
       var p = s.p.getBoundingClientRect(), a = s.prev && s.prev.getBoundingClientRect(), b = s.next && s.next.getBoundingClientRect();
-      if (s.p.closest("[data-manta-board]")) box(ui.hov, p);
       if (s.ax === "y") {
         var y = a && b ? (a.bottom + b.top) / 2 : a ? Math.min(a.bottom + 4 * zoom, p.bottom - 2) : b ? Math.max(b.top - 4 * zoom, p.top + 2) : p.top + p.height / 2;
         ui.drop.style.cssText = "left:" + (p.left + 4) + "px;top:" + (y - 1) + "px;width:" + Math.max(0, p.width - 8) + "px;height:2px";

@@ -444,7 +444,7 @@ for (const [label, extra, init] of [["mouse 1280", {}], ["dark 1280", { colorSch
   await t.log();
   const before = await names(t, A + ".body");
   await t.page.mouse.move(r.cx, r.cy); await t.page.mouse.down(); await t.page.mouse.move(r.cx, r.cy + 20, { steps: 4 }); await t.page.mouse.move(r.cx, btn.y + 3, { steps: 8 }); await t.wait();
-  check(label + ": dragging: a line shows the place, the order is untouched", (await ui(t, ".drop").isVisible()) && (await names(t, A + ".body")) === before && (await t.log()).length === 0);
+  check(label + ": dragging: a line shows the place, its container is outlined, the order is untouched", (await ui(t, ".drop").isVisible()) && (await ui(t, ".hov").isVisible()) && (await names(t, A + ".body")) === before && (await t.log()).length === 0);
   await t.page.mouse.up(); await t.wait(350);
   check(label + ": dropped: the meter is after the list, still selected", (await names(t, A + ".body")) === "rows>meter>go>foot" && (await SEL(t)) !== "", await names(t, A + ".body"));
   await t.key("ArrowDown");
@@ -474,6 +474,7 @@ for (const [label, extra, init] of [["mouse 1280", {}], ["dark 1280", { colorSch
   r = await t.rect(B + ".pill"); await t.click(r.cx, r.cy);
   await one(t, label + ": a comment is one note at the element", "note", ["where the click was", (m) => !!m.target && Math.abs(m.x - r.cx) <= 1]);
   // draw
+  check(label + ": the kinds of mark show only while Draw is on", !(await t.button("arrow").isVisible()) && (await t.send({ tool: "pen" }), await t.button("arrow").isVisible()));
   for (const [kind, from, to] of [["pen", ".meter", ".go"], ["arrow", ".title", ".rows"], ["box", ".more", null]]) {
     await t.send({ tool: kind });
     const s = await t.rect(`[data-manta-board="Board C"] ${from}`), e = to && (await t.rect(`[data-manta-board="Board C"] ${to}`));
@@ -559,6 +560,9 @@ for (const [label, extra, init] of [["mouse 1280", {}], ["dark 1280", { colorSch
   await t.key("ArrowRight"); await t.key("Enter");
   check("keys: Enter turns Move on and hands the keys to the canvas", (await t.page.evaluate(() => window.app.tool)) === "move" && (await focused(t)) === "surface", await focused(t));
   check("keys: focus is visible on the canvas", await inUi(t, (root) => getComputedStyle(root.querySelector(".glass")).outlineStyle !== "none"));
+  await t.key("Tab");
+  check("keys: with a tool on, Tab skips the mockup's own controls", (await focused(t)) !== "page:BUTTON" && !(await t.frame.evaluate(() => document.activeElement.classList.contains("go"))), await focused(t));
+  await inUi(t, (root) => root.querySelector(".surface").focus());
   const chain = [];
   // two boxes go by the same word, so what is selected is told apart by where it is
   const spot = async () => (await SEL(t)) + " " + (await inUi(t, (root) => root.querySelector(".sel").getAttribute("style")));
