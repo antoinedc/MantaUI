@@ -402,12 +402,19 @@ const FAULTING = `<!doctype html><body><div data-manta-board="A"><p id="p">Hello
 const TYPING = `<!doctype html><body style="margin:0"><div data-manta-board="A"><div id="panel"><input id="q" oninput="n.textContent=this.value.length"><span id="n">0</span></div><div id="to"><p>Here</p></div></div>
 <div data-manta-board="B" style="display:grid;grid-template-columns:200px 200px;gap:10px;width:410px"><div style="grid-column:1/-1;height:40px">All</div><div id="c1" style="height:60px">One</div><div id="c2" style="height:60px">Two</div><p id="p">Text</p></div></body>`;
 
+// tables whose rows differ only in their first cell, too far from a row's buttons for the words around one to tell it
+const rowsOf = (names, cells) => names.map((n) => `<tr><td>${n}</td>${cells}</tr>`).join("");
+const SERVER = "<td>Ubuntu 24.04</td><td>2 vCPU</td><td>4 GB</td><td>running</td><td><button>Stop</button> <button>Delete</button></td>";
+const PERSON = "<td>Member</td><td>Engineering</td><td>Active today</td><td><button>Edit</button> <button>Remove</button></td>";
+const TABLES = "<!doctype html><body>" + [[["web-preview", "test-runner", "api-gateway"], SERVER], [["web-preview", "test-runner", "api-gateway", "mail-relay", "db-primary"], SERVER], [["Zoe Park", "Liam Ford", "Ana Ruiz", "Mo Chen", "Kit Vale"], PERSON]]
+  .map(([names, cells], i) => `<div data-manta-board="${i}"><h3>Servers</h3><table><tbody>${rowsOf(names, cells)}</tbody></table><p>Foot</p></div>`).join("");
+
 const pageOf = (p) => withEarlyScript(p.html ?? fs.readFileSync(path.join(ROOT, p.file), "utf8"), ENGINE);
 const server = http.createServer((req, res) => {
   const [, kind, name] = req.url.split("/");
   res.setHeader("content-type", "text/html; charset=utf-8");
   if (kind === "host") return res.end(`<!doctype html><body style="margin:0"><iframe sandbox="allow-scripts" src="/page/${name}" style="border:0;width:1440px;height:900px"></iframe>`);
-  const p = name === "faulting" ? { html: FAULTING } : name === "typing" ? { html: TYPING } : PAGES.find((x) => x.name === name);
+  const p = name === "faulting" ? { html: FAULTING } : name === "typing" ? { html: TYPING } : name === "tables" ? { html: TABLES } : PAGES.find((x) => x.name === name);
   res.end(pageOf(p));
 });
 await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
@@ -535,6 +542,36 @@ say("---- typing in a moved panel, and a grid");
     return s && [s.p.getAttribute("data-manta-board"), s.b && s.b.id, s.ax].join();
   });
   check("a drop between two cards under a full-row item lands between them", slot === "B,c2,x", String(slot));
+}
+
+say("---- tables sorted by the page");
+{
+  const frame = await open("tables");
+  const r = await frame.evaluate(() => {
+    const L = window.__engine.locate;
+    const out = { parts: 0, refused: 0, wrong: 0, lost: 0, kept: 0 };
+    for (const body of document.querySelectorAll("tbody")) {
+      const rows = Array.from(body.children);
+      const parts = Array.from(body.querySelectorAll("td, button")).map((el) => ({ el, target: L.describe(el), row: el.closest("tr") }));
+      out.parts += parts.length;
+      out.refused += parts.filter((p) => !p.target).length;
+      // the page redraws its rows: the same markup, in another order
+      const draw = (order) => (body.innerHTML = order.map((tr) => tr.outerHTML).join(""));
+      const rowName = (el) => el.closest("tr").cells[0].textContent;
+      for (const order of [rows.slice().sort((a, b) => a.cells[0].textContent.localeCompare(b.cells[0].textContent)), rows.slice().reverse()]) {
+        draw(order);
+        for (const p of parts) {
+          const hit = p.target && L.here(p.target).el;
+          if (hit && rowName(hit) !== p.row.cells[0].textContent) out.wrong++;
+          else if (hit) out.kept++;
+        }
+        draw(rows);
+        out.lost += parts.filter((p) => p.target && !L.here(p.target).el).length;
+      }
+    }
+    return out;
+  });
+  check("a sorted table: no preview on another row, and each is back with the order", r.parts > 0 && !r.refused && !r.wrong && !r.lost, `${r.parts} parts, refused ${r.refused}, shown on their own row while sorted ${r.kept}, on another row ${r.wrong}, not back ${r.lost}`);
 }
 
 say("---- a page that redraws in answer to us");

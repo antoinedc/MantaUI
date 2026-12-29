@@ -18,10 +18,22 @@ export function openArtifactPage(row: ArtifactRow): void {
   emit();
 }
 
+/** The open panel's say before it closes: null closes at once; otherwise it closes when this resolves true (what is being typed on a mockup is taken in first). */
+type Hold = () => Promise<boolean> | null;
+let hold: Hold | null = null;
+export const setPageHold = (next: Hold | null): void => void (hold = next);
+
 export function closeArtifactPage(): void {
   if (page == null) return;
-  page = null;
-  emit();
+  const closing = page;
+  const close = () => {
+    if (page !== closing) return;
+    page = null;
+    emit();
+  };
+  const wait = hold?.();
+  if (wait) void wait.then((ok) => ok && close());
+  else close();
 }
 
 export const usePageRow = (): ArtifactRow | null => useSyncExternalStore(subscribe, () => page, () => null);

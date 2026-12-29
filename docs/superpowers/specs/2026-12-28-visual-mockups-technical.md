@@ -59,7 +59,8 @@ The example's own checks were not usable here (this box has no fonts, so text ha
 Rules, as for pins today (`pagePins.ts`): the frame accepts only from `parent`; the app accepts only from this frame's own
 window, only the exact keys below, within the caps; anything else is dropped. The page can fake any of them: it can then
 mislead its own feedback and nothing else, because everything that came from a frame is treated as page data (P1.7).
-`mantaPins`, `pin`, `spot`, `esc`, `placed`, `mantaEndSpace`, `open` and `height` keep their shapes (plus 1a's additions).
+`mantaPins`, `pin`, `spot`, `esc`, `placed`, `mantaEndSpace`, `open` and `height` keep their shapes (plus 1a's additions,
+and one optional `mantaPins.open: boolean`, sent on a mockup only: a comment or the notes list is open).
 The new shapes live in one new file, `src/renderer/work/pageTools.ts`.
 
 ```ts
@@ -77,7 +78,8 @@ type Tool = "use" | "move" | "hand" | "text" | "comment" | "pen" | "arrow" | "bo
     ack: number,                      // the last edit seq the app has dealt with, accepted or not
     changes: FrameChange[],           // ≤ 100: this version's unsent changes that have edits or a drawing
     views: FrameViews,                // same value as mantaPins.views (1a)
-    do?: { seq: number, kind: "full" | "unfull" | "go", key?: string } } }
+    do?: { seq: number, kind: "full" | "unfull" | "go" | "settle", key?: string } } }
+                                      // settle: submit what is being typed, then answer {settled: seq}
 type FrameChange = { key: string, n: number, target: Target, edits: Edits | null, draw: Draw | null };  // never the words
 
 // ---- frame → app
@@ -89,6 +91,7 @@ type FrameChange = { key: string, n: number, target: Target, edits: Edits | null
 { note:   { key?: string, target: Target | null, x: number, y: number } } // Comment on a mockup: open the bubble here. null: the whole mockup
 { step:   "undo" | "redo" }                                        // Ctrl/⌘ Z, Shift Z, Y inside the frame
 { fault:  "redraws" }                                              // P2.2: previews are off on this page
+{ settled: number }                                                // the answer to `do: settle`, after any `edit` it caused
 ```
 
 - **The app owns the tool** for one reason: the desktop's main process must refuse the page's links *before* the frame
@@ -98,6 +101,12 @@ type FrameChange = { key: string, n: number, target: Target, edits: Edits | null
   no words, edits or drawing is removed by the app.
 - Text and drags show their own picture until the message whose `ack` ≥ their `seq` arrives. No answer in 1 s: the frame
   falls back to the last list.
+- **Typing is submitted** when the frame loses the focus. Before Send, close or a version switch the app also asks
+  (`do: settle`) and waits for `settled`, at most 1 s. Words typed are accepted even if a newer version or a send
+  arrived meanwhile: they stay as an unsent change.
+- **Esc** inside a mockup: a gesture or typing, the app's comment or list (`mantaPins.open`: the frame sends `esc`), the
+  selection one level out, the tool back to Move, then `esc` as before. An app that never says `open` gets the order
+  it had.
 - **An old box** never answers `canvas`: 1,500 ms after load (the existing `SILENCE_MS`) the app shows today's "Add a note".
   **An old app** never sends `mantaTools`: the frame behaves exactly as today. No version numbers compared.
 - On a page with no board, the app maps the tools onto today's messages: Comment = `mantaPins.mode: true`, Use = `false`.
@@ -251,9 +260,18 @@ frames pass, then everything is measured.
 3. no text at all: same path, same `shape`, same label, and the only one of its `shape` in its board, then and now. A part
    that had a double when described (with words: same tag and words) is found by rule 1 only, and a lone hit among other words
    counts only for a move, between the neighbours it was asked to have. So the quote of a part with a double has no `exact`
-   (with words) or carries a `suffix` (without).
+   (with words) or carries a `suffix` (without), and its `prefix` is not words but a fingerprint of its row.
 
 Several equal hits = not found. Better "couldn't be checked" than a wrong "built".
+
+**On the same version** (the previews), an element found by its path must also be told apart from a copy of it:
+
+- It had a double when described: its row must have the stored fingerprint, computed on the page as delivered (a short hash of
+  what the row says and of its labels, never the words). The row is the box just below the closest one that also holds a
+  double; where another row says the same, the box round them both, so the preview stays only while nothing in it changed.
+- No words: its label and what stands round it must be the stored ones (numbers may tick).
+- A double that appeared after the change was saved (no fingerprint): it must be the only one of them with the stored
+  surrounding words (without words: surrounding words and label).
 
 | Edit | Met when |
 |---|---|

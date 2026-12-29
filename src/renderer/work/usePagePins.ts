@@ -118,13 +118,16 @@ export function usePagePins({ page, frameRef, loaded, shownId, tools }: { page: 
   const viewsJson = JSON.stringify(frameViews(page?.views));
   const viewsRef = useRef(frameViews(page?.views));
   viewsRef.current = frameViews(page?.views);
-  const show = mockup || adding || listOpen || edit !== null;
+  const notesOpen = adding || listOpen || edit !== null;
+  const show = mockup || notesOpen;
+  // (on a mockup the marks are always drawn, so whether something is open is said by itself)
+  const openSaid = mockup ? notesOpen : undefined;
   // the frame is told the mode, whether to draw and the marks whenever any changes, and once the page has loaded
   useEffect(() => {
     if (!loaded) return;
-    frameRef.current?.post({ mantaPins: { mode: adding, show, marks: marksRef.current, ...(viewsRef.current ? { views: viewsRef.current } : {}), ...(reveal ? { reveal } : {}) } });
+    frameRef.current?.post({ mantaPins: { mode: adding, show, marks: marksRef.current, ...(openSaid === undefined ? {} : { open: openSaid }), ...(viewsRef.current ? { views: viewsRef.current } : {}), ...(reveal ? { reveal } : {}) } });
     if (reveal) setReveal(null);
-  }, [frameRef, loaded, adding, show, marksJson, viewsJson, reveal]);
+  }, [frameRef, loaded, adding, show, openSaid, marksJson, viewsJson, reveal]);
 
   const live = useRef({ notes, spots, shown, attaching, adding, listOpen, edit, lineage, retired, placement, views: page?.views });
   live.current = { notes, spots, shown, attaching, adding, listOpen, edit, lineage, retired, placement, views: page?.views };
@@ -357,7 +360,7 @@ export function usePagePins({ page, frameRef, loaded, shownId, tools }: { page: 
  * The page's notes for a voice call: registers what the box's note commands do (`windowCommands.ts`) and tells it the notes on screen.
  * `ready`: the page is on screen and can hold notes. `onSent`: what the composer's Send does after a send.
  */
-export function usePageVoice(pins: ReturnType<typeof usePagePins>, o: { row: ArtifactRow | undefined; page: ArtifactPage | undefined; ready: boolean; audioBase: string | null; onSent: () => void; mockup?: boolean }) {
+export function usePageVoice(pins: ReturnType<typeof usePagePins>, o: { row: ArtifactRow | undefined; page: ArtifactPage | undefined; ready: boolean; audioBase: string | null; onSent: () => void; mockup?: boolean; /** takes in what is being typed on a mockup before a send */ settle?: (() => Promise<unknown>) | null }) {
   const latest = useRef({ pins, ...o });
   latest.current = { pins, ...o };
 
@@ -392,6 +395,7 @@ export function usePageVoice(pins: ReturnType<typeof usePagePins>, o: { row: Art
         const { row, page, audioBase } = latest.current;
         if (!row || !page) return fail("failed", voiceText().pageNotReady);
         const newest = { id: page.latestId, version: page.versions[0]?.version ?? page.version };
+        await latest.current.settle?.();
         let target;
         try {
           target = await window.api.artifactsFeedbackTarget({ id: newest.id });

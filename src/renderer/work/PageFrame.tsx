@@ -42,8 +42,8 @@ export async function openPageLink(href: string): Promise<string | null> {
   return null;
 }
 
-/** What a parent can do with the frame: say something to the page's script, and ask where the frame is (to place a popover over a spot, and to say which rectangle a screenshot may take). */
-export type PageFrameHandle = { post(message: FramePinsMessage | FrameEndSpaceMessage | FrameToolsMessage): void; rect(): { left: number; top: number; width: number; height: number } | null };
+/** What a parent can do with the frame: say something to the page's script, give it the keys, and ask where the frame is (to place a popover over a spot, and to say which rectangle a screenshot may take). */
+export type PageFrameHandle = { post(message: FramePinsMessage | FrameEndSpaceMessage | FrameToolsMessage): void; focus(): void; rect(): { left: number; top: number; width: number; height: number } | null };
 
 export const PageFrame = forwardRef<PageFrameHandle, { src: string; title: string; onLoad?: () => void; /** the frame's `window.name`, read by the box's height script */ name?: string; onHeight?: (height: number) => void; /** the panel's page only: what the page says about pins (`pagePins.ts`) */ onPins?: (message: FrameMessage) => void; /** the panel's page only: the page has left the room it was asked for at its end */ onEndSpace?: (px: number) => void; /** the panel's page only: what the page says about its mockup boards (`pageTools.ts`) */ onCanvas?: (canvas: FrameCanvas) => void; /** the panel's page only: Comment mode is on, so the frame hands NO link of the page to the system browser, whatever the page says (the main process's link gate refuses too: windowSecurity.ts) */ linksOff?: boolean; lazy?: boolean; /** the panel's page only: what the page's editing tools ask */ onTool?: (message: ToolMessage) => void; /** the panel's page only: why the link just pressed didn't open (null: a new press, the last sentence goes). The panel says it itself, because a toast is held while a modal is open; without this it is a toast */ onLinkSaid?: (message: string | null) => void }>(function PageFrame(
   { src: written, title, name, onLoad, onHeight, onPins, onEndSpace, onCanvas, onLinkSaid, linksOff = false, lazy = false, onTool },
@@ -70,6 +70,7 @@ export const PageFrame = forwardRef<PageFrameHandle, { src: string; title: strin
     handle,
     () => ({
       post: (message) => frame.current?.contentWindow?.postMessage(message, "*"),
+      focus: () => frame.current?.focus(),
       rect: () => {
         const r = frame.current?.getBoundingClientRect();
         return r ? { left: r.left, top: r.top, width: r.width, height: r.height } : null;

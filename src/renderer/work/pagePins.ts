@@ -123,7 +123,7 @@ export type MarkState = "ask" | "draft" | "sent" | "resolved";
 /** One spot to find and draw. `fresh`: made on the version on screen (its path is still good). `label` names the button for a screen reader. */
 export type FrameMark = { key: string; n: number; state: MarkState; fresh: boolean; label: string; /** the screen the note was made on: opening the mark reopens it */ screen?: Screen; anchor: { id: string; path: string; ox: number; oy: number; quote: PinQuote | null } };
 /** `mode`: a note is being added (the page's clicks are off). `show`: the markers are drawn (adding, or the person's notes are open). */
-export type FramePinsMessage = { mantaPins: { mode: boolean; show: boolean; marks: FrameMark[]; /** only on a page that declares choices */ views?: FrameViews; reveal?: { key: string; seq: number } } };
+export type FramePinsMessage = { mantaPins: { mode: boolean; show: boolean; marks: FrameMark[]; /** only on a page that declares choices */ views?: FrameViews; reveal?: { key: string; seq: number }; /** a mockup only: a comment or the notes list is open, so Esc inside the page is the app's */ open?: boolean } };
 
 // ---- room at the page's end ----------------------------------------------------------------------------------------------------------------------------------------
 // The composer floats over the foot of the page, and a sandboxed document can't be styled from the app: the box's script (`src/server/pageEndScript.mjs`) leaves that much room at the page's end.
