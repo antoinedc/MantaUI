@@ -48,7 +48,8 @@ async function openWindow(box, { check, out, search = "demo&desktop", width = 15
   await win.loadFile(path.join(ROOT, "out/renderer/index.html"), { search: `${search}&wmpages=${encodeURIComponent(BASE)}` });
   await wc.executeJavaScript(`localStorage.setItem("manta_server", ${JSON.stringify(BASE)})`);
   await new Promise((ok) => { wc.once("did-finish-load", ok); wc.reload(); });
-  const js = (code) => wc.executeJavaScript(code);
+  const js = (code) => wc.executeJavaScript(code).catch((e) => { throw new Error(`${e.message} in: ${code.slice(0, 300)}`); });
+  wc.on("console-message", (_e, level, message) => level >= 2 && process.stdout.write(`[renderer] ${message.slice(0, 300)}\n`));
   const until = async (code, what, ms = 8000) => {
     for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(100)) if (await js(code)) return true;
     check(`(waiting) ${what}`, false, "timed out");
@@ -82,7 +83,7 @@ async function openWindow(box, { check, out, search = "demo&desktop", width = 15
     for (const f of all) if (!(await f.executeJavaScript("!!window.__got?.some((m) => m && m.mantaCheck)"))) return f;
     return all[0];
   };
-  const inFrame = async (code) => (await frameOf()).executeJavaScript(code, true);
+  const inFrame = async (code) => (await frameOf()).executeJavaScript(code, true).catch((e) => { throw new Error(`${e.message} in the page: ${code.slice(0, 300)}`); });
   const say = async (m) => { await inFrame(`parent.postMessage(${JSON.stringify(m)}, "*")`); await sleep(350); };
   const tools = () => inFrame(`window.__got.filter((m) => m && m.mantaTools).at(-1)?.mantaTools`);
   const head = () => js(`[...document.querySelectorAll('${P} .wm-pbar button')].filter((b) => !b.hidden).map((b) => b.getAttribute('aria-label') || b.textContent)`);

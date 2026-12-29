@@ -349,7 +349,7 @@ The **next version is checked clean**, without replaying any preview, on the cha
 
 A change with several edits is resolved only when every one of them is. The summary counts four things and never adds
 them up as success: "6 built as asked, 3 not met, 2 not placed, 3 not checked". On the new version the count reads
-"v4 · 14 answers" and the list opens by itself.
+"v4 · 14 answers"; the list stays closed until the person opens it (decided in #2355).
 
 ### 7.8 Named operations (for voice later)
 
@@ -402,7 +402,7 @@ keyboard resize that fits a page; Ctrl/⌘ + arrows is this proposal's own.
 | Changes waiting | One change or more | Undo, Redo, "N changes", Send | Send |
 | List open | "N changes" pressed | Each change in words, numbered as on the page, each with a remove button | Press one to go to it |
 | Sending | Send pressed | "Sending…" in place of the count | — |
-| Next version | It arrived | "v4 · N answers"; the list opens with each outcome; editing tools are off with the reason | Start over (example only) |
+| Next version | It arrived | "v4 · N answers"; the list, opened by the person, shows each outcome; editing tools are off with the reason | Start over (example only) |
 | Save failed (box unreachable) | A draft can't be stored | Everything stays on screen; "Not saved on the box yet. Trying again." | Retry |
 
 ## 8. Diagrams

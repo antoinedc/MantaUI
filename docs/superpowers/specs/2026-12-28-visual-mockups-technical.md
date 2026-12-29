@@ -757,7 +757,7 @@ Each brief is ready to paste. It names this file; if the file is not on `main` y
 > **Read.** Spec §7.7, §12 step 3 whole, §18; P1.6, P1.7, P1.8, P4.0. The example's lines 1206–1255 for the sentences.
 >
 > **Build.** `check.mjs`; `usePageCheck.ts` with the hidden frame; the outcome in the list, on the pin and in the bubble; "v4 · N answers",
-> the list opening by itself, the four counts; `deliver`'s `answers` and the text about `keep_id`; `PAGE_TOOLS = true`; the README sections
+> the list staying closed until it is opened (#2355), the four counts; `deliver`'s `answers` and the text about `keep_id`; `PAGE_TOOLS = true`; the README sections
 > on pages; `docs/screens/visual-mockups` fixtures used by the tests.
 >
 > **Constraints.** Only `built` looks resolved. No preview, no pin and no tool ever in the checking frame. Never place it off
