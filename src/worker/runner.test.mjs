@@ -159,7 +159,7 @@ beforeEach(async () => {
     fetched.push(a);
     return join(root, `attached ${a.sha256}`);
   };
-  stack = createStack({ engine, git, repos, root, subscribe: engine.subscribe, runnerOptions: { tickMs: 100, settleMs: 20, quietMs: 20, progressMs: 0, sendLog, fetchAttachment, startEngine, secrets, readMachine, log: (m) => said.push(m) } });
+  stack = createStack({ engine, git, repos, root, subscribe: engine.subscribe, runnerOptions: { tickMs: 100, stopGiveUpMs: 500, settleMs: 20, quietMs: 20, progressMs: 0, sendLog, fetchAttachment, startEngine, secrets, readMachine, log: (m) => said.push(m) } });
   await stack.startDaemon();
 });
 afterEach(async () => {
@@ -400,6 +400,48 @@ describe("the wake at the hour", () => {
     expect(r.resultText).toMatch(LINE);
     expect(r.resultText.startsWith("waiting for tests")).toBe(true);
     engine.prompt = prompt;
+  });
+
+  it("is not sent while the commands can't be stopped: tried again, and sent once they are", async () => {
+    const s = await running("stuck");
+    s.commands = [command("sh_1")];
+    const { stopCommand } = engine;
+    engine.stopCommand = async () => {
+      throw new Error("removal failed");
+    };
+    engine.reply(SID("stuck"), "waiting for tests");
+    await settleTime();
+    stack.advance(HOUR + MIN);
+    await stack.until(() => said.some((m) => m.includes("gave up stopping")), 10_000, "the stop to be given up");
+    expect(engine.prompts).toHaveLength(1);
+    engine.stopCommand = stopCommand;
+    await stack.until(() => engine.prompts.length === 2, 10_000, "the wake");
+    expect(s.commands).toEqual([]);
+  });
+
+  it("is never sent for commands that can't be stopped: after the grace the task ends done with its last message", async () => {
+    const s = await running("held");
+    s.commands = [command("sh_1")];
+    engine.stopCommand = async () => {
+      throw new Error("removal failed");
+    };
+    engine.reply(SID("held"), "waiting for tests");
+    await settleTime();
+    stack.advance(HOUR + MIN);
+    await stack.until(() => said.some((m) => m.includes("gave up stopping")), 10_000, "the stop to be given up");
+    stack.advance(6 * MIN);
+    const r = await stack.result("held", 10_000);
+    expect(r).toMatchObject({ outcome: "done", endCode: "completed" });
+    expect(r.resultText.startsWith("waiting for tests")).toBe(true);
+    expect(engine.prompts).toHaveLength(1);
+  });
+
+  it("keeps the earlier report and the line when the last turn fails, as a failure", async () => {
+    await woken("broke");
+    engine.reply(SID("broke"), "", "failed", { error: { type: "provider.unknown", message: "overloaded" } });
+    const r = await stack.result("broke", 10_000);
+    expect(r).toMatchObject({ outcome: "failed", endCode: "agent-failed", stoppedCommands: [{ command: "npm test" }] });
+    expect(r.resultText).toMatch(/^waiting for tests\n\nStopped after waiting for it: `npm test`/);
   });
 
   it("is not sent again by a daemon started again during the last turn, which waits no other hour", async () => {

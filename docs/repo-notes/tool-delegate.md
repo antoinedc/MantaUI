@@ -80,7 +80,7 @@ and worktree all belong to it.
   - **The hour** runs from the end of the last turn (OpenCode's `time.idle`), so each wake starts a new one; the job's ceiling still bounds it.
     At the hour the task's commands are stopped and it is told once to commit and say what is unverified (`commandWait.wake`). The next turn end settles,
     with no second hour: `done`, that turn's text, `Stopped after waiting for it: …` for what the hour stopped and anything running then. A wake that
-    can't be delivered or gets no turn within 5 minutes ends it as before. No wake at the time limit, on a stop or pause, or when the list can't be
+    can't be delivered or gets no turn within 5 minutes ends it as before. The task is only told once its commands are seen stopped (otherwise: retried within the same 5 minutes); killed-command notices start no other wait after a wake; a last turn that fails stays `failed` and its result carries the last report and the stopped line. No wake at the time limit, on a stop or pause, or when the list can't be
     read: the task ends `done` with that line, or `Couldn't check…`. Just before an end, `ending` is set (the lock a send takes) and activity and inbox are read once more: a busy task is held, so an accepted message is answered.
   - **A woken turn that is cut.** The turn end the task moved on from is kept (`movedOnFrom`: a look saw a later turn, or, with its commands gone, the history has one). Idle on that end again = a cut run: `judgeLostRun`, so the one automatic resume starts.
   - **No wake** (commands gone, same turn end, e.g. an OpenCode restart): after two looks 30 s apart one message, under an id made of job and turn end.

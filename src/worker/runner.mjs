@@ -458,9 +458,9 @@ export function createRunner({
 
   /**
    * The task's commands are ended, then every turn of it is interrupted, until both stay quiet. Commands first: ending one wakes the
-   * session that started it. Returns the commands that were ended.
+   * session that started it. Returns the commands that were ended. `onGiveUp`: they could not be seen to stay quiet.
    */
-  async function stopEverything(t, signal) {
+  async function stopEverything(t, signal, onGiveUp) {
     if (!convs.has(t.convId)) return []; // stopped before its session was made: nothing of it runs
     let ended = [];
     let quiet = 0;
@@ -479,6 +479,7 @@ export function createRunner({
       if (quiet < 2) {
         if (Date.now() > end) {
           log(`task ${t.key}: gave up stopping it after ${stopGiveUpMs} ms; something of it may still run`);
+          onGiveUp?.();
           break;
         }
         await sleep(quietMs, signal);
@@ -527,7 +528,10 @@ export function createRunner({
   async function wake(t) {
     const w = t.waiting.wake;
     if (w.from === null) {
-      await stopEverything(t);
+      // not told it was stopped unless it was: looked at again, until the grace ends it as an unanswered wake (`decideEnd`)
+      let stopped = true;
+      await stopEverything(t, undefined, () => (stopped = false));
+      if (!stopped) return;
       w.from = (await engine.state(t.sessionId)).idleSince;
       save(t);
     }
@@ -543,8 +547,10 @@ export function createRunner({
     if (!["running", "pausing"].includes(jobOf(t.key)?.status)) return true;
     const ok = state.turnEnd === "succeeded" || wakeUnanswered(t.waiting, state.idleSince); // (that end is the stop's own)
     let resultText = t.lastText;
-    if (end.action === "stop") {
-      const lines = [end.checked ? null : COULDNT_CHECK_COMMANDS, stoppedLine(end.commands, { afterWait: true, endedAt: now() })].filter(Boolean);
+    // the last turn of a task woken at its hour failed: still a failure, and it says what the hour stopped
+    const failedAfterWake = !ok && t.waiting?.wake ? addCommands(t.waiting.wake.commands, commands) : null;
+    if (end.action === "stop" || failedAfterWake) {
+      const lines = [end.checked === false ? COULDNT_CHECK_COMMANDS : null, stoppedLine(failedAfterWake ?? end.commands, { afterWait: true, endedAt: now() })].filter(Boolean);
       resultText = [resultText, lines.join("\n")].filter(Boolean).join("\n\n");
       t.stopOwed = true; // the outcome is written first, so a turn the removal wakes can never become the result
     } else if (!ok && commands.length) t.leftUntil = state.idleSince + WAIT_MS; // rule 5: they may finish, for an hour
@@ -554,7 +560,8 @@ export function createRunner({
       const errors = (await engine.records(t.sessionId)).map(({ record }) => engine.facts(record).error).filter(Boolean);
       endReason = state.turnEnd === "failed" ? clean({ message: errors.at(-1) ?? "the turn failed" }) : `the turn was ${state.turnEnd}`;
     }
-    const taken = await report(t.key, "outcome", { outcome: ok ? "done" : "failed", endCode: ok ? "completed" : "agent-failed", ...(endReason ? { endReason } : {}), resultText, version });
+    // (`stoppedCommands` on a failure tells the server to deliver the report with it)
+    const taken = await report(t.key, "outcome", { outcome: ok ? "done" : "failed", endCode: ok ? "completed" : "agent-failed", ...(endReason ? { endReason } : {}), resultText, ...(failedAfterWake ? { stoppedCommands: failedAfterWake } : {}), version });
     if (taken !== false) return true;
     t.stopOwed = false;
     t.leftUntil = null;

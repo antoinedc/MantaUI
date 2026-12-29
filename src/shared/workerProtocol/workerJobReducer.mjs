@@ -226,7 +226,7 @@ function onCmd(s, fx, ev) {
     case "outcome":
       // The turn ended and nothing it started still runs (or preparation / launch failed): the daemon decided the task is over.
       if (!["preparing", "launching", "running", "pausing"].includes(s.status)) return;
-      toFinishing(s, fx, ev, { outcome: ev.outcome, endCode: ev.endCode ?? DEFAULT_CODE[ev.outcome], endReason: ev.endReason ?? null, resultText: ev.resultText ?? "" });
+      toFinishing(s, fx, ev, { outcome: ev.outcome, endCode: ev.endCode ?? DEFAULT_CODE[ev.outcome], endReason: ev.endReason ?? null, resultText: ev.resultText ?? "", ...(ev.stoppedCommands ? { stoppedCommands: ev.stoppedCommands } : {}) });
       return;
     case "limit":
       if (!LIMITS[ev.which] || !["preparing", "launching", "running", "pausing"].includes(s.status)) return;

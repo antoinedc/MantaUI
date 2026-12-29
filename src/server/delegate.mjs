@@ -785,6 +785,7 @@ export function buildCompletionText(job) {
   if (status === "failed" || status === "stopped") {
     lines.push(`Error: ${job?.error ?? ""}`);
     if (job?.helperCut) lines.push("This helper is not restarted by itself. Start it again if you still need it.");
+    if (status === "failed" && job?.result) lines.push("", "Its last report before that:", String(job.result));
   } else {
     lines.push(String(job?.result ?? ""));
   }
@@ -4834,6 +4835,7 @@ async function sendWake(job, wait, deps) {
       if (wake.from === null) {
         const { owners } = await removeOwnCommands(live, deps);
         for (const sid of owners) await interruptUntilIdle(sid, deps);
+        if (await taskStillWorking(live, deps, { commandsOnly: true })) throw new Error("its commands are still listed, or can't be listed");
         wake = { ...wake, from: (await deps.readSession(live.childSessionID)).session?.time?.idle ?? null };
         await noteCommandWait(await current(), { ...wait, wake }, deps);
       }
@@ -4899,7 +4901,8 @@ async function holdForCommands(job, idleSince, deps) {
   const { still, shells, sessions, killed } = await lookForCommands(job, idleSince, deps);
   let waiting = job.commandWait ?? null;
   // killed before any look saw them run: the notices say what was being waited for
-  if (killed.length && waiting?.idleSince !== idleSince) waiting = { idleSince, commands: await ownedCommands(killed, sessions, deps), goneAt: null, nudged: false };
+  // (never over the hour's wake: that record is what says there is no second one)
+  if (killed.length && !waiting?.wake && waiting?.idleSince !== idleSince) waiting = { idleSince, commands: await ownedCommands(killed, sessions, deps), goneAt: null, nudged: false };
   const end = decideEnd({
     turnEnd: "succeeded",
     active: false,
@@ -5110,6 +5113,18 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
     }
   }
 
+  // the only failure that carries a report: the last turn of a task woken at its hour (`waited`; from a machine, `ended.report`)
+  const failedAfterWake = status === "failed" && !interrupted && (ended ? !!ended.report : !!waited);
+  if (failedAfterWake && ended) result = ended.text || null;
+  else if (failedAfterWake && job.childSessionID && typeof listMessages === "function") {
+    try {
+      result = (await lastAssistantText(attemptMessages(job, await listMessages(job.childSessionID)))) || null;
+    } catch (e) {
+      if (e?.code === READ_TIMEOUT) resultUnread = true;
+      console.warn("[delegate] reading the report of a failed task failed:", e?.message ?? e);
+    }
+  }
+
   // A successful job whose transcript could not be read in time is left running: the caller re-reads (re-check, settle poller) and the one
   // terminal write then carries the result. (Writing it done now would post a null result, and delivery cannot recover the text later.)
   if (resultUnread && !result) return { ok: false, skipped: "result-unread" };
@@ -5183,7 +5198,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       ...(resume ? { autoResumedFrom: live.id } : {}),
       status: outcome.status,
       error: outcome.status === "done" ? null : (outcome.error ?? null),
-      result: outcome.status === "done" ? result : null,
+      result: outcome.status === "done" || (outcome.status === "failed" && failedAfterWake) ? result : null,
       // this round's own one-liner and its commands still running (a continuation never keeps the earlier round's)
       endLine: outcome.status === "done" ? endLine : undefined,
       resultLine: outcome.status === "done" ? resultLine : undefined,
@@ -6339,6 +6354,8 @@ async function settleV2JobInner(job, deps, { hint, settledBy = null, detachTail 
     if (held.hold || (held.atHour && (await busyAtTheHour(job, idleAt, deps)))) return { settled: false, reason: "waiting" };
     waited = held.owed;
   }
+  // the last turn of a task woken at its hour failed: the failure still says what the hour stopped, and carries the task's report
+  if (manta && t.status === "failed" && !interrupted && job.commandWait?.wake) waited = { why: "wait", commands: job.commandWait.wake.commands };
   // A specialist's round that finished well may hold an answer to its own question (steered in, or waiting for the round to end): the gate runs
   // BEFORE the terminal write so that write can say `deferred` (spec §4.3).
   if (manta && t.status === "done" && !interrupted) await runEndingGate(job, deps);
@@ -9650,6 +9667,8 @@ async function remoteResult(jobId, attempt, result, deps) {
     ended: {
       pause: !!end.pause,
       text: result.resultText || "",
+      // (a worker's failed turn names stopped commands only after the hour's wake)
+      report: result.endCode === "agent-failed" && !!result.stoppedCommands?.length,
       endHead: /^[0-9a-f]{40}$/.test(git?.headSha ?? "") ? git.headSha : null,
       filesChanged: await remoteFilesChanged(job, result, deps),
       failure: offBox(job) ? remoteFailure(job, result) : undefined,
