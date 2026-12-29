@@ -69,6 +69,7 @@ const api = {
 };
 const toast = vi.fn();
 const showWhere = vi.fn(async () => {});
+const showCard = vi.fn(async () => {});
 
 beforeEach(() => {
   list = EXAMPLE_ASKS_LIST;
@@ -92,7 +93,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const hook = (project: string | null = "harbor") => renderHook(({ p }) => useAsks({ project: p, uploadProject: "harbor", showWhere }), { initialProps: { p: project } });
+const hook = (project: string | null = "harbor") => renderHook(({ p }) => useAsks({ project: p, uploadProject: "harbor", showWhere, showCard }), { initialProps: { p: project } });
 const line = (id: string) => EXAMPLE_ASKS_LIST.asks.find((a) => a.id === id)!;
 const DONE = "ask_4e5f6a7b8c9d";
 const CALENDAR = "ask_1b2c3d4e5f6a";
@@ -203,7 +204,7 @@ describe("useAsks", () => {
   });
 
   it("reads the list again after a reconnect", async () => {
-    const h = renderHook(({ p }) => useAsks({ project: p, uploadProject: null, showWhere }), { initialProps: { p: "envie" } });
+    const h = renderHook(({ p }) => useAsks({ project: p, uploadProject: null, showWhere, showCard }), { initialProps: { p: "envie" } });
     await waitFor(() => expect(h.result.current.asks.length).toBeGreaterThan(1));
     list = { ...EXAMPLE_ASKS_LIST, asks: EXAMPLE_ASKS_LIST.asks.slice(0, 1) };
     act(() => stream({ sub: "resync" }));
@@ -249,6 +250,59 @@ describe("useAsks", () => {
     act(() => h.result.current.open(line(DONE)));
     expect(showWhere).toHaveBeenCalledWith("harbor", { sessionId: "ses_main", messageId: "msg_prices" });
     expect(h.result.current.openId).toBeNull();
+  });
+});
+
+describe("a question card no line shows", () => {
+  const CARD = { id: "sq_1", title: "Price list import", line: "Which price wins?", movedAt: 1798400000000, open: { sessionId: "ses_main" } };
+  const texts = (selector: string) => [...document.querySelectorAll(selector)].map((e) => e.textContent);
+  const shown = async (cards: Extract<AsksList, { enabled: true }>["cards"], asks = EXAMPLE_ASKS_LIST.asks) => {
+    list = { ...EXAMPLE_ASKS_LIST, asks, cards };
+    const h = hook();
+    await waitFor(() => expect(h.result.current.on).toBe(true));
+    return h;
+  };
+  const draw = (h: Awaited<ReturnType<typeof shown>>) => render(<AskList asks={h.result.current.rows} openId={null} onOpen={h.result.current.openRow} onSeen={() => {}} />);
+
+  it("is a row of Needs you, counted with the lines there, and pressing it opens the conversation that has it", async () => {
+    const h = await shown([CARD]);
+    draw(h);
+    expect(texts(".asks-bar-btn [data-state=needs]")).toEqual(["2 needs you"]);
+    expect(texts('.asks-row[data-state="needs"] .asks-title')).toEqual(["Price list import", line("ask_0a1b2c3d4e5f").title]);
+    const row = document.querySelector('[data-ask-row="sq_1"]')!;
+    expect(row.querySelector(".asks-sub")!.textContent).toBe("Which price wins?");
+    const sought = vi.fn();
+    window.addEventListener("manta-scroll-to-question", (e) => sought((e as CustomEvent).detail), { once: true });
+    fireEvent.click(row);
+    expect(sought).toHaveBeenCalledWith({ sessionId: "ses_main", questionId: "sq_1" });
+    expect(showCard).toHaveBeenCalledWith("harbor", { sessionId: "ses_main" });
+    // answered, withdrawn or lapsed: the next read has no card
+    list = EXAMPLE_ASKS_LIST;
+    await act(async () => hint({ project: "harbor" }));
+    expect(h.result.current.rows.map((r) => r.id)).not.toContain("sq_1");
+  });
+
+  it("shows the list for cards alone", async () => {
+    const h = await shown([CARD], []);
+    expect(h.result.current.rows.map((r) => r.id)).toEqual(["sq_1"]);
+    // the conversation keeps its own task cards
+    expect(h.result.current.main).toBeUndefined();
+  });
+
+  it("opens the line when the card is in a line's own conversation", async () => {
+    const h = await shown([{ ...CARD, open: { sessionId: "ses_calendar", ask: CALENDAR } }]);
+    draw(h);
+    fireEvent.click(document.querySelector('[data-ask-row="sq_1"]')!);
+    expect(h.result.current.openId).toBe(CALENDAR);
+    expect(showCard).not.toHaveBeenCalled();
+  });
+
+  it("says why when it can't be opened", async () => {
+    showCard.mockRejectedValueOnce(new Error("that conversation isn’t open any more"));
+    const h = await shown([CARD]);
+    draw(h);
+    fireEvent.click(document.querySelector('[data-ask-row="sq_1"]')!);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith({ tone: "error", message: "Couldn’t open “Price list import”: that conversation isn’t open any more" }));
   });
 });
 

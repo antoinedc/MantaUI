@@ -54,6 +54,24 @@ export interface AskLine {
   runs: AskRun[];
 }
 
+/**
+ * An open question card of the project that no line shows: listed with the `needs` lines until it is answered, withdrawn or lapsed.
+ */
+export interface AskCard {
+  /** The card's id. */
+  id: string;
+  /** The name of the conversation or task that asked. */
+  title: string;
+  /** The question, as a line shows its own. */
+  line: string;
+  /** When it was asked, in ms. */
+  movedAt: number;
+  /**
+   * Where it is answered: the conversation that shows the card. `ask`: that conversation is this line's, so the line opens. No `sessionId`: no conversation can be opened on it, and the project's Overview has the card.
+   */
+  open: { sessionId?: string; ask?: string };
+}
+
 /** A user message that opened a line or joined one: "Following" and "Added to" under Manta's reply to it. */
 export interface AskFiled {
   messageId: string;
@@ -78,6 +96,8 @@ export type AsksList =
       enabled: true;
       /** Newest movement first. */
       asks: AskLine[];
+      /** Newest first. Absent on an older box. */
+      cards?: AskCard[];
       /** How many runs belong to no ask. They never make a line. */
       untied: number;
       /** For the last 200 messages that opened or joined a line, oldest first. One message can have several. */

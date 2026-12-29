@@ -17,7 +17,7 @@ const DIR = "/home/sam/acme-shop";
 
 function box(t, { on = true } = {}) {
   const { store } = askStores(t, "asks-read-");
-  const w = { clock: 1000, jobs: [], cards: {}, moved: {}, links: {}, folders: {}, busy: [], runsBroken: false, sessionReads: [], background: {}, turnEnded: {} };
+  const w = { clock: 1000, jobs: [], cards: {}, moved: {}, links: {}, folders: {}, busy: [], runsBroken: false, sessionReads: [], background: {}, turnEnded: {}, titles: {} };
   const thread = (sid) => createThreadResolver({ records: {}, links: w.links })(sid);
   w.handle = store.trackerHandle();
   w.asks = createAskStore({ handle: store.trackerHandle(), now: () => ++w.clock });
@@ -35,8 +35,10 @@ function box(t, { on = true } = {}) {
     liveSession: (sid) => w.moved[sid] ?? sid,
     readSession: async (sid) => {
       w.sessionReads.push(sid);
-      return w.folders[sid] === null ? { state: "missing" } : { state: "found", session: { directory: w.folders[sid] ?? DIR } };
+      return w.folders[sid] === null ? { state: "missing" } : { state: "found", session: { directory: w.folders[sid] ?? DIR, title: w.titles[sid] } };
     },
+    openCards: async () => Object.values(w.cards).filter((q) => q.state === "open" && q.askedAt !== undefined),
+    hidden: (sid) => sid === "ses_hidden",
     runningSessions: () => w.busy,
     inBackground: async (sid) => (sid in w.background ? w.background[sid] : false),
     completedSince: async (sid, at) => (w.turnEnded[sid] === null ? null : (w.turnEnded[sid] ?? 0) > at),
@@ -456,4 +458,68 @@ test("what couldn't be read about the chat never says it didn't finish", async (
   w.background.ses_work = false;
   w.turnEnded.ses_work = null;
   assert.equal((await w.line(id)).state, "waiting");
+});
+
+const card = (id, askedAt, extra = {}) => ({
+  id, state: "open", rootJobId: "", project: PROJECT, parentSessionID: "ses_main", taskName: "", agentName: "Manta", askedAt, owner: { kind: "chat" },
+  questions: [{ question: "Blue or green?", options: [] }], ...extra,
+});
+
+/** The box with cards waiting for the user: each is stored (`w.cards`) and listed as open. */
+function cardBox(t, options) {
+  const w = box(t, options);
+  w.open = (q) => (w.cards[q.id] = q);
+  return w;
+}
+
+test("an open card no line holds is listed once, under the name of who asked, and only in its own project", async (t) => {
+  const w = cardBox(t);
+  w.titles.ses_main = "Planning the spring sale";
+  w.open(card("sq_chat", 10));
+  w.open(card("sq_task", 20, { rootJobId: "job_1", taskName: "Price list import", questions: [{ question: "Which price wins?", options: [] }] }));
+  w.open(card("sq_other", 30, { project: "other-shop" }));
+  w.open(card("sq_none", 40, { project: null }));
+  const list = await w.list();
+  assert.deepEqual(list.asks, []);
+  assert.deepEqual(list.cards, [
+    { id: "sq_task", title: "Price list import", line: "Which price wins?", movedAt: 20, open: { sessionId: "ses_main" } },
+    { id: "sq_chat", title: "Planning the spring sale", line: "Blue or green?", movedAt: 10, open: { sessionId: "ses_main" } },
+  ]);
+  delete w.cards.sq_task; // answered, withdrawn or lapsed: no longer open
+  assert.deepEqual((await w.list()).cards.map((c) => c.id), ["sq_chat"]);
+});
+
+test("a card a line holds shows only on the line, merged lines included", async (t) => {
+  const w = cardBox(t);
+  const id = w.ask("Gift cards");
+  const merged = w.ask("Vouchers");
+  w.question(merged, "Blue or green?", { id: "sq_1" });
+  w.asks.mark(merged, { merged_into: id });
+  w.open(card("sq_1", 10));
+  const list = await w.list();
+  assert.deepEqual(list.cards, []);
+  assert.deepEqual(list.asks.map((a) => [a.id, a.question?.id]), [[id, "sq_1"]]);
+});
+
+test("a dropped line shows no card, so its open one is listed once and opens where it was asked", async (t) => {
+  const w = cardBox(t);
+  const id = w.ask("Old idea", { work: "ses_work" });
+  w.question(id, "Blue or green?", { id: "sq_1" });
+  w.asks.update(id, { state: "dropped" });
+  w.open(card("sq_1", 10, { parentSessionID: "ses_work" }));
+  const list = await w.list();
+  assert.deepEqual(list.asks.map((a) => [a.state, a.question]), [["earlier", undefined]]);
+  assert.deepEqual(list.cards.map((c) => c.open), [{ sessionId: "ses_work", ask: id }]);
+});
+
+test("a hidden conversation is not offered", async (t) => {
+  const w = cardBox(t);
+  w.open(card("sq_hidden", 10, { parentSessionID: "ses_hidden" }));
+  assert.deepEqual((await w.list()).cards.map((c) => c.open), [{}]);
+});
+
+test("cards that can't be read fail the list instead of looking like none", async (t) => {
+  const w = cardBox(t);
+  w.cards = null;
+  await assert.rejects(w.list(), TypeError);
 });

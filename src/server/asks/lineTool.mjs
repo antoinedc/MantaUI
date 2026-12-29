@@ -10,7 +10,7 @@ import { RequestError, refuse, requireObject, requireString } from "../requests/
 import { ENDED_SHOWN_MS } from "./engine.mjs";
 import { createAskStore } from "./store.mjs";
 import { messageText } from "./reader/packet.mjs";
-import { NOW_MAX, TITLE_MAX, isExplained, lineNoteText, textProblem } from "./text.mjs";
+import { NOW_MAX, TITLE_MAX, asksDecision, isExplained, lineNoteText, textProblem } from "./text.mjs";
 import { askOfSession, closedPart, partLeft, readerChoice, readingOf } from "./work.mjs";
 
 export const READ_WAIT_MS = 20_000;
@@ -150,11 +150,16 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
     const caller = await callerOf(sessionID);
     if (caller?.role !== "main") return "";
     const unfiled = await Promise.all(leftUnfiled(caller).map(async (m) => (m.part ? m : { ...m, text: await wordsOf(m.sessionId, m.id) })));
-    const idle = caller.projects
+    const quiet = caller.projects
       .flatMap((p) => store.openAsks(p, -1))
       .filter((a) => !a.work_session && !a.now_text && !isExplained(a, now()) && !store.linksOfAsk(a.id).some((l) => l.kind === "run"))
-      .sort((a, b) => b.updated_at - a.updated_at)
-      .slice(0, NOTE_MAX);
+      .sort((a, b) => b.updated_at - a.updated_at);
+    // An open card says why nothing moves, its own or one of this conversation's that no line holds.
+    const idle = [];
+    for (const a of quiet) {
+      if (idle.length >= NOTE_MAX) break;
+      if (!(await questions.openCards(a.id)).length && !(await work.looseCard(a.home_session))) idle.push(a);
+    }
     return lineNoteText({ unfiled, idle, withProject: caller.own });
   }
 
@@ -286,9 +291,21 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
     return planned("now", await work.plans.now({ ...o, ask: a.id, sessionID: caller.sessionID }));
   }
 
+  /** Every decision is asked with a question card, so `needs` takes none, and nothing beside an open card. */
+  async function refuseNeeds(a, what) {
+    // (one held on a work item is shown as a card too)
+    if ((await questions.openCards(a.id)).length || questions.heldByAsk().has(a.id)) {
+      refuse("invalid_input", "An open question card already asks the user about this line. Put every decision on a card; there is nothing to write here", 409);
+    }
+    if (asksDecision(what)) {
+      refuse("invalid_input", "That sentence asks the user for a decision. Ask it with a question card, one question per decision (to approve a page: options such as approve / send notes). `needs` is only for an action outside this conversation", 409);
+    }
+  }
+
   /** `wait` and `needs`: the same callers as `now`. */
   const planFact = async (o, { caller }) => {
     const a = ownLine(caller, o.ask);
+    if (o.op === "needs") await refuseNeeds(a, o.what);
     return planned(o.op, await work.plans[o.op]({ ...o, ask: a.id, sessionID: caller.sessionID }));
   };
 

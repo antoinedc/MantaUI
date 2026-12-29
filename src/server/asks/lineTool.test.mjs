@@ -6,6 +6,7 @@ import { askStores } from "../fixtures/askStores.mjs";
 import { createThreadResolver } from "../handoff/thread.mjs";
 import { createLineRoute, createLineTool, READ_WAIT_MS } from "./lineTool.mjs";
 import { createAskStore } from "./store.mjs";
+import { asksDecision } from "./text.mjs";
 import { createAskWork } from "./work.mjs";
 
 const PROJECT = "harbor";
@@ -562,8 +563,20 @@ test("a line where nothing has started is named once, and the note says to finis
   w.clock += 3 * HOUR;
   assert.equal(
     await w.tool.noteFor("ses_main"),
-    `Lines where nothing has started (\`finish\` one that is already done; else start it, or do the work and keep it with now; or say why not with wait or needs):\n- ${ask}: Small thing`,
+    `Lines where nothing has started (\`finish\` one that is already done; else start it, or do the work and keep it with now; or say why not with wait or needs; a decision of theirs goes on a question card):\n- ${ask}: Small thing`,
   );
+});
+
+test("the note names no line while its main conversation, before a handoff included, has an open card tied to none", async (t) => {
+  const w = box(t);
+  w.line("Small thing");
+  w.cards.q1 = { state: "open" };
+  w.asks.putLink({ kind: "card", ref: "q1", askId: "", fromSession: "ses_main", how: "none", at: ++w.clock });
+  w.links.ses_main = { replacedBy: "ses_main2" };
+  w.links.ses_main2 = { replaces: "ses_main" };
+  assert.equal(await w.tool.noteFor("ses_main2"), "");
+  w.cards.q1.state = "answered";
+  assert.match(await w.tool.noteFor("ses_main2"), /Small thing/);
 });
 
 test("wait and needs are said by whoever may say now, and lines reports them", async (t) => {
@@ -571,13 +584,39 @@ test("wait and needs are said by whoever may say now, and lines reports them", a
   const a = await w.started("Slow calendar");
   const { ask: mine } = w.line("Home page");
   await w.call([{ op: "wait", ask: mine, what: "The supplier's answer", until: "1970-02-01" }]);
-  await assert.rejects(w.call([{ op: "needs", ask: mine, what: "Choose a price" }], a.sid), /another conversation/);
-  await w.call([{ op: "needs", ask: a.ask, what: "Choose a price" }], a.sid);
+  await assert.rejects(w.call([{ op: "needs", ask: mine, what: "Sign in to the till" }], a.sid), /another conversation/);
+  await w.call([{ op: "needs", ask: a.ask, what: "Sign in to the till" }], a.sid);
   const { asks } = await w.one({ op: "lines" });
   assert.deepEqual(asks.map((x) => [x.ask, x.waiting, x.until, x.needs]).sort(), [
-    [a.ask, undefined, undefined, "Choose a price"],
+    [a.ask, undefined, undefined, "Sign in to the till"],
     [mine, "The supplier's answer", "1970-02-01T12:00:00.000Z", undefined],
   ].sort());
+});
+
+test("a sentence that asks for a decision is told from an action outside the conversation", () => {
+  for (const what of [
+    "Approve the flyer layout", "approve it or send notes", "Say which colour you want", "Choose a delivery day", "Please decide on the price",
+    "Pick a logo", "Answer the two points above", "Confirm the opening hours", "Look at the flyer and approve it", "Read the draft and say if it works",
+    "Tell me the price, say whether to print", "Open the draft and choose a title",
+    "Give the go-ahead for the release", "Your go ahead to publish", "Tell me which logo to use", "Let me know whether to print",
+    "Let me know if the price is right", "Select a delivery day",
+  ]) assert.equal(asksDecision(what), true, what);
+  for (const what of [
+    "Sign in to the card provider", "Plug in the phone", "Upload the approved logo", "Wake the laptop", "Pick up the new till at the counter",
+    "Send the signed form to the bank", "Sign in on your phone", "Pick up the parcel",
+  ]) assert.equal(asksDecision(what), false, what);
+});
+
+test("needs takes no decision: the call is refused whole and says to ask with a card", async (t) => {
+  const w = box(t);
+  const { ask } = w.line("Flyer");
+  await assert.rejects(
+    w.call([{ op: "now", ask, now: "Flyer drafted" }, { op: "needs", ask, what: "Approve the flyer" }]),
+    /question card, one question per decision/,
+  );
+  assert.deepEqual([w.row(ask).needs_text, w.row(ask).now_text], [null, null]);
+  await w.call([{ op: "needs", ask, what: "Sign in to the print shop" }]);
+  assert.equal(w.row(ask).needs_text, "Sign in to the print shop");
 });
 
 test("a line that says what it waits for isn't named as not started", async (t) => {

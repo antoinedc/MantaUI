@@ -382,7 +382,7 @@ test("a line with its own conversation is asked again with no message from the u
   assert.deepEqual([first.metadata, first.byUser], [{ askManta: { ask } }, undefined]);
   assert.match(first.text, new RegExp(`${ask}: Slow calendar`));
   assert.match(first.text, /nothing has moved for two hours/);
-  for (const part of [/the way its project delivers/, /`wait`/, /`needs`/, /`drop`/]) assert.match(first.text, part);
+  for (const part of [/the way its project delivers/, /`wait`/, /`needs`/, /question card/, /`drop`/]) assert.match(first.text, part);
   // a bare sub-line is no progress: the second try comes on time and there is no third
   await say(w, "now", { ask, now: "Still looking" }, sid);
   await w.later(119 * MIN);

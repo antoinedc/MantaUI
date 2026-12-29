@@ -37,6 +37,11 @@ export function textProblem(text, max) {
   return hit ? `it holds ${hit[0]}; say it in the user's everyday words` : null;
 }
 
+// (\bapprove\b leaves "the approved logo" alone; "pick up" is an errand, "go ahead and sign in" an action)
+const DECISION = /^\s*(?:please\s+)?(?:approve|say|choose|decide|pick(?!\s+up\b)|select|answer|confirm)\b|\bapprove\b|\bsay\s+(?:if|whether)\b|\band\s+choose\b|\bgo[- ]ahead\b(?!\s+and\b)|\b(?:tell\s+me|let\s+me\s+know)\s+(?:which|whether|if)\b/i;
+/** Does a sentence for "Needs you" ask for a decision? Those go on a question card: the sentence has no button to answer it with. */
+export const asksDecision = (text) => DECISION.test(text);
+
 const WAIT_CHECK_MS = 7 * 24 * 60 * 60 * 1000;
 /** Does the line still wait for what it said? Without a date it is looked at again after 7 days. */
 export const isWaiting = (a, now) => !!a.wait_text && now < (a.wait_until ?? a.wait_at + WAIT_CHECK_MS);
@@ -85,6 +90,6 @@ export function lineNoteText({ unfiled = [], idle = [], withProject = false }) {
   };
   const named = (a) => `${askLine(a)}${withProject ? ` (${a.project_slug})` : ""}`;
   if (unfiled.length) parts.push(`The user's messages not filed on the list yet (file each with ask_line):\n${unfiled.map(one).join("\n")}`);
-  if (idle.length) parts.push(`Lines where nothing has started (\`finish\` one that is already done; else start it, or do the work and keep it with now; or say why not with wait or needs):\n${idle.map(named).join("\n")}`);
+  if (idle.length) parts.push(`Lines where nothing has started (\`finish\` one that is already done; else start it, or do the work and keep it with now; or say why not with wait or needs; a decision of theirs goes on a question card):\n${idle.map(named).join("\n")}`);
   return parts.join("\n\n");
 }

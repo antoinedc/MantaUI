@@ -481,6 +481,7 @@ function Shell() {
     project: wmProject.view?.tab === "conversation" ? wmProject.view.slug : null,
     uploadProject: activeProjectName,
     showWhere: wmProject.showWhere,
+    showCard: wmProject.showCard,
   });
   const openAsk = (project: string, id: string) => {
     useStore.setState({ activeDraftId: null });
@@ -2446,7 +2447,7 @@ function Shell() {
                   </PanelShell>
                 );
               })}
-              {asks.on && <AskList asks={asks.asks} openId={asks.openId} onOpen={asks.open} onSeen={asks.seen} />}
+              {asks.on && <AskList asks={asks.rows} openId={asks.openId} onOpen={asks.openRow} onSeen={asks.seen} />}
               {/* New-session DRAFT layer: shown over the always-mounted
                   session panels when a draft is the active view (user hit +
                   / Cmd+N/T). The session panels below stay mounted, so
