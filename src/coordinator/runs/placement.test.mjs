@@ -94,15 +94,16 @@ test("a server of the user's own: what the task is first, then whether the serve
   assert.match(placeOnServer({ ...job, routine: {} }, facts).why, /not cleared to leave/);
 });
 
-test("a read-only routine, or one with no agent, stays on the box for its own reason, on either kind of machine", () => {
+test("a read-only routine, or one with no agent, needs the same mark as any routine, on either kind of machine", () => {
   const routine = { ...job, routine: { routineId: "r" } };
   const open = { ...facts, settings: { ...settings, agents: "all" } };
   const own = { reachable: true, snapshotReady: true, room: 1, baseExists: true };
   for (const over of [{ isolation: "none" }, { agent: "build" }, { agent: "build", isolation: undefined }]) {
     for (const placed of [placeRun({ ...routine, ...over }, open), placeOnServer({ ...routine, ...over }, own)]) {
       assert.equal(placed.on, "box");
-      assert.match(placed.why, /read-only routine, or one with no agent/);
+      assert.match(placed.why, /not cleared to leave/);
     }
+    const marked = { ...routine, ...over, routine: { routineId: "r", mayLeave: true } };
+    assert.deepEqual([placeRun(marked, open).on, placeOnServer(marked, own).on], ["machine", "machine"]);
   }
-  assert.match(placeRun(routine, open).why, /a routine/);
 });

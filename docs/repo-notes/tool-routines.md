@@ -65,10 +65,10 @@ to/from routines. Key facts:
   events never drive it (`rebuildIndex` skips it); the job's end does (`afterJobEnded` → `settleFromJob` → `settleJobRun`; `reconcileJobRun` is the
   safety net). The routine lane is still `routinesConcurrency` (the run holds it while its task may wait for a box slot). A run's worktree, session and
   branch belong to the job record (`disposeRun` leaves them). No project → the old headless path, unchanged.
-- **Runs on a machine** (plan `docs/reviews/2026-12-29-plan-any-task-any-place.md`, step 3). A routine leaves the box only when known safe: it edits (its own worktree), resolves to
-  a named agent, and has `onBox: false` stored; on Freestyle and on a server of the user's own alike. Every other run's job is stamped `onBox: true`, so later rounds stay too.
-  `routine_create` always stores `onBox` (omitted: false only for edit + agent); a routine without a value predates this and stays until `routine_update` sets false. A run that may
-  leave is marked (`run.mayLeave`); `createRoutineRemote` (wired in `index.mjs`) puts the mark on the job handed to `deps.remote`, and `runs/placement.mjs` refuses any routine
+- **Runs on a machine** (plan `docs/reviews/2026-12-29-plan-any-task-any-place.md`, step 3). A routine leaves the box only with `onBox: false` stored, on Freestyle and on a server
+  of the user's own alike; a read-only run, or one with no agent, also needs `leaveSet`: someone passed that false (it was no default, nor left from an edit + agent routine).
+  Every other run's job is stamped `onBox: true`, so later rounds stay too. `routine_create` always stores `onBox` (omitted: false only for edit + agent); a routine without a
+  value predates this and stays until `routine_update` sets false. The rules are the box's own (`buildRoutineRuleset` + the "Never" list). A run that may leave is marked (`run.mayLeave`); `createRoutineRemote` (wired in `index.mjs`) puts the mark on the job handed to `deps.remote`, and `runs/placement.mjs` refuses any routine
   task without it, which covers runs queued before the update. The only routine route open to a machine is `POST /api/routines/report` (`workers/tools.mjs`), with the session
   written from the run. Such a run is told (`MAY_LEAVE_PROMPT`) to check before it sends or changes anything, and to report `needsBox` (a reason) rather than "nothing" for what
   it can't check, but not once something has gone out. `needsBox` (refused unless the run's task is off this computer): no report, its memory is undone, the routine is marked

@@ -125,7 +125,8 @@ const isLive = (run) => run?.status === "running" || run?.status === "needs_inpu
 // `projectSlug` (S2): the project the run started in (a run as a job of its chat); it is on the wire (the report page opens the run's session in that project). `artifactRev` / `artifactRetry` (work modes S2): the report revision handed to the project's artifact book (or found to have nowhere to go), and the one an attempt failed on (the sweep asks again).
 const RUN_SERVER_ONLY = ["abortReason", "erroredWith", "erroredAt", "queuedBehind", "submittedAt", "phaseSince", "unreadPrompt", "terminalNotified", "agentKey", "openingText", "chat", "delivery", "artifactRev", "artifactRetry", "endedBlocked", "sendModel", "mayLeave"];
 // `openItems`: the findings a run already sent to the project chat and that are still open (§6.4 of the routines-as-jobs spec).
-const ROUTINE_SERVER_ONLY = ["disabledBy", "openItems"];
+// `leaveSet`: someone set `onBox: false` (it was not the default): what a read-only routine, or one with no agent, needs to leave the box.
+const ROUTINE_SERVER_ONLY = ["disabledBy", "openItems", "leaveSet"];
 
 export class RoutineError extends Error {
   constructor(message, status = 400) {
@@ -1713,6 +1714,7 @@ export function createRoutinesEngine(deps) {
         reportKind: rest.reportKind,
         // always stored: a routine without a value is from before runs could leave the box, and stays on it
         onBox: rest.onBox ?? !(rest.access === "edit" && agent),
+        ...(rest.onBox === false ? { leaveSet: true } : {}),
         enabled,
         destination: { type: "new-session" },
         catchUpHours: rest.catchUpHours,
@@ -1798,6 +1800,7 @@ export function createRoutinesEngine(deps) {
       }
       const { memory, ...rest } = fields;
       Object.assign(r, rest, agentPatch);
+      if (rest.onBox === false) r.leaveSet = true;
       if (fallback) r.model = fallback;
       if ("itemId" in itemPatch) {
         if (itemPatch.itemId) r.itemId = itemPatch.itemId;
@@ -2269,8 +2272,8 @@ export function createRoutinesEngine(deps) {
         throw new Error(`Couldn't open the ${project.name ?? "project"} chat: ${humanError(e)}`);
       }
       await repairChatFolder(chat.sessionId, routine, project);
-      // only a run that edits (its own worktree), as a named agent, of a routine cleared to leave can be given a machine
-      const mayLeave = routine.access === "edit" && !!agentKey && routine.onBox === false;
+      // (a read-only run, or one with no agent, often reads what only the box has: a default is not enough for it, someone must have said so)
+      const mayLeave = routine.onBox === false && ((routine.access === "edit" && !!agentKey) || routine.leaveSet === true);
       const openingText = buildOpeningText(buildRunPrompt(routine, run.memoryAtStart, run, { mayLeave }), { seat, unavailable });
       const jobId = `job_${randomBytes(16).toString("hex")}`;
       const saved = await patchRun(run.id, { agentKey, openingText, jobId, mayLeave, via: "job", projectSlug: project.slug, chat: { sessionId: chat.sessionId, chatName: chat.chatName ?? project.name ?? "project" } });

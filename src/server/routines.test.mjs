@@ -4850,7 +4850,7 @@ async function machineRun(extra = {}) {
   return out;
 }
 
-test("a machine run's opening text says to report needsBox; a box-only or read-only run's doesn't", async () => {
+test("a machine run's opening text says to report needsBox", async () => {
   const { w, r } = await machineRun();
   assert.match(w.startedJobs[0].prompt, /only on the box[^]*needsBox[^]*NEVER report "nothing"/);
   assert.equal("onBox" in w.startedJobs[0], false);
@@ -4868,8 +4868,13 @@ test("a machine run files its report and memory, and says where its changes are"
   assert.ok(w.run(run.id).notes.includes("Changes are on branch routine-digest-abc"));
 });
 
-test("needsBox: nothing is shown, the routine stays on the box, the run is done once more there even with the box full", async () => {
-  const { w, r, run } = await machineRun();
+for (const [kind, extra] of [
+  ["edits as an agent", {}],
+  ["read-only, an agent", { access: "read", onBox: false }],
+  ["read-only, no agent", { access: "read", agent: undefined, onBox: false }],
+  ["edits, no agent", { agent: undefined, onBox: false }],
+]) test(`needsBox (${kind}): nothing is shown, the routine stays on the box, the run is done once more there even with the box full`, async () => {
+  const { w, r, run } = await machineRun(extra);
   await w.report(run.sessionID, { outcome: "nothing", memory: "kept?" });
   assert.deepEqual(await w.report(run.sessionID, { needsBox: "the orders database", memory: "not this" }), { ok: true, rerun: true });
   assert.equal(w.routine(r.id).onBox, true);
@@ -4949,13 +4954,16 @@ async function places(w, input) {
 }
 const BOX_ONLY = ["box", "box"];
 
-test("a new routine stores onBox either way: false only when it edits as a named agent, and only that one leaves", async () => {
+test("a new routine stores onBox either way: false by default only when it edits as a named agent; an explicit false counts for any", async () => {
   for (const [name, extra, onBox, where] of [
     ["edit, named agent", EDIT, false, ["machine", "machine"]],
     ["edit, named agent, kept", { ...EDIT, onBox: true }, true, BOX_ONLY],
     ["edit, no agent", { access: "edit" }, true, BOX_ONLY],
-    ["edit, no agent, cleared", { access: "edit", onBox: false }, false, BOX_ONLY],
-    ["read, named agent, cleared", { access: "read", agent: "seo", onBox: false }, false, BOX_ONLY],
+    ["read, named agent", { access: "read", agent: "seo" }, true, BOX_ONLY],
+    ["read, no agent", { access: "read" }, true, BOX_ONLY],
+    ["edit, no agent, cleared", { access: "edit", onBox: false }, false, ["machine", "machine"]],
+    ["read, named agent, cleared", { access: "read", agent: "seo", onBox: false }, false, ["machine", "machine"]],
+    ["read, no agent, cleared", { access: "read", onBox: false }, false, ["machine", "machine"]],
   ]) {
     const { w, r } = await jobRun(extra);
     const [input] = w.startedJobs;
@@ -4983,6 +4991,24 @@ test("a routine from before the update (no onBox value) stays on the box until i
   // kept on the box again while its task still waits: it no longer leaves
   await w.engine.update(r.id, { onBox: true });
   assert.deepEqual(await places(w, w.startedJobs[2]), BOX_ONLY);
+});
+
+test("a default is no clearance: a routine that stopped editing as an agent, or stored false before the update, stays until someone sets false", async () => {
+  for (const patch of [{ access: "read" }, { agent: null, model: EDIT.model }]) {
+    const { w, r, run } = await jobRun(EDIT); // onBox false by default
+    await w.endJob(run.id);
+    const saved = await w.engine.update(r.id, patch);
+    assert.equal("leaveSet" in saved, false, "not on the wire");
+    await w.tickAt(at(9, 0, 10, 31));
+    assert.equal(w.startedJobs[1].onBox, true);
+    assert.doesNotMatch(w.startedJobs[1].prompt, /needsBox/);
+    assert.deepEqual(await places(w, w.startedJobs[1]), BOX_ONLY);
+    await w.endJob(w.runs(r.id)[1].id);
+    await w.engine.update(r.id, { onBox: false });
+    await w.tickAt(at(9, 0, 10, 32));
+    assert.match(w.startedJobs[2].prompt, /needsBox/);
+    assert.deepEqual(await places(w, w.startedJobs[2]), ["machine", "machine"]);
+  }
 });
 
 test("a run queued before the update carries no mark and is not placed", async () => {

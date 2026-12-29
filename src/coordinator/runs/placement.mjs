@@ -8,8 +8,6 @@ export const UNSAFE_SERVER = "the server's safety check failed";
 /** What the task is, whoever has room: → why it can only run on the box, or null. Never decided by what its text says. */
 function unsuitable(job) {
   if (job.onBox) return "the lead kept it on the box";
-  // what these read is often only on the box, and a run elsewhere can't yet send itself back: a false "all clear" is the risk
-  if (job.routine && (job.isolation === "none" || !job.agent?.startsWith("agent-"))) return "a read-only routine, or one with no agent";
   if (!job.launch?.model) return "no model named";
   if (job.routine && !job.routine.mayLeave) return "a routine that was not cleared to leave the box";
   if (job.architect) return "the Architect";

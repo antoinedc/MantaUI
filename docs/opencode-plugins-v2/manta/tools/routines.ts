@@ -40,7 +40,7 @@ const ITEM_HELP =
 
 const ON_BOX_HELP =
   "true: every run happens on Manta's own box. Set it true when the routine needs files, logins, lists of what was already sent or databases that exist only on the box. " +
-  "false: a run that edits and runs as a named agent may be given another machine, with only a checkout of the project. No other run leaves the box.";
+  "false: a run may be given another machine, with only a checkout of the project. A run there that finds it needs the box is done again on the box, and the routine then stays there.";
 
 const when = (ms: unknown): string =>
   typeof ms === "number" && Number.isFinite(ms) ? new Date(ms).toLocaleString() : "not scheduled";
@@ -87,7 +87,7 @@ export const tools: ToolDef[] = [
         model: str(MODEL_HELP + " Required unless `agent` is set (then the runs use that agent's model)."),
         directory: str(DIRECTORY_HELP),
         item: str(ITEM_HELP),
-        onBox: bool(ON_BOX_HELP + " Omitted: false for a routine with access edit and an agent, true otherwise."),
+        onBox: bool(ON_BOX_HELP + " Omitted: false for a routine with access edit and an agent, true for a read-only one or one with no agent."),
       },
       ["access", "kind", "notify", "icon", "memory", "rollUp", "agent", "model", "directory", "item", "onBox"],
     ),
@@ -152,7 +152,7 @@ export const tools: ToolDef[] = [
         model: { type: ["string", "null"], description: MODEL_HELP + " Omit to keep it. null clears it, only for a routine that has an agent." },
         directory: str("Move the routine to another folder: a project's folder on this box (for example /home/dev/projects/envie). Omit to keep it where it is."),
         item: str(ITEM_HELP + " Pass an empty string to clear it."),
-        onBox: bool(ON_BOX_HELP + " A routine made before this setting stays on the box until you set false."),
+        onBox: bool(ON_BOX_HELP + " A routine that is read-only or has no agent, or was made before this setting, stays on the box until you set false."),
       },
       ["name", "prompt", "cron", "access", "kind", "notify", "icon", "enabled", "rollUp", "agent", "model", "directory", "item", "onBox"],
     ),
