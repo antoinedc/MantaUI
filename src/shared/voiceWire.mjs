@@ -11,6 +11,7 @@ export const MAX_PAYLOAD_BYTES = 64 * 1024;
 export const TEXT_MAX = 1000;
 export const NOTES_MAX = 30;
 export const NOTE_TEXT_MAX = 200;
+export const SHOWN_ID_MAX = 200;
 export const HELLO_MS = 5000;
 export const DID_MS = 5000;
 export const SEND_NOTES_DID_MS = 30_000;
@@ -22,6 +23,8 @@ export const CALL_STATES = Object.freeze(["listening", "thinking", "speaking"]);
 export const PENDING_OUTCOMES = Object.freeze(["sent", "not_sent", "needs_tap", "failed"]);
 // What a held item is: an answer to a project's question, or his words passed to a project's chat. A `pending` with none is an answer.
 export const PENDING_KINDS = Object.freeze(["answer", "message"]);
+// What the window and the page say of one press on a mockup (`show_on_mockup`). "needs" comes with the choice it needs first.
+export const VIEW_VERDICTS = Object.freeze(["done", "changed", "not-done", "already", "selected", "needs", "gone", "stale", "typing"]);
 export const END_CODES = Object.freeze(["off", "no_key", "bad_hello", "user", "bye", "silence", "limit", "taken_over", "service_refused", "service_lost", "box_stopping"]);
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -41,7 +44,14 @@ function readScreen(s) {
     if (!isObject(n) || !Number.isInteger(n.n) || !str(n.text) || n.text.length > NOTE_TEXT_MAX || !bool(n.sent)) return null;
     notes.push({ n: n.n, text: n.text, sent: n.sent });
   }
-  return { view: s.view, project: s.project, page: { id: p.id, title: p.title, current: p.current, notes } };
+  const page = { id: p.id, title: p.title, current: p.current, notes };
+  // the version on screen and whether it has controls; absent until its document has loaded, and from an older window
+  if (p.shown !== undefined) {
+    const v = p.shown;
+    if (!isObject(v) || !id(v.id) || v.id.length > SHOWN_ID_MAX || !bool(v.controls)) return null;
+    page.shown = { id: v.id, controls: v.controls };
+  }
+  return { view: s.view, project: s.project, page };
 }
 
 function withScreen(out, screen) {

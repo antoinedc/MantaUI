@@ -86,7 +86,13 @@ did ok:true  data: { verdict, choice? }      ok:false code "failed": the page or
 2. A text being typed in place → `typing` (`tools` gains `typing()`).
 3. An action's `when`: each named choice must be on that value (`kit.screen`), else `needs` with the first one that isn't.
 4. Press. A choice: `kit.press`, as when a note reopens its screen. An action: new `kit.act`, same check: a marked button without a value, enabled and *showing*; result named and already seen → `already`; none named → only "something changed outside it". For an action whose result belongs to a choice, no other result of that choice may show.
-5. `done` or `already`: the result must be in sight. Boards moved away → `canvas.refit()` and look again; still out → `not-done`. No boards, or boards stacked on a narrow window: scroll to it when it is wholly outside the window.
+5. `done` and `already` mean *the right result, with some of its area really visible*, as the browser says it (`IntersectionObserver`: clipping and scrolling boxes, the window, transforms), not only by its styles. An element around the boards isn't hidden by them.
+   - **Before pressing**, when the styles say the result is there: look, and if it is out of sight move the view to it and look again. Visible → `already`. Still not → it isn't there: refuse if the page was used or a text started meanwhile (1, 2), else press.
+   - **After pressing:** look for up to 600 ms. Visible → `done`. The view moves only once the result has stopped moving and is still out of sight, or at the end of the wait. Not visible at the end → `not-done`.
+   - *Moving the view:* boards moved away → `canvas.refit()`; then scroll to the result, its scrolling boxes included. A box that only clips is never scrolled: a person couldn't.
+   - Both looks fit in the 2,000 ms. A window that isn't drawn gets no answer from the browser, so no verdict: the failure above.
+   - A note reopening its screen doesn't look: it goes by the styles, as before.
+
 `nothing` (no such control now) is reported as `gone`.
 
 *Decision:* a mockup that changes its own screen by a timer is not "changed since". Refusing there would make voice never work on it, and the press sets the screen anyway.

@@ -1,0 +1,10 @@
+<!doctype html><meta charset=utf-8><title>C</title><style>body{margin:0;padding:16px;overflow-x:hidden}
+.acc{max-height:0;overflow:hidden;transition:max-height .25s}.acc.on{max-height:200px}
+.dr{position:fixed;top:0;right:0;width:260px;height:300px;background:#eef;transform:translateX(100%);transition:transform .25s}.dr.on{transform:none}
+.toast{position:fixed;left:20px;bottom:20px;height:60px;width:200px;background:#efe;animation:up .25s}@keyframes up{from{transform:translateY(200%)}to{transform:none}}
+.sc{height:120px;overflow:auto;border:1px solid}</style>
+<button data-manta-control="acc" data-manta-shows="r-acc" onclick="hit(this)">acc</button><button data-manta-control="dead" data-manta-shows="r-dead" onclick="hit(this)">dead</button><button data-manta-control="dr" data-manta-shows="r-dr" onclick="hit(this)">dr</button><button data-manta-control="toast" data-manta-shows="r-toast" onclick="hit(this)">toast</button><button data-manta-control="sc" data-manta-shows="r-sc" onclick="hit(this)">sc</button>
+<div class=acc data-result="r-acc"><p>Details</p></div><div class=acc><p data-result="r-dead">Dead details</p></div>
+<div class=dr data-result="r-dr">Drawer</div><div class=toast hidden data-result="r-toast">Toast</div>
+<div class=sc><div style="height:300px">top</div><p data-result="r-sc" hidden>Bottom line</p></div>
+<script>window.hits=[];function hit(b){const n=b.dataset.mantaControl;hits.push(n);if(n==="dead")return;const e=document.querySelector('[data-result=r-'+n+']');e.hidden=false;e.classList.add("on")}</script>

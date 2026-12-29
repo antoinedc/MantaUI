@@ -30,6 +30,10 @@ Plan §5 P7, rows 19–20. New shell only: `App.tsx` holds `wmView` `{page:"team
 - **Demo.** `?demo&desktop&wmteam` (`api/demoTeam.ts`): the mockup's team, running counts, the Architect's proposal with its trial, Dev's page and two past conversations. Opening Manta's conversation is refused in the demo.
 - **Visual.** Rows `wm-team`, `wm-agent`, `wm-agent-past`, `wm-team-narrow` (`npm run visual:compare wm-team`, `VISUAL_COLOR_SCHEME=dark`).
 
+## A mockup's controls by voice
+
+During a call the box can ask the window to show one stored option of the open mockup (`show_on_mockup`, spec `docs/superpowers/specs/2026-12-29-mockups-by-voice-technical.md` §2). `usePageVoice` refuses another version or an unsaved comment, else asks the page (`usePageCanvas.press`: `mantaPress`, one `pressed` back, 2 s); `server/pageTools/press.mjs` presses the page's own control and says what can be seen. The box is told the version on screen (`screen.page.shown`) once its document has loaded. Real-browser check: `scripts/visual/wm-voice-press-electron.cjs`.
+
 ### Old tokens not re-skinned yet
 
 These tokens (in `tokens.css`) still have the pre-cut-over values, so a screen that uses them mixes palettes until they are re-valued: `--info` and `--info-rgb`, `--diff-add` and `--diff-del`, `--cache-read` and `--cache-write`, `--usage-dot` and `--usage-dot-ring`.

@@ -1,0 +1,5 @@
+<!doctype html><meta charset=utf-8><title>T</title><style>body{margin:0;padding:16px}.row{display:flex;flex-wrap:wrap;gap:40px}section{width:520px;height:900px;border:1px solid}</style>
+<div id=root data-result="s-ok"><select data-manta-control="state"><option value=ok data-manta-shows=s-ok>Usual<option value=full data-manta-shows=s-full>Full</select>
+<select data-manta-control="low"><option value=a data-manta-shows=l-a>A<option value=b data-manta-shows=l-b>B</select>
+<div data-manta-canvas><div class=row><section data-manta-board=One>one</section><section data-manta-board=Two><div style="height:800px"></div><p data-result=l-a>A</p><p data-result=l-b hidden>B</p></section></div></div></div>
+<script>const [s,l]=document.querySelectorAll("select");s.onchange=()=>root.dataset.result="s-"+s.value;l.onchange=()=>{for(const p of document.querySelectorAll("p"))p.hidden=p.dataset.result!=="l-"+l.value}</script>
