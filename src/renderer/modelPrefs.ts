@@ -183,10 +183,12 @@ export function setSessionChoice(sessionId: string, choice: ModelChoice): void {
 const OLD_PREFIX = "manta:chat:";
 const OLD_SUFFIX = ":model";
 
-export type OldModelValue = { sessionId: string; model: ModelSelection | null };
+export type OldModelValue =
+  | { sessionId: string; kind: "model"; model: ModelSelection }
+  | { sessionId: string; kind: "auto" };
 
 /**
- * Parse one legacy storage key/value. `model: null` is the retired `"auto"` literal: nothing to seed, only a key to
+ * Parse one legacy storage key/value. `kind: "auto"` is the retired literal: nothing to seed, only a key to
  * remove. Returns null for non-model keys, an empty session id, a missing or malformed value — a broken value must
  * never break the migration.
  */
@@ -195,7 +197,7 @@ export function parseOldModelPrefs(key: string, raw: string | null): OldModelVal
   const sessionId = key.slice(OLD_PREFIX.length, key.length - OLD_SUFFIX.length);
   if (sessionId === "") return null;
   if (raw === null) return null;
-  if (raw === "auto") return { sessionId, model: null };
+  if (raw === "auto") return { sessionId, kind: "auto" };
   try {
     const p = JSON.parse(raw);
     if (
@@ -207,7 +209,7 @@ export function parseOldModelPrefs(key: string, raw: string | null): OldModelVal
     ) {
       const model: ModelSelection = { providerID: p.providerID, modelID: p.modelID };
       if (typeof p.variant === "string" && p.variant !== "") model.variant = p.variant;
-      return { sessionId, model };
+      return { sessionId, kind: "model", model };
     }
   } catch {
     /* malformed JSON — skip */
@@ -228,7 +230,7 @@ export function collectOldModelPrefs(
   const sessions: Record<string, ModelSelection> = {};
   for (const key of keys) {
     const parsed = parseOldModelPrefs(key, getEntry(key));
-    if (parsed?.model) sessions[parsed.sessionId] = parsed.model;
+    if (parsed?.kind === "model") sessions[parsed.sessionId] = parsed.model;
   }
   return Object.keys(sessions).length > 0 ? { sessions } : null;
 }

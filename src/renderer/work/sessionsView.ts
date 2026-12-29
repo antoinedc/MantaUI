@@ -93,7 +93,7 @@ const END_WORDS: Record<FleetEnded["outcome"], { logo: LogoState; text: string }
 
 /** "dev with Sonnet 5.5"; with no model known it is just the agent. */
 const who = (agent: string, model: string | null | undefined, catalogue: Map<string, string>): string => {
-  const name = modelText(model, undefined, catalogue);
+  const name = modelText(model, catalogue);
   return name ? `${agent} with ${name}` : agent;
 };
 
