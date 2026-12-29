@@ -97,6 +97,12 @@ test("delete: a reworded element never reads as deleted", async () => {
   }
 });
 
+test("delete: parts of the same tag deeper in the container don't keep it from being told gone", async () => {
+  const pair = `<div><button class="mini">Open</button><button class="mini">Open</button></div>`;
+  const out = await verdict(BOARD({ foot: pair }), ".go", { gone: true }, BOARD({ go: "", foot: pair }));
+  assert.equal(out.result, "built");
+});
+
 test("delete: a part hidden on the page is not shown, so it is gone; a container that went with it decides nothing", async () => {
   assert.equal((await verdict(BOARD(), ".foot", { gone: true }, BOARD({ foot: `<p class="foot" hidden>Sandboxes stop when idle.</p>` }))).result, "built");
   const box = BOARD({ foot: `<div class="note"><p class="foot">Idle ones stop.</p></div>` });

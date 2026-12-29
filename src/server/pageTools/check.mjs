@@ -105,7 +105,12 @@ export function checkKit(window, document, parent, pins, kit, locate, parts) {
     roots.forEach(function (r) { left = left.concat([r], list("*", r)); });
     left = left.filter(locate.showing);
     var same = left.some(function (el) { return shapeOf(el) === target.shape || (a.text && collapse(el.innerText != null ? el.innerText : el.textContent).slice(0, 120) === a.text); });
-    return !same && list(a.tag, box).filter(locate.showing).length < (at ? Number(at[1]) : 1);
+    // (a part wrapped on its own still counts as one of the container's)
+    var ofTag = Array.prototype.filter.call(box.children, function (el) {
+      while (el.localName !== a.tag && el.children.length === 1) el = el.children[0];
+      return el.localName === a.tag && locate.showing(el);
+    });
+    return !same && ofTag.length < (at ? Number(at[1]) : 1);
   }
 
   function measure(job, renamed) {

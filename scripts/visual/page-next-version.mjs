@@ -152,6 +152,7 @@ const dragTo = (selector, x, y) => async () => {
 
 await send({ tool: "move" });
 await edit("meter taller", on("B", ".meter"), keys("Control+Shift+ArrowDown"));
+await edit("footnote narrower", on("B", ".foot"), keys("Control+Shift+ArrowLeft"));
 await edit("row narrower", on("A", ".row"), keys("Control+Shift+ArrowLeft"));
 {
   const pill = await rect(on("A", ".pill"));
@@ -164,7 +165,6 @@ await edit("title text", on("B", ".title"), retype("Your sandboxes"));
   const list = await rect(on("A", ".rows"));
   await edit("start first", on("A", ".go"), dragTo(on("A", ".go"), list.cx, list.y + 2));
 }
-await edit("footnote narrower", on("B", ".foot"), keys("Control+Shift+ArrowLeft"));
 await edit("row in the list", on("B", ".row:nth-child(2)"), keys("Control+Shift+ArrowDown"));
 await edit("delete list B", on("B", ".rows"), keys("Delete"));
 await edit("title two edits", on("C", ".title"), retype("Machines"));
