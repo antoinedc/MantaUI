@@ -109,6 +109,25 @@ final class ModelsStoreTests: XCTestCase {
         XCTAssertTrue(text.contains("Pull to refresh"))
     }
 
+    func testHidingTheDefaultModelSaysWhyAndSendsNothing() async {
+        let row = #"{"key":"anthropic/opus","providerID":"anthropic","modelID":"opus","name":"Opus","isMain":true,"isDefault":true}"#
+        ModelsStubProtocol.responses = ["models:table": reply(#"{"rows":["# + row + "]}")]
+        let (store, _) = store()
+        await store.refresh()
+        await store.setMain(key: "anthropic/opus", on: false)
+        XCTAssertEqual(store.feedback, .failed("Pick another default first."))
+        XCTAssertEqual(ModelsStubProtocol.count("models:set-main"), 0)
+    }
+
+    func testTheBoxsRefusalIsShownAsSent() async {
+        ModelsStubProtocol.responses = [
+            "models:set-main": reply(#"{"ok":false,"message":"Pick another default first."}"#),
+        ]
+        let (store, _) = store()
+        await store.setMain(key: "anthropic/opus", on: false)
+        XCTAssertEqual(store.feedback, .failed("Pick another default first."))
+    }
+
     // MARK: Picker policy
 
     private func catalogWithPicker() async -> (ChatModelCatalog, ChatModelStore) {

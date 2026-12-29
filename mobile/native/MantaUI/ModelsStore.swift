@@ -100,6 +100,11 @@ final class ModelsStore: ObservableObject {
     }
 
     func setMain(key: String, on: Bool) async {
+        // Said here too: an older box would hide it and clear the default.
+        if !on, let refusal = row(key: key)?.hideRefusal {
+            show(.failed(refusal))
+            return
+        }
         await write(key: key) { [api] in try await api.modelsSetMain(key: key, on: on) }
     }
 
