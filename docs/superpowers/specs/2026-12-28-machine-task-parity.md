@@ -126,7 +126,7 @@ A path that already exists is never replaced: with a box that runs as `root`, `~
 
 **Corrections after the first live task** (29 December 2026; they replace what this section says above).
 - An executable text file without `#!` is a script too. Without the executable bit it is still not sent.
-- `~/.local/bin` and `~/bin` stand in a machine's PATH where the box's has them, or not at all; no longer always first.
+- `~/.local/bin` and `~/bin` stay at the front of a machine's PATH only when the box's PATH has them, else they go to the very end; no longer always first.
 - A stored value that also occurs in the OpenCode program is public text (a region's name) and blocks no file on its way to a machine.
 - The "Not sent" line names attached files, skills and scripts; entries that are no script or program are only counted.
 

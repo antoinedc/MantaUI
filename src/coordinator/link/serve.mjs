@@ -15,7 +15,7 @@ const digest = (s) => createHash("sha256").update(String(s ?? "")).digest();
 /** A run for the worker beside the server: it takes a folder that is there, and no machine is ever made for it. */
 export const forFolder = (params) => params?.workdir?.source === "local";
 
-export function createLinkServer({ secret, store, core: coreOf, gateway: gatewayOf, plugin: pluginOf = () => ({}), skills = null, log }) {
+export function createLinkServer({ secret, store, core: coreOf, gateway: gatewayOf, plugin: pluginOf = () => ({}), skills = null, pathFirst = null, log }) {
   let stream = null;
   let seq = 0;
   const waiting = new Map(); // result key → { row, resolve }
@@ -140,6 +140,7 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
         return send(res, 200, { ok: false, code: "skills", error: e.message });
       }
     }
+    if (!here && pathFirst) params = { ...params, pathFirst };
     const notSent = notSentNote([...skipped, ...left]);
     try {
       store.tx(() => {

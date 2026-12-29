@@ -11,6 +11,7 @@ echo '127.0.0.1 gateway.mantaui.com' >> /etc/hosts
 ip link add mbox type dummy && ip addr add 100.64.0.1/32 dev mbox && ip link set mbox up
 git config --global --add safe.directory '*'
 python3 - <<'P'
+import os
 s = open("/work/docs/reviews/evidence/own-servers-2026-12-26/pr3.mjs").read().split('say("== with no server");')[0]
 def rep(a, b):
     global s
@@ -22,8 +23,9 @@ rep('const home = join(dir, "home");', 'const home = "/home/maria";')
 rep('const repo = join(dir, "project");', 'const repo = join(home, "projects", "sample");\nmkdirSync(repo, { recursive: true });')
 rep('env: { ANTHROPIC_API_KEY: "placeholder" },', 'env: { ANTHROPIC_API_KEY: "placeholder", OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: "false", HOME: home, PATH: `${home}/.local/bin:${process.env.PATH}`, MANTA_SERVER_URL: `http://127.0.0.1:${PORT}` },\n  plugins: ["/work/docs/opencode-plugins-v2/manta"],')
 rep("baseURL: `${mock.url}/v1`", 'baseURL: "http://127.0.0.1:9999/v1"')
+rep("LANG: \"C.UTF-8\",", 'LANG: "C.UTF-8", NODE_OPTIONS: "--import /work/docs/reviews/evidence/2026-12-29-machine-skills/stall.mjs",')
 rep("until(() => ready, 60)", "until(() => ready, 240)")
-open("/work/whole.mjs", "w").write(s + open("/work/docs/reviews/evidence/2026-12-29-machine-skills/tail.mjs.txt").read())
+open("/work/whole.mjs", "w").write(s + open("/work/docs/reviews/evidence/2026-12-29-machine-skills/" + (os.environ.get("TAIL") or "tail.mjs.txt")).read())
 P
 if [ "$KIND" = server ]; then
   mkdir -p /root/img && printf 'FROM ubuntu:24.04\nRUN apt-get update -qq && apt-get install -y -qq systemd systemd-sysv sudo git tar xz-utils util-linux procps curl ca-certificates libatomic1\nSTOPSIGNAL SIGRTMIN+3\nCMD ["/sbin/init"]\n' > /root/img/Dockerfile

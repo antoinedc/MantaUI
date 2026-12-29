@@ -4,17 +4,18 @@
 //   node sandbox.mjs <key file> <scratch dir>
 // Everything made on the account is named dev-mantaui-… and deleted at the end.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createFreestyleClient } from "../../../../src/coordinator/machines/client.mjs";
 import { createFreestyleProvider } from "../../../../src/coordinator/machines/freestyle.mjs";
 import { createImages } from "../../../../src/coordinator/machines/images.mjs";
 import { openState } from "../../../../src/coordinator/machines/state.mjs";
-import { createSkills } from "../../../../src/coordinator/workers/skills.mjs";
 import { LISTING, makeHome } from "./makehome.mjs";
 
 const [keyFile, scratch] = process.argv.slice(2).map((p) => resolve(p));
 const ROOT = resolve(import.meta.dirname, "../../../..");
+// (main has no skills snapshot: the comparison run builds its image without one)
+const createSkills = existsSync(join(ROOT, "src/coordinator/workers/skills.mjs")) ? (await import(join(ROOT, "src/coordinator/workers/skills.mjs"))).createSkills : null;
 const repo = join(scratch, "projects", "sample");
 const home = join(scratch, "home");
 const sh = (command, args, options) => execFileSync(command, args, { encoding: "utf8", maxBuffer: 1 << 26, ...options }).trim();
@@ -58,17 +59,20 @@ provider.buildImage = async (args) => {
 try {
   makeHome(home, join(scratch, "outside"));
   const list = () => sh("bash", ["-c", LISTING, "sh", home]).split("\n").filter((l) => !/mk-keys|mk-token-1\/login\.md/.test(l));
-  const skills = createSkills({ home, dir: join(scratch, "snapshot"), secretValues: () => [], log: (l, m) => say(l, m) });
-  let from = Date.now();
-  const snapshot = await skills.current();
-  say(`first snapshot of the made-up home: ${Date.now() - from} ms; left out: ${snapshot.left.map((l) => `${l.path} (${l.reason})`).join(", ")}`);
-  from = Date.now();
-  await skills.current();
-  say(`the next one, nothing changed: ${Date.now() - from} ms`);
-  const whole = join(scratch, "whole.bundle");
-  await skills.bundle(snapshot.commit, null, whole);
-  say(`the whole snapshot: ${readFileSync(whole).length} bytes`);
-  rmSync(whole);
+  let skills = null;
+  if (createSkills) {
+    skills = createSkills({ home, dir: join(scratch, "snapshot"), secretValues: () => [], log: (l, m) => say(l, m) });
+    let from = Date.now();
+    const snapshot = await skills.current();
+    say(`first snapshot of the made-up home: ${Date.now() - from} ms; left out: ${snapshot.left.map((l) => `${l.path} (${l.reason})`).join(", ")}`);
+    from = Date.now();
+    await skills.current();
+    say(`the next one, nothing changed: ${Date.now() - from} ms`);
+    const whole = join(scratch, "whole.bundle");
+    await skills.bundle(snapshot.commit, null, whole);
+    say(`the whole snapshot: ${readFileSync(whole).length} bytes`);
+    rmSync(whole);
+  }
 
   const images = createImages({
     provider,
@@ -89,6 +93,7 @@ try {
     }
   };
 
+  if (skills) {
   // what the product's image holds, before anything else touches the machine
   await client.writeFile(vm.id, "/root/listing.sh", Buffer.from(LISTING));
   const there = (await run("bash /root/listing.sh /home/manta-worker")).split("\n").filter(Boolean);
@@ -100,6 +105,7 @@ try {
   check("4: at most 1 s on a fresh machine from the image", [...timed.matchAll(/(\d+) ms/g)].length === 2 && [...timed.matchAll(/(\d+) ms/g)].every((m) => Number(m[1]) <= 1000));
   console.log("the skills in the image:", await run("cd /home/manta-worker && du -sk .manta-skills .config/opencode/skills .agents/skills .claude/skills; du -sck .manta-skills .config/opencode/skills .agents/skills .claude/skills | tail -1; df -k --output=used / | tail -1"));
   console.log("row 7, tools on the sandbox:", await run("for c in docker gh rg jq sqlite3 ffmpeg go psql xvfb-run google-chrome; do if command -v $c >/dev/null; then echo \"$c: there\"; else echo \"$c: MISSING\"; fi; done"));
+  }
 
   const tgz = join(scratch, "src.tgz");
   sh("sh", ["-c", `cd "$1" && git ls-files -z --cached --others --exclude-standard | tar --null -T - -czf "$2"`, "sh", ROOT, tgz]);
@@ -107,7 +113,7 @@ try {
   await run("mkdir -p /work /root/parts");
   for (let i = 0, n = 0; i < bytes.length; i += 16 * 1048576, n++) await client.writeFile(vm.id, `/root/parts/${String(n).padStart(3, "0")}`, bytes.subarray(i, i + 16 * 1048576));
   rmSync(tgz);
-  await client.writeFile(vm.id, "/root/job.sh", Buffer.from("cd /work && . scripts/fs-run-prepare.sh && touch /root/run.sh && bash docs/reviews/evidence/2026-12-29-machine-skills/whole.sh sandbox\necho JOB-ENDED\n"));
+  await client.writeFile(vm.id, "/root/job.sh", Buffer.from(`cd /work && . scripts/fs-run-prepare.sh && touch /root/run.sh && TAIL=${process.env.TAIL ?? ""} bash docs/reviews/evidence/2026-12-29-machine-skills/whole.sh sandbox\necho JOB-ENDED\n`));
   console.log(await run("cat /root/parts/* | tar -xzf - -C /work && rm -rf /root/parts && (setsid nohup bash /root/job.sh > /root/job.log 2>&1 < /dev/null &); echo launched"));
   let quiet = 0;
   for (let i = 0; i < 300; i++) {
@@ -117,7 +123,7 @@ try {
     if (quiet >= 10) break;
     await sleep(10_000);
   }
-  const log = await run("grep -v '^npm ' /root/job.log | tail -c 30000");
+  const log = await run("grep -v '^npm ' /root/job.log | grep -E 'PASS|FAIL|STALL|passed|STOPPED' | tail -c 20000");
   console.log("---- on the machine\n" + log);
   check("the scenario on the machine passed", /all passed/.test(log));
 } catch (e) {

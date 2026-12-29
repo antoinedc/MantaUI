@@ -103,6 +103,8 @@ const offerParams = shape(
     pack: arrOf(shape({ path: str, sha256: str, bytes: int }, { exec: bool })),
     // a commit of the box's skill folders, fetched from HTTP.skills
     skills: str,
+    // the personal command folders the box's own PATH has: the others go to the end of the task's
+    pathFirst: arrOf(str),
     continuation: shape({ previousAttempt: pint, previousWorkerId: str, branchHeadSha: nstr }),
   },
 );

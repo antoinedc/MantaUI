@@ -14,6 +14,7 @@ makeHome(H, "/srv/made-up-shots");
 mkdirSync(join(H, ".opencode/bin"), { recursive: true });
 execFileSync("ln", ["-sfn", binary, join(H, ".opencode/bin/opencode")]);
 say("made-up home:", sh(`cd ${H} && echo $(find -L .config/opencode/skills .agents/skills .claude/skills -type f | wc -l) skill files, $(du -scbL .config/opencode/skills .agents/skills .claude/skills | tail -1 | cut -f1) bytes`));
+put(".local/bin/id", "#!/bin/sh\necho the-personal-id\n");
 put(".local/bin/sample-check", '#!/bin/sh\necho "sample-check ran"\nfor f in "$@"; do if h=$(sha256sum < "$f"); then echo "$(basename "$f") $(echo "$h" | cut -c1-16)"; else echo "$(basename "$f") UNREADABLE"; fi; done\n');
 put(".manta/agents/dev/skills/made-up/run.sh", "#!/bin/sh\necho agent-script-ran\n");
 const ATTACHED = `${H}/.manta-uploads/sample/notes/release-notes.txt`;
@@ -82,6 +83,7 @@ const STEPS = [
   sh_(`${H}/.manta/agents/dev/skills/made-up/run.sh`),
   sh_(`echo checked > result.txt; git add result.txt && git commit -qm made && git log -1 --format=%s`),
   sh_(`${H}/.local/bin/mk-cmd-10; ${H}/.local/bin/mk-cmd-11`),
+  sh_(`id; mk-cmd-11; command -v id mk-cmd-11; echo "$PATH"`),
 ];
 const b64 = (v) => Buffer.from(JSON.stringify(v)).toString("base64");
 
@@ -225,6 +227,7 @@ systemctl daemon-reload && systemctl enable --quiet --now model.service`);
   check("1: the note names the token's file and the link to the keys", first.note.includes("mk-token-1/login.md") && first.note.includes("mk-keys"));
   check("2: the first request lists the same skills as on the box", onBox.skills.length > 50 && JSON.stringify(first.skills) === JSON.stringify(onBox.skills), `box ${onBox.skills.length}, machine ${first.skills.length}`);
   const out = resultsFrom(first.since);
+  check("row 2: the box's PATH has no personal folder: the system's `id` wins, a command only there is found", /uid=/.test(out[5] ?? "") && !/the-personal-id/.test(out[5] ?? "") && /mk-cmd-11/.test(out[5] ?? ""), flat(out[5] ?? ""));
   check("row 3: executable scripts without #! arrive and run", /mk-cmd-10/.test(out[4] ?? "") && /mk-cmd-11/.test(out[4] ?? ""), flat(out[4] ?? ""));
   check("8: the agent's script, the shared secret and the script by its path arrive", (out[1] ?? "").includes(`API_KEY ${h16(values.sample)}`) && (out[1] ?? "").includes(`SHARED_KEY ${h16(values.shared)}`) && /agent-script-ran/.test(out[2] ?? ""), flat(`${out[1]} ${out[2]}`));
 

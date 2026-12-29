@@ -5,9 +5,10 @@
 // `plugin`: a module path; its `createPlugin({ core, store, gateway, events, config })` is where the machines (unit D) join: any of
 // submitted(key, login), result(row) → { note }, remove(key), settings(s), login(l), worker(name, workerId). The session answers (unit E,
 // `/engine/*`) are loaded beside it, unless it has an engine route of its own.
-import { withNotTaken } from "./workers/commands.mjs";
+import { COMMAND_FOLDERS, withNotTaken } from "./workers/commands.mjs";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
+import { join } from "node:path";
 import { createCoordinatorCore } from "../shared/workerProtocol/coordinatorCore.mjs";
 import { createSqliteStore } from "./store/sqliteStore.mjs";
 import { GATEWAY_LIMITS, createWorkerGateway } from "./workers/gateway.mjs";
@@ -34,7 +35,10 @@ export async function run(config) {
   let plugin = {};
   const machine = createMachineValues({ log });
   const skills = config.machines?.home ? createSkills({ home: config.machines.home, secretValues: machine.values, ready: machine.ready, log }) : null;
-  const link = createLinkServer({ secret, store, core: () => core, gateway: () => gateway, plugin: () => plugin, skills, log });
+  // which personal command folders the box's own PATH has (this process has the server's)
+  const own = (process.env.PATH ?? "").split(":");
+  const pathFirst = config.machines?.home ? COMMAND_FOLDERS.filter((folder) => own.includes(join(config.machines.home, folder))) : null;
+  const link = createLinkServer({ secret, store, core: () => core, gateway: () => gateway, plugin: () => plugin, skills, pathFirst, log });
 
   const files = createRunFiles(filesDir ? { dir: filesDir } : {});
   const tools = createToolHost({
