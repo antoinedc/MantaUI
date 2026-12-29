@@ -106,7 +106,7 @@ describe("AgentChangeCard", () => {
     expect(h!.text()).toContain("Reviews pull requests");
     expect(h!.text()).toContain("Use when: a PR needs a look");
     expect(h!.text()).toContain("Not for: writing code");
-    expect(q(h!, "agent-change-facts")?.textContent).toBe("Read-only · Model: Auto");
+    expect(q(h!, "agent-change-facts")?.textContent).toBe("Read-only · Model: Model not set");
     const details = q(h!, "agent-change-instructions") as HTMLDetailsElement;
     expect(details.tagName).toBe("DETAILS");
     expect(details.open).toBe(false);

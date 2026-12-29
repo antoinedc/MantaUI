@@ -40,11 +40,10 @@ describe("what a field shows and what it sends", () => {
     expect(fieldValue(info(), "model")).toBe("");
     expect(fieldValue(a, "isolation")).toBe("worktree");
   });
-  it("sends trimmed text; an empty routing line and Auto go as null", () => {
+  it("sends trimmed text; an empty routing line goes as null", () => {
     expect(toWire("name", "  Developer ")).toBe("Developer");
     expect(toWire("useWhen", "   ")).toBeNull();
     expect(toWire("notFor", "")).toBeNull();
-    expect(toWire("model", "")).toBeNull();
     expect(toWire("model", "openai/gpt-6-sol")).toBe("openai/gpt-6-sol");
     expect(toWire("isolation", "none")).toBe("none");
   });

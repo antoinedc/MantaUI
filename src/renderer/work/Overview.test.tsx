@@ -124,9 +124,9 @@ describe("Overview", () => {
       expect(rowTitles("now")).toEqual(["#210Send duplicate-merge numbers to PostHog", "#212Second"]);
     });
 
-    it("every row shows the model by its catalogue name; Auto is a way of choosing, never a model's name", async () => {
+    it("every row shows the model by its catalogue name; an older box's auto mark is not shown", async () => {
       await open({ workProject: () => Promise.resolve(projectData({ now: [nowRow({ model: null }), nowRow({ itemId: "itm_212", number: 212, model: "anthropic/claude-sonnet-5-5", auto: true })] })) });
-      expect(rows("now").map((r) => r.querySelector(".wm-mdl")!.textContent)).toEqual(["Dev", "Dev · claude-sonnet-5-5 (auto)"]);
+      expect(rows("now").map((r) => r.querySelector(".wm-mdl")!.textContent)).toEqual(["Dev", "Dev · claude-sonnet-5-5"]);
     });
 
     it("a long title and a long activity line are one line with an ellipsis, and the whole text is the tooltip", async () => {

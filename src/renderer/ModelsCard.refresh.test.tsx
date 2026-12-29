@@ -100,17 +100,18 @@ describe("Models writes refresh the composer's catalogue and defaults", () => {
     expect((m.api.calls.opencodeModels ?? []).length).toBeGreaterThan(1); // catalogue refreshed
   });
 
-  it("hiding Main on the default → store.defaultModel is null and a new draft seeds null", async () => {
-    resetStore({ defaultModel: { providerID: "anthropic", modelID: "opus" } });
-    const after = table([trow({ isMain: false, canMakeDefault: false })], null);
-    await mountBoth({ modelsSetMain: () => Promise.resolve({ ok: true, table: after, message: "Hidden from the model picker. The default was cleared." }) }, table([trow({ isDefault: true })], "anthropic/opus"));
-    useStore.setState({ defaultModel: { providerID: "anthropic", modelID: "opus" } });
+  it("hiding Main on the default is refused: the default stays and a new draft still seeds it", async () => {
+    const opus = { providerID: "anthropic", modelID: "opus" };
+    resetStore({ defaultModel: opus });
+    await mountBoth({}, table([trow({ isDefault: true })], "anthropic/opus"));
+    useStore.setState({ defaultModel: opus });
     const box = h!.container.querySelector('tbody input[type="checkbox"]') as HTMLInputElement;
     await act(async () => box.click());
     await h!.flush();
-    expect(probe(h!, "default")).toBe("none");
+    expect(h!.text()).toContain("Pick another default first.");
+    expect(probe(h!, "default")).toBe("anthropic/opus");
     const id = useStore.getState().createDraft("existing-project" as never);
-    expect(useStore.getState().drafts.find((d) => d.id === id)?.model).toBeNull();
+    expect(useStore.getState().drafts.find((d) => d.id === id)?.model).toEqual(opus);
   });
 
   it("editing name / context → the composer's catalogue shows the overridden model after the refresh", async () => {

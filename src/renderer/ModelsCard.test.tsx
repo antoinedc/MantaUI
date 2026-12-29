@@ -134,23 +134,32 @@ describe("ModelsCard (renders models:table)", () => {
     expect(h.text()).not.toContain("Enable deprecated");
   });
 
-  it("toggling Main sends models:set-main with the inverted state and applies the reply's table + saved default", async () => {
+  it("toggling Main sends models:set-main with the inverted state and applies the reply's table", async () => {
     const calls: unknown[] = [];
     const after = table([trow({ isMain: false, canMakeDefault: false, defaultHint: "Enable Main first" })], { defaultKey: null });
-    const m = await mountCard(table([trow({ isDefault: true })], { defaultKey: "anthropic/opus", defaultLine: { name: "Opus", providerID: "anthropic" } }), {
+    const m = await mountCard(table([trow()], { defaultKey: null }), {
       modelsSetMain: (i: unknown) => {
         calls.push(i);
-        return Promise.resolve({ ok: true, table: after, message: "Hidden from the model picker. The default was cleared." });
+        return Promise.resolve({ ok: true, table: after, message: "Hidden from the model picker." });
       },
     });
     h = m.h;
-    useStore.setState({ defaultModel: { providerID: "anthropic", modelID: "opus" } });
     const box = rowFor(h, "Opus").querySelector('input[type="checkbox"]') as HTMLInputElement;
     await act(async () => box.click());
     await h.flush();
     expect(calls).toEqual([{ key: "anthropic/opus", on: false }]);
-    expect(h.text()).toContain("Hidden from the model picker. The default was cleared.");
-    expect(useStore.getState().defaultModel).toBeNull();
+    expect(h.text()).toContain("Hidden from the model picker.");
+  });
+
+  it("hiding the default writes nothing and says to pick another default first", async () => {
+    const m = await mountCard(table([trow({ isDefault: true })], { defaultKey: "anthropic/opus" }), {});
+    h = m.h;
+    const box = rowFor(h, "Opus").querySelector('input[type="checkbox"]') as HTMLInputElement;
+    await act(async () => box.click());
+    await h.flush();
+    expect(h.text()).toContain("Pick another default first.");
+    expect(m.api.calls.modelsSetMain).toBeUndefined();
+    expect(box.checked).toBe(true);
   });
 
   it("set-sub with outcome not-applied shows the box's sentence and Try again calls models:retry-sub-sync", async () => {
