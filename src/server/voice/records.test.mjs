@@ -17,7 +17,7 @@ const same = async (texts) => texts;
 const project = (name) => ({ slug: name.toLowerCase().replaceAll(" ", "-"), name });
 const shipped = (itemId, title, commits = [], at = NOW - HOUR) => ({ itemId, title, kind: "shipped", at, data: { commits } });
 const done = (itemId, title, at = NOW - HOUR, state = "done") => ({ itemId, title, kind: "state-set", at, data: { state } });
-const commit = (sha, title, at = NOW - HOUR, merged = []) => ({ sha, title, at, merged });
+const commit = (sha, title, at = NOW - HOUR) => ({ sha, title, at });
 
 function rig({ events = {}, commits = {}, now = {}, needs = {}, over = {}, scrub = same } = {}) {
   const clock = fakeClock();
@@ -47,13 +47,13 @@ test("six projects, four with merges (one known from git only, one from the trac
   });
   const out = await r.records.moved({ projects: names.map(project) });
   assert.deepEqual(out.rows.map((row) => row.name), ["Harbor", "Lantern", "Bluebird", "Dune", "Echo"]);
-  assert.deepEqual(out.rows[0].merged, ["the calendar fix", "the colour change"]); // "aaa" is the tracker's item: counted once
+  assert.deepEqual(out.rows[0].merged, ["Fix the calendar", "the colour change"]); // git's list, when it has one
   assert.deepEqual(out.rows.at(-1).finished, ["the export task"]);
   assert.deepEqual([out.unread, out.label], [[], "recent"]);
   const { say } = sayMoved(out);
   for (const name of ["Harbor", "Lantern", "Bluebird", "Dune", "Echo"]) assert.ok(say.includes(name), say);
   assert.ok(!say.includes("Fern") && !/live|deploy/i.test(say), say);
-  assert.ok(say.startsWith("Harbor merged the calendar fix, and 1 more."), say);
+  assert.ok(say.startsWith("Harbor merged Fix the calendar, and 1 more."), say);
 });
 
 test("merged projects come first, then the newest", async () => {
@@ -65,13 +65,42 @@ test("merged projects come first, then the newest", async () => {
   assert.deepEqual(out.rows.map((row) => row.name), ["Lantern", "Harbor", "Echo"]);
 });
 
-test("a task reopened or dropped after it was done is not finished; a merge commit of a shipped commit isn't counted again", async () => {
-  const r = rig({
-    events: { harbor: [done("i1", "reopened", NOW - 3 * HOUR), done("i1", "reopened", NOW - HOUR, "open"), done("i2", "dropped", NOW - HOUR, "dropped"), shipped("i3", "the menu", ["tip"])] },
-    commits: { harbor: [commit("m", "Merge branch", NOW - HOUR, ["tip"])] },
-  });
-  const [row] = (await r.records.moved({ projects: [project("Harbor")] })).rows;
-  assert.deepEqual([row.merged, row.finished], [["the menu"], []]);
+test("a task reopened or dropped after it was done is not finished", async () => {
+  const r = rig({ events: { harbor: [done("i1", "reopened", NOW - 3 * HOUR), done("i1", "reopened", NOW - HOUR, "open"), done("i2", "dropped", NOW - HOUR, "dropped")] } });
+  assert.deepEqual((await r.records.moved({ projects: [project("Harbor")] })).rows, []);
+});
+
+test("git's commits are the merged work: a shipped task and its squash or merge commit count once, and it is never finished", async () => {
+  for (const title of ["The menu (#4)", "Merge branch 'side'"]) {
+    const r = rig({
+      events: { harbor: [shipped("i1", "the menu", ["tip"]), done("i1", "the menu")] },
+      commits: { harbor: [commit("another-id", title)] },
+    });
+    for (const row of [(await r.records.moved({ projects: [project("Harbor")] })).rows[0], await r.records.one({ project: project("Harbor") })]) {
+      assert.deepEqual([row.merged, row.finished], [[title], []]);
+    }
+  }
+});
+
+test("only the tracker's merges and finished tasks are asked of the tracker", async () => {
+  const r = rig();
+  await r.records.moved({ projects: [project("Harbor")] });
+  await r.records.one({ project: project("Harbor") });
+  assert.deepEqual(r.seen.ranges.map((range) => range.kinds), [["state-set", "shipped"], ["state-set", "shipped"]]);
+});
+
+test("of 500 titles the newest 10 are checked, and the total stays", async () => {
+  const sent = [];
+  const commits = Array.from({ length: 500 }, (_, i) => commit(`c${i}`, `change ${i}`, NOW - i));
+  const events = Array.from({ length: 500 }, (_, i) => done(`i${i}`, `task ${i} done`, NOW - i));
+  const r = rig({ commits: { harbor: commits }, events: { harbor: events }, scrub: async (texts) => (sent.push(...texts), texts) });
+  const out = await r.records.moved({ projects: [project("Harbor")] });
+  const [row] = out.rows;
+  assert.equal(sent.length, 20);
+  assert.deepEqual([row.merged.length, row.merged[0], row.merged[9], row.merged[10]], [500, "change 0", "change 9", ""]);
+  assert.equal(row.finished.length, 500);
+  assert.equal(sayMoved(out).say, "Harbor merged change 0, and 499 more.");
+  assert.match(sayMoved(out).full, /\+490.*\+490/);
 });
 
 test("the periods are the box's days", async () => {
@@ -80,7 +109,7 @@ test("the periods are the box's days", async () => {
   const records = createRecords({ trackerEvents: (_s, range) => (ranges.push(range), []), mergedCommits: async () => [] }, { clock: { now: () => at, setTimeout, clearTimeout }, scrub: same });
   for (const period of ["today", "yesterday", "week", "recent", undefined]) await records.moved({ projects: [project("Harbor")], period });
   const midnight = new Date(2026, 2, 15).getTime();
-  assert.deepEqual(ranges, [
+  assert.deepEqual(ranges.map(({ from, to }) => ({ from, to })), [
     { from: midnight, to: at },
     { from: new Date(2026, 2, 14).getTime(), to: midnight - 1 },
     { from: at - 7 * 24 * HOUR, to: at },
@@ -116,10 +145,11 @@ test("an aborted question stops", async () => {
 
 test("nothing moved, and nothing read, are said differently", () => {
   const empty = { rows: [], unread: [], unreadNames: [], label: "recent" };
-  assert.equal(sayMoved(empty).say, "Nothing was merged or finished since yesterday.");
+  assert.equal(sayMoved(empty).say, "Nothing was merged or finished in the last 24 hours.");
+  assert.equal(sayMoved(empty, { language: "fr" }).say, "Rien n'a été fusionné ni terminé ces dernières 24 heures.");
   assert.equal(sayMoved({ ...empty, label: "week" }).say, "Nothing was merged or finished in the last 7 days.");
   assert.equal(sayMoved({ ...empty, label: "today" }, { language: "fr" }).say, "Rien n'a été fusionné ni terminé aujourd'hui.");
-  assert.equal(sayMoved({ ...empty, unreadNames: ["Harbor"] }).say, "Nothing was merged or finished since yesterday. I couldn't read Harbor.");
+  assert.equal(sayMoved({ ...empty, unreadNames: ["Harbor"] }).say, "Nothing was merged or finished in the last 24 hours. I couldn't read Harbor.");
 });
 
 const NAMES = ["Harbor", "Lantern", "Bluebird", "Cedar Notes", "Dune", "Echo", "Fern", "Grove", "Heron", "Iris", "Juniper", "Kestrel", "Lagoon", "Meadow", "Nimbus", "Orchard", "Pebble", "Quartz", "Raven", "Sable"];
@@ -227,7 +257,7 @@ test("one project: the last 48 hours plus what runs and waits now", async () => 
   assert.deepEqual(row.merged, ["the calendar fix"]);
   assert.deepEqual(row.running, ["the newer run", "the older run"]);
   assert.deepEqual(row.waiting, ["Which colour?", "Keep the old page?", "the invoices", "the report", "the new menu"]);
-  assert.deepEqual(r.seen.ranges, [{ from: NOW - 48 * HOUR, to: NOW }]);
+  assert.deepEqual(r.seen.ranges.map(({ from, to }) => [from, to]), [[NOW - 48 * HOUR, NOW]]);
   assert.equal(await r.records.one({ project: project("Fern") }), null);
 });
 
@@ -259,6 +289,9 @@ test("the partial answer, in both languages", () => {
   }
 });
 
+// real git under a loaded test run can pass the 1 s limit; these tests are about what is read, not how fast
+const SLOW = { gitMs: 20_000 };
+
 /** A temporary repository; `git(...)` runs in it. */
 async function repository(t) {
   const dir = await mkdtemp(join(tmpdir(), "voice-records-"));
@@ -273,7 +306,7 @@ test("merged commits are those of the default branch's first parents, in the ran
   repo.git("init", "-q", "-b", "main");
   repo.commit("the first page");
   repo.git("checkout", "-q", "-b", "side");
-  const tip = repo.commit("work on the side");
+  repo.commit("work on the side");
   repo.git("checkout", "-q", "main");
   repo.git("merge", "-q", "--no-ff", "side", "-m", "Merge pull request #7 from made-up/side", "-m", "The side panel");
   repo.git("checkout", "-q", "-b", "unmerged");
@@ -282,11 +315,10 @@ test("merged commits are those of the default branch's first parents, in the ran
   t.after(() => rm(plain, { recursive: true, force: true }));
   await writeFile(join(plain, "note.txt"), "x");
 
-  const read = mergedCommitsOf(async () => [repo.dir, plain, join(plain, "gone"), repo.dir]);
+  const read = mergedCommitsOf(async () => [repo.dir, plain, join(plain, "gone"), repo.dir], SLOW);
   const range = { from: Date.now() - HOUR, to: Date.now() + HOUR };
   const commits = await read("harbor", range);
   assert.deepEqual(commits.map((c) => c.title), ["The side panel", "the first page"]);
-  assert.deepEqual(commits[0].merged, [tip]);
   assert.deepEqual(await read("harbor", { from: range.to, to: range.to + HOUR }), []);
 
   // with a remote, the default branch is the remote's copy: a local commit isn't merged, and an unknown default says nothing
@@ -299,12 +331,31 @@ test("merged commits are those of the default branch's first parents, in the ran
   await assert.rejects(mergedCommitsOf(async () => [repo.dir], { gitMs: 1 })("harbor", range));
 });
 
+test("a remote whose default branch isn't recorded: origin's main or master, when exactly one is there", async (t) => {
+  const repo = await repository(t);
+  repo.git("init", "-q", "-b", "main");
+  repo.commit("on the remote");
+  repo.git("remote", "add", "origin", join(repo.dir, "elsewhere"));
+  repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  repo.commit("local only");
+  const read = () => mergedCommitsOf(async () => [repo.dir], SLOW)("harbor", { from: Date.now() - HOUR, to: Date.now() + HOUR });
+  const titles = async () => (await read()).map((c) => c.title);
+  assert.deepEqual(await titles(), ["on the remote"]);
+  repo.git("update-ref", "refs/remotes/origin/master", "HEAD");
+  assert.deepEqual(await titles(), []);
+  repo.git("update-ref", "-d", "refs/remotes/origin/main");
+  assert.deepEqual(await titles(), ["local only", "on the remote"]); // master alone
+  repo.git("update-ref", "-d", "refs/remotes/origin/master");
+  assert.deepEqual(await titles(), []);
+});
+
 test("the box's records read each project's registered folders, beside the question readers", async (t) => {
   const repo = await repository(t);
   repo.git("init", "-q", "-b", "main");
   repo.commit("the sync button");
   const records = voiceRecords({ readers: { trackerEvents: () => [] }, foldersOf: async (slug) => (slug === "harbor" ? [repo.dir] : []), scrub: same });
-  const out = await records.moved({ projects: [project("Harbor"), project("Lantern")] });
+  let out; // the box's own 1 s limit applies here: asked again when a loaded run passed it
+  for (let i = 0; i < 10 && out?.unread.length !== 0; i++) out = await records.moved({ projects: [project("Harbor"), project("Lantern")] });
   assert.deepEqual(out.rows.map((r) => [r.name, r.merged]), [["Harbor", ["the sync button"]]]);
   assert.deepEqual(out.unread, []);
 });

@@ -922,13 +922,14 @@ export function createTrackerEngine({
   }
 
   /** What happened to a project's items between two times, each event's own data whole (a question asked by voice, voice/lookup.mjs). */
-  function eventsBetween(caller, { project, from, to }) {
+  function eventsBetween(caller, { project, from, to, kinds = ["created", "state-set", "shipped", "handler-report", "commented", "suggested", "label-removed", "answered", "held"] }) {
     need(caller, "read");
+    // by the events' own project: one range of (project, kind, at) per kind, never a walk of every project's events
     return all(
-      `SELECT e.seq, e.kind, e.at, e.data, i.id AS itemId, i.number, i.title FROM item_event e JOIN item i ON i.id=e.item_id
-       WHERE e.kind IN ('created','state-set','shipped','handler-report','commented','suggested','label-removed','answered','held') AND e.at BETWEEN ? AND ?
-         AND i.project_slug=? AND json_extract(e.data,'$.gathered') IS NULL AND json_extract(e.data,'$.kept') IS NULL ORDER BY e.at, e.seq`,
-      from, to, project,
+      `SELECT e.seq, e.kind, e.at, e.data, i.id AS itemId, i.number, i.title FROM item_event e INDEXED BY item_event_feed JOIN item i ON i.id=e.item_id
+       WHERE e.project_slug=? AND e.kind IN (${kinds.map(() => "?").join(",")}) AND e.at BETWEEN ? AND ?
+         AND json_extract(e.data,'$.gathered') IS NULL AND json_extract(e.data,'$.kept') IS NULL ORDER BY e.at, e.seq`,
+      project, ...kinds, from, to,
     ).map((r) => ({ ...r, data: parse(r.data) }));
   }
 

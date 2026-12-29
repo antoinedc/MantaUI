@@ -12,6 +12,7 @@ const GIT_MS = 1000; // one folder's git calls
 const ROOM = 180; // what is said
 const BAR_MAX = 1200; // what the bar shows
 const TITLE_MAX = 90; // a longer title is cut where it is spoken
+const CHECKED_TITLES = 10; // of each list, the newest; the rest are counted, not named
 const NAMES_MAX = 80; // of a sentence naming the projects that couldn't be read; longer, they are counted
 
 const realClock = { now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (t) => clearTimeout(t) };
@@ -40,25 +41,26 @@ async function folderCommits(folder, { from, to }, ms) {
     if (e?.code === 128 && /not a git repository|cannot change to/i.test(e.stderr)) return [];
     throw e;
   }
-  // the default branch as the landed check finds it (agents.mjs `defaultTargetRef`): the remote's, or the only main/master of a
-  // repository with no remote. A remote whose default branch is unknown says nothing about what was merged.
+  // the remote's default branch (origin/HEAD). A clone that doesn't record it: the only one of origin's main/master. With no remote:
+  // the only local main/master. A local branch says nothing about what was merged when there is a remote.
   const exists = async (ref) => (await ask("show-ref", "--verify", "--quiet", ref)) !== null;
   const remote = await ask("symbolic-ref", "-q", "refs/remotes/origin/HEAD");
   let target = remote && (await exists(remote)) ? remote : null;
-  if (!target && (await git("remote")) === "") {
-    const locals = [];
-    for (const ref of ["refs/heads/main", "refs/heads/master"]) if (await exists(ref)) locals.push(ref);
-    if (locals.length === 1) target = locals[0];
-  }
+  const only = async (prefix) => {
+    const found = [];
+    for (const name of ["main", "master"]) if (await exists(`${prefix}/${name}`)) found.push(`${prefix}/${name}`);
+    return found.length === 1 ? found[0] : null;
+  };
+  if (!target && (await git("remote")) === "") target = await only("refs/heads");
+  else if (!remote) target = await only("refs/remotes/origin");
   if (!target) return [];
-  const out = await git("log", "--first-parent", "--no-show-signature", `--since=${new Date(from).toISOString()}`, "--format=%H%x1f%P%x1f%ct%x1f%s%x1f%b%x1e", target, "--");
+  const out = await git("log", "--first-parent", "--no-show-signature", `--since=${new Date(from).toISOString()}`, "--format=%H%x1f%ct%x1f%s%x1f%b%x1e", target, "--");
   return out
     .split("\x1e")
     .map((entry) => entry.trim().split("\x1f"))
     .filter(([sha]) => sha)
-    .map(([sha, parents, seconds, subject, body = ""]) => ({
+    .map(([sha, seconds, subject, body = ""]) => ({
       sha,
-      merged: parents.split(" ").slice(1), // what a merge commit brought in
       at: Number(seconds) * 1000,
       // a pull request's merge commit carries its title in the body
       title: (/^Merge pull request /.test(subject) && body.trim().split("\n")[0]) || subject,
@@ -86,22 +88,23 @@ function rangeOf(period, now) {
   return { from: day.getTime(), to };
 }
 
+const EVENT_KINDS = ["state-set", "shipped"]; // what says a task was merged or finished
 const newestFirst = (a, b) => b.at - a.at;
 
-/** A project's merged and finished work: `{ merged, finished }`, each `{ title, at }`, newest first. */
+/**
+ * A project's merged and finished work: `{ merged, finished }`, each `{ title, at }`, newest first. Git's commits of the range are its
+ * merged work; the tracker's shipped records only when git has none (a squash has another id, so the two can't be matched). A shipped
+ * task is never a finished one.
+ */
 function movedIn(events, commits) {
   const shipped = new Map(); // item → { title, at }
   const state = new Map(); // item → its last state change of the range
-  const covered = new Set();
   for (const e of events) {
-    if (e.kind === "shipped") {
-      shipped.set(e.itemId, { title: e.title, at: e.at });
-      for (const sha of e.data?.commits ?? []) covered.add(sha);
-    } else if (e.kind === "state-set") state.set(e.itemId, { title: e.title, at: e.at, done: e.data?.state === "done" });
+    if (e.kind === "shipped") shipped.set(e.itemId, { title: e.title, at: e.at });
+    else if (e.kind === "state-set") state.set(e.itemId, { title: e.title, at: e.at, done: e.data?.state === "done" });
   }
-  const alone = commits.filter((c) => ![c.sha, ...(c.merged ?? [])].some((sha) => covered.has(sha)));
   return {
-    merged: [...shipped.values(), ...alone.map((c) => ({ title: c.title, at: c.at }))].sort(newestFirst),
+    merged: (commits.length ? commits.map((c) => ({ title: c.title, at: c.at })) : [...shipped.values()]).sort(newestFirst),
     finished: [...state].filter(([id, s]) => s.done && !shipped.has(id)).map(([, s]) => s).sort(newestFirst),
   };
 }
@@ -152,10 +155,10 @@ export function createRecords(readers, { clock = realClock, scrub = null, warn =
     }
   }
 
-  /** The rows' titles without secrets and private numbers; all empty when they can't be checked. */
+  /** The newest titles of each list without secrets and private numbers, the others empty; all empty when they can't be checked. */
   async function checkTitles(rows, ms, signal) {
     const lists = rows.flatMap((r) => [r.merged, r.finished, r.running, r.waiting]);
-    const titles = lists.flat().map((title) => String(title ?? ""));
+    const titles = lists.flatMap((list) => list.slice(0, CHECKED_TITLES)).map((title) => String(title ?? ""));
     if (!titles.length) return;
     let clean = null;
     try {
@@ -167,7 +170,9 @@ export function createRecords(readers, { clock = realClock, scrub = null, warn =
       warn(`[voice] couldn't check titles for secrets: ${errorCode(e)}`);
     }
     let i = 0;
-    for (const list of lists) for (let at = 0; at < list.length; at++, i++) list[at] = clean ? clean[i].replaceAll("\uE000", "#") : "";
+    for (const list of lists) {
+      for (let at = 0; at < list.length; at++) list[at] = at < CHECKED_TITLES && clean ? clean[i++].replaceAll("\uE000", "#") : "";
+    }
   }
 
   const rowOf = ({ slug, name }, { merged, finished }, running = [], waiting = []) => ({
@@ -187,7 +192,7 @@ export function createRecords(readers, { clock = realClock, scrub = null, warn =
     const read = await Promise.all(projects.map(async (project) => {
       const found = await tried("records", async () => {
         const [events, commits] = await Promise.all([
-          Promise.resolve().then(() => readers.trackerEvents(project.slug, range)),
+          Promise.resolve().then(() => readers.trackerEvents(project.slug, { ...range, kinds: EVENT_KINDS })),
           Promise.resolve().then(() => readers.mergedCommits(project.slug, range)),
         ]);
         return movedIn(events, commits);
@@ -207,7 +212,7 @@ export function createRecords(readers, { clock = realClock, scrub = null, warn =
     const range = rangeOf("recent", clock.now());
     range.from -= 24 * HOUR_MS;
     const [events, commits, work, waiting] = await Promise.all([
-      tried("tracker", () => readers.trackerEvents(slug, range), signal),
+      tried("tracker", () => readers.trackerEvents(slug, { ...range, kinds: EVENT_KINDS }), signal),
       tried("git history", () => readers.mergedCommits(slug, range), signal),
       tried("running tasks", () => readers.workProject(slug), signal),
       tried("questions", async () => waitingIn((await readers.needsYou()) ?? {}, slug, readers.sessionProject), signal),
@@ -253,7 +258,7 @@ const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const WORDS = {
   en: {
     and: "and",
-    period: { today: "today", yesterday: "yesterday", week: "in the last 7 days", recent: "since yesterday" },
+    period: { today: "today", yesterday: "yesterday", week: "in the last 7 days", recent: "in the last 24 hours" },
     nothing: (when) => `Nothing was merged or finished ${when}.`,
     unread: (names) => `I couldn't read ${listed(names, "and")}.`,
     unreadCount: (n) => `I couldn't read ${count(n, "project", "projects")}.`,
@@ -280,7 +285,7 @@ const WORDS = {
   },
   fr: {
     and: "et",
-    period: { today: "aujourd'hui", yesterday: "hier", week: "ces 7 derniers jours", recent: "depuis hier" },
+    period: { today: "aujourd'hui", yesterday: "hier", week: "ces 7 derniers jours", recent: "ces dernières 24 heures" },
     nothing: (when) => `Rien n'a été fusionné ni terminé ${when}.`,
     unread: (names) => `Je n'ai pas pu lire ${listed(names, "et")}.`,
     unreadCount: (n) => `Je n'ai pas pu lire ${count(n, "projet", "projets")}.`,
