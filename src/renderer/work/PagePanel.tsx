@@ -184,7 +184,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
   const room = usePageEndSpace({ frameRef, float, loaded, src });
   // the composer covers none of the frame when the panel had to keep the frame above it
   const boards = usePageTools({ frameRef, loaded, src, page, shownId: data?.row.id ?? shownId, foot: room.noRoom ? 0 : room.height });
-  const { toolbar, mockup } = boards;
+  const { mockup } = boards;
   const pins = usePagePins({ page, frameRef, loaded, shownId: data?.row.id ?? shownId, tools: boards });
   const { trigger: notesTrigger, pop: notesPop } = usePopoverUnder<HTMLDialogElement>();
   const focusAdd = useRef(false);
@@ -289,7 +289,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
             {pinned && mockup && <HistoryButtons canUndo={boards.canUndo} canRedo={boards.canRedo} onUndo={boards.undo} onRedo={boards.redo} />}
             {pinned && (
               <NotesButton
-                mode={mockup ? "changes" : toolbar || (boards.tool === "use" && !boards.oldBox && pageToolsOn()) ? "list" : "today"}
+                mode={mockup ? "changes" : pageToolsOn() && !boards.oldBox ? "list" : "today"}
                 sending={sending.pending}
                 trigger={notesTrigger}
                 popRef={notesPop}
@@ -338,11 +338,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
         ) : (
           src && (
             <>
-<<<<<<< HEAD
-              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? fromFrame : undefined} onEndSpace={room.onApplied} onCanvas={boards.onCanvas} onTool={pinned ? fromTools : undefined} linksOff={adding || boards.tool !== "use"} />
-=======
-              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? fromFrame : undefined} onEndSpace={room.onApplied} onCanvas={boards.onCanvas} onLinkSaid={(message) => setLinkSaid(message === null ? null : { src, message })} linksOff={adding} />
->>>>>>> origin/page-panel-link-reason
+              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? fromFrame : undefined} onEndSpace={room.onApplied} onCanvas={boards.onCanvas} onTool={pinned ? fromTools : undefined} onLinkSaid={(message) => setLinkSaid(message === null ? null : { src, message })} linksOff={adding || boards.tool !== "use"} />
               {!loaded && (
                 <div className="wm-pload">
                   <DelayedLoader pending label="Opening the page" />
@@ -401,16 +397,12 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
                 The page didn’t answer, so full size didn’t change.
               </p>
             )}
-<<<<<<< HEAD
-            {!mockup && <div className="wm-pcard" hidden={inCall}>
-=======
             {linkSaid?.src === src && (
               <p className="wm-phint" role="alert">
                 {linkSaid.message}
               </p>
             )}
-            <div className="wm-pcard" hidden={inCall}>
->>>>>>> origin/page-panel-link-reason
+            {!mockup && <div className="wm-pcard" hidden={inCall}>
               <div className="wm-pblur" aria-hidden="true" />
               <PageComposer
                 row={data.row}
@@ -436,7 +428,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
           onSave={pins.saveEdit}
           onClose={pins.closeEdit}
           onDismiss={pins.dismissEdit}
-          onRemove={pins.remove}
+          onRemove={edit.comment ? pins.removeComment : pins.remove}
           comment={edit.comment}
         />
       )}

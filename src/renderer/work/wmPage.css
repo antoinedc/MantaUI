@@ -198,3 +198,6 @@ dialog.wm-sheet:has(:is(.wm-pvers, .wm-pshare):popover-open) .wm-pframe { pointe
 .wm-pnote-o { min-height: 18px; margin-top: 4px; color: var(--tx3); font-size: 12px; }
 .wm-pnote-o p { margin: 0; }
 .wm-pnote-f { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+
+/* a head button with nothing to press */
+.wm-pbar .wm-btn[hidden] { display: none; }

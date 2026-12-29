@@ -294,6 +294,17 @@ export function usePagePins({ page, frameRef, loaded, shownId, tools }: { page: 
     setAttaching((a) => (a === n ? null : a));
   }, [closeEdit]);
 
+  /** "Remove" in a mockup's comment takes the words; the element's edits stay (they are removed in the list, or undone). A drawing goes whole. */
+  const removeComment = useCallback(
+    (n: number) => {
+      const note = live.current.notes.find((x) => x.n === n);
+      if (!note?.id || !note.edits) return remove(n);
+      withUndo(live.current.lineage, note.id, () => putNote(live.current.lineage, { ...note, text: "", voices: [] }));
+      closeEdit();
+    },
+    [remove, closeEdit],
+  );
+
   // the note a voice command asked for is open
   const waiting = useRef<{ n: number; done: (ok: boolean) => void } | null>(null);
   useEffect(() => {
@@ -343,7 +354,7 @@ export function usePagePins({ page, frameRef, loaded, shownId, tools }: { page: 
   }, [notes, spots, shown, latest, placement, retired, mockup]);
   const drafts = useMemo(() => notes.filter((n) => !n.sent && !n.refused), [notes]);
 
-  return { lineage, shown, latest, spots, notes, retired, remove, adding, startAdding, stopAdding, listOpen, setListOpen, groups, drafts, sentLine, edit, dismissEdit, closeEdit, back, wentBack, saveEdit, onFrame, jumpToNote, jumpToAsk, attach, attaching, silent: silent && !answered, unsaved, openNote, leaveNote, onComment };
+  return { lineage, shown, latest, spots, notes, retired, remove, adding, startAdding, stopAdding, listOpen, setListOpen, groups, drafts, sentLine, edit, dismissEdit, closeEdit, back, wentBack, saveEdit, onFrame, jumpToNote, jumpToAsk, attach, attaching, silent: silent && !answered, unsaved, openNote, leaveNote, onComment, removeComment };
 }
 
 /**
