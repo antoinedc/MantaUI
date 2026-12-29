@@ -25,6 +25,8 @@ import MessagingUI
 struct TranscriptRow: Identifiable, Equatable, Sendable {
     let id: String
     let block: TranscriptBlock
+    /// Side chats' links, drawn inside the row.
+    var links: [AskRowLink] = []
 }
 
 extension TranscriptBlock {
@@ -87,6 +89,8 @@ extension TranscriptBlock {
         case .command(let turn): return "cmd-" + turn.messageID
         // The message's id: its words can repeat, and a refetch reproduces it.
         case .passedOn(let passedOn): return passedOn.rowID
+        // The task's id, which never changes while the step's line does.
+        case .askRun(let run): return "ask-run:" + run.id
         // The reasoning PART id (`<msg>:reasoning:<n>`), reproduced by every refetch.
         case .reasoning(let reasoning): return "r" + reasoning.id
         // The id of the assistant message the footer follows — a message has at
@@ -200,6 +204,11 @@ final class TranscriptCardActions {
     let onToggleTodos: (() -> Void)?
     /// "Hand off" on a suggested handoff, by record id. Only the live chat has a suggestion to show.
     let onHandOff: ((String) -> Void)?
+    /// Side chats: open a step's conversation, the line a link names, the main chat at a message. Only the live
+    /// chat has rows that carry them.
+    var onOpenStep: ((AskRun) -> Void)?
+    var onOpenLine: ((String) -> Void)?
+    var onShowInConversation: ((_ sessionId: String, _ messageId: String) -> Void)?
 
     init(
         buildModelName: String,
@@ -361,7 +370,7 @@ struct TranscriptCellReveal: View {
     var body: some View {
         let reveal = cellReveal?.rubberbandedOffset(max: TranscriptGutter.gutterWidth) ?? 0
 
-        return cellContent
+        return rowContent
             // The artifact and routine cards, in this row and in a background reply folded into it.
             .environment(\.replyCards, replyCards)
             // Cells don't inherit the app's link handling.
@@ -388,6 +397,19 @@ struct TranscriptCellReveal: View {
             // and does not change TranscriptGutter.gutterWidth.
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(TranscriptGutter.rowAccessibilityID)
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var rowContent: some View {
+        if item.links.isEmpty {
+            cellContent
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                cellContent
+                AskRowLinks(links: item.links, tokens: tokens, cards: cardActions)
+            }
+        }
     }
 
     @MainActor
@@ -480,6 +502,11 @@ func transcriptBlockView(_ block: TranscriptBlock, tokens: Tokens, cards: Transc
         TranscriptPassedOnView(passedOn: passedOn, tokens: tokens)
             .padding(.horizontal, Metrics.spacing.sp3)
             .padding(.bottom, Metrics.spacing.sp3)
+    case .askRun(let run):
+        AskStepRow(run: run, tokens: tokens,
+                   onOpen: run.sessionId == nil ? nil : actions.onOpenStep.map { open in { open(run) } })
+            .padding(.horizontal, Metrics.spacing.sp3)
+            .padding(.bottom, Metrics.spacing.sp1)
     case .reasoning(let reasoning):
         TranscriptReasoningView(reasoning: reasoning, tokens: tokens)
             .padding(.horizontal, Metrics.spacing.sp3)

@@ -321,6 +321,7 @@ private struct ChatScreenContent: View {
     @State private var overflowDestination: OverflowDestination?
     /// The side chats' questions at the end of this conversation.
     @StateObject private var lineCards = ConversationCards()
+    @StateObject private var stoppedSend = StoppedSend()
     /// The artifact and routine cards under a reply.
     @StateObject private var replyCards = ReplyCardsContext()
     /// The project the box names this session the conversation of.
@@ -843,7 +844,8 @@ private struct ChatScreenContent: View {
                 capabilities: capabilities,
                 api: api,
                 tokens: tokens,
-                path: $path
+                path: $path,
+                isStep: agent.isStep
             )
             .id(agent.childSessionId)
         }
@@ -880,6 +882,17 @@ private struct ChatScreenContent: View {
             sheets: taskSheets, project: taskProject, eventStore: eventStore,
             openSession: { openJobSession($0, title: $1) }, onClosed: flushPendingPush))
         .conversationCards(lineCards, project: cardsProject, line: line, eventStore: eventStore)
+        .onChange(of: lineCards.asks, initial: true) { _, asks in
+            store.updateAsks(asks)
+            // A link added to a row makes it taller.
+            keepBottomAfterCardResize()
+        }
+        .onChange(of: lineCards.model?.shownQuestionIDs ?? [], initial: true) { _, ids in
+            store.updateCardQuestions(ids)
+        }
+        .onChange(of: lineCards.stopped) { _, stopped in
+            if !stopped { stoppedSend.reset() }
+        }
         .sheet(item: $deletePrompt) { prompt in
             SessionWorktreePromptSheet(prompt: prompt) { answer in
                 deletePrompt = nil
@@ -1286,6 +1299,8 @@ private struct ChatScreenContent: View {
             onOpenActivity: { activityTarget = ActivityTarget(runID: $0) },
             replyCards: replyCards,
             cards: lineCards.model,
+            stopped: stoppedCard,
+            ending: store.running ? nil : lineCards.asks?.line.flatMap(LineEnding.of),
             header: { sessionHeaderBlock }
         )
         // Deliver the blocking-card actions to the transcript cells via the
@@ -1860,7 +1875,7 @@ private struct ChatScreenContent: View {
     /// stack. Same closures the cards always took — only their delivery route
     /// changed (BET-1214).
     private var cardActions: TranscriptCardActions {
-        TranscriptCardActions(
+        let actions = TranscriptCardActions(
             buildModelName: buildModelName,
             onPermissionReply: { permission, reply in
                 store.replyPermission(permission, reply: reply)
@@ -1886,6 +1901,35 @@ private struct ChatScreenContent: View {
             onToggleTodos: { store.toggleTodos() },
             onHandOff: { handoffStore.handOff(recordId: $0) }
         )
+        actions.onOpenStep = { openStep($0) }
+        actions.onOpenLine = { ask in
+            if let project = cardsProject { path.append(HomeRoute.line(project: project, ask: ask)) }
+        }
+        actions.onShowInConversation = { sessionId, messageId in
+            navigator.open(.message(sessionID: sessionId, messageID: messageId, partID: nil))
+        }
+        return actions
+    }
+
+    private func openStep(_ run: AskRun) {
+        var step = SubagentSession(
+            taskName: run.line, status: run.state == "running" ? .running : run.state == "failed" ? .failed : .done,
+            duration: nil, transcript: [], childSessionId: run.sessionId)
+        step.isStep = true
+        path.append(step)
+    }
+
+    private var stoppedCard: StoppedCard? {
+        guard lineCards.stopped, !store.isBackgroundJobReadOnly else { return nil }
+        return StoppedCard(state: stoppedSend, disabled: store.handoffPaused || StoppedCard.isHeld(store.pendingPrompts), send: { text in
+            let idle = !store.running
+            followOwnSend()
+            let problem = await store.sendReporting(
+                text: text, model: idle ? modelStore.promptModel : nil,
+                agent: idle && modelStore.planToggle.on ? modelStore.planToggle.agent : nil)
+            if problem == nil { handoffStore.messageSent(row: store.handoffRow) }
+            return problem
+        }, tokens: tokens)
     }
 
     /// True while a blocking card is present, driving the one-time scroll to
@@ -1983,19 +2027,27 @@ struct ChatSubagentScreen: View {
     /// dismissing (flushed from the sheet's `onDismiss:`).
     @State private var pendingPush: PendingPush?
 
-    init(childSessionId: String?, title: String, subtitle: String, eventStore: MantaEventStore, capabilities: BoxCapabilitiesStore, api: MantaAPIClient, tokens: Tokens, path: Binding<NavigationPath>) {
+    /// A side chat's internal step: the note under it.
+    var isStep = false
+
+    init(childSessionId: String?, title: String, subtitle: String, eventStore: MantaEventStore, capabilities: BoxCapabilitiesStore, api: MantaAPIClient, tokens: Tokens, path: Binding<NavigationPath>, isStep: Bool = false) {
+        self.isStep = isStep
         self.childSessionId = childSessionId
         self.title = title
         self.subtitle = subtitle
         self.tokens = tokens
         self._path = path
-        _store = StateObject(wrappedValue: ChatSessionStore(
-            sessionId: childSessionId ?? "",
-            eventStore: eventStore,
-            api: api,
-            isReadOnly: true,
-            capabilities: capabilities
-        ))
+        _store = StateObject(wrappedValue: {
+            let store = ChatSessionStore(
+                sessionId: childSessionId ?? "",
+                eventStore: eventStore,
+                api: api,
+                isReadOnly: true,
+                capabilities: capabilities
+            )
+            store.hidesBriefs = isStep
+            return store
+        }())
     }
 
     /// Drives MessagingUI's `TiledView` scroll layer for the child transcript:
@@ -2010,7 +2062,19 @@ struct ChatSubagentScreen: View {
 
     var body: some View {
         content
-            .navigationTitle(subtitle.isEmpty ? title : "\(title) · \(subtitle)")
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if isStep {
+                    Text("Part of the work, to read only.")
+                        .font(.manta(size: Metrics.type.small))
+                        .foregroundColor(tokens.tx3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Metrics.spacing.sp3)
+                        .padding(.vertical, Metrics.spacing.sp2)
+                        .background(tokens.canvas)
+                }
+            }
+            // A step's line already says how it went.
+            .navigationTitle(subtitle.isEmpty || isStep ? title : "\(title) · \(subtitle)")
             .navigationBarTitleDisplayMode(.inline)
             .mantaNavigationBarBackground(tokens)
             .accessibilityElement(children: .contain)
@@ -2083,6 +2147,8 @@ struct ChatSubagentScreen: View {
     /// A nested subagent tapped inside this screen's Activity sheet: dismiss the
     /// sheet, then push it as a full screen next to this one (from `onDismiss:`).
     private func openSubagent(_ agent: SubagentSession) {
+        var agent = agent
+        agent.isStep = isStep
         pendingPush = .subagent(agent)
         activityTarget = nil
     }
@@ -2128,6 +2194,10 @@ struct TranscriptListView<Header: View>: View {
     var replyCards: ReplyCardsContext? = nil
     /// Side chats' questions, at the end of the conversation. Not a transcript row: no row id is added.
     var cards: HomeModel? = nil
+    /// A stopped side chat's card, in the same place.
+    var stopped: StoppedCard? = nil
+    /// What closes a side chat, in the same place.
+    var ending: LineEnding? = nil
     @ViewBuilder var header: () -> Header
 
     var body: some View {
@@ -2147,13 +2217,21 @@ struct TranscriptListView<Header: View>: View {
             LoadEarlierRow(loading: store.loadingEarlier, tokens: tokens) {}
         })
         // The list's one place after the last row: the working line, then the waiting questions.
-        .typingIndicator(.indicator(isVisible: store.running || cards?.hasNeeds == true) {
-            if let cards {
+        .typingIndicator(.indicator(isVisible: store.running || cards?.hasNeeds == true || stopped != nil || ending != nil) {
+            if cards != nil || stopped != nil || ending != nil {
                 VStack(spacing: Metrics.spacing.sp2) {
                     if store.running {
                         RunningIndicator(store: store, onOpenActivity: onOpenActivity)
                     }
-                    ConversationCardList(model: cards, tokens: tokens)
+                    if let cards {
+                        ConversationCardList(model: cards, tokens: tokens)
+                    }
+                    if let stopped {
+                        stopped
+                    }
+                    if let ending {
+                        LineEndingRow(ending: ending, tokens: tokens)
+                    }
                 }
             } else {
                 RunningIndicator(store: store, onOpenActivity: onOpenActivity)

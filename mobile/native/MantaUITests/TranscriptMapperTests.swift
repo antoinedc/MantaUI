@@ -174,6 +174,112 @@ final class TranscriptMapperTests: XCTestCase {
         XCTAssertEqual(Array(map.keys), ["u2"])
     }
 
+    // MARK: - Side chats: the passed-on row, the steps and the links
+
+    private func call(_ messageID: String, _ tool: String, output: String = "ok") -> OpencodePart {
+        ToolActivity.makeToolPart(id: "\(messageID):call", messageID: messageID, callID: "\(messageID):call", tool: tool,
+                                  status: "completed", input: [:], output: output)
+    }
+
+    func testThePassedOnRowEndsThePreviousRepliesStepsLine() {
+        let before = assistant("a1", parts: [call("a1", "bash")])
+        let after = assistant("a2", parts: [call("a2", "bash")])
+        let blocks = ReplySteps.collapse(map([user("u1", "go"), before, brief("u2"), after]), running: false,
+                                         make: ReplyStepsCache().steps(for:))
+        let kinds = blocks.compactMap { block -> String? in
+            switch block {
+            case .replySteps(let reply): return "steps:" + (reply.runs.first?.parts.first?.messageID ?? "")
+            case .passedOn: return "passed"
+            default: return nil
+            }
+        }
+        XCTAssertEqual(kinds, ["steps:a1", "passed", "steps:a2"])
+    }
+
+    func testStepRowsNeitherCollideNorChangeAcrossLoadingEarlierWhileAStepFinishes() {
+        let all = (0..<200).map { i -> OpencodeMessage in
+            if i == 20 || i == 150 {
+                return assistant("m\(i)", parts: [call("m\(i)", "delegate", output: "Started job job_\(i)")])
+            }
+            return i % 2 == 0 ? assistant("m\(i)", parts: [text("m\(i)", "Same words")]) : user("m\(i)", "Same words")
+        }
+        func ids(_ loaded: [OpencodeMessage], _ state: String) -> [String] {
+            var line = AskLine(id: "ask_1", state: .running)
+            line.runs = [AskRun(id: "job_20", line: "Looked", state: "done"),
+                         AskRun(id: "job_150", line: state == "done" ? "Tried it: fine" : "Trying it", state: state)]
+            let asks = TranscriptAsks(line: line, lines: [line])
+            return uniqueTranscriptRows(ChatTranscriptMapper.applyingAsks(map(loaded), messages: loaded, asks: asks).blocks)
+                .map(\.id)
+        }
+        let recent = ids(Array(all.suffix(100)), "running")
+        let whole = ids(all, "done")
+        XCTAssertEqual(Set(whole).count, whole.count)
+        XCTAssertEqual(whole.filter { $0.hasPrefix("ask-run:") }, ["ask-run:job_20", "ask-run:job_150"])
+        XCTAssertTrue(Set(recent).isSubset(of: Set(whole)))
+        // The step whose start wasn't loaded sat at the end.
+        XCTAssertEqual(recent.last, "ask-run:job_20")
+    }
+
+    func testAStepDrawsNoBriefAndItsOtherRowsKeepTheirIds() {
+        let blocks = map([user("u1", "Do this"), assistant("a1", parts: [text("a1", "First")]),
+                          user("u2", "Now that"), assistant("a2", parts: [text("a2", "Second")])])
+        let ids = uniqueTranscriptRows(blocks).filter { if case .user = $0.block { return false } else { return true } }
+        let step = uniqueTranscriptRows(ChatTranscriptMapper.withoutBriefs(blocks))
+        XCTAssertEqual(step.map(\.id), ids.map(\.id))
+        XCTAssertEqual(blocks.count - step.count, 2)
+    }
+
+    func testRunAgainStaysOffWhileItsMessageIsStillInTheChat() {
+        func held(_ text: String, _ state: PendingPrompt.State) -> [PendingPrompt] {
+            [PendingPrompt(id: "p", sessionId: "s", text: text, attachments: [], model: nil, mentions: nil, agent: nil,
+                           state: state)]
+        }
+        XCTAssertTrue(StoppedCard.isHeld(held("Run it again", .uncertain)))
+        XCTAssertTrue(StoppedCard.isHeld(held("Drop this one", .sending)))
+        XCTAssertFalse(StoppedCard.isHeld(held("Something else", .uncertain)))
+        XCTAssertFalse(StoppedCard.isHeld([]))
+    }
+
+    /// The questions change while the first read is running: both cards come.
+    @MainActor
+    func testNewQuestionsDuringAReadDontLeaveTheCardsOut() async {
+        func question(_ id: String) -> TaskQuestionView {
+            TaskQuestionView(id: id, project: "harbor", agentName: "Manta", taskName: nil,
+                             questions: [TaskQuestionView.Question(question: id, options: [], multiple: false)],
+                             state: "open", askedAt: 0, act: nil)
+        }
+        let read = NeedsYouRead(questions: [question("a"), question("b")])
+        let api = HomeAPI(
+            home: { throw MantaError.server("no") },
+            project: { WorkProject(project: $0, facts: SentenceFacts(), earlier: nil, now: []) },
+            needs: {
+                try await Task.sleep(for: .milliseconds(200))
+                return read
+            },
+            ready: { _ in [] }, send: { _ in nil }, dismiss: { _ in nil }, looked: { _, _ in },
+            question: { _ in throw MantaError.server("no") })
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cards = ConversationCards { project in
+            HomeModel(scope: project, sender: AnswerSender(outbox: VoiceOutbox(root: root), pairedBox: { "box" },
+                                                           connect: { _ in api }))
+        }
+        let first = Task { await cards.show(["a"], project: "harbor") }
+        try? await Task.sleep(for: .milliseconds(50))
+        first.cancel()
+        await cards.show(["a", "b"], project: "harbor")
+        XCTAssertEqual(Set(cards.model?.shownDecisions.map(\.key) ?? []).count, 2)
+    }
+
+    func testOnlyTheArchitectsPillStaysInAMainChatWithSideChats() {
+        func pill(_ id: String, architect: Bool) -> TranscriptBlock {
+            .taskPill(TaskPill(id: id, title: "T", words: "done", tone: "ok", hasSession: false, architect: architect))
+        }
+        let blocks = [pill("tp-a", architect: false), pill("tp-b", architect: true)]
+        let main = TranscriptAsks(line: nil, lines: [])
+        XCTAssertEqual(ChatTranscriptMapper.applyingAsks(blocks, messages: [], asks: main).blocks, [blocks[1]])
+        XCTAssertEqual(ChatTranscriptMapper.applyingAsks(blocks, messages: [], asks: nil).blocks, blocks)
+    }
+
     // MARK: - F1 user files
 
     func testAUserMessageWithOnlyAFilePartProducesAFilesRowAndNoTextRow() {

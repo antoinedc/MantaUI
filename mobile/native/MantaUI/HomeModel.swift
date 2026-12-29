@@ -152,6 +152,14 @@ final class HomeModel {
         return decisions.filter { !AskPage.isLineQuestion($0, lineQuestions) }
     }
 
+    /// The questions among them.
+    var shownQuestionIDs: Set<String> {
+        Set(shownDecisions.compactMap { decision -> String? in
+            guard case .question(let question) = decision.source else { return nil }
+            return question.id
+        })
+    }
+
     /// The rows that aren't cards: a conversation has none.
     var shownOthers: [OtherNeed] { conversationCards == nil ? others : [] }
 

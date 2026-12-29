@@ -98,7 +98,7 @@ struct AskListView<Cards: View>: View {
 }
 
 /// The logo with a line's state; running pulses, as the desktop's blue dot does. The row says the state aloud.
-private struct AskMarkLogo: View {
+struct AskMarkLogo: View {
     let mark: AskMark
     let tokens: Tokens
 

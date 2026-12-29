@@ -503,6 +503,93 @@ enum ChatTranscriptMapper {
         }
     }
 
+    // MARK: Side chats
+
+    /// A step's transcript without what Manta told it: a brief must never read as the user's words. After the
+    /// replies are grouped, so every other row keeps its id.
+    static func withoutBriefs(_ blocks: [TranscriptBlock]) -> [TranscriptBlock] {
+        blocks.filter { block in
+            switch block {
+            case .user, .command: return false
+            case .file(let attachment):
+                switch attachment.kind {
+                case .userFiles, .voiceNote: return false
+                default: return true
+                }
+            default: return true
+            }
+        }
+    }
+
+    /// The transcript with a side chat's steps in it, its task pills out, and the links of the rows that have one.
+    /// No row that was there changes its block or id. `links` is by index into `blocks`.
+    static func applyingAsks(
+        _ blocks: [TranscriptBlock], messages: [OpencodeMessage], asks: TranscriptAsks?
+    ) -> (blocks: [TranscriptBlock], links: [Int: [AskRowLink]]) {
+        guard let asks else { return (blocks, [:]) }
+        let runIDs = Set((asks.line?.runs ?? []).map(\.id))
+        let runSessions = Set((asks.line?.runs ?? []).compactMap(\.sessionId))
+        // A side chat hides the pills of its steps; the main chat, with its list on, every pill. Never an
+        // Architect's, which holds the proposals.
+        let shown = blocks.filter { block in
+            guard case .taskPill(let pill) = block, !pill.architect else { return true }
+            if asks.line == nil { return false }
+            return !(pill.jobId.map(runIDs.contains) ?? false) && !(pill.childSessionId.map(runSessions.contains) ?? false)
+        }
+        let placed = AskPage.placement(messages: messages, owners: owners(shown, messages: messages), asks: asks)
+        var out: [TranscriptBlock] = []
+        var links: [Int: [AskRowLink]] = [:]
+        for (index, block) in shown.enumerated() {
+            if let found = placed.links[index] { links[out.count] = found }
+            out.append(block)
+            out += (placed.steps[index] ?? []).map(TranscriptBlock.askRun)
+        }
+        out += placed.atEnd.map(TranscriptBlock.askRun)
+        return (out, links)
+    }
+
+    /// The message each block draws. A widget, voice note or artifact card belongs to the one above it.
+    private static func owners(_ blocks: [TranscriptBlock], messages: [OpencodeMessage]) -> [String?] {
+        var parts: [String: String] = [:]
+        var users: [String: String] = [:]
+        for m in messages {
+            for part in m.parts { parts[part.id] = m.info.id }
+            if m.info.role.rawValue == "user" {
+                let at = ChatClock.date(epochMs: m.info.time?.created)
+                users[TranscriptBlock.user(textParts(of: m), at: at).stableScrollID] = m.info.id
+            }
+        }
+        func owner(_ block: TranscriptBlock) -> String? {
+            switch block {
+            case .user: return users[block.stableScrollID]
+            case .command(let turn): return turn.messageID
+            case .passedOn(let passedOn): return passedOn.messageID
+            case .prose(_, _, let partID): return partID.flatMap { parts[$0] }
+            case .reasoning(let reasoning): return parts[reasoning.id]
+            case .routine(let ref): return parts[ref.partId]
+            case .activity(let run): return run.parts.last?.messageID
+            case .replySteps(let reply): return reply.runs.last?.parts.last?.messageID
+            case .turnFooter(let footer): return footer.messageID
+            case .background(let row): return row.nested.compactMap(owner).last
+            case .taskPill(let pill): return parts[String(pill.id.dropFirst("tp-part-".count))]
+            case .file(let attachment):
+                if case .userFiles(let files) = attachment.kind { return files.messageID }
+                if case .media(let entry) = attachment.kind { return entry.ownerMessageID }
+                return nil
+            default: return nil
+            }
+        }
+        var previous: String?
+        return blocks.map { block in
+            let found = owner(block)
+            switch block {
+            case .file, .artifact: previous = found ?? previous
+            default: previous = found
+            }
+            return previous
+        }
+    }
+
     // MARK: Task status (spec §5)
 
     /// Resolve every task call's status against what the event store and the
@@ -740,7 +827,7 @@ enum ChatTranscriptMapper {
         }
     }
 
-    private static func textParts(of msg: OpencodeMessage) -> String {
+    static func textParts(of msg: OpencodeMessage) -> String {
         msg.parts.compactMap { part -> String? in
             guard part.type == "text",
                   part.ignored != true,

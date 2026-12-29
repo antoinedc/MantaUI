@@ -146,4 +146,50 @@ final class AskPageTests: XCTestCase {
         await model.load()
         XCTAssertFalse(model.hasNeeds)
     }
+
+    // MARK: - Inside the transcript
+
+    private func message(_ id: String, _ role: String, extra: String = "", job: String? = nil) throws -> OpencodeMessage {
+        let part = job.map {
+            #"{"type":"tool","id":"\#(id)-t","messageID":"\#(id)","tool":"delegate","state":{"output":"Started job \#($0)"}}"#
+        } ?? #"{"type":"text","id":"\#(id)-p","messageID":"\#(id)","text":"Invented words"}"#
+        let json = #"{"info":{"id":"\#(id)","sessionID":"s","role":"\#(role)"\#(extra)},"parts":[\#(part)]}"#
+        return try JSONDecoder().decode(OpencodeMessage.self, from: Data(json.utf8))
+    }
+
+    private let mail = AskLine(id: "ask_mail", title: "Email", state: .done)
+
+    func testTheMainChatLinksSitUnderTheLastRowOfTheReplyAndTheFinish() throws {
+        let messages = [
+            try message("u1", "user"), try message("a1", "assistant"),
+            try message("done", "assistant", extra: #","background":true,"askDone":{"ask":"ask_mail","title":"Email"}"#),
+        ]
+        let asks = TranscriptAsks(line: nil, lines: [mail], filed: [
+            AskFiled(messageId: "u1", ask: "ask_mail", how: "opened"),
+            AskFiled(messageId: "u1", ask: "ask_gone", how: "added"),
+        ])
+        let placed = AskPage.placement(messages: messages, owners: ["u1", "a1", "a1", "done"], asks: asks)
+        XCTAssertEqual(placed.links, [
+            2: [.line(ask: "ask_mail", prefix: "Following", title: "Email", state: .done, dropped: false)],
+            3: [.line(ask: "ask_mail", prefix: nil, title: "Email", state: .done, dropped: false)],
+        ])
+        XCTAssertTrue(placed.steps.isEmpty && placed.atEnd.isEmpty)
+    }
+
+    func testALineShowsTheWayBackAndItsStepsButNoMainChatLinks() throws {
+        let messages = [
+            try message("u1", "user", extra: #","askFrom":{"sessionId":"main","messageId":"m1"}"#),
+            try message("u2", "user", extra: #","askManta":{"ask":"ask_mail"},"askFrom":{"sessionId":"main","messageId":"m2"}"#),
+            try message("a1", "assistant", job: "job_1"),
+        ]
+        var line = mail
+        line.runs = [AskRun(id: "job_1", line: "Tried it", state: "done"),
+                     AskRun(id: "job_old", line: "Started before what is loaded", state: "done")]
+        let asks = TranscriptAsks(line: line, lines: [line],
+                                  filed: [AskFiled(messageId: "u1", ask: "ask_mail", how: "opened")])
+        let placed = AskPage.placement(messages: messages, owners: ["u1", "u2", "a1"], asks: asks)
+        XCTAssertEqual(placed.links, [0: [.show(sessionId: "main", messageId: "m1")]])
+        XCTAssertEqual(placed.steps, [2: [line.runs[0]]])
+        XCTAssertEqual(placed.atEnd, [line.runs[1]])
+    }
 }
