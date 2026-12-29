@@ -320,7 +320,7 @@ export function ServersCard() {
           {/* (a box without sandboxes in its list is already told to update, under Sandboxes) */}
           <BoxListRow box={list.box} updateForLimits={!list.box.limits && !!list.sandboxes} onSaved={load} />
           {list.servers.map((s) => (
-            <ServerListRow key={s.id} server={s} twin={addedIfTwin(s) !== undefined} removing={removing.has(s.id)} onRemove={() => setAsking(s.id)} />
+            <ServerListRow key={s.id} server={s} twin={addedIfTwin(s) !== undefined} removing={removing.has(s.id)} onRemove={() => setAsking(s.id)} onSaved={load} />
           ))}
         </ul>
       )}

@@ -12,7 +12,7 @@ import { getMantaPreload } from "../preloadAccess";
 import { StatePill, type PillTone } from "../work/settingsParts";
 import { LimitField } from "./LimitField";
 import { UpdateBoxNote } from "../components/UpdateBoxNote";
-import { canRemove, describeBox, describeServer, serverReadings, serverTime } from "./serversView";
+import { canRemove, describeBox, describeServer, memoryLimitText, serverReadings, serverTime } from "./serversView";
 
 /** "Copy command": says "Copied", or that it couldn't and selects the command (`target`) so the user can copy it by hand. */
 export function CopyCommand({ command, target, primary = true, focus = false }: { command: string; target: RefObject<HTMLElement>; primary?: boolean; focus?: boolean }) {
@@ -192,18 +192,29 @@ export function BoxListRow({ box, updateForLimits, onSaved }: {
   );
 }
 
-export function ServerListRow({ server, twin, removing, onRemove }: {
+export function ServerListRow({ server, twin, removing, onRemove, onSaved }: {
   server: ServerRow;
   /** Another row has the same name: say when this one was added. */
   twin: boolean;
   /** Its Remove request is under way. */
   removing: boolean;
   onRemove: () => void;
+  onSaved: () => Promise<void>;
 }) {
   const now = Date.now();
+  const memory = memoryLimitText(server);
   return (
     <li data-server-id={server.id} className="flex items-start justify-between gap-4">
-      <RowText name={server.name} note={twin ? `added ${serverTime(server.addedAt, now)}` : undefined} {...describeServer(server, now)} readings={serverReadings(server)} />
+      <div className="min-w-0 flex-1">
+        <RowText name={server.name} note={twin ? `added ${serverTime(server.addedAt, now)}` : undefined} {...describeServer(server, now)} readings={serverReadings(server)} />
+        {/* (an older box sends no `maxTasks` and can't save one; a server being removed takes no new task) */}
+        {server.maxTasks !== undefined && server.state !== "removing" && (
+          <div className="wm-limits">
+            <LimitField id={`limit-${server.id}-tasks`} name="serverTasks" serverId={server.id} label="Tasks at once" value={server.maxTasks ?? server.memoryPlaces ?? null} onSaved={onSaved} />
+          </div>
+        )}
+        {memory && server.state !== "removing" && <p className="mt-2 max-w-[62ch] text-meta text-text-muted">{memory}</p>}
+      </div>
       {canRemove(server) && (
         <div className="shrink-0">
           <Button tone="default" onClick={onRemove} loading={removing} ariaLabel={`Remove ${server.name}`} hook="manta-servers-remove">

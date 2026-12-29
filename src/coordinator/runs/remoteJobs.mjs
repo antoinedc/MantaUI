@@ -30,6 +30,9 @@ export function within(asked, ms) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms).unref?.());
 
+/** A server as a launch names it to the coordinator, with the user's number of tasks when there is one. */
+const thereOf = ({ id, address, maxTasks }) => ({ id, address, ...(maxTasks ? { maxTasks } : {}) });
+
 /** `job.place.key` names the run: the task's first job id and the attempt. */
 const runOf = (key) => ({ jobId: key.slice(0, key.lastIndexOf(":")), attempt: Number(key.slice(key.lastIndexOf(":") + 1)) });
 
@@ -70,7 +73,7 @@ const redact = (message, token) => (token ? String(message).replaceAll(token, "[
  * the running tasks on machines, packFor(job, slug) → packSources, the box's agent definition included (a throw: not sent),
  * question({ ask }) and conv(event) (the server's handlers of those two link events), keyOfSession(sessionId) → that task's newest `place.key`, or null,
  * servers() → the user's own servers as they are
- * now, [{ id, address, addedAt, readings, state, reason? }] (`serverState.mjs`), started(serverId, ok) (a launch sent there started,
+ * now, [{ id, address, addedAt, readings, state, reason?, maxTasks? }] (`serverState.mjs`), started(serverId, ok) (a launch sent there started,
  * or failed to).
  */
 export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, servers = async () => [], started = () => {}, launchMs = LAUNCH_MS, askMs = ASK_MS, wait = sleep, log = console.log }) {
@@ -297,7 +300,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     if (!slug) return { on: "box", why: "the folder is not a project" };
     const passed = views.filter((v) => v.state !== TAKES_NEW).map((v) => `${v.id}: ${v.reason ?? v.state}`);
     for (const view of rankServers(views.filter((v) => v.state === TAKES_NEW).map((v) => ({ ...v, placing: placing.get(v.id)?.size ?? 0 })))) {
-      const there = { id: view.id, address: view.address };
+      const there = thereOf(view);
       const scored = `${view.id} (score ${view.score.toFixed(2)})`;
       try {
         const [{ ready }, { room }] = await within(Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory, server: there }), link.capacity(slug, there)]), factsMs);
@@ -462,7 +465,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
           const view = views.find((v) => v.id === holder);
           if (!view) return { accepted: false, why: "its server was removed" };
           const why = takesFollowUp(view) ? null : view.reason === "not_isolated" ? UNSAFE_SERVER : `its server takes no task now (${view.reason ?? view.state})`;
-          return submit(job, slug, options, late, longer, there, { id: view.id, address: view.address, ...(why ? { refuse: why } : {}) });
+          return submit(job, slug, options, late, longer, there, { ...thereOf(view), ...(why ? { refuse: why } : {}) });
         }
         // nobody holds it any more: placed as a new task would be
         const own = holder ? null : await onServer(job, slug, await commitHere(directory, tip), views);

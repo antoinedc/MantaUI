@@ -1858,7 +1858,7 @@ export const IPC = {
   serversList: "servers:list", // () → ServersList | ServersError
   serversAddCommand: "servers:addCommand", // () → ServersAddCommand | ServersError
   serversRemove: "servers:remove", // ({ id }) → ServersRemoved | ServersError
-  serversSetLimit: "servers:setLimit", // ({ key, value }) → ServersSaved | ServersError
+  serversSetLimit: "servers:setLimit", // ({ key, value, id? }) → ServersSaved | ServersError
   serversTime: "servers:time", // () → SandboxTime | ServersError
   serversTimeSteps: "servers:timeSteps", // ({ id }) → TimeSteps | ServersError
 

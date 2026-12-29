@@ -470,7 +470,7 @@ test("a server without room fails a submission as full, not as a failed start", 
 
 /** A server with a ready copy of project "p" whose `make` and `wake` answer when the test says. `plain`: one set of machines with no
  *  limit of its own, as Freestyle's is. */
-async function slowServer(t, { plain = false, extra = {}, home } = {}) {
+async function slowServer(t, { plain = false, quick = false, extra = {}, home } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-ownc-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const repo = project(t, [["package-lock.json"]]);
@@ -483,7 +483,7 @@ async function slowServer(t, { plain = false, extra = {}, home } = {}) {
   const serverCommand = async ({ argv: [verb, name, ...rest] }) => {
     w.asked.push(verb);
     if (verb === "make" || verb === "wake") {
-      await new Promise((resolve) => (held[verb] = resolve));
+      if (!quick) await new Promise((resolve) => (held[verb] = resolve));
       workspaces.set(name, { name, image: verb === "make" ? rest[1] : workspaces.get(name).image, state: "made" });
     }
     if (verb === "prepare") w.image = rest[1];
@@ -538,6 +538,14 @@ async function slowServer(t, { plain = false, extra = {}, home } = {}) {
     await w.until(() => run.done);
     return early;
   };
+  /** A launch as the box sends it: `maxTasks` is the user's number for the server, null when never edited. */
+  w.start = async (key, maxTasks) => {
+    const [jobId, attempt = "1"] = key.split(":");
+    rows.set(`${jobId}:${attempt}`, { key: `${jobId}:${attempt}`, run: { status: "queued" }, params: { projectId: "p", limits: { ceilingMs: 3_600_000 }, workdir: { localPath: repo }, session: { prompt: { messageId: "m", text: "go" } } } });
+    plugin.admit({ jobId, attempt: Number(attempt), server: { ...server, maxTasks } });
+    await plugin.submitted(`${jobId}:${attempt}`, { token: "login" });
+  };
+  w.plugin = plugin;
   w.pause = (key) => plugin.result({ key, git: CLEAN_GIT });
   w.count = (verb) => w.asked.filter((v) => v === verb).length;
   return w;
@@ -590,4 +598,25 @@ test("a follow-up that wakes its workspace has 2 minutes too", async (t) => {
   await w.pause("job:1");
   assert.equal(await w.answer(w.submit("job:2"), "wake", 119_000), undefined);
   assert.deepEqual([w.count("make"), w.count("wake"), w.count("start"), w.workspaces.size], [1, 1, 1, 1]);
+});
+
+test("a server set to 2 takes no third task, also no woken follow-up; lowering the number stops no running task", async (t) => {
+  const w = await slowServer(t, { quick: true });
+  await w.start("a", 2);
+  await w.start("b", 2);
+  const full = (e) => e.code === "full" && /limit of \d/.test(e.message);
+  await assert.rejects(w.start("c", 2), full);
+  await w.pause("a:1");
+  await w.start("c", 2); // a place is free again
+  await assert.rejects(w.start("a:2", 2), full); // the resting task's follow-up takes a place too
+  const stopped = w.count("rest") + w.count("remove");
+  await assert.rejects(w.start("d", 1), full);
+  assert.equal(w.count("rest") + w.count("remove"), stopped);
+  assert.equal(w.plugin.servers().s1.running, 2);
+});
+
+test("a server the user never edited has no limit of the box's own", async (t) => {
+  const w = await slowServer(t, { quick: true });
+  for (const job of ["a", "b", "c", "d"]) await w.start(job, null);
+  assert.equal(w.plugin.servers().s1.running, 4);
 });

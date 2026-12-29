@@ -73,6 +73,12 @@ export function serverReadings(s: Pick<ServerRow, "running" | "places" | "cpuPct
   return !parts.length && s.state === "ready" ? ["No readings yet"] : parts;
 }
 
+/** The line under a server whose memory allows fewer tasks than the user's number ("" = none). */
+export function memoryLimitText({ maxTasks, memoryPlaces }: Pick<ServerRow, "maxTasks" | "memoryPlaces">): string {
+  if (maxTasks == null || memoryPlaces == null || maxTasks <= memoryPlaces) return "";
+  return `Its memory is enough for only ${tasks(memoryPlaces)} at once, so it runs no more than that.`;
+}
+
 /** The box itself, the first row: it takes what no server takes. */
 export function describeBox(box: ServerBox): { tone: PillTone; word: string; why: string } {
   return box.running >= box.places ? { tone: "quiet", word: "Full", why: "" } : { tone: "ok", word: "Ready", why: "" };

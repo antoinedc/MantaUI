@@ -763,3 +763,12 @@ test("a machine's health reaches the server under the run's key", async () => {
   await remote.handlers.health({ key: "j1:3", health: { v: 1 } });
   assert.deepEqual(calls, [["health", "j1:3", { v: 1 }]]);
 });
+
+test("the user's number for a server goes with a launch and a follow-up there", async () => {
+  const launch = withServers(() => [view("a", { maxTasks: 2 })]);
+  await launch.remote.launch(task, opts);
+  const followUp = withServers(() => [view("a", { maxTasks: 2 })], { holder: "a" });
+  await followUp.remote.nextRound(roundTwo, { text: "again" });
+  const sentServer = { id: "a", address: "https://box.example", maxTasks: 2 };
+  assert.deepEqual([...launch.sent, ...followUp.sent], [sentServer, sentServer]);
+});

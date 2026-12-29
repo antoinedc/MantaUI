@@ -10,7 +10,16 @@ import { isUnknownChannelError } from "../chatUtils";
 type Said = { phase: "saving" } | { phase: "saved"; notInUse?: true } | { phase: "failed"; why: string } | null;
 
 /** `onSaved`: reads the list again, so the page shows what the box now has. */
-export function LimitField({ id, name, label, value, onSaved }: { id: string; name: LimitKey; label: string; value: number; onSaved: () => Promise<void> }) {
+export function LimitField({ id, name, label, value, serverId, onSaved }: {
+  id: string;
+  name: LimitKey;
+  label: string;
+  /** `null`: the box doesn't know it now, and the field is empty. */
+  value: number | null;
+  /** Whose limit, for one of the user's own servers. */
+  serverId?: string;
+  onSaved: () => Promise<void>;
+}) {
   /** What the user typed and the box hasn't confirmed; null: the box's value is shown. */
   const [draft, setDraft] = useState<string | null>(null);
   const [said, setSaid] = useState<Said>(null);
@@ -22,7 +31,7 @@ export function LimitField({ id, name, label, value, onSaved }: { id: string; na
 
   const send = async (next: number): Promise<Said> => {
     try {
-      const res = await window.api.serversSetLimit(name, next);
+      const res = await (serverId === undefined ? window.api.serversSetLimit(name, next) : window.api.serversSetLimit(name, next, serverId));
       if (!res.ok) return { phase: "failed", why: res.message };
       return { phase: "saved", notInUse: res.notInUse };
     } catch (e) {
@@ -36,7 +45,7 @@ export function LimitField({ id, name, label, value, onSaved }: { id: string; na
     const text = latest.current;
     if (text === null) return;
     // (with a save on its way, the old value is a correction of it)
-    if (!busy.current && text === String(value)) {
+    if (!busy.current && text === String(value ?? "")) {
       setDraft(null);
       return setSaid(null);
     }
@@ -80,7 +89,7 @@ export function LimitField({ id, name, label, value, onSaved }: { id: string; na
         type="number"
         min={LIMITS[name].min}
         max={LIMITS[name].max}
-        value={draft ?? String(value)}
+        value={draft ?? String(value ?? "")}
         onChange={(e) => {
           setDraft(e.target.value);
           setSaid(null);
