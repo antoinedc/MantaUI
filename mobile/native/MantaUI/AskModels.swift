@@ -157,6 +157,24 @@ struct AsksChangedHint: Decodable, Equatable, Sendable {
     var project: String
 }
 
+/// What the transcript of a side chat, or of a project's main chat, adds where side chats are on.
+struct TranscriptAsks: Equatable, Sendable {
+    /// The line this conversation is; nil: the project's main one.
+    var line: AskLine?
+    /// Every line of the project: what a link names.
+    var lines: [AskLine]
+    var filed: [AskFiled] = []
+    var finishes: [AskFinish] = []
+}
+
+/// A link drawn inside a transcript row, under its content. Never a row of its own.
+enum AskRowLink: Equatable, Sendable {
+    /// Under a message the user wrote in the main chat: back there, at that message.
+    case show(sessionId: String, messageId: String)
+    /// A line named in the main chat. `prefix`: "Following" or "Added to"; none on the finish sentence.
+    case line(ask: String, prefix: String?, title: String, state: AskState, dropped: Bool)
+}
+
 /// What `asks:find` is asked about.
 enum AskLookup: Hashable, Sendable {
     case session(String)

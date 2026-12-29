@@ -20,6 +20,8 @@ struct TaskPill: Equatable, Sendable, Identifiable {
     var item: DelegateJobItem?
     /// False while the run has no session of its own to open (it never started).
     var hasSession: Bool
+    /// The Architect's result: it holds the proposals the user acts on.
+    var architect = false
 
     var sentence: String { "\(title) · \(words)" }
     var spoken: String { "Task, \(title), \(words)" }
@@ -92,7 +94,7 @@ enum TaskPills {
             id: "tp-part-\(result.partId)", jobId: result.jobId ?? job?.id, childSessionId: child,
             title: first(job?.title, result.name, job?.agentName, agent) ?? "Background task",
             words: words.words, tone: words.tone, at: result.at, item: job?.item,
-            hasSession: !(child ?? "").isEmpty)
+            hasSession: !(child ?? "").isEmpty, architect: result.agent == "agent-architect")
     }
 
     /// Each pill after the last message that existed when its task started; one older than them all goes on the first.

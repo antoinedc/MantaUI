@@ -174,6 +174,58 @@ final class TranscriptMapperTests: XCTestCase {
         XCTAssertEqual(Array(map.keys), ["u2"])
     }
 
+    // MARK: - Side chats: the passed-on row, the steps and the links
+
+    func testThePassedOnRowEndsThePreviousRepliesStepsLine() {
+        let before = assistant("a1", parts: [tool("a1", id: "t1", "bash", input: ["command": .string("ls")])])
+        let after = assistant("a2", parts: [tool("a2", id: "t2", "bash", input: ["command": .string("pwd")])])
+        let blocks = ReplySteps.collapse(map([user("u1", "go"), before, brief("u2"), after]), running: false,
+                                         make: ReplyStepsCache().steps(for:))
+        let kinds = blocks.compactMap { block -> String? in
+            switch block {
+            case .replySteps(let reply): return "steps:" + (reply.runs.first?.parts.first?.messageID ?? "")
+            case .passedOn: return "passed"
+            default: return nil
+            }
+        }
+        XCTAssertEqual(kinds, ["steps:a1", "passed", "steps:a2"])
+    }
+
+    func testStepRowsNeitherCollideNorChangeAcrossLoadingEarlierWhileAStepFinishes() {
+        let all = (0..<200).map { i -> OpencodeMessage in
+            if i == 20 || i == 150 {
+                return assistant("m\(i)", parts: [tool("m\(i)", id: "t\(i)", "delegate",
+                                                       input: [:], metadata: ["jobId": .string("job_\(i)")])])
+            }
+            return i % 2 == 0 ? assistant("m\(i)", parts: [text("m\(i)", "Same words")]) : user("m\(i)", "Same words")
+        }
+        func ids(_ loaded: [OpencodeMessage], _ state: String) -> [String] {
+            var line = AskLine(id: "ask_1", state: .running)
+            line.runs = [AskRun(id: "job_20", line: "Looked", state: "done"),
+                         AskRun(id: "job_150", line: state == "done" ? "Tried it: fine" : "Trying it", state: state)]
+            let asks = TranscriptAsks(line: line, lines: [line])
+            return uniqueTranscriptRows(ChatTranscriptMapper.applyingAsks(map(loaded), messages: loaded, asks: asks).blocks)
+                .map(\.id)
+        }
+        let recent = ids(Array(all.suffix(100)), "running")
+        let whole = ids(all, "done")
+        XCTAssertEqual(Set(whole).count, whole.count)
+        XCTAssertEqual(whole.filter { $0.hasPrefix("ask-run:") }, ["ask-run:job_20", "ask-run:job_150"])
+        XCTAssertTrue(Set(recent).isSubset(of: Set(whole)))
+        // The step whose start wasn't loaded sat at the end.
+        XCTAssertEqual(recent.last, "ask-run:job_20")
+    }
+
+    func testOnlyTheArchitectsPillStaysInAMainChatWithSideChats() {
+        func pill(_ id: String, architect: Bool) -> TranscriptBlock {
+            .taskPill(TaskPill(id: id, title: "T", words: "done", tone: "ok", hasSession: false, architect: architect))
+        }
+        let blocks = [pill("tp-a", architect: false), pill("tp-b", architect: true)]
+        let main = TranscriptAsks(line: nil, lines: [])
+        XCTAssertEqual(ChatTranscriptMapper.applyingAsks(blocks, messages: [], asks: main).blocks, [blocks[1]])
+        XCTAssertEqual(ChatTranscriptMapper.applyingAsks(blocks, messages: [], asks: nil).blocks, blocks)
+    }
+
     // MARK: - F1 user files
 
     func testAUserMessageWithOnlyAFilePartProducesAFilesRowAndNoTextRow() {

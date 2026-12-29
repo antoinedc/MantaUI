@@ -717,6 +717,8 @@ struct SubagentSession: Identifiable, Hashable, Sendable {
     /// chat screen pushes a LIVE child screen bound to this session id
     /// (BET-576); the S4b fixture leaves it nil (there is no child session).
     let childSessionId: String?
+    /// A side chat's internal step: its screen says it is to read only.
+    var isStep = false
 
     init(taskName: String, status: SubagentStatus, duration: String?, transcript: [TranscriptBlock], childSessionId: String? = nil, fallbackId: String? = nil) {
         // The id must be unique per task part and stable across rebuilds: the
@@ -929,6 +931,8 @@ enum TranscriptBlock: Equatable, Sendable {
     case command(TranscriptCommandTurn)
     /// A user-role message that holds Manta's words (`info.askManta`): folded, closed until pressed.
     case passedOn(TranscriptPassedOn)
+    /// One internal step of a side chat, folded to its plain line.
+    case askRun(AskRun)
     /// A reasoning part, drawn only while "Show reasoning & full output" is on.
     /// Keyed by the PART id.
     case reasoning(TranscriptReasoning)
@@ -955,7 +959,7 @@ enum TranscriptBlock: Equatable, Sendable {
         case .command(let turn): return turn.at
         case .background(let row): return row.timestamp
         case .steps, .file, .notice, .queuedPrompt, .permission, .planExit, .question, .activity, .todos, .handoff,
-             .handoffRow, .sessionDeleted, .passedOn, .reasoning, .turnFooter, .artifact, .routine, .replySteps, .taskPill:
+             .handoffRow, .sessionDeleted, .passedOn, .askRun, .reasoning, .turnFooter, .artifact, .routine, .replySteps, .taskPill:
             return nil
         }
     }

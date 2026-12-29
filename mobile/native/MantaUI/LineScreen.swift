@@ -334,6 +334,10 @@ struct LineScreen: View {
 @MainActor
 final class ConversationCards: ObservableObject {
     @Published private(set) var model: HomeModel?
+    /// What side chats add to this conversation's transcript, from the same read of the list as the cards.
+    @Published var asks: TranscriptAsks?
+    /// "It stopped here": only for a side chat that stopped.
+    @Published var stopped = false
     /// The screen draws from this object: what changes in the model changes it.
     private var forwarding: AnyCancellable?
 
@@ -390,8 +394,23 @@ private struct ConversationCardSource: View {
         return LineRules.shown(asks.lines, ask: line.ask, survivor: line.survivor).map(AskPage.lineCards) ?? []
     }
 
+    /// nil with side chats off or an older box, and in a main chat whose project has no line: as without them.
+    private var transcript: TranscriptAsks? {
+        guard let content = asks.content, asks.showsList else { return nil }
+        guard let line else {
+            return TranscriptAsks(line: nil, lines: asks.lines, filed: content.filed, finishes: content.finishes)
+        }
+        return shownLine(line).map { TranscriptAsks(line: $0, lines: asks.lines) }
+    }
+
+    private func shownLine(_ line: ChatLine) -> AskLine? {
+        LineRules.shown(asks.lines, ask: line.ask, survivor: line.survivor)
+    }
+
     var body: some View {
         Color.clear
+            .onChange(of: transcript, initial: true) { _, value in cards.asks = value }
+            .onChange(of: line.flatMap { shownLine($0) }?.state == .stopped, initial: true) { _, value in cards.stopped = value }
             .task { await asks.load() }
             .task(id: ids) { await cards.show(ids, project: project) }
             .modifier(WorkRefresh(eventStore: eventStore) { await cards.model?.load() })
@@ -409,4 +428,172 @@ extension View {
             }
         }
     }
+}
+
+// ===========================================================================
+// Inside the transcript: the links of a row, an internal step, and the card of
+// a side chat that stopped.
+// ===========================================================================
+
+struct AskRowLinks: View {
+    let links: [AskRowLink]
+    let tokens: Tokens
+    /// nil while the list measures a row off screen: the links draw the same.
+    let cards: TranscriptCardActions?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Metrics.spacing.sp2) {
+            ForEach(Array(links.enumerated()), id: \.offset) { _, link in
+                switch link {
+                case .show(let sessionId, let messageId):
+                    Button { cards?.onShowInConversation?(sessionId, messageId) } label: {
+                        Text("Show in the conversation")
+                            .font(.manta(size: Metrics.type.small))
+                            .foregroundColor(tokens.accentTx)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                case .line(let ask, let prefix, let title, let state, let dropped):
+                    Button { cards?.onOpenLine?(ask) } label: {
+                        HStack(spacing: Metrics.spacing.sp2) {
+                            AskMarkLogo(mark: AskWords.mark(state), tokens: tokens)
+                            Text("\(Text(prefix.map { $0 + " " } ?? "").foregroundStyle(tokens.tx3))\(title)")
+                                .font(.manta(size: Metrics.type.small))
+                                .foregroundColor(tokens.tx1)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, Metrics.spacing.sp3)
+                        .padding(.vertical, Metrics.spacing.sp2)
+                        .background(tokens.panel, in: Capsule())
+                        .overlay(Capsule().stroke(tokens.borderSubtle, lineWidth: Metrics.spacing.spPx))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel([AskWords.stateWords(state, dropped: dropped), prefix, title]
+                        .compactMap { $0 }.joined(separator: ", "))
+                }
+            }
+        }
+        .padding(.horizontal, Metrics.spacing.sp3)
+        .padding(.bottom, Metrics.spacing.sp3)
+    }
+}
+
+/// One internal step: its plain line. It opens the run's own conversation, to read only.
+struct AskStepRow: View {
+    let run: AskRun
+    let tokens: Tokens
+    /// nil: the box named no conversation, so there is nothing to press.
+    let onOpen: (() -> Void)?
+
+    var body: some View {
+        if let onOpen {
+            Button(action: onOpen) { content(chevron: true) }
+                .buttonStyle(.plain)
+        } else {
+            // A step with a conversation keeps its chevron while the row is measured without actions.
+            content(chevron: run.sessionId != nil)
+        }
+    }
+
+    private func content(chevron: Bool) -> some View {
+        HStack(spacing: Metrics.spacing.sp2) {
+            if run.state == "running" {
+                AskMarkLogo(mark: .run, tokens: tokens)
+            }
+            Text(run.line)
+                .font(.manta(size: Metrics.type.small))
+                .foregroundColor(tokens.tx2)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if chevron {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: Metrics.type.twoXS, weight: .semibold))
+                    .foregroundColor(tokens.tx4)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .accessibilityValue(run.state == "running" ? "Running" : "")
+    }
+}
+
+/// What "Run again" and "Drop" are doing. Held by the screen, not the card, which the list can rebuild.
+@MainActor
+final class StoppedSend: ObservableObject {
+    enum Phase: Equatable { case idle, sending, sent }
+    @Published private(set) var phase = Phase.idle
+    @Published private(set) var error: String?
+
+    /// The line left "stopped": its next stop starts afresh.
+    func reset() {
+        phase = .idle
+        error = nil
+    }
+
+    /// `send` answers nil when the message went, else why it didn't.
+    func press(_ text: String, send: @escaping @MainActor (String) async -> String?) {
+        guard phase == .idle else { return }
+        phase = .sending
+        error = nil
+        Task {
+            if let problem = await send(text) {
+                phase = .idle
+                error = "Couldn't send the message: \(problem)"
+            } else {
+                phase = .sent
+            }
+        }
+    }
+}
+
+struct StoppedCard: View {
+    @ObservedObject var state: StoppedSend
+    var disabled = false
+    let send: @MainActor (String) async -> String?
+    let tokens: Tokens
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Metrics.spacing.sp2) {
+            Text("It stopped here")
+                .font(.manta(size: Metrics.type.body, weight: .semibold))
+                .foregroundColor(tokens.tx1)
+            Text("Run it again as it is, or write below what to do.")
+                .font(.manta(size: Metrics.type.small))
+                .foregroundColor(tokens.tx2)
+                .fixedSize(horizontal: false, vertical: true)
+            if let error = state.error {
+                Text(error)
+                    .font(.manta(size: Metrics.type.small))
+                    .foregroundColor(tokens.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: Metrics.spacing.sp2) {
+                HomeSecondaryButton(title: "Run again", tokens: tokens, disabled: off) {
+                    state.press("Run it again", send: send)
+                }
+                Button("Drop") { state.press("Drop this one", send: send) }
+                    .font(.manta(size: Metrics.type.small))
+                    .foregroundColor(tokens.tx2)
+                    .frame(minHeight: 44)
+                    .disabled(off)
+            }
+        }
+        .padding(Metrics.spacing.sp3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(tokens.panel, in: RoundedRectangle(cornerRadius: Metrics.radius.md))
+        .overlay(RoundedRectangle(cornerRadius: Metrics.radius.md)
+            .stroke(tokens.borderSubtle, lineWidth: Metrics.spacing.spPx))
+        .padding(.horizontal, Metrics.spacing.sp3)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ask-stopped")
+    }
+
+    private var off: Bool { disabled || state.phase != .idle }
 }

@@ -186,6 +186,10 @@ final class ChatSessionStore: ObservableObject {
     /// final snapshot every time a new view is created, which is the
     /// invalid-batch-updates / deque-out-of-bounds crash pair.
     @Published private(set) var rows: [TranscriptRow] = []
+    /// What side chats add to this conversation; nil: nothing (off, or an older box).
+    private var asks: TranscriptAsks?
+    /// The messages of the earlier parts shown above the live one.
+    private var earlierMessages: [OpencodeMessage] = []
     @Published private(set) var running = false
     /// Bumped when a finished transcript gains or loses rows (a reply's runs giving way to its steps line, a late
     /// pill): the list only follows rows added at the end.
@@ -1265,6 +1269,9 @@ final class ChatSessionStore: ObservableObject {
         let todoItems = TodoCardLogic.select(live: todos, transcript: transcriptTodos, dismissed: todosDismissed)
         let todoContent = todoItems.map { TodoCardContent(items: $0, expanded: todosExpanded) }
 
+        let withAsks = ChatTranscriptMapper.applyingAsks(
+            liveTranscript, messages: earlierMessages + presentedMessages, asks: asks)
+
         // Terminal state of the current turn, MOVED out of the pinned area into
         // the transcript, at the end of the turn it belongs to: session errors
         // and truncations scroll WITH their turn rather than hovering over the
@@ -1292,9 +1299,10 @@ final class ChatSessionStore: ObservableObject {
         // a run `run-<id>`), so the handover at the turn boundary updates rows in place — no swap.
         // Republished only when it changed: a frame that moved nothing the transcript draws (a context or todo
         // update, a repeated state) must not hand the list an identical snapshot to diff.
-        let newBlocks = liveTranscript + trailing
+        let newBlocks = withAsks.blocks + trailing
         if blocks != newBlocks { blocks = newBlocks }
-        let newRows = uniqueTranscriptRows(liveTranscript) + uniqueTranscriptRows(trailing)
+        var newRows = uniqueTranscriptRows(withAsks.blocks) + uniqueTranscriptRows(trailing)
+        for (index, links) in withAsks.links { newRows[index].links = links }
         if rows != newRows {
             let reshaped = !running && !rows.isEmpty && rows.map(\.id) != newRows.map(\.id)
             rows = newRows
@@ -2553,6 +2561,27 @@ extension ChatSessionStore {
         }
     }
 
+    // MARK: Side chats
+
+    func updateAsks(_ new: TranscriptAsks?) {
+        guard asks != new else { return }
+        asks = new
+        rebuildBlocks()
+    }
+
+    /// "Run again" and "Drop": an ordinary message from the user. nil: it was sent (or is held to be sent);
+    /// else why it wasn't.
+    func sendReporting(text: String, model: SendPromptInput.Model?, agent: String?) async -> String? {
+        if case .refuse(let reason) = gate(.send) { return reason }
+        let before = Set(pendingPrompts.map(\.id))
+        await sendOrSteer(text: text, attachments: [], model: model, agent: agent)
+        let failed = pendingPrompts.first {
+            !before.contains($0.id) && ($0.state == .failed || $0.state == .uncertain)
+        }
+        guard let failed else { return nil }
+        return failed.failureReason ?? "it may not have arrived"
+    }
+
     // MARK: Jump to a message (C2 `.message`, F10)
 
     /// Open the transcript at `messageID`: a slice of the history that starts at
@@ -2688,6 +2717,11 @@ extension ChatSessionStore {
             from: [target], voiceNotes: voiceNotes, widgets: widgets, options: mapOptions())
         // A hit inside the handoff text opens it.
         if case .handoffRow(let row)? = ownBlocks.first { handoffToOpen = row }
+        // And one inside "What Manta passed on" opens its fold.
+        if case .passedOn(let passedOn)? = ownBlocks.first,
+           !TranscriptExpansionStore.shared.isExpanded(passedOn.rowID) {
+            TranscriptExpansionStore.shared.toggle(passedOn.rowID)
+        }
         let unfinished = target.info.role.rawValue == "assistant" && target.info.time?.completed == nil
         switch ChatCardFocusHighlight.resolve(
             targetBlockCount: ownBlocks.count,
@@ -3031,6 +3065,7 @@ extension ChatSessionStore {
             children.formUnion(TaskStatusResolver.childSessionIDs(in: part.messages))
         }
         earlierBlocks = blocks
+        earlierMessages = parts.flatMap(\.messages)
         earlierChildIDs = children
         updateChildRunning(eventStore.sessionStates)
     }

@@ -2,13 +2,15 @@ import SwiftUI
 
 // ===========================================================================
 // Harness-only capture scene (MANTA_SCENE=side-chat): a side chat's header in
-// every state, a waiting question's card, and the screen without a conversation.
+// every state, a waiting question's card, the links, steps and "It stopped
+// here" card of the transcript, and the screen without a conversation.
 // Invented data, no box.
 // ===========================================================================
 
 struct LineCaptureScene: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var model: HomeModel?
+    @StateObject private var stopped = StoppedSend()
 
     private var tokens: Tokens { Tokens.scheme(colorScheme) }
 
@@ -31,6 +33,20 @@ struct LineCaptureScene: View {
                 if let model {
                     ConversationCardList(model: model, tokens: tokens)
                 }
+                AskRowLinks(links: [
+                    .line(ask: "ask_mail", prefix: "Following", title: "New-price email to owners", state: .done,
+                          dropped: false),
+                    .line(ask: "ask_calendar", prefix: "Added to", title: "Slow calendar on phones", state: .running,
+                          dropped: false),
+                    .line(ask: "ask_mail", prefix: nil, title: "New-price email to owners", state: .done,
+                          dropped: false),
+                    .show(sessionId: "ses_demo", messageId: "msg_demo"),
+                ], tokens: tokens, cards: nil)
+                AskStepRow(run: AskRun(id: "job_demo", line: "Trying it on older phones", state: "running",
+                                       sessionId: "ses_step"), tokens: tokens, onOpen: {})
+                AskStepRow(run: AskRun(id: "job_demo_2", line: "Checked by a second pair of eyes", state: "done"),
+                           tokens: tokens, onOpen: nil)
+                StoppedCard(state: stopped, send: { _ in "Demo" }, tokens: tokens)
                 LineUnavailable(text: "Can’t reach your box.", retry: nil, tokens: tokens)
             }
             .padding(Metrics.spacing.sp4)
