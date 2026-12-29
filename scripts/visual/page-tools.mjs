@@ -66,7 +66,7 @@ const board = (name) => `<article class="board" data-manta-board="${name}"><div 
 const exampleCss = `:root{color-scheme:light dark}body{margin:0;font:14px system-ui,sans-serif;background:light-dark(#f4f5f7,#14171d);color:light-dark(#1b2433,#e8ecf4)}#mbar{padding:6px 14px}.plane{display:flex;gap:28px;padding:24px;align-items:flex-start}
 .board{width:322px;border:1px solid #8886;border-radius:12px;background:light-dark(#fff,#202530)}.scr{padding:16px}.top{display:flex;justify-content:space-between;margin-bottom:12px}.body{display:flex;flex-direction:column;gap:12px}
 .meter{height:10px;border-radius:5px;background:#8884}.meter i{display:block;height:100%;width:50%;background:#1764D8}.rows{margin:0;padding:0;list-style:none}.row{display:flex;gap:10px;padding:8px 0;border-bottom:1px solid #8883}.row b{flex:1}.more{padding:8px 0}
-.go{height:36px;border:0;border-radius:8px;background:#1764D8;color:#fff;font:inherit}.foot{margin:0;font-size:12px}[hidden]{display:none!important}@media (max-width:759px){.plane{flex-direction:column;align-items:center}.board{width:min(322px,100%)}}`;
+.go{height:36px;min-height:36px;border:0;border-radius:8px;background:#1764D8;color:#fff;font:inherit}.foot{margin:0;font-size:12px}[hidden]{display:none!important}@media (max-width:759px){.plane{flex-direction:column;align-items:center}.board{width:min(322px,100%)}}`;
 const EXAMPLE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${exampleCss}</style></head><body>
 <div id="mbar"><button type="button" data-manta-control="state" data-manta-value="ready" data-manta-shows="ready" aria-pressed="true">Usual case</button> <button type="button" data-manta-control="state" data-manta-value="full" data-manta-shows="full" aria-pressed="false">Limit reached</button></div>
 <div data-manta-canvas><div class="plane">${["A", "B", "C"].map((n) => board("Board " + n)).join("")}</div></div>
@@ -465,7 +465,7 @@ for (const [label, extra, init] of [["mouse 1280", {}], ["dark 1280", { colorSch
   check(label + ": a corner changes both", Math.abs(s2[0] - s1[0] + 40) <= 1 && Math.abs(s2[1] - s1[1] - 10) <= 1, `${s1} -> ${s2}`);
   await pickPart(t, A + ".go");
   for (let i = 0; i < 8; i++) await t.key("Control+ArrowUp");
-  check(label + ": a size the layout does not give says both, in the warning colour", /× \d+ · asked 28 tall$/.test(await ui(t, ".ssize").textContent()) === false ? (await t.frame.evaluate((s) => document.querySelector(s).offsetHeight, A + ".go")) === 28 : (await ui(t, ".ssize.warn").count()) === 1, await ui(t, ".ssize").textContent());
+  check(label + ": a size the layout does not give says both, in the warning colour", /× 36 · asked 28 tall$/.test(await ui(t, ".ssize").textContent()) && (await ui(t, ".ssize.warn").count()) === 1, await ui(t, ".ssize").textContent());
   // delete
   await pickPart(t, A + ".foot"); await t.key("Delete");
   check(label + ": Delete takes it out of the preview, not out of the page", (await t.frame.evaluate((s) => { const e = document.querySelector(s); return !!e && e.getClientRects().length === 0; }, A + ".foot")) && (await SEL(t)) === "");
@@ -548,7 +548,9 @@ for (const [label, extra, init] of [["mouse 1280", {}], ["dark 1280", { colorSch
   const order = [];
   for (let i = 0; i < 24 && order.at(-1) !== "use"; i++) { await t.page.keyboard.press("Tab"); order.push(await t.frame.evaluate(() => (document.activeElement.hasAttribute("data-manta-tools") ? "tools" : document.activeElement.className || document.activeElement.textContent.slice(0, 20)))); if (order.at(-1) === "tools") order[order.length - 1] = await focused(t); }
   check("keys: Tab reaches the toolbar, and the mockup's own button before it", order.at(-1) === "use" && order.includes("go"), order.join(" > "));
-  check("keys: the toolbar is one Tab stop", (await inUi(t, (root) => [...root.querySelector("[aria-label=Tools]").querySelectorAll("button")].filter((b) => b.tabIndex === 0).length)) === 1 || (await inUi(t, () => "focusGroup" in HTMLElement.prototype)));
+  await t.key("Tab");
+  check("keys: the toolbar is one Tab stop", !["use", "move", "hand", "text", "comment", "draw"].includes(await focused(t)), await focused(t));
+  await t.key("Shift+Tab");
   check("keys: focus is visible on a tool", await inUi(t, (root) => { const c = getComputedStyle(root.activeElement); return c.outlineStyle !== "none" && parseFloat(c.outlineWidth) >= 2; }));
   check("keys: a tool's name shows on keyboard focus", (await inUi(t, (root) => getComputedStyle(root.activeElement, "::after").opacity)) === "1");
   await t.key("ArrowRight"); check("keys: arrows walk the toolbar without switching tools", (await focused(t)) === "move" && (await t.page.evaluate(() => window.app.tool)) === "use", await focused(t));
@@ -586,8 +588,11 @@ for (const [label, extra, init] of [["mouse 1280", {}], ["dark 1280", { colorSch
   check("keys: Esc leaves a text and keeps what was typed", (await t.frame.locator(A + ".go").textContent()) === "Nope" && (await SEL(t)) !== "");
   await t.log(); await t.key("c");
   await one(t, "keys: C on a selection asks for its comment", "note", ["on it", (m) => !!m.target]);
-  await t.key("Shift+Enter"); await t.key("Enter"); await t.key("Tab");
-  check("keys: Shift + Enter goes to the parent", (await SEL(t)) !== "", await SEL(t));
+  await t.key("Shift+Enter"); // from the button to the body
+  await t.key("Enter"); await t.key("Tab"); // in, and on to the list
+  const list = await t.rect(A + ".rows");
+  const on = await ui(t, ".sel").boundingBox();
+  check("keys: Shift + Enter goes to the parent, and from there in again to the list", !!on && Math.abs(on.width - list.w) < 1.5 && Math.abs(on.height - list.h) < 1.5, await SEL(t));
   await t.key("Delete");
   check("keys: Delete removes it from the preview", (await t.frame.evaluate((s) => document.querySelector(s).getClientRects().length, A + ".rows")) === 0, await SEL(t));
   await t.key("Enter"); await t.key("Enter");
@@ -638,8 +643,9 @@ for (const scheme of ["light", "dark"]) {
   await t.button("move").tap(); await t.wait(300);
   await t.log();
   const seen = [];
-  for (let i = 0; i < 4; i++) { await tap(A + ".row b"); seen.push((await SEL(t))); }
-  check(label + ": a tap selects the outer part, each further tap goes one level in", new Set(seen).size >= 3 && seen.every(Boolean) && /web-preview/.test(seen[3]), seen.join(" > "));
+  const areas = [];
+  for (let i = 0; i < 4; i++) { await tap(A + ".row b"); seen.push(await SEL(t)); const b = await ui(t, ".sel").boundingBox(); areas.push(b ? Math.round(b.width * b.height) : 0); }
+  check(label + ": a tap selects the outer part, each further tap goes one level in", seen.every(Boolean) && areas.every((a, i) => !i || a < areas[i - 1]) && /web-preview/.test(seen[3]), seen.join(" > ") + " " + areas);
   check(label + ": going in does not start typing by itself", await t.frame.evaluate(() => !document.querySelector("[contenteditable]")));
   await tap(A + ".row b");
   check(label + ": a tap on the selected text edits it in place", await t.frame.evaluate(() => document.activeElement.isContentEditable));
