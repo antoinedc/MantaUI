@@ -1,0 +1,73 @@
+// `opencode:prompt` / `opencode:run-command` with no model are filled and the result saved; the default can't be cleared
+// (spec 2026-12-29-no-auto-model §4).
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { buildHandlers } from "./rpc.mjs";
+import { getModelPrefs } from "./modelPrefs.mjs";
+import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
+
+const gpt = { providerID: "openai", modelID: "gpt" };
+
+function world({ config = {} } = {}) {
+  const sent = [];
+  const commands = [];
+  const updates = [];
+  const oc = {
+    listModels: async () => [{ providerID: "openai", id: "gpt" }],
+    lastUsedModelStrict: async () => gpt,
+    readSession: async () => ({ state: "found", session: { directory: "/d" } }),
+    getAgentModel: async () => null,
+    sendPrompt: async (input) => void sent.push(input),
+    runCommand: async (input) => void commands.push(input),
+    listCommands: async () => [],
+    listSkills: async () => [],
+  };
+  const handlers = buildHandlers(
+    stubRpcDeps({
+      oc,
+      bus: { publish: () => {} },
+      local: {
+        configGet: async () => ({ projects: [], ...config }),
+        configUpdate: async (patch) => {
+          updates.push(patch);
+          return { ...config, ...patch };
+        },
+      },
+    }),
+  );
+  return { handlers, sent, commands, updates };
+}
+
+test("a prompt with no model is sent on the last reply's model, which is saved", async () => {
+  const w = world();
+  await w.handlers["opencode:prompt"]({ sessionId: "ses_fill_prompt", text: "hi" });
+  assert.deepEqual(w.sent[0].model, gpt);
+  const saved = (await getModelPrefs()).sessions.ses_fill_prompt;
+  assert.equal(saved.modelID, "gpt");
+});
+
+test("a named model and a steered message are left alone", async () => {
+  const w = world();
+  await w.handlers["opencode:prompt"]({ sessionId: "ses_named", text: "hi", model: { providerID: "a", modelID: "b" } });
+  await w.handlers["opencode:prompt"]({ sessionId: "ses_steer", text: "hi", delivery: "steer" });
+  assert.deepEqual(w.sent[0].model, { providerID: "a", modelID: "b" });
+  assert.equal(w.sent[1].model, undefined);
+  const { sessions } = await getModelPrefs();
+  assert.equal(sessions.ses_named, undefined);
+  assert.equal(sessions.ses_steer, undefined);
+});
+
+test("a command with no model is filled the same way", async () => {
+  const w = world();
+  await w.handlers["opencode:run-command"]({ sessionId: "ses_fill_cmd", command: "x", arguments: "" });
+  assert.deepEqual(w.commands[0].model, gpt);
+  assert.equal((await getModelPrefs()).sessions.ses_fill_cmd.modelID, "gpt");
+});
+
+test("an older client clearing the default keeps it, and the rest of its save goes through", async () => {
+  const w = world({ config: { defaultModel: gpt } });
+  const out = await w.handlers["config:update"]({ defaultModel: null, chatAutoAllow: true });
+  assert.deepEqual(w.updates, [{ chatAutoAllow: true }]);
+  assert.deepEqual(out.defaultModel, gpt);
+});
