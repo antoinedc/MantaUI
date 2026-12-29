@@ -18,7 +18,7 @@ const CODE = "MARKER-enrol-code";
 // `acquireMs` is a real clock that a busy machine can use up: wide here, so a launch that should succeed does; a test that waits for it to
 // run out passes its own short one.
 function world({ settings = {}, hello = true, ...options } = {}) {
-  const w = { t: Date.parse("2026-12-23T10:00:00Z"), runs: {}, logs: [], coreCalls: [], file: join(mkdtempSync(join(tmpdir(), "d-m-")), "machines.json"), settings: { maxMachines: 3, dailyUsd: 30, ...settings }, snapshotStarts: [] };
+  const w = { t: Date.parse("2026-12-23T10:00:00Z"), runs: {}, logs: [], coreCalls: [], file: join(mkdtempSync(join(tmpdir(), "d-m-")), "machines.json"), settings: { maxMachines: 3, dailyUsd: 30, ...settings } };
   w.f = createFakeFreestyle({ now: () => w.t });
   const core = options.core ?? { addWorker: (a) => w.coreCalls.push(["add", a]), worker: (id, name) => w.coreCalls.push([name, id]) };
   if (hello) w.f.hooks.exec = (vmId, command, o) => void (o?.stdin && setImmediate(() => w.m.onWorker("online", JSON.parse(o.stdin).workerId)));
@@ -26,7 +26,7 @@ function world({ settings = {}, hello = true, ...options } = {}) {
     w.m = createMachines({
       provider: createFreestyleProvider({ client: w.f.client, box: "box-1", loginRetryMs: 1, runningLimit: options.runningLimit, log: (level, msg) => w.logs.push(`${level} ${msg}`) }), core, state: openState(w.file), settings: () => w.settings, enrol: async () => ({ url: "https://box.example", code: CODE }),
       lookup: async (runKey) => w.runs[runKey] ?? null,
-      images: { ready: (p) => (p === "none" ? null : { id: "sh-base", cpu: 8, memoryGiB: 16, storageGiB: 64 }), started: async (...a) => void w.snapshotStarts.push(a), sweep: async () => {} },
+      images: { ready: (p) => (p === "none" ? null : { id: "sh-base", cpu: 8, memoryGiB: 16, storageGiB: 64 }), sweep: async () => {} },
       now: () => w.t, acquireMs: 20_000, log: (level, msg) => w.logs.push(`${level} ${msg}`), ...options,
     });
     return w.m;
@@ -59,7 +59,6 @@ test("acquire: a machine from the project's snapshot with its limits, its login 
   assert.deepEqual(JSON.parse(stdin), { url: "https://box.example", code: CODE, kind: "freestyle-task", vmId: vm.id, workerId: r.workerId });
   assert.doesNotMatch(command, /MARKER/);
   assert.deepEqual(w.coreCalls[0], ["add", { id: r.workerId, kind: "freestyle-task", lostAfterMs: 2.5 * HOUR, jobId: "job-1" }]);
-  assert.deepEqual(w.snapshotStarts, [["proj", "sh-base"]]);
 });
 
 // ---- the login is checked from inside the machine before its worker may make a call ----

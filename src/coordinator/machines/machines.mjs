@@ -267,7 +267,6 @@ export function createMachines({
       rec.state = "running";
       rec.agentSince = now(); // its worker is ready
       state.save();
-      images.started(projectId, image.id).catch((e) => log("warn", `old snapshot of ${projectId} not deleted: ${e.message}`));
       return { workerId, vmId: rec.vmId };
     }));
   }

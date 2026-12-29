@@ -33,12 +33,12 @@ function release(sha = "a".repeat(40)) {
   return dir;
 }
 function world(options = {}) {
-  const w = { f: createFakeFreestyle(), file: join(tmp(), "m.json"), release: release(), settings: { dailyUsd: 30, projects: { proj: { setup: "npm ci", cpu: 8, memoryGiB: 16 } } }, logs: [] };
+  const w = { f: createFakeFreestyle(), file: join(tmp(), "m.json"), release: release(), time: Date.now(), settings: { dailyUsd: 30, projects: { proj: { setup: "npm ci", cpu: 8, memoryGiB: 16 } } }, logs: [] };
   w.repo = repo({ "package-lock.json": "{}" });
   w.boot = () => {
     w.state = openState(w.file);
     const log = (l, m) => w.logs.push(`${l} ${m}`);
-    w.s = createImages({ provider: createFreestyleProvider({ client: w.f.client, box: "box-1", log, ...options }), state: w.state, releaseRoot: () => w.release, settings: () => w.settings, log });
+    w.s = createImages({ provider: createFreestyleProvider({ client: w.f.client, box: "box-1", log, ...options }), state: w.state, releaseRoot: () => w.release, settings: () => w.settings, now: () => w.time, log });
     return w.s;
   };
   w.boot();
@@ -103,18 +103,19 @@ test("another package manager's lock file counts too", async () => {
   assert.notEqual((await w.ensure()).id, first.id);
 });
 
-test("the old snapshot is deleted only after the new one has started a machine", async () => {
+test("the old snapshot is deleted by a sweep once the new one is 10 minutes old, with no machine started", async () => {
   const w = world();
   const first = await w.ensure();
   w.settings.projects.proj.setup = "make";
   const second = await w.ensure();
-  assert.equal(w.f.snapshots.size, 2);
-  await w.s.started("proj", first.id);
-  assert.equal(w.f.snapshots.size, 2);
+  const built = w.creates().length;
+  w.time += 10 * 60_000 - 1;
   await w.s.sweep();
-  assert.equal(w.f.snapshots.size, 2);
-  await w.s.started("proj", second.id);
+  assert.deepEqual([...w.f.snapshots.keys()], [first.id, second.id]);
+  w.time += 1;
+  await w.s.sweep();
   assert.deepEqual([...w.f.snapshots.keys()], [second.id]);
+  assert.equal(w.creates().length, built);
 });
 
 test("a snapshot deleted at Freestyle is built again", async () => {
@@ -169,8 +170,9 @@ test("a recorded old snapshot whose name isn't this box's is left alone", async 
   w.f.snapshots.get(first.id).slug = "ronda-base-1";
   first.slug = "ronda-base-1";
   w.settings.projects.proj.setup = "make";
-  const second = await w.ensure();
-  await w.s.started("proj", second.id);
+  await w.ensure();
+  w.time += 10 * 60_000;
+  await w.s.sweep();
   assert.ok(w.f.snapshots.has(first.id));
 });
 
