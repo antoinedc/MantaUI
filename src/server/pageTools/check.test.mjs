@@ -129,6 +129,17 @@ test("two identical elements: found only by the id the agent kept", async () => 
   assert.equal((await verdict(twice(), "button", { gone: true }, twice())).result, "gone");
 });
 
+test("what a person can't see is not measured, even under the kept id", async () => {
+  const out = await verdict(BOARD(), "h2", text("Yours"), BOARD().replace("<h2 ", `<h2 hidden data-feedback="chg-${KEEP(1)}" `).replace(">Sandboxes</h2>", ">Yours</h2>"));
+  assert.deepEqual([out.result, out.found.how, out.found.text], ["gone", "none", undefined]);
+});
+
+test("text: a longer text that only starts as asked is not met", async () => {
+  const to = "x".repeat(1000);
+  const out = await verdict(BOARD(), "h2", text(to), BOARD({ title: `${to}y` }).replace("<h2 ", `<h2 data-feedback="chg-${KEEP(1)}" `));
+  assert.deepEqual([out.result, out.found.text.length], ["open", 1000]);
+});
+
 // ---- places
 
 const ITEMS = (order) => `<section data-manta-board="A"><div class="bar">${order.map((t) => `<b>${t}</b>`).join("")}</div></section>`;
@@ -177,6 +188,12 @@ test("place: no neighbour left to tell by is undecided, and another container is
   assert.equal((await moved(across, KEPT(two("<b>one</b>", "<b>two</b><b>three</b>")))).result, "open");
 });
 
+test("place: between exactly the asked neighbours but not at the stored path is undecided, not refused", async () => {
+  const j = moveJob(ITEMS(["one", "two", "three"]), ITEMS(["one", "three", "two"]), "three");
+  const shifted = KEPT(ITEMS(["one", "three", "two"])).replace('<div class="bar">', '<div><i>new</i></div><div class="bar">');
+  assert.equal((await moved(j, shifted)).found.place.ok, null);
+});
+
 // ---- screens
 
 const VIEWS = [{ name: "state", values: [["ready", "r"], ["full", "f"]] }];
@@ -205,7 +222,7 @@ const onScreen = (sel, state, h, n) => {
 test("each screen is set once through the page's controls, and a change without one is measured on the screen the page opened on", async () => {
   const plain = { id: ID(3), target: { ...onScreen(".p", "ready", 20, 3).target, screen: null }, edits: { size: { to: { h: 20 } } } };
   const p = screens();
-  const results = await p.check([onScreen(".q", "full", 50, 1), onScreen(".p", "ready", 20, 2), plain, onScreen(".q", "full", 50, 4)], VIEWS);
+  const results = await p.check([onScreen(".q", "full", 50, 1), plain, onScreen(".p", "ready", 20, 2), onScreen(".q", "full", 50, 4)], VIEWS);
   assert.deepEqual(results.map((r) => [r.id, r.size?.h]).sort(), [[ID(1), 50], [ID(2), 20], [ID(3), 20], [ID(4), 50]]);
   assert.deepEqual(p.pressed, ["full", "ready"]);
 });
@@ -262,4 +279,10 @@ test("a mark with `find` on another screen is away, and one whose screen the pag
   const full = SCREENS.replace('data-result="r"', 'data-result="r" hidden').replace('data-result="f" hidden', 'data-result="f"');
   assert.equal(placedBy(full, mark(j, j), VIEWS), "away");
   assert.equal(placedBy(SCREENS, mark(j, j)), "none");
+  // a part that shows on every screen is still placed on its own screen only
+  const both = SCREENS.replace("<section data-manta-board=\"A\">", "<section data-manta-board=\"A\"><h2>Title</h2>");
+  const title = { ...j, target: { ...j.target, anchor: { tag: "h2", path: "h2", text: "Title", quote: { exact: "Title", prefix: "", suffix: "" }, ox: 0, oy: 0, id: undefined }, shape: "h2" } };
+  const titleOn = (body) => placedBy(body.replace("<h2>", `<h2 data-feedback="chg-${KEEP(1)}">`), mark(title, title), VIEWS);
+  assert.equal(titleOn(both), "id");
+  assert.equal(titleOn(both.replace('aria-pressed="true">Ready', 'aria-pressed="false">Ready').replace('aria-pressed="false">Full', 'aria-pressed="true">Full').replace('data-result="r"', 'data-result="r" hidden').replace('data-result="f" hidden', 'data-result="f"')), "away");
 });
