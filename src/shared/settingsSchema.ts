@@ -326,6 +326,7 @@ export const SETTINGS: SettingEntry[] = [
     section: "background",
     label: "Background work — plans and API-key limit",
     help: "How much of your plan quota and API-key spend shared knowledge may use: the budget, level, quota, spend and daily cap, and whether they keep running when your plan is busy.",
+    keywords: "provider order priority subscription",
     control: "custom",
     configKey: null,
     platform: "desktop",

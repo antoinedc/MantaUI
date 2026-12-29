@@ -69,6 +69,7 @@ import { bgMessagesQuestion, bgMessagesSchedules, bgMessagesTranscript, pickBack
 import { demoAgentsApi } from "./demoAgents.js";
 import { workChatActivity, workChatArtifacts, workChatItem, workChatJobs, workChatTranscript } from "./demoWorkChat.js";
 import { createDemoResearchApi } from "./demoResearch.js";
+import { createDemoProviderOrderApi } from "./demoProviderOrder.js";
 import {
   ROUTINES_ACTIVE_SESSION,
   analyticsChatMessages,
@@ -781,6 +782,7 @@ export const explicitMethods = {
   ...(DEMO_STATE === "update-available" || WM_TOOLS ? { serverUpdateCheck, serverUpdateApply, onServerUpdateAvailable } : {}),
   opencodeProviderAuth,
   claudeLoginCancel,
+  ...createDemoProviderOrderApi(),
   routinesSummary: routinesStore.summary,
   routinesGet: routinesStore.get,
   routinesCreate: routinesStore.create,

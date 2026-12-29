@@ -205,7 +205,7 @@ describe("searchSettings", () => {
     expect(searchSettings(ALL, "linked devices", "mobile").some((e) => e.id === "linkedDevicesMobile")).toBe(true);
   });
 
-  it.each(["budget", "background", "quota", "spend", "cap", "background work"])("finds the Background work section by %j", (term) => {
+  it.each(["budget", "background", "quota", "spend", "cap", "background work", "provider order", "priority", "subscription"])("finds the Background work section by %j", (term) => {
     const hits = searchSettings(ALL, term, "desktop");
     expect(hits.some((e) => e.id === "backgroundWorkCard" && e.section === "background")).toBe(true);
   });
