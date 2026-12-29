@@ -68,10 +68,12 @@ export const patientIds = (read, { ms = 4000, now = Date.now } = {}) => async ()
  * @param {(channel: string, arg?: unknown) => Promise<any>} deps.rpc  the same handlers the buttons use
  * @param {(slug: string) => Promise<string|null>} deps.summaryOf
  * @param {(slug: string) => Promise<string[]>} [deps.foldersOf]  the project's registered folders, for its other names
+ * @param {{ question(input: object): Promise<object>, itemWait(input: object): Promise<object> }} deps.answers  the engines' own answer calls (the RPC layer refuses `via: "voice-call"`)
+ * @param {(questionId: string) => Promise<void>} deps.classify
  * @param {object} deps.readers  what a question about a project is answered from (lookup.mjs): read functions only
  */
 export function createVoice({
-  configGet, rpc, summaryOf, foldersOf = async () => [], readers,
+  configGet, rpc, summaryOf, foldersOf = async () => [], readers, answers, classify,
   readKey = readVoiceKey, openService = openVoiceService, choose = chooseRemote, log = createVoiceLog(), clock, commands = COMMANDS,
 }) {
   const desk = createDesk();
@@ -112,6 +114,8 @@ export function createVoice({
       commands,
       rpc,
       summaryOf,
+      answers,
+      classify,
       lookup,
       projects,
       redactor: readers?.redactor,

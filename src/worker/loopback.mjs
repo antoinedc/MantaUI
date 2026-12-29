@@ -7,10 +7,14 @@
 //
 // With a `token` (a server of the user's own, where other tasks share the loopback interface) every request needs it, reads too.
 //
+// `secrets_provide` is answered once the secret's file is on this machine (secrets.mjs).
+//
 // Answered here, never sent: what the add-ons ask before a model step (the box is too far to ask each time, and for a task on a
-// machine the answer is fixed), the Claude sign-in add-on's questions about seats, and `git_fetch`, which needs this machine's files.
+// machine the answer is fixed), the Claude sign-in add-on's questions about seats, `git_fetch`, which needs this machine's files, and
+// `resource_snapshot`, whose figures are this machine's own.
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
+import { resourceSnapshot } from "../server/resourceSnapshot.mjs";
 import { FileRefusal } from "./files.mjs";
 
 const NO_SEAT = { seatId: null, live: true }; // the Claude add-on then uses its placeholder login, which the edge replaces
@@ -43,12 +47,16 @@ const FAILED = {
 
 const digest = (s) => createHash("sha256").update(s).digest();
 
-export function createLoopback({ token, core, conversationOf, rootConversation, flush, deliver, fetchCopy, prepareFile = async (_convId, _pathname, payload) => payload, ulid, ready, log = () => {} }) {
+export function createLoopback({ token, core, conversationOf, rootConversation, flush, deliver, fetchCopy, prepareFile = async (_convId, _pathname, payload) => payload, secretFile = async () => { throw new Error("this worker keeps no secrets"); }, ulid, ready, log = () => {} }) {
   async function answer(req) {
     if (token && !timingSafeEqual(digest(req.headers.authorization ?? ""), digest(`Bearer ${token}`))) return [401, { error: "unauthorized" }];
     const url = new URL(req.url, "http://127.0.0.1");
     const local = `${req.method} ${url.pathname}`;
     if (Object.hasOwn(LOCAL, local)) return [200, LOCAL[local]];
+    if (local === "GET /api/resource-snapshot") {
+      const snapshot = await resourceSnapshot({ directory: url.searchParams.get("directory") });
+      return [snapshot.ok ? 200 : 400, snapshot];
+    }
     if (!["GET", "POST", "DELETE"].includes(req.method)) return [405, { error: "method not allowed" }];
     const most = url.pathname === "/api/media" ? MAX_MEDIA_BODY_BYTES : MAX_BODY_BYTES;
     const chunks = [];
@@ -98,6 +106,15 @@ export function createLoopback({ token, core, conversationOf, rootConversation, 
     }
     await flush(convId);
     const r = await core.toolCall({ callId: ulid(), convId, method: req.method, path: `${url.pathname}${url.search}`, payload });
+    // the answer names a file: it is brought here first
+    if (!r.error && r.status === 200 && local === "POST /api/secrets/provide") {
+      try {
+        await secretFile(convId, payload?.key);
+      } catch (e) {
+        log("warn", `secrets_provide: ${e.message}`);
+        return [502, { error: `The secret could not be brought to this machine: ${e.message}` }];
+      }
+    }
     if (!r.error) return [r.status, r.body];
     const [status, message] = FAILED[r.error] ?? FAILED.failed;
     return [status, { error: r.message || message }];

@@ -1,11 +1,14 @@
 // The files an agent needs in its home (`params.pack`: definition, brief, skills, instructions), fetched by hash. They are written
-// only under the three folders below, never through a link, never under a name that walks elsewhere. All of them are checked before
+// only under the folders below, never through a link, never under a name that walks elsewhere. All of them are checked before
 // the first is fetched.
 import { createHash, randomBytes } from "node:crypto";
 import { lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { PACK_NEEDS } from "../shared/workerProtocol/knows.mjs";
 
-export const PACK_FOLDERS = Object.freeze([".config/opencode/", ".agents/", ".manta/agents/"]);
+export const PACK_FOLDERS = Object.freeze([".config/opencode/", ".agents/", ".manta/agents/", ...Object.keys(PACK_NEEDS)]);
+/** The user's own commands: run by name, and they may take the place of a link the machine's image holds. */
+const isCommand = (path) => PACK_NEEDS[path.slice(0, path.lastIndexOf("/") + 1)] === "commands";
 const AT_ONCE = 8;
 const refused = (path, why) => new Error(`pack file ${JSON.stringify(path)} ${why}`);
 
@@ -15,10 +18,12 @@ function checkPath(path) {
   if (!plain || !PACK_FOLDERS.some((f) => path.startsWith(f))) throw refused(path, "is not allowed: not a plain path under an allowed folder");
 }
 
-/** No existing piece of the way to the file, nor the file, may be a link. */
+/** No existing piece of the way to the file, nor the file, may be a link (a command's own name may: it is replaced). */
 async function checkNoLink(home, path) {
   let at = home;
-  for (const part of path.split("/")) {
+  const parts = path.split("/");
+  if (isCommand(path)) parts.pop();
+  for (const part of parts) {
     at = join(at, part);
     let s;
     try {
@@ -53,7 +58,7 @@ export async function installPack({ files, home, fetchFile, signal }) {
     await checkNoLink(home, f.path);
     const temp = `${target}.${randomBytes(6).toString("hex")}.tmp`;
     try {
-      await writeFile(temp, content, { mode: 0o600, flag: "wx" });
+      await writeFile(temp, content, { mode: isCommand(f.path) ? 0o700 : 0o600, flag: "wx" });
       await rename(temp, target);
     } finally {
       await rm(temp, { force: true });

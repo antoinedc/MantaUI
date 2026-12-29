@@ -1643,7 +1643,7 @@ export function createLandedCheck({ recheckMs = 60_000 } = {}) {
  * @param {(edits:any)=>Promise<{ok:boolean,changed?:boolean,error?:string}>} deps.editConfig  providers.editConfig
  * @param {()=>Promise<{ok:boolean,error?:string}>} deps.reload  reloadOpencodeConfig
  * @param {object} deps.oc              { listMessages, createSession, sessionExists?, readSession }
- * @param {object} deps.delegate        { startJob, startJobWithApproval, continueJob, loadRecordsStrict }
+ * @param {object} deps.delegate        { startJob, startJobWithApproval, continueJob, loadRecordsStrict, attachedInChat }
  * @param {object} deps.tmux            { listProjects, newWindow, newSession }
  * @param {object} [deps.registry]      { identify(directory) → { slug } | null }
  * @param {(sessionID:string, directory:string)=>Promise<{directory:string,slug:string|null,canonicalId:string|null}|null>} [deps.chatOrigin]  where a conversation
@@ -2827,9 +2827,7 @@ export function createAgentsEngine({
       name: requestTitle(text, slug),
       agentName: agent.meta.name,
       request: text,
-      plainBrief: text,
-      // files attached to the request are only on this box: the task is not placed on a machine
-      ...(input.boxFiles ? { boxFiles: true } : {}),
+      ...(input.attachedFiles?.length ? { attachedFiles: input.attachedFiles } : {}),
       // the capability stamp (§4.2): only an Architect launched here carries one; a user's mention is never a build hand-off
       ...(architect ? { architect: { mode: "unknown" } } : {}),
       ...seatStamp(seated),
@@ -3067,6 +3065,12 @@ export function createAgentsEngine({
     }
     if (record?.canonicalId === BOX_ID) return FULL_SCOPE;
     return { kind: "project", project: slug, name: record ? projectNameOf(record) : slug };
+  }
+
+  /** `projectScope` of a task before its session exists: the project its record names, else the folder it was asked from. */
+  async function taskScope({ project, parentDirectory }) {
+    const recorded = await storedProjectId({ project, parentDirectory });
+    return recorded ? recordedScope(recorded) : folderScope(parentDirectory);
   }
 
   /** `folderScope` of the folder a chat is in: one that isn't there any more is said so, since trying again never brings it back. */
@@ -3479,7 +3483,10 @@ export function createAgentsEngine({
     return { stored };
   }
 
-  /** Writers use the box's approval setting and server-owned grants, regardless of who starts the task. */
+  /**
+   * Writers use the box's approval setting and server-owned grants, regardless of who starts the task. Those grants are the
+   * standard ones, not a narrowing someone asked for, so the task gets the secret tools (while its grants keep a shell).
+   */
   async function startSpecialistTask(job, writer) {
     if (!writer) return delegate.startJob(job);
     let trustMode = false;
@@ -3488,7 +3495,7 @@ export function createAgentsEngine({
     } catch {
       trustMode = false; // unreadable settings: ask
     }
-    return delegate.startJobWithApproval({ ...job, tools: WORKTREE_AGENT_GRANTS.map((g) => ({ ...g })), trustMode });
+    return delegate.startJobWithApproval({ ...job, tools: WORKTREE_AGENT_GRANTS.map((g) => ({ ...g })), trustMode, secretTools: true });
   }
 
   /** What the topics' floor reads off a handoff: the topic it names (already checked) and the user message its turn answers. */
@@ -3669,8 +3676,11 @@ export function createAgentsEngine({
         projectKey = ""; // a folder that can't be identified is compared by its path
       }
     }
+    // files the user attached here and the brief names by path go with the task (a follow-up: delegate.continueJob does it)
+    const attachedFiles = (await delegate.attachedInChat?.(b.brief, b.sessionID)) ?? [];
     const job = {
       prompt: buildDispatchPrompt({ text: b.brief.trim(), seat, learned, excerpt }) + archCtx,
+      ...(attachedFiles.length ? { attachedFiles } : {}),
       // the brief as the lead wrote it, without the chat excerpt and project notes around the prompt: what a duplicate launch is recognised by
       taskBrief: b.brief.trim(),
       ...(projectKey ? { projectKey } : {}),
@@ -3767,6 +3777,14 @@ export function createAgentsEngine({
     } catch {
       return null;
     }
+  }
+
+  /** The project a task's record is for, as `projectScope` reads it for its session: its slug, or null when it has none or it can't be told. */
+  async function taskProject(job) {
+    const recorded = await storedProjectId(job);
+    if (!recorded) return null;
+    const scope = await recordedScope(recorded);
+    return scope.kind === "project" ? scope.project : null;
   }
 
   /** Is `project` the project this chat's own folder belongs to (so naming it changes nothing)? Never for a chat inside Manta's folders. */
@@ -4373,6 +4391,8 @@ export function createAgentsEngine({
     const restored = { ...input };
     const flags = input?.autonomyFlags;
     if (flags && typeof flags === "object") restored.autonomy = { load: () => autonomyPolicy(), check: (policy) => autonomyCheck(policy, { writer: flags.writer === true, handoff: flags.handoff === true }) };
+    // (a writer queued before it said so itself: it was started with the standard grants, see `startSpecialistTask`)
+    if (flags?.writer === true) restored.secretTools = true;
     const owner = input?.chatOwner;
     if (owner && typeof owner.sessionID === "string" && typeof owner.slug === "string") restored.admit = chatOwnershipCheck(owner.sessionID, owner.slug);
     return restored;
@@ -10944,6 +10964,8 @@ export function createAgentsEngine({
     routineScopeRefusal,
     delegateScopeRefusal,
     projectScope,
+    taskProject,
+    taskScope,
     forgeRulesScope,
     clearChat,
     chats,

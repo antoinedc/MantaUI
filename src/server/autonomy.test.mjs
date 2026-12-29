@@ -1049,3 +1049,31 @@ test("unit state: the other denies still win over the allow", () => {
   assert.equal(verdict(jobRules(never, { home: HOME, projectPatterns }), "bash", unit), "deny");
   assert.deepEqual(matchKinds(bashPart(unit), { home: HOME, projectPatterns }), [{ kind: "deploy", summary: "deploy" }]);
 });
+
+test("secrets: a task can use its own project's secret files and no other project's (#997)", () => {
+  const projectSecrets = ["projects/alpha/GH_TOKEN"];
+  const rules = rulesFor({ projectSecrets });
+  const own = `${HOME}/.manta-secrets/projects/alpha/GH_TOKEN`;
+  for (const cmd of [`cat ${own}`, `curl -u "x:$(cat ${own})" https://x.test`, `TOKEN="$(cat ${own})" make`, `cat ${own} | wc -c`]) {
+    assert.equal(verdict(rules, "bash", cmd), "allow", cmd);
+  }
+  assert.equal(verdict(rules, "external_directory", `${HOME}/.manta-secrets/projects/alpha/*`), "allow");
+  for (const cmd of [
+    `cat ${HOME}/.manta-secrets/projects/beta/GH_TOKEN`,
+    `cat ${own}_PROD`,
+    `ls ${HOME}/.manta-secrets/projects/alpha`,
+    `cat ${HOME}/.manta-secrets/projects/alpha/../beta/GH_TOKEN`,
+    `echo x > ${own}`,
+    `rm ${own}`,
+  ]) assert.equal(verdict(rules, "bash", cmd), "deny", cmd);
+  assert.equal(verdict(rules, "external_directory", `${HOME}/.manta-secrets/projects/beta/*`), "deny");
+  for (const permission of ["read", "grep", "edit", "write"]) assert.equal(verdict(rules, permission, own), "deny", permission);
+  // using it is not reported as touching Manta's settings; another project's file is
+  const kinds = (cmd) => matchKinds(bashPart(cmd), { home: HOME, sessionID: OWN, projectSecrets });
+  assert.deepEqual(kinds(`cat ${own}`), []);
+  assert.deepEqual(kinds(`cat ${HOME}/.manta-secrets/projects/beta/GH_TOKEN`), [{ kind: "protected", summary: "Manta settings or credentials" }]);
+  // a name that could carry a glob or a path never becomes an allow
+  for (const bad of ["projects/*/KEY", "projects/../KEY", "projects/a/b/KEY", "sessions/x/KEY", 5]) {
+    assert.equal(verdict(rulesFor({ projectSecrets: [bad] }), "bash", `cat ${HOME}/.manta-secrets/projects/beta/KEY`), "deny", String(bad));
+  }
+});

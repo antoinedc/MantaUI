@@ -1,0 +1,58 @@
+
+> manta-ui@1.6.1 postinstall
+> node scripts/postinstall.mjs
+
+
+added 978 packages, and audited 979 packages in 26s
+
+267 packages are looking for funding
+  run `npm fund` for details
+
+38 vulnerabilities (16 moderate, 19 high, 3 critical)
+
+To address issues that do not require attention, run:
+  npm audit fix
+
+To address all issues (including breaking changes), run:
+  npm audit fix --force
+
+Run `npm audit` for details.
+[fs-prepare] node v26.15.0 npm v11.21.3
+kernel 6.1.102, 7941 MiB, 4 CPU
+[46s] add: Downloading Manta... | Installing... | This server is added. Manta prepares it now.
+PASS  add: the row appears with the command's id  ({"id":"srv-5a98c3a657734b75","name":"7c11078bb7d6","addedAt":1798492653067,"addId":"a965cad2bfaee415","state":"ready","running":0,"places":2,"cpuPct":61,"memUsedPct":13,"diskFreeGb":22,"unsaved":[]})
+PASS  server: a task runs on the box until the project is copied, then on the server  (first task on the box)
+[70s] a task on the box says: 
+PASS  TAG-beside: runs on the machine  (123dd838:1)
+PASS  TAG-hog: runs on the machine  (b850a6f5:1)
+[124s] TAG-hog [done] 1 message(s) | 
+[124s] TAG-hog kept (undefined bytes): undefined
+[124s] the job list while it ran: undefined
+FAIL  the kill is counted and its command named
+STOPPED TypeError: Cannot read properties of undefined (reading 'includes')
+    at file:///work/whole.mjs:361:132
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+[124s] 2 FAILED
+---- box server log (tail)
+[workers] run 07970ddb:1 is not on a machine: no server: srv-5a98c3a657734b75 (score 0.39): the project is not prepared on the server
+[delegate] 07970ddb runs on the box: no server: srv-5a98c3a657734b75 (score 0.39): the project is not prepared on the server
+[workers] run fdbb66f6:1 goes to server srv-5a98c3a657734b75 (score 0.40)
+[workers] run 123dd838:1 goes to server srv-5a98c3a657734b75 (score 0.00)
+[workers] run b850a6f5:1 goes to server srv-5a98c3a657734b75 (score 0.00)
+---- records
+"?"
+file:///work/whole.mjs:141
+  if (!res.ok) throw new Error(`${path} ${res.status} ${await res.text()}`);
+                     ^
+
+Error: /api/session/ses_d417c0433ffeU8I0tA5tBDHK5d/message 503 {"code":"service_stopping"}
+    at box (file:///work/whole.mjs:141:22)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async cards (file:///work/whole.mjs:182:31)
+    at async file:///work/whole.mjs:309:28
+    at async until (file:///work/whole.mjs:33:19)
+    at async one (file:///work/whole.mjs:309:3)
+
+Node.js v26.15.0
+ended with 1; kernel: task_memcg=/system.slice/docker-7c11078bb7d65f93712c30005fa936032a847ff2ee2841cc16dc53f26953555b.scope/mantaworkspaces.slice/manta-ws@t-9xp2pewbp73r.service,tas
+JOB-ENDED

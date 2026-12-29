@@ -1,0 +1,41 @@
+[1s] what boxRights reads for this box's own user: {"docker":false,"sudo":false}
+[6s] machine started: dev-mantaui-build-f6k2ay6pyth6
+[64s] snapshot made: dev-mantaui-snap-385bdf5c-sample-8b587452-2jtaeb
+[64s] PASS  an image is built with the setup script  (dev-mantaui-snap-385bdf5c-sample-8b587452-2jtaeb)
+[64s] PASS  its commands were sent  (programs myprogram)
+[65s] PASS  the same commands ask for no new image
+[67s] machine started: dev-mantaui-task-1798493084630
+user=manta-worker groups=manta-worker docker
+PATH=/home/manta-worker/.local/bin:/home/manta-worker/bin:/usr/local/bin:/usr/bin:/bin
+== npm
+/home/manta-worker/.local/bin/semver
+1.5.0
+rc=0
+== program
+/home/manta-worker/.local/bin/myprogram
+PROGRAM-RAN
+rc=0
+== sudo
+root
+rc=0
+== docker
+Hello from Docker!
+rc=0
+== home
+/home/manta-worker
+rc=0
+== project
+PROJECT-FILE
+rc=0
+== end
+[114s] PASS  the npm command works
+[114s] PASS  the copied program works
+[114s] PASS  sudo works inside the worker's service
+[114s] PASS  Docker works inside the worker's service
+[114s] PASS  the box's home path leads to the worker's home
+[114s] PASS  the box's project path leads to the checkout
+[120s] PASS  a changed list of commands asks for a new image  (a new image is asked for; 2 builds asked for)
+[121s] machine deleted: dev-mantaui-build-f6k2ay6pyth6
+[121s] machine deleted: dev-mantaui-task-1798493084630
+[121s] snapshot deleted: dev-mantaui-snap-385bdf5c-sample-8b587452-2jtaeb
+[121s] all passed

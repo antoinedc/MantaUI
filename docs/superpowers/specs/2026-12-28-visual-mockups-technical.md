@@ -248,7 +248,10 @@ frames pass, then everything is measured.
 1. `data-feedback` = the id we asked the agent to keep (P1.7), or the element's own marked id;
 2. in the board of the same name (else the whole page): same tag, and its text is the asked text, or the delivered one, or
    the stored quote at ≥ 0.8 (today's measure);
-3. no text at all: same path and same `shape`.
+3. no text at all: same path, same `shape`, same label, and the only one of its `shape` in its board, then and now. A part
+   that had a double when described (with words: same tag and words) is found by rule 1 only, and a lone hit among other words
+   counts only for a move, between the neighbours it was asked to have. So the quote of a part with a double has no `exact`
+   (with words) or carries a `suffix` (without).
 
 Several equal hits = not found. Better "couldn't be checked" than a wrong "built".
 

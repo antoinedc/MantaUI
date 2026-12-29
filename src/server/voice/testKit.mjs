@@ -48,7 +48,7 @@ export const HOME = { view: "home", project: null, page: null };
  * A call with everything faked. `choices`: what the chooser answers, per words (a choice, a function, or a promise). `autoDid`: the window
  * answers each `do` itself. `autoSay`: each sentence is played and finished at once. `rpcs`: channel → answer or function.
  */
-export function fakeCall({ choices = {}, rpcs = {}, autoDid = true, autoSay = true, autoPong = true, summaries = {}, commands = COMMANDS, projects = PROJECTS, openService, language, translate, lookup, redactor = async () => ({ redact: async (text) => ({ text, unavailable: false }) }) } = {}) {
+export function fakeCall({ choices = {}, rpcs = {}, autoDid = true, autoSay = true, autoPong = true, summaries = {}, commands = COMMANDS, projects = PROJECTS, openService, language, translate, lookup, redactor = async () => ({ redact: async (text) => ({ text, unavailable: false }) }), answers, classify } = {}) {
   const clock = fakeClock();
   const sent = [];
   const audioOut = [];
@@ -91,6 +91,8 @@ export function fakeCall({ choices = {}, rpcs = {}, autoDid = true, autoSay = tr
     language,
     translate,
     redactor,
+    answers,
+    classify,
     openService: openService ?? (async (a) => {
       on = a.on;
       calls.names = a.names;

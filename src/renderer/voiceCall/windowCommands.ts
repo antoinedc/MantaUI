@@ -4,7 +4,7 @@
 
 import type { ArtifactRow } from "../../shared/workTypes";
 import { NOTE_TEXT_MAX, NOTES_MAX, type DidCode, type Screen } from "../../shared/voiceWire.mjs";
-import type { WmView } from "../shell/wmView";
+import { tabNeedsWindow, type WmView } from "../shell/wmView";
 import { voiceText } from "./availability";
 
 export type DidResult = { ok: true; data?: object } | { ok: false; code: DidCode; message: string };
@@ -22,6 +22,8 @@ export type WindowHost = {
   openHome(): void;
   openPage(row: ArtifactRow): void;
   restore(place: Place): Promise<void>;
+  /** Opens where the question under this key (a Needs you key) is answered: "card" for a card on Home, "chat" for a conversation. Throws a sentence. */
+  showQuestion(key: string): Promise<"card" | "chat">;
   /** Close what lies over the main area (Settings, side panels), so the screen asked for is the one seen. */
   clearOverlays(): void;
 };
@@ -132,6 +134,46 @@ async function go(act: (h: WindowHost) => void, arrived: (p: Place) => boolean):
   return { ok: true };
 }
 
+/** The decision card of this key, once Home has drawn it; false when it doesn't within the wait. */
+function cardDrawn(key: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const find = () => [...document.querySelectorAll<HTMLElement>('[data-testid="wm-decision"]')].find((el) => el.dataset.key === key);
+    const done = (card: HTMLElement | undefined) => {
+      clearTimeout(timer);
+      watcher.disconnect();
+      card?.scrollIntoView?.({ block: "center" });
+      resolve(!!card);
+    };
+    const watcher = new MutationObserver(() => {
+      const card = find();
+      if (card) done(card);
+    });
+    const timer = setTimeout(() => done(undefined), SCREEN_WAIT_MS);
+    watcher.observe(document.body, { childList: true, subtree: true });
+    const card = find();
+    if (card) done(card);
+  });
+}
+
+async function showQuestion(key: string): Promise<DidResult> {
+  if (!host || !place) return failed(voiceText().notReady);
+  const from = place;
+  host.clearOverlays();
+  let arrived: boolean;
+  try {
+    const where = await host.showQuestion(key);
+    arrived = where === "card"
+      ? (await until((p) => p.view?.page === "home" && !p.page && !p.draftId)) && (await cardDrawn(key))
+      : await until((p) => !p.page && (p.view === null || (p.view.page === "project" && tabNeedsWindow(p.view.tab))));
+  } catch (e) {
+    console.warn("[voice] couldn't show the question:", e);
+    return failed(voiceText().failed(e));
+  }
+  if (!arrived) return failed(voiceText().didNotOpen);
+  if (place && !samePlace(from, place)) back = [...back, from].slice(-BACK_MAX);
+  return { ok: true };
+}
+
 async function onPage(act: (h: PageHost) => Promise<DidResult>): Promise<DidResult> {
   if (!place?.page) return failed(voiceText().noPageOpen);
   if (!pageHost) return failed(voiceText().pageNotReady);
@@ -139,7 +181,7 @@ async function onPage(act: (h: PageHost) => Promise<DidResult>): Promise<DidResu
 }
 
 export async function runWindowCommand(name: string, args: object): Promise<DidResult> {
-  const a = args as { project?: unknown; row?: unknown; which?: unknown; text?: unknown };
+  const a = args as { id?: unknown; project?: unknown; row?: unknown; which?: unknown; text?: unknown };
   switch (name) {
     case "open_project": {
       const slug = a.project;
@@ -172,6 +214,8 @@ export async function runWindowCommand(name: string, args: object): Promise<DidR
       back.push(target);
       return failed(voiceText().previousDidNotOpen);
     }
+    case "show_question":
+      return typeof a.id === "string" && a.id ? showQuestion(a.id) : failed(voiceText().noQuestion);
     case "show_note":
       return onPage((h) => h.show(String(a.which)));
     case "leave_note": {

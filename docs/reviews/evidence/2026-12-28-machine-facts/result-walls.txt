@@ -1,0 +1,40 @@
+[fs-run] base: da38109c7f is 4 commits behind origin/main (merge-base 8dc5cae2d6)
+[fs-run] da38109c7f → dev-mantaui-run-1798484746-3100150 (freestyle/ubuntu-lg)
+uploading /mnt/HC_Volume_105783934/dev-cache/fsrun-tmp/tmp.R8dH/src.tgz: 31%uploading /mnt/HC_Volume_105783934/dev-cache/fsrun-tmp/tmp.R8dH/src.tgz: 62%uploading /mnt/HC_Volume_105783934/dev-cache/fsrun-tmp/tmp.R8dH/src.tgz: 94%uploading /mnt/HC_Volume_105783934/dev-cache/fsrun-tmp/tmp.R8dH/src.tgz: 100%
+/mnt/HC_Volume_105783934/dev-cache/fsrun-tmp/tmp.R8dH/src.tgz -> dev-mantaui-run-1798484746-3100150:/root/src.tgz
+docs/reviews/evidence/2026-12-28-machine-facts/walls.sh -> dev-mantaui-run-1798484746-3100150:/root/job.sh
+/mnt/HC_Volume_105783934/dev-cache/fsrun-tmp/tmp.R8dH/run.sh -> dev-mantaui-run-1798484746-3100150:/root/run.sh
+[fs-run] prepare hook: scripts/fs-run-prepare.sh
+
+> manta-ui@1.6.1 postinstall
+> node scripts/postinstall.mjs
+
+
+added 978 packages, and audited 979 packages in 34s
+
+267 packages are looking for funding
+  run `npm fund` for details
+
+38 vulnerabilities (16 moderate, 19 high, 3 critical)
+
+To address issues that do not require attention, run:
+  npm audit fix
+
+To address all issues (including breaking changes), run:
+  npm audit fix --force
+
+Run `npm audit` for details.
+kernel 6.1.102, systemd 255 (255.4-1ubuntu8.19), 15993 MiB
+a start | Machine: 8 CPU, 15.6 GB memory, 62.4 GB disk (the whole server's). Highest reading: memory 0 GB, processor unknown, disk 6.7 GB. No memory kills.
+a after a plain kill -9 | Machine: 8 CPU, 15.6 GB memory, 62.4 GB disk (the whole server's). Highest reading: memory 0 GB, processor 0%, disk 6.7 GB. No memory kills.
+a hog ended: SIGKILL
+a after the hog | Machine: 8 CPU, 15.6 GB memory, 62.4 GB disk (the whole server's). Highest reading: memory 1.9 GB, processor 19%, disk 6.7 GB. 1 process killed for lack of memory.
+a end | Machine: 8 CPU, 15.6 GB memory, 62.4 GB disk (the whole server's). Highest reading: memory 1.9 GB, processor 19%, disk 6.7 GB. 1 process killed for lack of memory.
+b start | Machine: 8 CPU, 15.6 GB memory, 62.4 GB disk (the whole server's). Highest reading: memory 0 GB, processor unknown, disk 6.7 GB. No memory kills.
+b end | Machine: 8 CPU, 15.6 GB memory, 62.4 GB disk (the whole server's). Highest reading: memory 0 GB, processor 0%, disk 6.7 GB. No memory kills.
+kernel says: 1 kill(s); task_memcg=/factstest.slice/facts-a.service
+whole machine counter: oom_kill 1
+ℹ tests 862
+ℹ pass 862
+ℹ fail 0
+[fs-run] exit=0

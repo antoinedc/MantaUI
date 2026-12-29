@@ -69,6 +69,16 @@ const ACTION_NAMES = Object.freeze({
   delete_data: /\b(delet(e|es|ed|ing|ion)|remov(e|es|ed|ing|al)|eras(e|es|ed|ing)|wip(e|es|ed|ing))\b/i,
   spend: /\b(buy(s|ing)?|bought|pay(s|ing|ment|ments)?|paid|spend(s|ing)?|spent|purchas(e|es|ed|ing))\b/i,
 });
+// The same actions in French. A call mixes both languages, so both are always tested, on words whose accents are taken off (`\b` doesn't see them);
+// the French one reads "mets-le" as two words.
+const FRENCH_ACTION_NAMES = Object.freeze({
+  merge: /\b(fusionn(er|e|es|ez|ons|ent|ant|ee|ees)|fusions?)\b/i,
+  deploy: /\b((re)?deplo(y(er|e|es|ez|ons|ant|ee|ees)|ie|ies|ient|iements?)|livre[rz]|en prod(uction)?|(re)?(mettre|mets|met|mettez|mettons|mettent|mise?s?|passer|passe|passez)( \S+){0,5}? en ligne)\b/i,
+  publish: /\b((re)?publi(er|e|es|ez|ons|ent|ant|ee|ees|cations?)|poster|diffuser|rend(re|s|ez|ons)( \S+){0,5}? publi(c|cs|que|ques))\b/i,
+  send_external: /\b(envo(y(er|e|es|ez|ons|ant|ee|ees)|is?|ie|ies|ient)|renvoye[rz]|transm(ettre|ets|et|ettez|ettons|ettent|is|ise|ises)|mails?|courriels?)\b/i,
+  delete_data: /\b(supprim(er|e|es|ez|ons|ent|ant|ee|ees)|suppressions?|effac(er|e|es|ez|ons|ent|ant|ee|ees)|efface(ons|ant|ments?)|retir(er|e|es|ez|ons|ent|ant|ee|ees)|enlev(er|e|es|ez|ons|ent|ant|ee|ees)|detrui(re|s|t|te|ts|tes|sez|sons|sent)|ecras(er|e|es|ez|ons|ent|ant|ee|ees)|vide[rz])\b/i,
+  spend: /\b(pay(er|e|es|ez|ons|ent|ant|ants|ante|antes|ee|ees)|pai(e|es|ent|ements?)|achet(er|e|es|ez|ons|ent|ant|ee|ees)|achats?|depens(er|e|es|ez|ons|ent|ant|ee|ees))\b/i,
+});
 const asksFirst = (kind, settings) => !["auto", "tell"].includes(decide(kind, settings));
 
 /**
@@ -88,8 +98,9 @@ export function spokenPick({ act, question, picked, settings }) {
   const kind = act?.kind;
   if (!ACT_KINDS.includes(kind)) return tap("it isn't known what answering does");
   if (SETTING_KINDS.includes(kind) && asksFirst(kind, settings)) return tap(`your settings ask first for: ${kind}`);
-  const words = [questions[0].question, option.label, option.description].filter(Boolean).join("\n"); // (a "Yes" names nothing: the question does)
-  const named = Object.keys(ACTION_NAMES).find((k) => ACTION_NAMES[k].test(words) && asksFirst(k, settings));
+  const words = [questions[0].question, option.label, option.description].filter(Boolean).join("\n") // (a "Yes" names nothing: the question does)
+    .normalize("NFD").replace(/\p{M}/gu, "");
+  const named = Object.keys(ACTION_NAMES).find((k) => (ACTION_NAMES[k].test(words) || FRENCH_ACTION_NAMES[k].test(words.replaceAll("-", " "))) && asksFirst(k, settings));
   if (named) return tap(`the answer names an action your settings ask first for: ${named}`);
   if (TRACKER_KINDS.includes(kind) && said !== act.option) return tap("it isn't the answer that was checked");
   return { tap: false, why: "" };

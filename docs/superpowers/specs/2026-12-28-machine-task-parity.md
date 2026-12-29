@@ -21,15 +21,15 @@ The rules are built in one place and sent unchanged to the machine (`machineRule
 | Shell, files, web, skills, todo | yes | `WORKTREE_AGENT_GRANTS`, `delegate.mjs` |
 | Progress, research, library, questions, publish and fetch, tracker | yes | `SPECIALIST_TASK_TOOLS`, `GIT_PUBLISH_TOOLS`, `SPECIALIST_TRACKER_TOOLS` |
 | Start tasks, routines, schedules, resource snapshot, box controls | **no** (everything not listed is denied) | `buildPermissionRuleset` |
-| `secret_list`, `secret_provide` | **no**, unless the task was granted them | same |
+| `secret_list`, `secret_provide` | yes for a handed-off task with a shell (decided 28 December 2026); without a shell, no | `SECRET_TOOLS`, `delegate.mjs` |
 | Shared secrets by path, `$(cat ~/.manta-secrets/<name>)` | yes, once the file exists | `secretsBashRules`, `autonomy.mjs` |
-| Project secrets by path | **no** | same |
+| Project secrets by path | only a copy of its own project's that `secret_provide` wrote under the task's session folder | `secretAccess.mjs` |
 
 So background tasks and routines are not gaps. The resource snapshot is refused on a machine even to a task that was granted it; that one is a gap. The target is the table above.
 
 **Where the box gives more than the agreed limit. Not copied:**
 1. The rules match command text and are not a wall (the code says so). A task runs as the box's own user, so a script can read every project's secret files and any login in the home folder.
-2. `secretAccess.mjs` also gives a task the older entries filed under the name of the workspace it runs in, `manta-agents` included. That workspace serves every project, so such an entry can belong to another one.
+2. Fixed for handed-off tasks, on the box too: they get no older entry because of the workspace they run in, `manta-agents` included (it serves every project, so such an entry can belong to another one). Only shared entries, their conversation's own and those certainly their project's. Tasks started with explicit tool grants, and conversations that aren't handed-off tasks, keep the old rules.
 
 ## 3. Gap list
 
@@ -107,7 +107,15 @@ program is searched for the values of Manta's stored secrets. A hit is left out,
 **Same paths.** When the machine starts, the box's home path leads to the worker's home (a link on a sandbox, a second bind of the same folder on an own server), and the project's path leads to its checkout.
 A path that already exists is never replaced: with a box that runs as `root`, `~/…` works and literal `/root/…` does not. Rules that name a home path are sent in both spellings, so no rule can be avoided by using the other one.
 
-**Attached files** are sent by hash to the path the brief names. Exactly those listed in the job's record; never a path found in text.
+**Attached files** are sent by hash to the path the brief names: exactly those in the job's record. An @mention lists its files; a handoff or a follow-up lists a file only when the user attached it in the conversation handing off (its own messages) and the new text names its exact path, never a path that is merely written there.
+
+**As built (step 2).**
+- An own server still gets one file when a project is prepared. With commands to install, that file is a tar of the project bundle, the install script and the programs. A server says in `list` that it knows `commands`; one that doesn't is sent the bundle alone.
+- Attached files are sent only from the uploads folder; another listed file is named in the note.
+- A package marked `private` is not installed from the registry: what has its name there is someone else's.
+- On an own server the box's home is bound only when it is directly under `/home`.
+- A task on a machine may also open its own checkout through the project's path: the rules sent to the machine allow that path.
+- The task's shell finds a personal script before a system tool of the same name, as on the box. The worker's own calls (git, tar) don't.
 
 **Docker and `sudo`.** A sandbox holds one task and is deleted. If the box's user has the docker group or passwordless `sudo`, the worker's user gets the same when the image is built. Never on an own server.
 
@@ -121,7 +129,9 @@ A path that already exists is never replaced: with a box that runs as `root`, `~
 
 ## 6. Secrets
 
-**Who gets what.** The server decides, from the job record and the coordinator's record of which machine holds the run. Nothing the machine sends names a session or a project.
+**Who gets what.** The same on the box and on a machine: a handed-off task with a shell (not the Architect, not read-only, not one started with explicit tool grants; its record says `secretTools`) has `secret_list` and `secret_provide`, and they cover shared entries, its conversation's own and those certainly its project's (`secretAccess.mjs`; no certain project: shared only). On the box a project secret is written to `sessions/<the task's session>/.project/<name>`, the folder its command rules already open, so it can't open another project's; no rule was loosened. The copy is removed when the secret is changed or deleted, and when the task no longer runs (swept at server start and hourly). A task without these tools keeps #997's way instead (its project's files under `projects/` opened by name in its rules); a task with them is opened none of those.
+
+For a machine the server decides from the job record and the coordinator's record of which machine holds the run. Nothing the machine sends names a session or a project.
 1. Run live, held by this machine now, and the record's session and project match. Otherwise refused; asking for another run's costs the machine its credential, as today (`standing`, `gateway.mjs`).
 2. The task has a shell under its rules. Otherwise none.
 3. At the start of each round: the **shared** secrets whose file exists on the box now, since only those can be read there.
@@ -132,7 +142,7 @@ A path that already exists is never replaced: with a box that runs as `root`, `~
 - `secret_provide` travels as an ordinary tool call and returns the path only. The worker then fetches that one with `…/secrets?key=<name>` and answers the tool once the file is there.
 - Refused unless the link is encrypted. Log lines hold a count, never a name or value. Off-box calls write no file on the box.
 
-**On the machine.** `~/.manta-secrets/<name>`, mode 0600, the same paths as on the box, in a folder kept in memory only (`tmpfs`, mounted by the system so that it outlives a worker restart). The files come after the project's setup and before the first turn.
+**On the machine.** `~/.manta-secrets/<name>`, mode 0600, the same paths as on the box, in a folder kept in memory only (the worker's service has the system make one under `/run` and binds it there, so it outlives a worker restart). The files come after the project's setup and before the first turn.
 
 | Moment | What happens |
 |---|---|
@@ -140,9 +150,9 @@ A path that already exists is never replaced: with a box that runs as `root`, `~
 | Round ends, fails or is stopped | The files are deleted **before** the result is sent and the machine is paused |
 | A follow-up on the same machine | Fetched again, judged again |
 | Worker or server restart mid-task | The files stay; the task goes on |
-| Connection lost at the start | Tried again within the launch limit, then the launch falls back as today. Never a silent start without them |
-| The machine reaches its own time limit mid-task | It is paused with the files in its saved memory, until it is deleted (7 days at most, as today) |
-| Own server | The folder belongs to that workspace alone and is emptied at the end of the round and at removal, though the server stays |
+| Connection lost at the start | The worker tries for 2 minutes, then the round fails ("could not start: …"), with no fallback to the box; a follow-up can be sent. Never a silent start without them |
+| The machine reaches its own time limit mid-task | The worker's own time limit ends the round first and deletes the files, and Manta's pause stops the worker's service and empties the folder (the folder stays: the engine left running holds it). The provider's own time cap (the task's limit plus 15 minutes) can still pause a machine whose worker did neither: the files then stay in its saved memory until it is deleted (7 days at most, as today) |
+| Own server | The folder belongs to that workspace alone and is emptied at the end of the round and when its service stops, though the server stays |
 | A secret is changed or deleted during a task | The machine keeps the old value until the round ends or `secret_provide` is called. On the box it changes at once |
 
 **Threat model**
@@ -192,6 +202,13 @@ One branch, four commits, in this order: each is useful alone, and the files ove
 3. **Secrets.** `secretAccess.mjs`, the secret routes in `index.mjs`, `gateway.mjs`, `tools.mjs`, `loopback.mjs`, `src/worker/index.mjs`; the last sentence of `MACHINE_WHERE`.
 4. **Placement stops reading the brief.** `placement.mjs`, `remoteJobs.mjs`. Last, because it relies on 2 and 3.
 
+**As built (step 4).**
+- Gone: `boxOnlyPath` with its reading of sentences, and the "attached files" reason (`boxFiles`). With them the record's `plainBrief`, which only placement read.
+- Kept, each a fact and not a reading of the text: `onBox`, no worktree, not a Claude model, routine, the Architect, a later round of a task that ran on the box; workers off, project or agent not listed, the account or server takes no task, nothing prepared, the limits, the base commit missing.
+- **This step must not reach main before step 3.** Until then a task on a machine lacks the project's secrets, and a brief that needs one no longer keeps it on the box.
+- A worker that doesn't know `paths` (a server not yet updated) is not sent attached files; the result's "Not sent to the machine" line names them.
+- Attached files count towards the pack's 16 MiB. One that doesn't fit is named as not sent; the task still goes to the machine.
+
 5. **Machine facts for the lead** (section 12). A branch and brief of its own; steps 1 to 4 don't wait for it, nor it for them.
 
 For steps 1 to 4: an independent security review of the whole branch, then the owner review, then the merge.
@@ -224,7 +241,7 @@ After the merge, on a real box: check 1 to 3 once on each kind of machine in use
 
 The lead chat that started a task sees what its machine had and used. Facts only: no advice, no waking, no action, no screen, no new tool.
 
-**Reading.** The worker reads every 5 seconds while a round runs. It reuses the parsers of `resourceSnapshot.mjs`, which the box's own page uses too.
+**Reading.** The worker reads every 5 seconds while a round runs. It also reads when a shell command ends, so a kill is pinned on that command and not on the one started just after. It reuses the parsers of `resourceSnapshot.mjs`, which the box's own page uses too.
 
 | Figure | Sandbox (one task on the machine) | Own server (one workspace) |
 |---|---|---|

@@ -615,8 +615,8 @@ describe("pinned feedback in the page panel", () => {
       expect(setPageCommentMode).toHaveBeenLastCalledWith(true);
       const told = setPageCommentMode.mock.invocationCallOrder[0];
       const posted = (frame().contentWindow!.postMessage as unknown as { mock: { invocationCallOrder: number[]; calls: unknown[][] } }).mock;
-      expect(posted.calls.findIndex((c) => (c[0] as { mantaPins: { mode: boolean } }).mantaPins.mode === true)).toBeGreaterThanOrEqual(0);
-      expect(told).toBeLessThan(posted.invocationCallOrder[posted.calls.findIndex((c) => (c[0] as { mantaPins: { mode: boolean } }).mantaPins.mode === true)]);
+      expect(posted.calls.findIndex((c) => (c[0] as { mantaPins?: { mode: boolean } }).mantaPins?.mode === true)).toBeGreaterThanOrEqual(0);
+      expect(told).toBeLessThan(posted.invocationCallOrder[posted.calls.findIndex((c) => (c[0] as { mantaPins?: { mode: boolean } }).mantaPins?.mode === true)]);
       await done();
       expect(setPageCommentMode).toHaveBeenLastCalledWith(false);
       await startAdding();
@@ -644,7 +644,9 @@ describe("pinned feedback in the page panel", () => {
       await commenting();
       await fromFrame({ open: "https://example.com/setup" });
       expect(openPageLink).not.toHaveBeenCalled();
-      expect(useStore.getState().appToasts.map((t) => String(t.message))).toEqual(["The page asked to open a link while you were adding a note, so it was blocked."]);
+      // in the panel: a toast would be held until the panel closed
+      expect([...dialog().querySelectorAll('[role="alert"]')].map((e) => e.textContent)).toContain("The page asked to open a link while you were adding a note, so it was blocked.");
+      expect(useStore.getState().appToasts).toEqual([]);
       await done();
       await fromFrame({ open: "https://example.com/setup" });
       expect(openPageLink).toHaveBeenCalledExactlyOnceWith("https://example.com/setup");

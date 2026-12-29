@@ -5,7 +5,7 @@
 //   call(argv, stdin?, { file }?) → the verb's answer `{ ok, … }`
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -22,6 +22,20 @@ const KEEP_MS = 7 * 86_400_000;
 const TIMEOUT_MS = { prepare: 15 * 60_000, make: 10 * 60_000, wake: 5 * 60_000, rest: 5 * 60_000, remove: 5 * 60_000, start: 60_000, login: 60_000, room: 5000, readings: 5000 };
 
 const hash = (s) => createHash("sha256").update(s).digest("hex");
+
+/** `dir/project.bundle` with the commands beside it → one tar. */
+async function packCommands(dir, script, programs) {
+  await mkdir(join(dir, "commands"));
+  await writeFile(join(dir, "commands.sh"), script);
+  for (const [i, { real, sha256, name }] of programs.entries()) {
+    const data = await readFile(real);
+    if (hash(data) !== sha256) throw new Error(`${name} changed while it was sent`);
+    await writeFile(join(dir, "commands", String(i)), data, { mode: 0o755 });
+  }
+  const tar = join(dir, "prepare.tar");
+  await run("tar", ["-cf", tar, "-C", dir, "project.bundle", "commands.sh", "commands"], { timeout: 600_000 });
+  return tar;
+}
 
 export function createOwnServerProvider({ call, box, log = () => {} }) {
   if (!box) throw new Error("machines need this box's id");
@@ -68,13 +82,19 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
     },
 
     /** `prepare`: the project's bundle goes to the server, which installs it inside a walled workspace of its own, `name`. */
-    async buildImage({ name, image, project, files, made }) {
+    async buildImage({ name, image, project, files, programs = [], made }) {
       made(name);
       const dir = await mkdtemp(join(tmpdir(), "manta-prepare-"));
       try {
         const file = join(dir, "project.bundle");
         await run("git", hardenGitArgs(["-C", project.repoDir, "bundle", "create", file, project.ref]), { timeout: 600_000 });
-        await verb(["prepare", name, "--image", image], JSON.stringify({ ref: project.ref, install: String(files["setup.sh"] ?? "") }), { file });
+        const box = files["box.json"] ? JSON.parse(files["box.json"]) : null;
+        const commands = files["commands.sh"];
+        // the server takes one file: with commands to install it is a tar of the bundle, their script and the programs
+        const tar = commands && (await verb(["list"])).knows?.includes("commands");
+        const sent = tar ? await packCommands(dir, commands, programs) : file;
+        const spec = { ref: project.ref, install: String(files["setup.sh"] ?? ""), ...(box ? { home: box.home, project: box.project } : {}), ...(tar ? { tar: true } : {}) };
+        await verb(["prepare", name, "--image", image], JSON.stringify(spec), { file: sent });
         return image;
       } finally {
         await rm(dir, { recursive: true, force: true });

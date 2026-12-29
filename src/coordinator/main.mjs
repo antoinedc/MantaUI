@@ -5,6 +5,7 @@
 // `plugin`: a module path; its `createPlugin({ core, store, gateway, events, config })` is where the machines (unit D) join: any of
 // submitted(key, login), result(row) → { note }, remove(key), settings(s), login(l), worker(name, workerId). The session answers (unit E,
 // `/engine/*`) are loaded beside it, unless it has an engine route of its own.
+import { withNotTaken } from "./workers/commands.mjs";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { createCoordinatorCore } from "../shared/workerProtocol/coordinatorCore.mjs";
@@ -62,7 +63,8 @@ export async function run(config) {
       onResult: async (r) => {
         // the machines pause first: a kept machine's note goes with the result
         const note = forFolder(store.getRun(r.key)?.params) ? null : (await plugin.result?.(r))?.note;
-        await link.result(note ? { ...r, note } : r);
+        const notSent = withNotTaken(store.getRun(r.key)?.notSent, store.getRun(r.key)?.notTaken);
+        await link.result({ ...r, ...(note ? { note } : {}), ...(notSent ? { notSent } : {}) });
         const convId = store.getRun(r.key)?.convId;
         const ids = convId ? core.waitingMessages(convId) : [];
         if (ids.length && !forFolder(store.getRun(r.key)?.params)) link.emit("waiting", { key: r.key, convId, messageIds: ids });
@@ -95,7 +97,7 @@ export async function run(config) {
     store,
     log,
     ...(limits ? { limits: { ...GATEWAY_LIMITS, ...limits } } : {}),
-    host: { repoDir, fetchForge: link.fetchForge, boxSession: link.boxSession, enrolled: (workerId) => store.getWorker(workerId)?.link.kind === "local" || plugin.worker?.("enrolled", workerId), fatal: die },
+    host: { repoDir, fetchForge: link.fetchForge, boxSession: link.boxSession, secrets: link.runSecrets, enrolled: (workerId) => store.getWorker(workerId)?.link.kind === "local" || plugin.worker?.("enrolled", workerId), fatal: die },
     bundles: createBundles({ store, repoDir, fetchForge: link.fetchForge, log, ...(tmpDir ? { tmpRoot: () => tmpDir } : {}) }),
     logs: createEngineLogs({ store, log, ...(logDir ? { dir: () => logDir } : {}) }),
   });

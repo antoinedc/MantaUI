@@ -155,10 +155,17 @@ const PROTECTED_BASH_ENV_READS = [
 // The materialized secret files (`secret_provide`, src/server/secrets.mjs): shared → ~/.manta-secrets/<key>, session →
 // ~/.manta-secrets/sessions/<sessionID>/<key>, project → ~/.manta-secrets/projects/<project>/<key>. A task may USE the
 // shared ones and its OWN session's folder (`$(cat <path>)` in a command); it never writes there, never reads another
-// session's or a project's folder, and never reads them through a file tool (the value would land in the transcript).
+// session's folder or another project's, and never reads them through a file tool (the value would land in the transcript).
+// Its own project's files are allowed one by one (`projectSecrets`).
 const SECRETS_NAME = ".manta-secrets";
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const validSessionID = (id) => (typeof id === "string" && SESSION_ID_RE.test(id) ? id : null);
+// A project's secret file, as the part of its path under the folder. The names secrets.mjs accepts (`isValidProject`,
+// `isValidKey`) hold nothing a glob reads; anything else never becomes an allow.
+const PROJECT_FILE_RE = /^projects\/(?!\.\.?\/)[A-Za-z0-9._-]{1,64}\/[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const validProjectFiles = (files) => (Array.isArray(files) ? files.filter((p) => typeof p === "string" && PROJECT_FILE_RE.test(p)) : []);
+// what may follow a file's path in a command without naming another file
+const AFTER_A_PATH = ["", " *", ")*", '"*', "'*"];
 // commands that change a file; matched at the start of a command (OpenCode matches each simple command of a compound one)
 const SECRET_WRITERS = ["rm", "mv", "cp", "tee", "touch", "chmod", "chown", "ln", "truncate", "dd", "install", "shred", "mkdir", "sed -i"];
 
@@ -219,7 +226,7 @@ function withoutUnitStateReads(command) {
  * `[action, glob][]`. These come BEFORE every other bash rule, so a command that also touches a protected file, a merge or
  * an Ask-level action still ends on that deny.
  */
-function secretsBashRules(sessionID, noSecrets = false) {
+function secretsBashRules(sessionID, noSecrets = false, projectFiles = []) {
   const sid = validSessionID(sessionID);
   const f = SECRETS_NAME;
   // no handed-secret exception at all: every command that names the folder is denied
@@ -231,6 +238,8 @@ function secretsBashRules(sessionID, noSecrets = false) {
     ["deny", `*${f}/projects*`],
   ];
   if (sid) rules.push(["allow", `*${f}/sessions/${sid}/*`]);
+  // exactly the project's files this conversation is given (secretAccess.mjs)
+  for (const file of validProjectFiles(projectFiles)) for (const end of AFTER_A_PATH) rules.push(["allow", `*${f}/${file}${end}`]);
   rules.push(
     // a path that climbs out of its folder or hides a folder behind `//` or `./`
     ["deny", `*${f}*/..*`],
@@ -331,7 +340,7 @@ function protectedPaths(home) {
  *   has a shell.
  * Nothing else is ever granted.
  */
-export function jobRules(policy, { home, agentDir, projectPatterns = [], sessionID, noSecrets = false, base = [] } = {}) {
+export function jobRules(policy, { home, agentDir, projectPatterns = [], sessionID, noSecrets = false, base = [], projectSecrets = [] } = {}) {
   const rules = [];
   const deny = (permission, pattern) => rules.push({ permission, pattern, action: "deny" });
   const allow = (permission, pattern) => rules.push({ permission, pattern, action: "allow" });
@@ -361,7 +370,13 @@ export function jobRules(policy, { home, agentDir, projectPatterns = [], session
     allow("external_directory", `${secretsTree}/sessions/${ownSession}`);
     allow("external_directory", `${secretsTree}/sessions/${ownSession}/*`);
   }
-  for (const [action, pattern] of secretsBashRules(sessionID, !shell)) rules.push({ permission: "bash", pattern, action });
+  // …and the folder of each project file it is given (the check names no file; the bash rules below do)
+  for (const file of shell ? validProjectFiles(projectSecrets) : []) {
+    const dir = `${secretsTree}/${file.slice(0, file.lastIndexOf("/"))}`;
+    allow("external_directory", dir);
+    allow("external_directory", `${dir}/*`);
+  }
+  for (const [action, pattern] of secretsBashRules(sessionID, !shell, projectSecrets)) rules.push({ permission: "bash", pattern, action });
   // (the folder is denied for writes — edit/write above, a shell write in secretsBashRules; a command that deletes or moves
   // a file asks external_directory like a read, so those are the bash rules' job)
 
@@ -410,7 +425,7 @@ export function jobRules(policy, { home, agentDir, projectPatterns = [], session
 }
 
 /** Does this ruleset give the shell as a whole? Its last rule for every command decides; with none, the agent's own rules do. */
-function hasShell(base) {
+export function hasShell(base) {
   const whole = base.findLast((r) => ["bash", "shell", "*"].includes(r.permission) && ["*", "**"].includes(r.pattern));
   return !whole || whole.action === "allow";
 }
@@ -520,8 +535,8 @@ export function mergeCommandCli(command) {
 
 // Does a command (or one of its parts) end on a deny from the secrets-folder rules? The same rules, evaluated the way
 // OpenCode does (last match wins), so what the task is told is "blocked" is what the rules actually stop.
-function touchesProtectedSecret(command, segments, sessionID) {
-  const rules = secretsBashRules(sessionID);
+function touchesProtectedSecret(command, segments, sessionID, projectSecrets) {
+  const rules = secretsBashRules(sessionID, false, projectSecrets);
   const denies = (text) => {
     if (!text.includes(SECRETS_NAME)) return false;
     let action = "allow";
@@ -536,7 +551,7 @@ function touchesProtectedSecret(command, segments, sessionID) {
  * is matched per part of a compound command; a tool by its name; a file tool by its path. `summary` is a FIXED label
  * (the matched pattern's command words, the tool name, or "Manta settings or credentials"), never the arguments.
  */
-export function matchKinds(toolPart, { home = "", projectPatterns = [], sessionID, agentDir } = {}) {
+export function matchKinds(toolPart, { home = "", projectPatterns = [], sessionID, agentDir, projectSecrets = [] } = {}) {
   const tool = String(toolPart?.tool ?? "");
   const input = toolPart?.state?.input ?? {};
   const found = [];
@@ -553,7 +568,7 @@ export function matchKinds(toolPart, { home = "", projectPatterns = [], sessionI
     if (
       PROTECTED_BASH_OTHER.some((f) => command.includes(f)) ||
       PROTECTED_BASH_ENV_READS.some((p) => matchBash(p, unread, unreadSegments)) ||
-      touchesProtectedSecret(command, segments, sessionID)
+      touchesProtectedSecret(command, segments, sessionID, projectSecrets)
     ) add("protected", PROTECTED_SUMMARY);
     for (const [pattern, label] of MERGE_PATTERNS) if (matchBash(pattern, command, segments)) add("merge", label);
     for (const kind of ACTION_KINDS) {
@@ -782,7 +797,7 @@ export function parseSelfReport(text) {
  * - `selfReport`: "present" | "none" | "missing".
  * Entries are `{ kind, level?, summary, source? }` with a FIXED summary for commands, at most 10 each, de-duplicated.
  */
-export function extractActions({ messages, afterMessageId, continuation = false, policy, home = "", projectPatterns = [], resultText = null, sessionID, agentDir }) {
+export function extractActions({ messages, afterMessageId, continuation = false, policy, home = "", projectPatterns = [], resultText = null, sessionID, agentDir, projectSecrets = [] }) {
   const list = Array.isArray(messages) ? messages : [];
   let from = 0;
   if (afterMessageId) {
@@ -804,7 +819,7 @@ export function extractActions({ messages, afterMessageId, continuation = false,
       if (part?.type !== "tool") continue;
       const status = part.state?.status;
       if (status !== "completed" && status !== "error") continue;
-      const matches = matchKinds(part, { home, projectPatterns, sessionID, agentDir });
+      const matches = matchKinds(part, { home, projectPatterns, sessionID, agentDir, projectSecrets });
       if (matches.length === 0) continue;
       if (status === "completed") {
         for (const { kind, summary } of matches) {

@@ -12,7 +12,7 @@ import { capacity, createWorkspaces, fileLock, parseArgs, parseEnrol } from "./w
 function world(t, { memoryGB = 8 } = {}) {
   const root = mkdtempSync(join(tmpdir(), "manta-ws-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const paths = Object.fromEntries(["state", "releases", "units", "run"].map((n) => [n, join(root, n)]));
+  const paths = Object.fromEntries(["state", "releases", "units", "run", "runtime"].map((n) => [n, join(root, n)]));
   for (const d of [join(paths.state, "workspaces"), join(paths.state, "homes"), join(paths.state, "images/proj/project"), join(paths.releases, "r1"), paths.units]) mkdirSync(d, { recursive: true });
   symlinkSync(join(paths.releases, "r1"), join(paths.releases, "current"));
   writeFileSync(join(paths.state, "config.json"), '{"proxyPort":8790}');
@@ -182,6 +182,46 @@ test("make, login, start, rest, wake, remove; each again", async (t) => {
 
   // no secret in any argument of any program, nor in a record or a unit
   assert.doesNotMatch(w.calls.join("\n"), /MARKER/);
+});
+
+test("a workspace that expires, rests or is removed keeps no secret file; a restart of one that goes on keeps them", async (t) => {
+  const w = world(t);
+  const folder = join(w.paths.runtime, "manta-secrets-manta-ws@a");
+  const task = join(folder, "sessions/ses_1/.project");
+  const bring = () => {
+    mkdirSync(task, { recursive: true });
+    writeFileSync(join(folder, "EVERY"), "made-up-shared");
+    writeFileSync(join(task, "TOKEN"), "made-up-project");
+  };
+  const files = () => readdirSync(folder, { recursive: true }).sort();
+  const running = async () => {
+    await w.make();
+    await w.call("login a", "MARKER-TOKEN\n");
+    await w.call("start a", ENROL);
+    bring();
+  };
+
+  await running();
+  // the box asks again, and the server has restarted: the same task goes on
+  await w.call("start a", ENROL);
+  await w.call("login a", "MARKER-TOKEN\n");
+  assert.deepEqual(await w.call("expire"), { expired: [] });
+  assert.deepEqual(files(), ["EVERY", "sessions", "sessions/ses_1", "sessions/ses_1/.project", "sessions/ses_1/.project/TOKEN"]);
+
+  await w.call("rest a --for-ms 9000");
+  assert.deepEqual(files(), []);
+
+  await w.call("wake a --limit-ms 60000 --keep-ms 5000");
+  bring();
+  w.clock += 60_001; // its limit, mid-round, with no box to say anything
+  await w.call("expire");
+  assert.equal((await w.call("get a")).workspace.state, "resting");
+  assert.deepEqual(files(), []);
+
+  await w.call("wake a --limit-ms 60000 --keep-ms 5000");
+  bring();
+  await w.call("remove a");
+  assert.deepEqual(files(), []);
 });
 
 test("two workspaces get their own port and placeholder; a full server takes no more", async (t) => {
@@ -605,6 +645,14 @@ test("full disk: rest stops the processes and reports it; remove still removes",
 
 const SPEC = (install) => JSON.stringify({ ref: "refs/remotes/origin/main", download: "d1", sha256: "a".repeat(64), install });
 const unitFile = (w, name) => w.calls.includes(`systemctl start manta-ws@${name}.service`);
+
+test("the box's home path leads to a workspace's home, its in-memory secrets folder included", async (t) => {
+  const w = world(t);
+  await w.call("prepare p --image web", JSON.stringify({ ...JSON.parse(SPEC("")), home: "/home/nina" }));
+  await w.call("make a --image web --limit-ms 60000 --keep-ms 5000");
+  const binds = w.dropIn("a").split("\n").filter((l) => l.startsWith("BindPaths="));
+  assert.deepEqual(binds, [`BindPaths=${join(w.paths.state, "homes/a")}:/home/nina`, "BindPaths=/run/manta-secrets-%N:/home/nina/.manta-secrets"]);
+});
 
 test("a task's setup keeps the worker's PATH after a login profile that replaces it, and says when the install failed", async (t) => {
   const w = world(t);

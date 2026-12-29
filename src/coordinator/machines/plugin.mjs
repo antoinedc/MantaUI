@@ -12,7 +12,7 @@
 import { clearImmediate, setImmediate } from "node:timers";
 import { workLeftOn } from "../../shared/workerProtocol/runReducer.mjs";
 import { createAccount } from "./account.mjs";
-import { createImages } from "./images.mjs";
+import { boxCommands, boxRights, createImages } from "./images.mjs";
 import { createMachines } from "./machines.mjs";
 import { openState } from "./state.mjs";
 import { beginUsage } from "./usage.mjs";
@@ -38,7 +38,7 @@ export function createPlugin({ core, store, gateway, config, provider, listWith,
     state.save();
   }
   const refused = (e) => account.refused(e);
-  const images = createImages({ provider, state, releaseRoot: () => m.releaseRoot, settings: () => settings, now, log, refused });
+  const images = createImages({ provider, state, releaseRoot: () => m.releaseRoot, settings: () => ({ ...settings, home: m.home }), now, log, refused, ...(m.home ? { commands: boxCommands(m.home), rights: m.rights ?? boxRights } : {}) });
   const account = createAccount({ keyFile: m.keyFile, usedFile: m.usedKeyFile, state, refusal: provider.refusal, listWith, idle: () => machines.idle() && images.idle(), changed: images.forget, onRefused, now, log });
   const machines = createMachines({
     provider,

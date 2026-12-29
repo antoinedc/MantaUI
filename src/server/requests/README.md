@@ -100,7 +100,9 @@ carry it; anything started or unconfirmed is never relaunched. Spec:
 
 Classification failures are logged and retried after 5 s, 30 s, 2 min, 5 min,
 given up after five attempts (an ask becomes "no request"; an answer
-check is skipped), and never hold up later messages. A model call has 60 s. From
+check is skipped), and never hold up later messages. A model call has 60 s. Offsets that don't match their quote are
+recomputed from the verbatim quote (`locateQuotes`); a quote that isn't in the source is still refused. Each "attribution failed"
+log line ends with the question's size, the model, its seconds and `quote not in the text` when that is why. From
 the third attempt an ask is offered only the 5 most recently active requests, so a
 slow writer can still read it. Once per server start, unfinished extractions with
 more than two attempts used go back to two. A retry with no accepted

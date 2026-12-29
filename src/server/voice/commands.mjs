@@ -14,8 +14,12 @@
 // (his, with those behind the question they answer), `language`, `clock`, and `talk`: what the call remembers ({ project, last, lookup }).
 // An outcome may also hold `ask: true` (the sentence asks him something: his next words answer it) and `remember` (what later choices are
 // told was said instead of it).
+//
+// For answers: `talk.shown` is the question shown last in this call, `answers.question` / `answers.itemWait` the engines' own answer calls,
+// `classify(id)` the settle check's classification, and `hold({ title, text, send })` shows the answer for 4 s before `send` runs.
 
 import { needsCountsOf } from "../work/needsCounts.mjs";
+import { VOICE_CALL } from "../tracker/settle.mjs";
 import { parseWhich, thisNoteOf } from "./chooser.mjs";
 import { namesOf, projectByName } from "./names.mjs";
 import { whichOf } from "./text.mjs";
@@ -141,6 +145,106 @@ function notesToSend(ctx, which) {
     if (n !== null) return { which: [n] };
   } else if (said) return { which: said };
   return drafts.length ? { ask: ctx.t.whichNote(drafts.length) } : { none: true };
+}
+
+// ---------- the question shown in a call (spec §3, §6) ----------
+
+/** A question longer than this isn't read out: it is on screen. */
+const QUESTION_SAID_MAX = 160;
+const RECOMMENDED = /\s*\(\s*recommended\s*\)\s*$/i;
+const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+
+/** Everything that waits for him, as Needs you lists it, under the keys the window's cards have. `tap`: it can't be answered by voice. */
+function openQuestions(needs) {
+  const option = (label, value, recommended) => ({ label: oneLine(label), value, recommended });
+  const questions = (needs.questions ?? []).filter((q) => q.state === "open").map((q) => {
+    const one = q.questions[0];
+    const options = (one?.options ?? []).map((o) => option(o.label.replace(RECOMMENDED, ""), o.label, RECOMMENDED.test(o.label)));
+    return { key: `question:${q.id}`, kind: "question", id: q.id, project: q.project, at: q.askedAt, text: one?.question, options, recorded: !!q.act?.kind, tap: q.questions.length !== 1 || one.multiple === true || !options.length };
+  });
+  const waits = (needs.itemWaits ?? []).map((w) => {
+    const options = (w.options ?? []).map((label, i) => option(label, w.optionValues?.[i] ?? label, label === w.recommended));
+    return { key: `wait:${w.waitId}:${w.holdSeq}`, kind: "wait", waitId: w.waitId, holdSeq: w.holdSeq, project: w.project, at: w.since, text: w.question || (w.reason === "duty-conflict" ? w.title : w.text), options, tap: !options.length };
+  });
+  const chats = (needs.chatQuestions ?? []).map((c) => ({ key: `chat:${c.sessionId}:${c.id}`, kind: "chat", project: null, at: c.askedAt, text: c.question, options: [], tap: true }));
+  const permissions = (needs.chatPermissions ?? []).map((c) => ({ key: `permission:${c.id}`, kind: "permission", project: c.project, at: c.askedAt, text: "", options: [], tap: true }));
+  return [...questions, ...waits, ...chats, ...permissions].sort((a, b) => b.at - a.at);
+}
+
+const showInWindow = (ctx, shown) => ctx.window("show_question", { id: shown.key, project: shown.project });
+
+/**
+ * Shows the newest open question of the project named, else of the current one, else of the box, and keeps it as the one an answer is for.
+ * Returns `{ say, shown }`, or `{ say }` when nothing was shown. What is kept for speech and for the chooser has been through `withoutPrivate`.
+ */
+async function showQuestion(ctx, name) {
+  let scope = ctx.talk.project ?? ctx.screen.project;
+  if (name) {
+    const p = projectOf(ctx, name);
+    if (p.ask) return { say: p.ask, plain: true, ask: true };
+    scope = p.slug;
+  }
+  const all = openQuestions(await ctx.rpc("agents:needs-you"));
+  const found = all.find((q) => q.project === scope) ?? (name ? null : all[0]);
+  if (!found) return { say: ctx.t.noQuestion(name ? nameOf(ctx, scope) : null), plain: true };
+  const texts = await cleared(ctx.lookup, [oneLine(found.text), ...found.options.map((o) => o.label)]);
+  const shown = {
+    ...found,
+    name: nameOf(ctx, found.project),
+    view: { tap: found.tap, text: texts?.[0] ?? "", options: found.options.map((o, i) => ({ label: texts?.[i + 1] ?? "", recommended: o.recommended })) },
+    classified: found.kind !== "question" || found.recorded,
+  };
+  const answer = await showInWindow(ctx, shown);
+  if (answer.timedOut) return { say: ctx.t.couldntOpen, plain: true };
+  if (!answer.ok) return { say: ctx.t.didntWork, detail: answer.message, plain: true };
+  ctx.talk.shown = shown;
+  if (found.project) ctx.talk.project = found.project;
+  if (!shown.classified) {
+    // in the background; until it has finished, an answer needs a tap
+    Promise.resolve()
+      .then(() => ctx.classify(found.id))
+      .then(() => (shown.classified = true))
+      .catch((e) => ctx.log({ event: "classify_failed", error: String(e?.name ?? "error") }));
+  }
+  if (found.kind === "chat" || found.kind === "permission") return { say: ctx.t.needsTap, plain: true, shown };
+  const short = oneLine(found.text).length <= QUESTION_SAID_MAX && shown.view.text;
+  return { say: short || ctx.t.questionOnScreen(shown.name), plain: true, shown };
+}
+
+/** "open", "answered" (or its answer is on the way) or "closed", read now. */
+async function stateOf(ctx, shown) {
+  if (shown.sent) return "answered";
+  if (shown.kind === "question") {
+    const { question, closed } = await ctx.rpc("agents:question-get", { id: shown.id });
+    if (question?.state === "answered" || question?.delivering) return "answered";
+    return question?.state === "open" && !closed ? "open" : "closed";
+  }
+  return openQuestions(await ctx.rpc("agents:needs-you")).some((q) => q.key === shown.key) ? "open" : "answered";
+}
+
+/**
+ * The answer's 4 s are over: the engine's own call, with the box's own word for it. Returns how the card ends and what is said. `commit`:
+ * asked once the question has been read; false while the answer may not go (taken back, or he is speaking).
+ */
+async function sendAnswer(ctx, shown, option, commit) {
+  const { t } = ctx;
+  const closed = (state) => ({ outcome: "failed", say: state === "answered" ? t.alreadyAnswered : t.noLongerOpen });
+  const tap = async () => {
+    const answer = await showInWindow(ctx, shown);
+    return { outcome: "needs_tap", say: t.needsTap, ...(answer.ok ? {} : { detail: answer.message ?? t.couldntOpen }) };
+  };
+  const state = await stateOf(ctx, shown);
+  if (state !== "open") return closed(state);
+  if (!commit()) return { outcome: "waiting" };
+  if (!shown.classified) return tap();
+  const result = shown.kind === "question"
+    ? await ctx.answers.question({ id: shown.id, answers: [[option.value]], via: VOICE_CALL })
+    : await ctx.answers.itemWait({ waitId: shown.waitId, holdSeq: shown.holdSeq, choice: option.value, via: VOICE_CALL });
+  if (result?.code === "CONFIRM_REQUIRED") return tap();
+  if (result?.code === "STALE") return closed("answered");
+  if (result?.ok === false) return { outcome: "failed", say: t.didntWork, detail: result.error };
+  shown.sent = true;
+  return { outcome: "sent", say: t.answered };
 }
 
 export const COMMANDS = [
@@ -358,6 +462,46 @@ export const COMMANDS = [
       const { left } = ctx.talk;
       if (left?.page === ctx.screen.page.id && (picked.which === "all" || picked.which.includes(left.n))) ctx.talk.left = null;
       return { say: ctx.t.notesSent(answer.data?.count) };
+    },
+  },
+  {
+    name: "show_question",
+    description: "Show the open question of a project (or the current one) that waits for the user's answer (\"what is Harbor asking me?\", \"show me the question\").",
+    input: object({ project }, []),
+    runs: "window",
+    sends: false,
+    ack: "check",
+    async run(ctx, args) {
+      const { shown, ...outcome } = await showQuestion(ctx, args.project);
+      return outcome;
+    },
+  },
+  {
+    name: "answer_question",
+    description: "Answer the question shown, with one of its options (\"the second one\", \"go with your recommendation\", \"prends celle que tu recommandes\").",
+    input: object({ option: { type: "string", description: "The option's number in digits, or \"recommended\"" } }),
+    runs: "box",
+    sends: true,
+    ack: null,
+    async run(ctx, args) {
+      const { shown } = ctx.talk;
+      if (!shown) {
+        const { shown: now, ...outcome } = await showQuestion(ctx);
+        if (!now) return outcome;
+        if (now.tap) return { say: now.kind === "chat" || now.kind === "permission" ? ctx.t.needsTap : `${outcome.say} ${ctx.t.needsTap}`, plain: true };
+        return { say: `${outcome.say} ${ctx.t.whichOne}`, plain: true, ask: true };
+      }
+      const state = await stateOf(ctx, shown);
+      if (state !== "open") return { say: state === "answered" ? ctx.t.alreadyAnswered : ctx.t.noLongerOpen, plain: true };
+      if (shown.tap) {
+        const answer = await showInWindow(ctx, shown);
+        return { say: ctx.t.needsTap, plain: true, ...(answer.ok ? {} : { detail: answer.message ?? ctx.t.couldntOpen }) };
+      }
+      const wanted = String(args.option).trim().toLowerCase();
+      const option = wanted === "recommended" ? shown.options.find((o) => o.recommended) : shown.options[Number(wanted) - 1];
+      if (!option) return { say: ctx.t.whichOne, plain: true, ask: true };
+      ctx.hold({ title: shown.name ?? "", text: option.label, send: (commit) => sendAnswer(ctx, shown, option, commit) });
+      return {};
     },
   },
   {

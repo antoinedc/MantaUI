@@ -1454,6 +1454,7 @@ export const httpApi: Api = {
   workLooked: (input) => rpc("work:looked", input),
   needsContext: (input) => rpc("needs:context", input),
   asksList: (input) => rpcOptional("asks:list", { enabled: false }, input),
+  asksFind: (input) => rpcOptional("asks:find", null, input),
   asksSeen: (input) => rpc("asks:seen", input),
   onAsksChanged: (cb) => on("asks.changed", cb),
   artifactsReady: (input) => rpc("artifacts:ready", input ?? {}),

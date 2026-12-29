@@ -5,12 +5,15 @@ import type { Screen } from "../../shared/voiceWire.mjs";
 import { useOpenedProject } from "../shell/openProject";
 import { tabNeedsWindow, type ProjectTab, type WmView } from "../shell/wmView";
 import { useStore } from "../store";
+import { needCards } from "../work/needsCards";
+import { openNeedAction } from "../work/openNeed";
 import { closeArtifactContext, closeArtifactRead } from "../work/artifactPanelStore";
 import { closeDecisionContext } from "../work/decisionContextStore";
 import { closeInlineHtml } from "../work/inlineHtmlStore";
 import { closeJobPanel } from "../work/jobPanelStore";
 import { closeArtifactPage, openArtifactPage, usePageRow } from "../work/pagePanelStore";
 import { closeWorkItem } from "../work/taskPanelStore";
+import { voiceText } from "./availability";
 import { setScreen } from "./call";
 import { getPageNotesOnScreen, noteScreen, setWindowHost, subscribePageNotes, type PageOnScreen, type Place } from "./windowCommands";
 
@@ -42,6 +45,20 @@ export function useVoiceWindow(args: Args): void {
       },
       openHome: () => latest.current.openWmPage({ page: "home" }),
       openPage: openArtifactPage,
+      async showQuestion(key) {
+        // the same cards and the same way there as Needs you on Home
+        const { decisions, others } = needCards(await window.api.agentsNeedsYou(), Date.now(), "Manta");
+        if (decisions.some((d) => d.key === key)) {
+          latest.current.openWmPage({ page: "home" });
+          return "card";
+        }
+        const other = others.find((o) => o.key === key);
+        if (!other) throw new Error(voiceText().noQuestion);
+        await openNeedAction(other.open, () => latest.current.openWmPage({ page: "team" }));
+        const view = latest.current.wmView;
+        if (view?.page === "project") latest.current.setWmView({ ...view, tab: "conversation" });
+        return "chat";
+      },
       async restore(to) {
         const a = latest.current;
         if (to.view === null) {

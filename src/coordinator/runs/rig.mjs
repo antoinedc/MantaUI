@@ -15,7 +15,8 @@ export { until };
 export const LOGIN = { token: "MARKER-model-token" };
 
 /** `server`: the handlers of a server under test, read at each event (it fills them once it has its link). */
-export async function createBox(t, { settings = {}, server = {}, machines = {}, accept = { min: "1.0.0", max: "1.0.0" } } = {}) {
+/** `play`: what stands for a machine that was enrolled, in place of the daemon below: its line of `machines.log` and the box's address. */
+export async function createBox(t, { settings = {}, server = {}, machines = {}, accept = { min: "1.0.0", max: "1.0.0" }, play } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-runs-"));
   const repo = join(dir, "project");
   execFileSync("git", ["init", "--quiet", "-b", "main", repo]);
@@ -67,7 +68,7 @@ export async function createBox(t, { settings = {}, server = {}, machines = {}, 
   const follow = setInterval(() => {
     const lines = machineLog();
     for (const line of lines.slice(done)) {
-      if (line.op === "enrol") workers.set(line.vmId, daemon(line));
+      if (line.op === "enrol") workers.set(line.vmId, play ? play(line, `http://127.0.0.1:${port}`) : daemon(line));
       if (line.op === "stop" || line.op === "delete") workers.get(line.vmId)?.down();
       if (line.op === "start") workers.get(line.vmId)?.up();
     }

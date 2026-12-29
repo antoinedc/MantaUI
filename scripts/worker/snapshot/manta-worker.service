@@ -10,7 +10,7 @@ User=manta-worker
 WorkingDirectory=/home/manta-worker
 ExecStart=/usr/local/bin/node /opt/manta/src/cli/manta.mjs worker run
 Environment=HOME=/home/manta-worker
-Environment=PATH=/home/manta-worker/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=/home/manta-worker/.local/bin:/home/manta-worker/bin:/usr/local/bin:/usr/bin:/bin
 Environment=LANG=C.UTF-8
 Environment=MANTA_OPENCODE_BIN=/opt/opencode/opencode
 Environment=MANTA_WORKER_CLONE=/home/manta-worker/project
@@ -24,6 +24,12 @@ Environment=COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 # the variables the project's root step wrote when the image was built
 EnvironmentFile=-/etc/manta-worker.env
 NoNewPrivileges=true
+# a task's secret files stay in memory only (src/worker/secrets.mjs). The folder is kept over a stop as well: the engine is
+# left running (KillMode=process) and holds it, so a new one would be hidden from it. Manta's pause empties it (freestyle.mjs)
+RuntimeDirectory=manta-secrets-%N
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+BindPaths=/run/manta-secrets-%N:/home/manta-worker/.manta-secrets
 Restart=always
 # 3 = "worker not built into this release"
 RestartPreventExitStatus=3

@@ -297,7 +297,7 @@ test("with one lock file, or none, git is not asked which was committed last", a
   assert.deepEqual(calls, ["ls-tree", "ls-tree"]);
 });
 
-const AGENT_NOTE = "Note from Manta: this project's packages did not install when its copy for this server was prepared, so they may be missing. If your work needs them, run `npm ci` first and read its error. If they still can't be installed, say so in your report and name the checks you could not run.";
+const AGENT_NOTE = "Note from Manta: this project's packages did not install (`npm ci`) when its copy for this server was prepared, so they may be missing.";
 const RESULT_NOTE = "The project's packages did not install on the server, so checks that need them may not have run.";
 const CLEAN_GIT = { commits: 0, delivered: true, uncommitted: { count: 0, paths: [] } };
 
