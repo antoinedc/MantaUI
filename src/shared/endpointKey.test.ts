@@ -46,8 +46,7 @@ describe("endpointKey — the single identity definition", () => {
   it("every missing-identity endpoint collapses to the same empty key — so comparison SITES must guard, not the key", () => {
     // Two endpoints with no identity BOTH produce "" — that is exactly why a
     // comparison must never pair two empty keys as "the same endpoint". The
-    // key returns "" for all of these; the guard lives at the comparison site
-    // (routingBoundary's incumbentIndex early-returns -1 on an empty incumbent).
+    // key returns "" for all of these; the guard lives at the comparison site.
     expect(endpointKey({})).toBe("");
     expect(endpointKey({ providerID: "p" })).toBe("");
     expect(endpointKey({ modelID: "x" })).toBe("");

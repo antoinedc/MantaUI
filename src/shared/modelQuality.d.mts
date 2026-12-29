@@ -2,8 +2,6 @@ export const TIERS: string[];
 
 export const FAMILY_SEED_SCORES: Record<string, number>;
 
-export const AGENT_FLOOR_SCORE: Record<string, number>;
-
 export type QualityBasis = "benchmark" | "family" | "structural";
 
 export interface QualityResult {
@@ -48,5 +46,3 @@ export function qualityScore(
 ): QualityResult;
 
 export function tierForScore(score: number | undefined): string;
-
-export function meetsFloor(score: number | undefined, agent: string): boolean;

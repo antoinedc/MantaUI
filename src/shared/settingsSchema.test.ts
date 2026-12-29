@@ -1,11 +1,4 @@
 import { describe, it, expect } from "vitest";
-// 7f: PRESETS now lives in the schema module (its only production consumer and
-// the module the Swift drift generator transpiles). The no-drift guard below
-// still pins the schema's preset options to the ROUTER's preset vocabulary
-// (the AGENT_TIER keys) so a rename in the decision core can never drift from
-// the schema without this test going red.
-import { AGENT_TIER } from "./modelRouter.mjs";
-import { PRESETS } from "./settingsSchema";
 import {
   SETTINGS,
   SETTING_SECTIONS,
@@ -178,28 +171,7 @@ describe("uploadCleanupHours (BET-427)", () => {
   });
 });
 
-describe("model routing + optimizer entries (BET-1218 / BET-1343)", () => {
-  it("the enabled toggle no longer exists (routing is per-conversation only)", () => {
-    // The global toggle was deleted: routing is activated per conversation from
-    // the composer's model picker, so a global consent switch would be a second
-    // control for one decision (and a stub — its config key was never read).
-    expect(ALL.find((e) => e.id === "modelRoutingEnabled")).toBeUndefined();
-  });
-
-  it("the routing-preset control is retired (BET-1343)", () => {
-    // The three-way Balance dial is gone from Settings. The preset itself stays
-    // pinned at "balanced" in config and the router keeps reading it — only the
-    // UI control is retired.
-    expect(ALL.find((e) => e.id === "modelRoutingPreset")).toBeUndefined();
-  });
-
-  it("the PRESETS vocabulary still matches the router's AGENT_TIER keys (no drift)", () => {
-    // BET-1343 keeps this guard: AGENT_TIER is still keyed by preset and the
-    // router still reads modelRouting.preset (pinned at "balanced"), so the
-    // schema's preset vocabulary must never drift from the decision core.
-    expect([...PRESETS].sort()).toEqual(Object.keys(AGENT_TIER).sort());
-  });
-
+describe("optimizer entry (BET-1343)", () => {
   it("optimizerEnabled is present with default false (BET-1343)", () => {
     const opt = ALL.find((e) => e.id === "optimizerEnabled");
     expect(opt).toBeDefined();
