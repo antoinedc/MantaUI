@@ -12,6 +12,8 @@ export type Target = {
   screen: Record<string, string> | null;
   /** The frame's size when it was made. */
   view: { w: number; h: number };
+  /** How many parts of its shape its container held when it was described, itself included (P1.6, Delete). */
+  alike?: number;
 };
 export type Ref = { path: string; id?: string };
 /** A place in the page as delivered. */

@@ -5,7 +5,7 @@
 // A note is a draft until Send; Send marks it `sent` with the version it was sent about (the latest then). Sent notes stay: when a later version arrives they show as resolved on their spot.
 import type { PinAnchor, Screen } from "./pagePins";
 
-import type { PageChange, PageChangesDoc, Target, Edits, Draw } from "../../shared/pageChanges.mjs";
+import type { PageChange, PageChangesDoc, Target, Edits, Draw, Found, Outcome } from "../../shared/pageChanges.mjs";
 import type { PageViews } from "../../shared/workTypes";
 import { screenOfPin } from "./pageNotesView";
 
@@ -31,8 +31,10 @@ export type PageNote = {
   /** The words (typed, or the transcript of a voice note). */
   text: string;
   voices: NoteVoice[];
-  /** Set once sent: the version it was sent about (the latest at the time). */
-  sent: { version: number } | null;
+  /** Set once sent: the version it was sent about (the latest at the time), and that version's id once the box has said. */
+  sent: { version: number; on?: string } | null;
+  /** What became of it on a later version: the box's verdict. */
+  outcome?: Outcome;
   /** Why the box would not keep it. It stays on screen, and is not sent, until it is changed or removed. */
   refused?: string;
 };
@@ -129,7 +131,8 @@ function fromChange(e: Entry, c: PageChange): PageNote {
     ...(c.target?.screen ? { screen: c.target.screen, ...(names ? { screenNames: names } : {}) } : {}),
     text: c.text,
     voices: c.voices,
-    sent: c.sent ? { version: c.sent.version } : null,
+    sent: c.sent ? { version: c.sent.version, on: c.sent.on } : null,
+    ...(c.outcome ? { outcome: c.outcome } : {}),
   };
 }
 
@@ -311,6 +314,14 @@ export async function readNotes(lineage: string): Promise<void> {
     setState(e, { loadFailed: true });
     setTimeout(() => entries.get(lineage) === e && e.state.loadFailed && void readNotes(lineage), RETRY_MS[2]);
   }
+}
+
+/** Store what the checking frame measured on version `id`; the box decides each outcome. Throws when it could not be saved. */
+export async function checkNotes(lineage: string, id: string, results: Found[]): Promise<void> {
+  const doc = await window.api.artifactsPageChangesChecked({ id, results });
+  const e = entry(lineage);
+  adopt(e, doc);
+  changed(e);
 }
 
 /** The revision this device has of a page's list. */

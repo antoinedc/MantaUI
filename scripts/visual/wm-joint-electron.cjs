@@ -1,11 +1,12 @@
 // Both halves of the mockup editing tools together (real toolbar, real app, real box store), driven by real input: every kind of edit, Esc at each level, and text being typed across Send and close.
 // Two known faults are printed as KNOWN and don't fail the run.
 //   xvfb-run -a -s "-screen 0 1600x1000x24" <electron binary> --no-sandbox scripts/visual/wm-joint-electron.cjs   (after `npm run build`)
-const { app, BrowserWindow } = require("electron");
-const { spawn, spawnSync } = require("node:child_process");
+const { app } = require("electron");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { P, sleep, startBox, openWindow } = require("./wm-mockup-app.cjs");
 
 app.commandLine.appendSwitch("no-sandbox");
 app.disableHardwareAcceleration();
@@ -17,7 +18,6 @@ fs.mkdirSync(OUT, { recursive: true });
 const PHASE = process.env.WM_PHASE || "1";
 const DIR = process.env.WM_DIR || fs.mkdtempSync(path.join(os.tmpdir(), "wm-changes-"));
 app.setPath("userData", path.join(DIR, `user-${PHASE}`));
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
 let passed = 0;
 const check = (name, ok, detail = "") => {
@@ -41,95 +41,12 @@ const B2 = target("button", "html > body > div > div > section:nth-of-type(2) > 
 const slot = (before) => ({ in: { path: "html > body > div > div > section:nth-of-type(1)" }, before: before ? { path: before } : null });
 
 app.whenReady().then(async () => {
-  const windows = [];
-  // the box, in Node, on the database both runs share
-  const box = spawn(process.env.WM_NODE || "node", [path.join(__dirname, "wm-changes-box.mjs"), DIR, PAGE_ID], { stdio: ["pipe", "pipe", "inherit"] });
-  process.on("exit", () => box.kill());
-  box.stdin.end(PHASE === "1" ? HTML : "");
-  const started = await new Promise((ok) => {
-    let buffered = "";
-    box.stdout.on("data", (d) => {
-      const lines = (buffered += d).split("\n");
-      buffered = lines.pop();
-      for (const line of lines) {
-        const m = JSON.parse(line);
-        if (m.port) ok(m);
-        else for (const w of windows) if (!w.isDestroyed()) void w.webContents.executeJavaScript(`window.__hints?.forEach((f) => f(${JSON.stringify(m.hint)}))`);
-      }
-    });
-  });
-  const ID = started.id;
-  const BASE = `http://127.0.0.1:${started.port}`;
-  const boxSays = async (p) => (await fetch(`${BASE}/${p}`, { method: "POST" })).json();
-
-  const P = 'dialog[data-testid="wm-artifact-page"]';
-  async function openWindow(x = 0) {
-    const win = new BrowserWindow({ show: true, x, width: 1500, height: 940, webPreferences: { sandbox: false } });
-    windows.push(win);
-    const wc = win.webContents;
-    await win.loadFile(path.join(ROOT, "out/renderer/index.html"), { search: `demo&desktop&wmtools&wmpages=${encodeURIComponent(BASE)}` });
-    await wc.executeJavaScript(`localStorage.setItem("manta_server", ${JSON.stringify(BASE)})`);
-    await new Promise((ok) => { wc.once("did-finish-load", ok); wc.reload(); });
-    const js = (code) => wc.executeJavaScript(code);
-    const until = async (code, what, ms = 8000) => {
-      for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(100)) if (await js(code)) return true;
-      check(`(waiting) ${what}`, false, "timed out");
-      return false;
-    };
-    await until(`!!document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"]')`, "the page's row");
-    await js(`(() => {
-      const rpc = async (c, a) => { const r = await fetch(${JSON.stringify(BASE)} + "/" + c, { method: "POST", body: JSON.stringify([a]) }); const j = await r.json(); if (!r.ok) throw Object.assign(new Error(j.error), { status: r.status }); return j; };
-      window.__sent = []; window.__hints = new Set();
-      window.api.artifactsGet = async () => { const r = await rpc("artifacts:get", { id: ${JSON.stringify(ID)} }); return { ...r, row: { ...r.row, sessionId: null, project: "envie" }, page: { ...r.page, url: ${JSON.stringify(`${BASE}/artifact-pages/${PAGE_ID}`)} } }; };
-      window.api.artifactsPageChanges = (a) => rpc("artifacts:page-changes", a);
-      window.api.artifactsPageChangesWrite = (a) => rpc("artifacts:page-changes-write", a);
-      window.api.artifactsPageChangesSent = (a) => rpc("artifacts:page-changes-sent", a);
-      window.api.onPageChanges = (f) => { window.__hints.add(f); return () => window.__hints.delete(f); };
-      window.api.artifactsFeedbackTarget = async () => ({ to: "task", running: false, agent: "product-designer", agentName: "Product designer", number: 212, project: "envie" });
-      window.api.artifactsSendFeedback = async (a) => { window.__sent.push(a); return { ok: true, delivery: "continue", agent: "product-designer", agentName: "Product designer", number: 212 }; };
-      document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"] .wm-aact button').click();
-    })()`);
-    await until(`!!document.querySelector('${P}[open] iframe')`, "the panel opens");
-    await sleep(2000);
-    const frameOf = () => wc.mainFrame.frames.find((f) => { try { return f.url.startsWith(`${BASE}/artifact-pages/`); } catch { return false; } });
-    const inFrame = (code) => frameOf().executeJavaScript(code, true);
-    const say = async (m) => { await inFrame(`parent.postMessage(${JSON.stringify(m)}, "*")`); await sleep(350); };
-    const tools = () => inFrame(`window.__got.filter((m) => m && m.mantaTools).at(-1)?.mantaTools`);
-    const head = () => js(`[...document.querySelectorAll('${P} .wm-pbar button')].filter((b) => !b.hidden).map((b) => b.getAttribute('aria-label') || b.textContent)`);
-    const press = async (label) => { await js(`[...document.querySelectorAll('${P} .wm-pbar button, ${P} dialog button')].find((b) => (b.getAttribute('aria-label') || b.textContent) === ${JSON.stringify(label)}).click()`); await sleep(600); };
-    const hints = () => js(`[...document.querySelectorAll('${P} .wm-phint')].map((e) => e.textContent)`);
-    const shot = async (name) => fs.writeFileSync(path.join(OUT, `wm-changes-${name}.png`), (await wc.capturePage()).toPNG());
-    const click = async (x, y) => {
-      for (const type of ["mouseDown", "mouseUp"]) wc.sendInputEvent({ type, x, y, button: "left", clickCount: 1 });
-      await sleep(600);
-    };
-    return { win, click, js, inFrame, say, tools, head, press, hints, shot, until };
-  }
-
-  const a = await openWindow();
-  const wc = a.win.webContents;
-  wc.debugger.attach("1.3");
-  const cdp = (m, p) => wc.debugger.sendCommand(m, p);
-  const off = () => a.js(`(() => { const r = document.querySelector('${P} iframe').getBoundingClientRect(); return { x: r.left, y: r.top }; })()`);
-  const mouse = (type, x, y, o = {}) => cdp("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : (o.buttons ?? 1), clickCount: 1, ...o });
-  const clickAt = async (x, y, n = 1) => { await mouse("mouseMoved", x, y, { buttons: 0, button: "none" }); for (let i = 1; i <= n; i++) { await mouse("mousePressed", x, y, { clickCount: i }); await mouse("mouseReleased", x, y, { clickCount: i }); } await sleep(450); };
-  const f2 = async (code) => { const r = await a.inFrame(code); const o = await off(); return r && { x: r.x + o.x, y: r.y + o.y, w: r.w, h: r.h }; };
-  const R = (e) => `(() => { const e = ${e}; if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height }; })()`;
-  const el = (sel) => f2(R(`document.querySelector(${JSON.stringify(sel)})`));
-  const T = `document.querySelector('[data-manta-tools]').shadowRoot`;
-  const inUi = (sel) => f2(R(`${T}.querySelector(${JSON.stringify(sel)})`));
-  const tool = async (n) => { const b = await inUi(`button[data-tool="${n}"]`); await clickAt(b.x, b.y); };
-  const drag = async (p, q) => { await mouse("mouseMoved", p.x, p.y, { buttons: 0, button: "none" }); await mouse("mousePressed", p.x, p.y); for (let i = 1; i <= 8; i++) { await mouse("mouseMoved", p.x + ((q.x - p.x) * i) / 8, p.y + ((q.y - p.y) * i) / 8); await sleep(15); } await mouse("mouseReleased", q.x, q.y); await sleep(500); };
-  const CODES = { Escape: 27, Enter: 13, Delete: 46, Tab: 9, ArrowDown: 40 };
-  const key = async (k) => { const c = { key: k, code: k, windowsVirtualKeyCode: CODES[k], ...(k === "Enter" ? { text: "\r" } : {}) }; await cdp("Input.dispatchKeyEvent", { type: "keyDown", ...c }); await cdp("Input.dispatchKeyEvent", { type: "keyUp", ...c }); await sleep(450); };
-  const type = async (s) => { await cdp("Input.insertText", { text: s }); await sleep(200); };
-  const now = async () => (await a.tools())?.tool;
-  const headAt = async (label) => a.js(`(() => { const b = [...document.querySelectorAll('${P} .wm-pbar button, ${P} dialog button')].find((b) => (b.getAttribute('aria-label') || b.textContent) === ${JSON.stringify(label)}); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
-  const realPress = async (l) => { const p = await headAt(l); if (!p) return check(`(press) ${l}`, false, JSON.stringify(await a.head())); await clickAt(p.x, p.y); };
+  const box = await startBox({ dir: DIR, pageId: PAGE_ID, html: PHASE === "1" ? HTML : "" });
+  const boxSays = box.says;
+  const a = await openWindow(box, { check, out: OUT, search: "demo&desktop" });
+  a.shot = ((shot) => (name) => shot(`wm-changes-${name}`))(a.shot);
+  const { wc, cdp, clickAt, el, inUi, T, tool, drag, key, type, now, realPress, count, ink, toolbar } = a;
   const snap = () => a.inFrame(`(() => { const bs = [...document.querySelectorAll('[data-manta-board]')]; const o = bs[0].parentElement.getBoundingClientRect(); return JSON.stringify([bs.map((b) => b.outerHTML), bs.flatMap((b) => [b, ...b.querySelectorAll('*')]).map((e) => { const r = e.getBoundingClientRect(); return [r.left - o.left, r.top - o.top, r.width, r.height].map((n) => Math.round(n * 10) / 10); })]); })()`);
-  const count = async () => { const h = await a.head(); const m = h.map((x) => /^(\d+) change/.exec(x)).find(Boolean); return m ? Number(m[1]) : 0; };
-  const ink = () => a.inFrame(`${T}.querySelectorAll('.ink g').length`);
-  const toolbar = () => a.inFrame(`!!document.querySelector('[data-manta-tools]')`);
   const seen = () => a.inFrame(`window.__seen.splice(0).join()`);
   const A = '[data-manta-board="A"]', B = '[data-manta-board="B"]';
   if (PHASE === "1") {

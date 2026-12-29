@@ -12,6 +12,8 @@
 //     added later; Enter and Space on a focused control too). A real click (`isTrusted`) is reported as `{ pin: { x, y, rect, anchor } }`: where, and the element under it: its marked id, its tag, a short CSS path, the
 //     first 120 characters of its text, a text quote (exact, prefix, suffix: at most 32 characters each) and the offset of the click inside the element.
 //   - in Comment mode the pointer over the page is a crosshair.
+//   - a mark with `find: { id, target, edits }` (a sent change, on a later version) is placed by the editing engine's `next` only (`finder`, given by `pageTools/check.mjs`), never by the above;
+//     it is not placed when the change's screen can't be set, and "away" while the page shows another screen.
 //   - a marker pressed (or Enter on it) is `{ spot: { key, x, y } }`. `reveal` scrolls a mark into view and says the same.
 //   - on a page that declares its controls (`views` in the app's message, `pageViewsScript.mjs`) a pin also says the `screen` it was made on; opening a mark that carries a `screen` first sets
 //     that screen through the page's own controls; `spot.failed` names the choices that could not be set.
@@ -45,6 +47,8 @@ export function pinFrame(window, document, parent, kit, canvas) {
   var cache = null;
   var raised = false;
   var frame = 0;
+  var finder = null;
+  var unset = {};
 
   function collapse(s) { return String(s).replace(/\s+/g, " "); }
   function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
@@ -174,6 +178,8 @@ export function pinFrame(window, document, parent, kit, canvas) {
 
   /** The element a mark stands on in this document, and how it was found. */
   function resolve(m) {
+    // a sent change on a later version: the editing engine's answer or nothing, on the change's own screen
+    if (m.find !== undefined) return m.find && finder && !cantSet(m.screen) ? finder(m.find) : { el: null, how: "none" };
     var a = m.anchor;
     var el = null;
     if (a.id) {
@@ -186,6 +192,16 @@ export function pinFrame(window, document, parent, kit, canvas) {
     }
     el = findQuote(a.quote);
     return el ? { el: el, how: "quote" } : { el: null, how: "none" };
+  }
+
+  /** A screen that names a choice the page no longer declares, or one whose controls did not put it back. */
+  function cantSet(screen) {
+    return !!screen && (unset[JSON.stringify(screen)] === true || Object.keys(screen).some(function (name) { return !views.some(function (v) { return v.name === name; }); }));
+  }
+  /** Whether the page can be told to show another screen than `screen`. */
+  function onAnother(screen) {
+    var now = kit.screen(views);
+    return Object.keys(screen).some(function (name) { return now[name] !== undefined && now[name] !== screen[name]; });
   }
 
   function placeOf(m, hit) {
@@ -246,9 +262,14 @@ export function pinFrame(window, document, parent, kit, canvas) {
     for (var o = 0; o < order.length; o++) {
       var i = order[o];
       var m = marks[i];
+      // (the engine is not asked on another screen: something else there may read the same)
+      if (m.find && m.screen && !cantSet(m.screen) && onAnother(m.screen)) {
+        results[i] = { key: m.key, how: "away" };
+        continue;
+      }
       var hit = resolve(m);
       var unseen = views.length > 0 && !(hit.el && kit.showing(hit.el));
-      if (unseen && m.screen && kit.elsewhere(m.screen, views)) {
+      if (unseen && m.screen && kit.elsewhere(m.screen, views) && !(m.find !== undefined && cantSet(m.screen))) {
         results[i] = { key: m.key, how: "away" };
         continue;
       }
@@ -327,6 +348,7 @@ export function pinFrame(window, document, parent, kit, canvas) {
   function openMark(m) {
     var turn = ++opening;
     function at(failed) {
+      if (m.find && failed) unset[JSON.stringify(m.screen)] = failed.length > 0;
       var hit = resolve(m);
       // (a screen that could not be put back leaves the element hidden: there is nowhere to move the boards to)
       if (hit.el && canvas && (!views.length || kit.showing(hit.el))) canvas.reveal(hit.el);
@@ -450,10 +472,26 @@ export function pinFrame(window, document, parent, kit, canvas) {
     for (var i = 0; i < names.length; i++) if (NAME.test(names[i]) && typeof s[names[i]] === "string" && s[names[i]].length <= 80) { out[names[i]] = s[names[i]]; n++; }
     return n ? out : null;
   }
+  /** `{ id, target, edits }` with what the engine reads of it in the expected form, else null (`mantaCheck`'s jobs and a mark's `find`). */
+  function jobOf(j) {
+    function words() { return Array.prototype.every.call(arguments, function (s) { return typeof s === "string"; }); }
+    var t = j && typeof j === "object" && typeof j.id === "string" ? j.target : null;
+    var a = t && typeof t === "object" ? t.anchor : null;
+    var q = a && typeof a === "object" ? a.quote : null;
+    if (!q || !words(a.tag, a.path, a.text, q.exact, q.prefix, q.suffix, t.shape, t.name) || (t.board !== null && !words(t.board))) return null;
+    var e = j.edits;
+    if (e !== null) {
+      if (!e || typeof e !== "object") return null;
+      if (e.size && !(e.size.to && typeof e.size.to === "object")) return null;
+      if (e.text && !words(e.text.from, e.text.to)) return null;
+      if (e.place && !(e.place.to && e.place.to.in && Array.isArray(e.place.order) && typeof e.place.at === "number" && e.place.order.every(function (s) { return !!s && words(s.tag, s.text); }))) return null;
+    }
+    return { id: j.id, target: t, edits: e };
+  }
   function mark(m) {
     if (!m || typeof m !== "object" || typeof m.key !== "string" || typeof m.label !== "string" || !m.anchor || typeof m.anchor !== "object") return null;
     var q = m.anchor.quote;
-    return {
+    var out = {
       key: m.key.slice(0, 100),
       n: Number(m.n) || 0,
       state: typeof m.state === "string" ? m.state : "draft",
@@ -468,6 +506,12 @@ export function pinFrame(window, document, parent, kit, canvas) {
         quote: q && typeof q.exact === "string" && typeof q.prefix === "string" && typeof q.suffix === "string" ? { exact: q.exact, prefix: q.prefix, suffix: q.suffix } : null,
       },
     };
+    // (a `find` that is not in the expected form places nothing: the note finder never stands in for it)
+    if (m.find !== undefined) {
+      out.find = jobOf(m.find);
+      if (out.find) out.screen = screenOf(out.find.target.screen);
+    }
+    return out;
   }
   window.addEventListener("message", function (e) {
     if (e.source !== parent) return;
@@ -506,6 +550,11 @@ export function pinFrame(window, document, parent, kit, canvas) {
     quoteOf: quoteOf,
     sim: sim,
     forget: function () { cache = null; },
+    /** `fn({ id, target, edits })` → `{ el, how }`: the engine's finder for a mark's `find`. */
+    finder: function (fn) { finder = fn; },
+    viewsOf: viewsOf,
+    screenOf: screenOf,
+    jobOf: jobOf,
     screen: function () { return views.length ? kit.screen(views) : {}; },
   };
 }

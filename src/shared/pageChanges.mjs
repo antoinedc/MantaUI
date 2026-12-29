@@ -104,11 +104,12 @@ function screenOf(v) {
 }
 
 function target(v) {
-  shaped(v, "the element", ["anchor", "name", "board", "shape", "screen", "view"]);
+  shaped(v, "the element", ["anchor", "name", "board", "shape", "screen", "view"], ["alike"]);
   const view = shaped(v.view, "the frame’s size", ["w", "h"]);
   return {
     anchor: anchorOf(v.anchor), name: str(v.name, "the element’s name", C.name), board: v.board === null ? null : str(v.board, "the board’s name", C.board),
     shape: str(v.shape, "the element’s shape", C.shape), screen: screenOf(v.screen), view: { w: num(view.w, "the frame’s size", 0), h: num(view.h, "the frame’s size", 0) },
+    ...(Object.hasOwn(v, "alike") ? { alike: int(v.alike, "the number of alike parts", 1, C.number) } : {}),
   };
 }
 
@@ -217,7 +218,13 @@ export function outcomeOf(ch, measured) {
   const here = !!measured && measured.how !== "none";
   const { size, place, text, gone } = ch.edits;
   const met = {};
-  if (size) met.size = here && measured.size ? Object.entries(size.to).every(([axis, px]) => Math.abs(measured.size[axis] - px) <= SIZE_SLACK_PX) : null;
+  // within the slack AND closer to the asked size than to the old one: a change no bigger than the slack that nobody built is not met
+  const near = ([axis, px]) => {
+    const got = measured.size[axis];
+    const was = size.from[axis];
+    return Math.abs(got - px) <= SIZE_SLACK_PX && (px === was || Math.abs(got - px) < Math.abs(got - was));
+  };
+  if (size) met.size = here && measured.size ? Object.entries(size.to).every(near) : null;
   if (place) met.place = here ? measured.place?.ok ?? null : null;
   if (text) met.text = here && typeof measured.text === "string" ? collapsed(measured.text) === collapsed(text.to) : null;
   // a Delete is met only when the element is nowhere AND its container lost one like it: a reworded element must not read as deleted

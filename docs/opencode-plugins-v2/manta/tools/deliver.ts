@@ -4,7 +4,7 @@
 
 // class-2 (BET-1460): the box's refusal goes straight back to the model (lib/server.ts throws it with the message), so it can act on it.
 import { call as serverCall } from "../lib/server.ts";
-import { bool, input, oneOf, str } from "../lib/schema.ts";
+import { arr, bool, input, obj, oneOf, posInt, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
 
 export const createTools = (call = serverCall) => ({
@@ -30,6 +30,7 @@ export const createTools = (call = serverCall) => ({
       "When a page has a switcher (states, themes, widths), declare its controls: put `data-manta-control=\"<name>\"` on the <select>, or on each option button with `data-manta-value` (a single action button takes no value);",
       "put `data-manta-shows=\"<result>\"` on each <option> or button and `data-result=\"<result>\"` on the element that is then visible (names: a-z, 0-9, -).",
       "Only for options a script fills, controls a script draws, or a prerequisite, add `<script type=\"application/json\" id=\"manta-views\">{\"v\":1,\"choices\":{\"state\":{\"label\":\"State\",\"values\":{\"full\":{\"label\":\"Limit reached\",\"shows\":\"s-full\"}}}},\"actions\":{\"retry\":{\"when\":{\"state\":\"error\"},\"shows\":\"s-ok\"}}}</script>`. The answer lists what was read.",
+      "When you build the person's numbered changes, put `data-feedback=\"<keep_id>\"` on each changed element that is still there, and use `answers` to say why something was not built as asked.",
       "Two or more designs side by side: put each in an element with `data-manta-board=\"<name>\"`, all in one row element inside `<div data-manta-canvas>`, which gets no other styling; the row wraps by its own CSS. The answer says what was read.",
       "Diagrams: when what you explain has a fork, a loop, or three or more parts that talk to each other, draw one in the page without being asked (never for a simple answer). Write Mermaid text, one connected flow each, and draw it while authoring with",
       "`npx -y mermaid@13.0.0 render flow.mmd --format svg > wide.svg`: a wide drawing (`graph LR`, viewBox at most about 1200 wide) and a phone one (`graph TD`, at most 420; split per flow if wider). Paste the SVG inline, show the wide one only where it is drawn at 85% or more of its size and the phone one below that,",
@@ -52,8 +53,9 @@ export const createTools = (call = serverCall) => ({
         path: str("A file inside this conversation's folder, absolute or relative to it (kind 'file'); for kind 'page', an .html file there (up to 5 MB)."),
         for_user: bool("Default true. False for working material the person didn't ask for: kept in Artifacts, not announced as ready."),
         changes: str("What is different from the previous version and where to look (1-300 characters, plain text). For every delivery of a title already delivered; ignored on a first version."),
+        answers: arr(obj({ n: posInt("The change's number."), text: str("Plain text, at most 300 characters.") }, ["n", "text"]), "Kind 'page' only: at most 100."),
       },
-      ["body", "url", "path", "for_user", "changes"],
+      ["body", "url", "path", "for_user", "changes", "answers"],
     ),
     async execute(args, context) {
       // exactly the arguments the model gave: the box compares them with the running call's own input
@@ -66,7 +68,8 @@ export const createTools = (call = serverCall) => ({
       const unsaid = result.noChanges ? ' The person sees no "what changed" for this version: pass `changes` next time.' : "";
       const controls = result.controls ? `\n${result.controls}` : "";
       const boards = result.boards ? `\n${result.boards}` : "";
-      return `Delivered "${result.title ?? args.title}" (${result.id}). It is in the person's Ready list and the project's Artifacts.${unsaid} Mention it in one sentence.${controls}${boards}`;
+      const dropped = result.answersDropped ? `\n${result.answersDropped}` : "";
+      return `Delivered "${result.title ?? args.title}" (${result.id}). It is in the person's Ready list and the project's Artifacts.${unsaid} Mention it in one sentence.${controls}${boards}${dropped}`;
     },
   },
 } satisfies Record<string, ToolDef>);

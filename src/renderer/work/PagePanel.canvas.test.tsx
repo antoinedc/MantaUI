@@ -11,7 +11,7 @@ import { applyTheme } from "../theme";
 import { resetExpandedPanels } from "./expandPanel";
 import { closeArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
-import { FULL_ANSWER_MS } from "./pageTools";
+import { FULL_ANSWER_MS, setPageTools } from "./pageTools";
 import { boxMocks, installPageShims, dialog, frame, opener, presser, rowOf, URLS, type N } from "./pagePanelTestKit";
 
 beforeAll(() => installPageShims());
@@ -28,6 +28,8 @@ describe("mockup boards in the page panel", () => {
   let said: Array<Record<string, any>> = [];
 
   beforeEach(() => {
+    // today's behaviour, with the editing tools switched off
+    setPageTools(false);
     resetStore();
     resetExpandedPanels();
     said = [];
@@ -69,7 +71,7 @@ describe("mockup boards in the page panel", () => {
       return this.classList.contains("wm-pfloat") ? 96 : 0;
     });
     await open(2);
-    expect(tools().at(-1)).toEqual({ v: 1, tool: "use", can: "none", latest: 3, dark: expect.any(Boolean), foot: 96, ack: 0, changes: [], views: [] });
+    expect(tools().at(-1)).toEqual({ v: 1, tool: "use", can: "none", latest: 3, dark: expect.any(Boolean), foot: 96, ack: 0, changes: [] });
   });
 
   it("sends it again when the app's theme changes", async () => {

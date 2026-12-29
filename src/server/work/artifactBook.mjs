@@ -67,6 +67,8 @@ export const STATEMENTS = Object.freeze({
   itemNumbers: "SELECT id, number FROM item WHERE id IN (SELECT value FROM json_each(?))",
   pruneIds: `SELECT id, kind, payload, version_key FROM artifact WHERE created_at<? AND NOT (${READY_SQL}) ORDER BY created_at LIMIT ?`,
   deleteById: "DELETE FROM artifact WHERE id=?",
+  // the numbers of a page's changes the person has sent (work/pageChanges.mjs keeps the rows)
+  sentNumbers: "SELECT n FROM page_change WHERE lineage=? AND state='sent'",
   // a page's kept changes (work/pageChanges.mjs) go with its last version
   prunePageChanges: "DELETE FROM page_change WHERE lineage=?",
   prunePageHead: "DELETE FROM page_change_head WHERE lineage=?",
@@ -202,6 +204,9 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
   function announce(row, facts) {
     try { onRecorded({ row, ...facts }); } catch (e) { warn("[artifacts] record hook failed:", e?.message ?? e); }
   }
+
+  /** The change numbers sent for the page with this version key. */
+  function sentNumbers(versionKey) { return handle.all(STATEMENTS.sentNumbers, lineageOf(versionKey)).map((r) => r.n); }
 
   function projectsWithRows() { return handle.all(STATEMENTS.projectSlugs).map((r) => r.slug); }
   /** counts[project][kind], live rows inside the retention window: one indexed range per project. */
@@ -435,6 +440,8 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
       version: before + 1, latestId: versions[0]?.id ?? r.id, versions,
       ...changesOf(before + 1, payload.changes),
       feedback: Array.isArray(payload.feedback) ? payload.feedback : [],
+      // the agent's answer per numbered change, for this version
+      ...(Array.isArray(payload.answers) ? { answers: payload.answers } : {}),
       // what the page declared its own controls show (`pageViews.mjs`), for notes to remember and reopen their screen; absent on a plain page
       ...(payload.views ? { views: payload.views } : {}),
     };
@@ -506,7 +513,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     set: (key, value) => handle.run(STATEMENTS.metaSet, key, value, now()),
   };
 
-  return { record, ready, readyCounts, readyIdsOfSource, openPulls, setForUser, all, get, rowOf, pageIdOf, ofItem, isReady, seen, seenBySourceKey, dismiss, prune, pagesOfRun, jobsWith, meta, version: () => version, _tx: handle.tx };
+  return { record, sentNumbers, ready, readyCounts, readyIdsOfSource, openPulls, setForUser, all, get, rowOf, pageIdOf, ofItem, isReady, seen, seenBySourceKey, dismiss, prune, pagesOfRun, jobsWith, meta, version: () => version, _tx: handle.tx };
 }
 
 const newestFirst = (a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);

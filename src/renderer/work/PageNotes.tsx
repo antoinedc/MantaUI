@@ -10,7 +10,7 @@ import { MicButton, RecordingRow } from "../ComposerParts";
 import { useLiteVoice } from "../hooks/useLiteVoice";
 import type { PageFrameHandle } from "./PageFrame";
 import type { NoteVoice, PageNote } from "./pageNotesStore";
-import { changeWords, noteState, screenWords, type Groups, type Spot } from "./pageNotesView";
+import { changeWords, countsLine, noteState, screenWords, type Groups, type Spot, type Verdict } from "./pageNotesView";
 import type { Edit } from "./usePagePins";
 
 export const hasPopover = (): boolean => typeof HTMLElement !== "undefined" && Object.prototype.hasOwnProperty.call(HTMLElement.prototype, "popover");
@@ -31,6 +31,29 @@ export const spotTitle = (anchor: { id?: string; text: string } | null): string 
 
 /** A note's row in the list: its spot, and the screen it was made on. */
 const rowTitle = (note: PageNote): string => `${note.target?.name ? `${note.target.name}${note.target.board ? ` · board ${note.target.board}` : ""}` : spotTitle(note.anchor)}${note.screenNames ? ` · on ${screenWords(note.screenNames)}` : ""}`;
+
+export const CHECK_FAILED = { unanswered: "Not checked yet: the page didn’t answer.", unsaved: "Not checked yet: the answer couldn’t be saved." } as const;
+
+/** Only `built` looks resolved; open and not placed take the warning colour. */
+const verdictTone = (v: Verdict) => (v.tone === "built" ? "resolved" : v.tone === "open" || v.tone === "gone" ? "unplaced" : "sent");
+
+/** What became of a sent change, and the agent's answer under it. */
+function Outcome({ verdict, asker }: { verdict: Verdict; asker: string }) {
+  return (
+    <>
+      {verdict.lines.length > 0 && (
+        <span className="wm-pn-o" data-tone={verdict.tone}>
+          {verdict.lines.join(" ")}
+        </span>
+      )}
+      {verdict.answer && (
+        <span className="wm-pn-o">
+          {asker}: {verdict.answer}
+        </span>
+      )}
+    </>
+  );
+}
 
 /** The number on a marker, in its state's colour: hollow for a spot that waits, a check once resolved. A screen reader hears "Note 3" or "Spot 2", not a bare digit. */
 function Badge({ n, tone }: { n: number; tone: "ask" | "draft" | "sent" | "resolved" | "unplaced" }) {
@@ -66,6 +89,11 @@ export type NotesListProps = {
   onJumpAsk: (id: string) => void;
   onAttach: (n: number) => void;
   onRemove: (n: number) => void;
+  /** By note number: what became of each sent change on a newer version. */
+  verdicts?: ReadonlyMap<number, Verdict>;
+  checkFailure?: keyof typeof CHECK_FAILED | null;
+  /** Who answered: "@dev". */
+  asker?: string;
 };
 
 /** Remove a note from this view. A sent one says that the agent keeps it. */
@@ -101,7 +129,11 @@ type ButtonProps = {
  */
 export function NotesButton({ props, trigger, popRef, adding, listOpen, focusAdd, onListOpen, onAdd, onDone, mode = "today", sending = false }: ButtonProps) {
   const id = useId();
-  const { groups, shown, latest, sentLine, onJumpNote, onJumpAsk, onAttach, onRemove } = props;
+  const { groups, shown, latest, sentLine, onJumpNote, onJumpAsk, onAttach, onRemove, verdicts, checkFailure = null, asker = "The agent" } = props;
+  const counts = verdicts ? countsLine(verdicts) : null;
+  const pending = [...(verdicts?.values() ?? [])].some((v) => v.due);
+  // "v4 · N answers": on the latest version, once every change has one
+  const answered = counts && shown === latest ? `v${latest} · ${verdicts!.size} answer${verdicts!.size === 1 ? "" : "s"}` : null;
   const closeRef = useRef<HTMLButtonElement>(null);
   const addRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -149,7 +181,10 @@ export function NotesButton({ props, trigger, popRef, adding, listOpen, focusAdd
     trigger.current?.focus();
   };
 
-  const item = (note: PageNote, tone: "draft" | "sent" | "resolved", sub: string) => (
+  const item = (note: PageNote, state: "draft" | "sent" | "resolved", sub: string) => {
+    const verdict = verdicts?.get(note.n);
+    const tone = verdict ? verdictTone(verdict) : state;
+    return (
     <li key={note.n} className="wm-pn-row">
       <button type="button" className="wm-pn-i" onClick={() => onJumpNote(note.n)}>
         <Badge n={note.n} tone={tone} />
@@ -159,6 +194,7 @@ export function NotesButton({ props, trigger, popRef, adding, listOpen, focusAdd
           {note.text.trim() && <span className="wm-pn-tx">{note.text.trim()}</span>}
           <VoiceChip voices={note.voices} />
           {note.refused && <span className="wm-pn-w wm-err">Not saved, so it won’t be sent. {note.refused}</span>}
+          {verdict && <Outcome verdict={verdict} asker={asker} />}
         </span>
       </button>
       <RemoveNote note={note} onRemove={() => removeRow(note.n)} />
@@ -168,7 +204,8 @@ export function NotesButton({ props, trigger, popRef, adding, listOpen, focusAdd
         </button>
       )}
     </li>
-  );
+    );
+  };
 
   const asksSection = props.hasSpots && (
     <>
@@ -204,7 +241,7 @@ export function NotesButton({ props, trigger, popRef, adding, listOpen, focusAdd
         className="wm-btn wm-pnotes-btn"
         data-adding={adding || undefined}
         title={kind === "done" ? "Done adding notes" : kind === "add" ? "Add a note" : mode === "changes" ? "Changes" : "Notes"}
-        aria-label={kind === "done" ? "Done adding notes" : kind === "add" ? "Add a note" : sending ? "Sending…" : mode === "changes" && toSend > 0 ? changes : said}
+        aria-label={kind === "done" ? "Done adding notes" : kind === "add" ? "Add a note" : sending ? "Sending…" : mode === "changes" && toSend > 0 ? changes : mode === "changes" && answered ? answered : said}
         aria-expanded={kind === "list" ? listOpen : undefined}
         {...({ popovertarget: kind === "list" ? id : undefined } as object)}
         onClick={(e) => {
@@ -220,8 +257,8 @@ export function NotesButton({ props, trigger, popRef, adding, listOpen, focusAdd
       >
         <Icon size={14} aria-hidden="true" />
         {/* "Done" keeps its word in a narrow panel; the others keep their names */}
-        <span className={kind === "done" || mode === "changes" ? undefined : "wm-blabel"}>{kind === "done" ? "Done" : kind === "add" ? "Add a note" : mode !== "changes" ? "Notes" : sending ? "Sending…" : toSend > 0 ? changes : "Notes"}</span>
-        {kind === "list" && (mode !== "changes" || toSend === 0) && (count > 0 || asked > 0) && (
+        <span className={kind === "done" || mode === "changes" ? undefined : "wm-blabel"}>{kind === "done" ? "Done" : kind === "add" ? "Add a note" : mode !== "changes" ? "Notes" : sending ? "Sending…" : toSend > 0 ? changes : (answered ?? "Notes")}</span>
+        {kind === "list" && (mode !== "changes" || (toSend === 0 && !answered)) && (count > 0 || asked > 0) && (
           <span className="wm-pn-cnum" data-ask={count === 0 || undefined}>
             {count || asked}
           </span>
@@ -258,6 +295,16 @@ export function NotesButton({ props, trigger, popRef, adding, listOpen, focusAdd
               <span>
                 {sentLine.text} It will come back as v{sentLine.version + 1} of this page.
               </span>
+            </p>
+          )}
+          {checkFailure && pending && (
+            <p className="wm-pn-check" role="alert">
+              {CHECK_FAILED[checkFailure]}
+            </p>
+          )}
+          {counts && (
+            <p className="wm-pn-check" role="status">
+              {counts}
             </p>
           )}
           {mode === "changes" && asksSection}
@@ -319,7 +366,12 @@ export function NotesButton({ props, trigger, popRef, adding, listOpen, focusAdd
  * The note at a spot: the agent's question for a marked spot, a box for the words, a microphone (a stored voice note: its transcript lands in the box and its audio goes with the note), and Add note. Mounted per
  * spot (the panel keys it), opened as a popover over the page at the spot; Esc or a click outside drops what was not added. A note that was already sent is shown, not changed.
  */
-export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, unsaved, onSave, onClose, onDismiss, onRemove, comment = false, keepRef }: {
+export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, unsaved, onSave, onClose, onDismiss, onRemove, comment = false, keepRef, verdict, checkFailure, by = "The agent" }: {
+  /** Who answered: "@dev". */
+  by?: string;
+  /** What became of this sent change on a newer version. */
+  verdict?: Verdict;
+  checkFailure?: keyof typeof CHECK_FAILED | null;
   /** A mockup's comment: titled "Comment", with Done and Remove. */
   comment?: boolean;
   /** Set while a comment holds words not added yet: what keeps them. */
@@ -408,9 +460,9 @@ export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, unsa
   return (
     <dialog ref={ref} className="wm-pnote-pop" aria-labelledby={titleId} {...({ popover: "auto" } as object)}>
       <div className="wm-pnote-h">
-        <Badge n={number} tone={readOnly ? "sent" : "draft"} />
+        <Badge n={number} tone={verdict ? verdictTone(verdict) : readOnly ? "sent" : "draft"} />
         <span id={titleId} className="wm-pnote-t">
-          {comment ? "Comment" : spotTitle(edit.anchor)}
+          {comment ? "Comment" : (edit.note?.target?.name ?? spotTitle(edit.anchor))}
         </span>
         <button ref={xRef} type="button" className="wm-inl-x" aria-label="Close" onClick={onClose}>
           ×
@@ -431,6 +483,12 @@ export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, unsa
           {edit.note?.text.trim() && <p className="wm-pnote-words">{edit.note.text.trim()}</p>}
           <VoiceChip voices={voices} />
           <p className="wm-pnote-meta">Sent on v{edit.note?.sent?.version}.</p>
+          {verdict && (
+            <p className="wm-pnote-meta" role="status">
+              <Outcome verdict={verdict} asker={by} />
+              {verdict.due && checkFailure && ` ${CHECK_FAILED[checkFailure]}`}
+            </p>
+          )}
           {edit.note && (
             <div className="wm-pnote-f">
               <RemoveNote note={edit.note} onRemove={() => onRemove(edit.note!.n)} />

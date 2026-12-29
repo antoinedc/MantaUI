@@ -9,6 +9,8 @@ import { createRunLookup } from "./runLookup.mjs";
 import { createArtifactRecorder } from "./artifactRecorder.mjs";
 import { createDeliver, parseDeliverArgs, normaliseTitle, TEXT_MAX_BYTES, REPORT_MAX_BYTES } from "./deliver.mjs";
 import { readPageBoards } from "./pageViews.mjs";
+import { createPageChanges } from "./pageChanges.mjs";
+import { changeId, sampleChange } from "../../shared/pageChanges.sample.mjs";
 import { loadManta } from "../../../scripts/opencode-v2/manta-plugin-kit.mjs";
 import { createPageStore, PAGE_MAX_BYTES } from "./pageStore.mjs";
 import { readConfinedFile } from "./confinedFile.mjs";
@@ -797,4 +799,93 @@ test("the delivery answer says nothing about controls for a page whose only mark
     assert.equal(await answer(`<button data-manta-contro="go">Go</button>`), none);
     assert.equal(await answer("<div data-manta-canvas></div>"), none);
   } finally { r.close(); tree.cleanup(); }
+});
+
+// ---- the agent's answer per change (spec 2026-12-28-visual-mockups-technical.md P1.6) ----------------------------------------------------------------
+/** The page at v1, with changes 1 and 2 sent and change 3 still a draft. `next` delivers a new version of it. */
+async function sentPage() {
+  const r = rig();
+  writeFileSync(join(r.work, "mock.html"), PAGE_HTML());
+  const first = await r.call(page());
+  const changes = createPageChanges({ handle: r.fx.handle, book: r.fx.book, now: () => T0 });
+  const change = (n) => sampleChange({ id: changeId(n), n });
+  const written = changes.write({ id: first.body.id, set: [change(1), change(2), change(3)], remove: [] });
+  changes.sent({ id: first.body.id, sent: written.changes.slice(0, 2).map((c) => ({ id: c.id, rev: c.rev })), line: "" });
+  let n = 1;
+  const next = (over) => r.call(page(over), { ids: { ...IDS, callID: `call_${++n}` } });
+  const stored = (o) => JSON.parse(r.fx.handle.get("SELECT payload FROM artifact WHERE id=?", o.body.id).payload).answers;
+  const got = async (o) => (await r.fx.book.get({ id: o.body.id })).page.answers;
+  return { r, first, next, stored, got };
+}
+
+test("answers to sent changes are stored with that version and returned as page.answers", async () => {
+  const { r, first, next, stored, got } = await sentPage();
+  try {
+    const out = await next({ answers: [{ n: 1, text: "  Kept wide, the label didn't fit.  " }, { n: 2, text: "a".repeat(300) }] });
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    assert.equal("answersDropped" in out.body, false);
+    const kept = [{ n: 1, text: "Kept wide, the label didn't fit." }, { n: 2, text: "a".repeat(300) }];
+    assert.deepEqual(stored(out), kept);
+    assert.deepEqual(await got(out), kept);
+    assert.equal(await got(first), undefined, "they belong to the version that was delivered with them");
+  } finally { r.close(); }
+});
+
+test("a delivery without answers stores and returns none", async () => {
+  const { r, next, stored, got } = await sentPage();
+  try {
+    const out = await next();
+    assert.deepEqual(Object.keys(out.body).sort(), ["id", "noChanges", "ok", "title"]);
+    assert.equal(stored(out), undefined);
+    assert.equal(await got(out), undefined);
+  } finally { r.close(); }
+});
+
+test("a number that was never sent for this page is dropped and named; the page is delivered with the rest", async () => {
+  const { r, next, stored } = await sentPage();
+  try {
+    const out = await next({ answers: [{ n: 3, text: "a draft" }, { n: 1, text: "ok" }, { n: 9, text: "nothing" }] });
+    assert.equal(out.status, 200);
+    assert.equal(out.body.answersDropped, "Answers not kept: 3, 9 (not a sent change of this page).");
+    assert.deepEqual(stored(out), [{ n: 1, text: "ok" }]);
+    // another page has its own numbers
+    const other = await next({ title: "Other page", answers: [{ n: 1, text: "ok" }] });
+    assert.equal(other.body.answersDropped, "Answers not kept: 1 (not a sent change of this page).");
+    assert.equal(stored(other), undefined);
+  } finally { r.close(); }
+});
+
+test("too many, too long or malformed answers never block the delivery, and the reason is returned", async () => {
+  const { r, next, stored } = await sentPage();
+  try {
+    const long = await next({ answers: [{ n: 1, text: "a".repeat(301) }, { n: 2, text: "fine" }] });
+    assert.equal(long.status, 200);
+    assert.equal(long.body.answersDropped, "Answers not kept: 1 (over 300 characters).");
+    assert.deepEqual(stored(long), [{ n: 2, text: "fine" }]);
+
+    const many = await next({ answers: [{ n: 1, text: "first" }, ...Array.from({ length: 99 }, (_, i) => ({ n: i + 100, text: "x" })), { n: 2, text: "past the cap" }] });
+    assert.equal(many.status, 200);
+    assert.match(many.body.answersDropped, /1 answer \(over the limit of 100\)/);
+    assert.deepEqual(stored(many), [{ n: 1, text: "first" }]);
+
+    const odd = await next({ answers: [null, { n: "1", text: "x" }, { n: 1, text: "  " }, { n: 2, text: "one" }, { n: 2, text: "two" }] });
+    assert.equal(odd.status, 200);
+    assert.equal(odd.body.answersDropped, "Answers not kept: 2 entries (no change number), 1 (no text), 2 (answered twice).");
+    assert.deepEqual(stored(odd), [{ n: 2, text: "one" }]);
+
+    const notAList = await next({ answers: "kept wide" });
+    assert.equal(notAList.status, 200);
+    assert.equal(notAList.body.answersDropped, "Answers not kept: `answers` is not a list.");
+    assert.equal(stored(notAList), undefined);
+  } finally { r.close(); }
+});
+
+test("answers on a kind other than page are ignored and said, and the delivery goes through", async () => {
+  const r = rig();
+  try {
+    const out = await r.call(text({ answers: [{ n: 1, text: "x" }] }));
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    assert.equal(out.body.answersDropped, "Answers not kept: only kind \"page\" takes `answers`.");
+    assert.equal(JSON.parse(r.fx.handle.get("SELECT payload FROM artifact WHERE id=?", out.body.id).payload).answers, undefined);
+  } finally { r.close(); }
 });

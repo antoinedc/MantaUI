@@ -41,7 +41,7 @@ export function boot(body) {
   };
   const $ = (sel) => document.querySelector(sel);
   const frames = async (n = 3) => { for (let i = 0; i < n; i++) await new Promise((ok) => window.requestAnimationFrame(() => ok())); };
-  return { window, document, pins, locate, layer, parts, views, $, frames };
+  return { window, document, app, pins, locate, layer, parts, views, $, frames };
 }
 
 /** A change as the app sends it to the frame. */

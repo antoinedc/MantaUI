@@ -20,7 +20,7 @@ describe("the deliver tool", () => {
   test("is registered once, with a closed schema whose required arguments are kind and title", () => {
     assert.equal(allTools.filter((t) => t.name === "deliver").length, 1);
     assert.equal(deliver.input.additionalProperties, false);
-    assert.deepEqual(Object.keys(deliver.input.properties), ["kind", "title", "body", "url", "path", "for_user", "changes"]);
+    assert.deepEqual(Object.keys(deliver.input.properties), ["kind", "title", "body", "url", "path", "for_user", "changes", "answers"]);
     assert.deepEqual(deliver.input.required, ["kind", "title"]);
     assert.deepEqual(deliver.input.properties.kind.enum, ["text", "report", "link", "file", "page"]);
     assert.equal(deliver.input.properties.for_user.type, "boolean");
@@ -101,6 +101,16 @@ describe("the deliver tool", () => {
     calls = serveJson(200, { ok: true, id: "art_2", title: "Mock", noChanges: true });
     const missing = await deliver.execute({ kind: "page", title: "Mock", path: "mock.html" }, CTX);
     assert.match(missing, /The person sees no "what changed" for this version: pass `changes` next time\./);
+  });
+
+  test("asks for data-feedback on changed elements and takes `answers`, posted as given; what the box dropped is relayed", async () => {
+    assert.match(deliver.description, /put `data-feedback="<keep_id>"` on each changed element/);
+    assert.match(deliver.description, /`answers`.*not built as asked/);
+    const answers = [{ n: 3, text: "Kept wide, the label didn't fit." }];
+    const calls = serveJson(200, { ok: true, id: "art_1", title: "Mock", answersDropped: "Answers not kept: 9 (not a sent change of this page)." });
+    const out = await deliver.execute({ kind: "page", title: "Mock", path: "mock.html", answers }, CTX);
+    assert.deepEqual(calls[0].body.answers, answers);
+    assert.match(out, /Mention it in one sentence\.\nAnswers not kept: 9 \(not a sent change of this page\)\.$/);
   });
 
   test("relays what the box read of the page's declared controls, and adds nothing when the box said nothing", async () => {
