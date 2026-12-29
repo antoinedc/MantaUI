@@ -12,10 +12,11 @@
  * @param {(sessionID: string) => Promise<unknown>} deps.tieLoose
  * @param {ReturnType<import("./checker/queue.mjs").createChecker>} deps.checker  told what may have changed
  * @param {() => Map<string, object[]>} [deps.held]  ask id → the tracker's questions on its items
+ * @param {(id: string) => Promise<object|null>} [deps.card]  one stored question card: one no line holds is listed by its own project
  * @param {(event: object) => string|null} [deps.commandOf]  the conversation whose background command this event starts or ends
  * @returns {(event: object) => Promise<void>}
  */
-export function createListChanges({ store, askOfSession, lineProjects, lineEnabled, publish, tieLoose, checker, commandOf = () => null, held = () => new Map() }) {
+export function createListChanges({ store, askOfSession, lineProjects, lineEnabled, publish, tieLoose, checker, commandOf = () => null, held = () => new Map(), card = async () => null }) {
   const last = new Map(); // what each conversation, task and card was last: these are said again and again
 
   const askOfLink = (kind, ref) => {
@@ -38,7 +39,7 @@ export function createListChanges({ store, askOfSession, lineProjects, lineEnabl
       };
       return { key: `run:${p.id}`, value: p.status, ask: () => askOfLink("run", p.id), loose };
     }
-    if (evt?.kind === "taskQuestion" && p?.id) return { key: `card:${p.id}`, value: p.state, ask: () => askOfLink("card", p.id) };
+    if (evt?.kind === "taskQuestion" && p?.id) return { key: `card:${p.id}`, value: p.state, ask: () => askOfLink("card", p.id), own: async () => (await card(p.id))?.project };
     return null;
   }
 
@@ -64,7 +65,7 @@ export function createListChanges({ store, askOfSession, lineProjects, lineEnabl
     if (!fact || last.get(fact.key) === fact.value) return;
     last.set(fact.key, fact.value);
     if (!(await lineProjects()).length) return;
-    const project = fact.ask()?.project_slug;
+    const project = fact.ask()?.project_slug ?? (await fact.own?.());
     if (project && (await lineEnabled(project))) publish({ kind: "asks.changed", payload: { project } });
     const session = fact.loose?.();
     const tied = session ? await tieLoose(session) : [];

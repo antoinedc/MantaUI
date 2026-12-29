@@ -1,9 +1,8 @@
 // The list of what the user asked for, beside the project's conversation (docs/screens/asks/mockup.html). Under 780 px it is a bar with the counts that opens it.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
-import type { AskLine } from "../../shared/askTypes";
 import { StatusLogo } from "../work/StatusLogo";
-import { groupAsks, lineText, STATE_MARK, stateWords } from "./model";
+import { groupAsks, lineText, STATE_MARK, stateWords, type AskRow } from "./model";
 
 /** A group that folds, with how many lines it holds. It follows `openByDefault` until pressed. */
 function ListFold({ label, openByDefault, children }: { label: string; openByDefault: boolean; children: ReactNode }) {
@@ -23,9 +22,9 @@ function ListFold({ label, openByDefault, children }: { label: string; openByDef
 }
 
 export function AskList({ asks, openId, onOpen, onSeen }: {
-  asks: AskLine[];
+  asks: AskRow[];
   openId: string | null;
-  onOpen: (line: AskLine) => void;
+  onOpen: (row: AskRow) => void;
   /** A finished line is on screen. */
   onSeen: (id: string) => void;
 }) {
@@ -64,7 +63,7 @@ export function AskList({ asks, openId, onOpen, onSeen }: {
     };
   }, [unseen]);
 
-  const row = (a: AskLine) => (
+  const row = (a: AskRow) => (
     <button key={a.id} type="button" className="asks-row" data-ask-row={a.id} data-state={a.state} aria-current={openId === a.id || undefined} onClick={() => {
       setShow(false);
       onOpen(a);

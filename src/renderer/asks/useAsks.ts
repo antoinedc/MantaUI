@@ -1,18 +1,20 @@
 // The state of the list and of the line opened in place of the conversation. App owns the views; `project` is the slug while its Conversation tab is on screen.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { AskLine, AsksList } from "../../shared/askTypes";
+import type { AskCard, AskLine, AsksList } from "../../shared/askTypes";
 import { useStore } from "../store";
-import { holdDone, type MainAsks } from "./model";
+import { askRows, holdDone, type AskRow, type MainAsks } from "./model";
 
 export type OpenedLine = { line: AskLine; project: string; uploadProject: string | null };
 
 const errText = (e: unknown) => String((e as Error)?.message ?? e);
 
-export function useAsks({ project, uploadProject, showWhere }: {
+export function useAsks({ project, uploadProject, showWhere, showCard }: {
   project: string | null;
   /** The main conversation's workspace: where files attached in a line are uploaded. */
   uploadProject: string | null;
   showWhere: (project: string, from: { sessionId: string; messageId: string }) => Promise<void>;
+  /** The conversation that shows a card no line shows. */
+  showCard: (project: string, at: AskCard["open"]) => Promise<void>;
 }) {
   const toast = useStore((s) => s.pushAppToast);
   const fail = useCallback((message: string) => toast({ tone: "error", message }), [toast]);
@@ -127,6 +129,17 @@ export function useAsks({ project, uploadProject, showWhere }: {
     [project, show],
   );
 
+  const openRow = useCallback(
+    (row: AskRow) => {
+      if ("runs" in row) return open(row);
+      if (!project) return;
+      if (row.open.ask && asks.some((a) => a.id === row.open.ask)) return setWanted({ project, id: row.open.ask });
+      setWanted(null);
+      showCard(project, row.open).catch((e: unknown) => fail(`Couldn’t open “${row.title}”: ${errText(e)}`));
+    },
+    [project, open, asks, showCard, fail],
+  );
+
   /** A notification leads here: the line opens once that project's list is read. */
   const openIn = useCallback((p: string, id: string) => setWanted({ project: p, id }), []);
 
@@ -152,7 +165,8 @@ export function useAsks({ project, uploadProject, showWhere }: {
     };
   }, [openId, back]);
 
-  const on = !!list && asks.length > 0;
+  const rows = askRows(asks, list?.cards);
+  const on = rows.length > 0;
   // One object per read of the list, so the main conversation isn't handed a new one on every render.
   const openRef = useRef(open);
   openRef.current = open;
@@ -162,5 +176,5 @@ export function useAsks({ project, uploadProject, showWhere }: {
     [on, list, openStable],
   );
 
-  return { on, main, finishes: list?.finishes, asks, openId, openLine, visited, open, openIn, show, back, seen };
+  return { on, main, finishes: list?.finishes, asks, rows, openId, openLine, visited, open, openRow, openIn, show, back, seen };
 }

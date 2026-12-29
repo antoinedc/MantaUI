@@ -1,5 +1,5 @@
 // The list of asks as the screen shows it (docs/screens/asks): the groups, the words, and the one rule that is the screen's own to keep.
-import type { AskFiled, AskFinish, AskLine, AskRun, AskState } from "../../shared/askTypes";
+import type { AskCard, AskFiled, AskFinish, AskLine, AskRun, AskState } from "../../shared/askTypes";
 import type { OpencodeMessage } from "../../shared/types";
 import { formatClockTime, isRenderableMessage } from "../chatUtils";
 import { dayLabel } from "../work/artifactsView";
@@ -33,7 +33,14 @@ export const holdDone = (asks: AskLine[], shownDone: ReadonlySet<string>): AskLi
     return a.state === "earlier" && shownDone.has(a.id) ? { ...a, state: "done" as const } : a;
   });
 
-export function groupAsks(asks: AskLine[]) {
+/** A row of the list: a line, or an open card no line shows, which waits with the `needs` lines. */
+export type AskRow = AskLine | (AskCard & { state: "needs"; dropped?: never; until?: never });
+
+/** The lines and the loose cards as one list, newest movement first. */
+export const askRows = (asks: AskLine[], cards: readonly AskCard[] = []): AskRow[] =>
+  cards.length ? [...asks, ...cards.map((c) => ({ ...c, state: "needs" as const }))].sort((a, b) => b.movedAt - a.movedAt) : asks;
+
+export function groupAsks(asks: AskRow[]) {
   return {
     groups: GROUPS.map((g) => ({ ...g, lines: asks.filter((a) => a.state === g.state) })).filter((g) => g.lines.length > 0),
     earlier: asks.filter((a) => a.state === "earlier"),
