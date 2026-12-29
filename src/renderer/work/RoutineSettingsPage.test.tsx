@@ -425,12 +425,12 @@ describe("Kind", () => {
 });
 
 describe("the model", () => {
-  it("lists Auto and the models the box approves, no others; the box's own pick of a model is saved as provider and model", async () => {
+  it("lists the models the box approves, no others and no Auto; the box's own pick of a model is saved as provider and model", async () => {
     const m = await open();
-    expect(button(/^Auto/)).toBeTruthy(); // the routine names none: Auto
+    expect(button(/^Model not set/)).toBeTruthy(); // the routine names none
     await press(q('button[aria-haspopup="listbox"]'));
     const rows = options().map((o) => o.textContent ?? "");
-    expect(rows.some((t) => t.startsWith("Auto"))).toBe(true);
+    expect(rows.some((t) => t.startsWith("Auto"))).toBe(false);
     expect(rows.some((t) => t.includes("Sonnet 5.5"))).toBe(true);
     expect(rows.some((t) => t.includes("GPT-5"))).toBe(true);
     expect(rows.some((t) => t.includes("Opus 5.5"))).toBe(false); // in the catalogue, not approved by the box
@@ -441,14 +441,9 @@ describe("the model", () => {
     expect(lastPatch(m.api)).toEqual({ model: { providerID: "anthropic", modelID: "sonnet-5-5" } });
   });
 
-  it("picking Auto again is saved as no model", async () => {
-    const m = await open({ routine: { model: { providerID: "openai", modelID: "gpt-5" } } });
-    expect(q('button[aria-haspopup="listbox"]')!.textContent).toContain("GPT-5");
-    await press(q('button[aria-haspopup="listbox"]'));
-    await press(options().find((o) => o.textContent?.startsWith("Auto")));
-    expect(q('button[aria-haspopup="listbox"]')!.textContent).toContain("Auto");
-    await press(button("Save changes"));
-    expect(lastPatch(m.api)).toEqual({ model: null });
+  it("a routine with an agent and no model of its own reads \"{agent}'s model\"", async () => {
+    await open({ routine: { agent: "dev" } });
+    expect(q('button[aria-haspopup="listbox"]')!.textContent).toContain("Dev's model");
   });
 });
 

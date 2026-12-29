@@ -119,7 +119,7 @@ describe("factsLine / firstLine", () => {
     expect(factsLine(profile())).toEqual(["@seo", "Specialist", "Read-only", "anthropic/sonnet"]);
     const edits = profile();
     edits.info = { ...edits.info, isolation: "worktree", model: null };
-    expect(factsLine(edits)).toEqual(["@seo", "Specialist", "Edits code", "Auto"]);
+    expect(factsLine(edits)).toEqual(["@seo", "Specialist", "Edits code", "Model not set"]);
   });
   it("Manta and the Architect work in every project", () => {
     const lead = profile();

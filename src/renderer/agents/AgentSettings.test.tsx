@@ -196,13 +196,13 @@ describe("AgentSettings", () => {
   };
   const okSave = { agentsSettingsSet: () => Promise.resolve({ outcome: "saved", change: saved() }) };
 
-  it("the model setting is the composer's picker: Auto first, then only approved models, with no 'Server default' row", async () => {
+  it("the model setting is the composer's picker: only approved models, with no 'Server default' row", async () => {
     await open(profile(), okSave);
-    expect(picker.model().textContent).toContain("Auto");
+    expect(picker.model().textContent).toContain("Model not set");
     expect(field("model").querySelector('[role="group"][aria-label="Model"]')).toBeTruthy();
     await click(picker.model());
     const rows = picker.options("model").map((o) => o.textContent);
-    expect(rows[0]).toContain("Auto — Manta picks per task");
+    expect(rows.join("|")).not.toContain("Auto");
     expect(rows.join("|")).not.toContain("Server default");
     expect(rows.join("|")).toContain("Sonnet");
     expect(rows.join("|")).not.toContain("Sol Fast");
@@ -213,13 +213,6 @@ describe("AgentSettings", () => {
     await click(picker.option("model", "Sol"));
     expect(api.calls.agentsSettingsSet).toEqual([[{ slug: "dev", field: "model", value: "openai/gpt-6-sol" }]]);
     expect(status("model").textContent).toContain("Saved · added to History");
-  });
-
-  it("re-picking Auto saves null", async () => {
-    await open(profile({ info: info({ model: "openai/gpt-6-sol" }) }), okSave);
-    await click(picker.model());
-    await click(picker.option("model", "Auto — Manta"));
-    expect(api.calls.agentsSettingsSet).toEqual([[{ slug: "dev", field: "model", value: null }]]);
   });
 
   it("the effort menu saves the agent's default effort, and Default clears it", async () => {
@@ -365,10 +358,10 @@ describe("AgentSettings", () => {
     expect(q(".manta-model-picker-btn")).toBeNull();
   });
 
-  it("a model list the box couldn't give leaves Auto and the current model, with nothing broken", async () => {
+  it("a model list the box couldn't give leaves the current model, with nothing broken", async () => {
     await open(profile({ info: info({ model: "x/gone" }) }), { agentsApprovedModels: () => Promise.reject(new Error("unknown rpc channel: agents:approved-models")) });
-    expect(picker.model().textContent).toContain("x/gone");
+    expect(picker.model().textContent).toContain("gone · unavailable");
     await click(picker.model());
-    expect(picker.options("model").map((o) => o.textContent).join("|")).toContain("Auto — Manta picks per task");
+    expect(picker.options("model").map((o) => o.textContent).join("|")).not.toContain("Auto");
   });
 });

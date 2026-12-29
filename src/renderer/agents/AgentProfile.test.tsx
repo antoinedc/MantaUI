@@ -141,7 +141,7 @@ describe("AgentProfile", () => {
 
     it("the facts line is who it is and how it works: @slug, role, what it does to code, its model", async () => {
       await open();
-      expect([...q('[data-testid="profile-facts"]')!.querySelectorAll("span")].map((x) => x.textContent)).toEqual(["@seo", "Specialist", "Read-only", "Auto"]);
+      expect([...q('[data-testid="profile-facts"]')!.querySelectorAll("span")].map((x) => x.textContent)).toEqual(["@seo", "Specialist", "Read-only", "Model not set"]);
     });
 
     it("'Use it when' and 'Not for' sit above the tabs, in the header's own block", async () => {
