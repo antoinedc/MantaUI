@@ -178,4 +178,152 @@ describe("editing tools in the page panel", () => {
     expect(notes()).toHaveLength(0);
     expect(bar("Add a note")).not.toBeNull();
   });
+
+  // ---- what is being typed when the person sends, closes or switches version ------------------------------------------------------------------------------------
+  const typed = (seq: number, to: string, path = "body > h2") => ({ edit: { seq, target: target(path), set: { text: { from: "Old", to } } } });
+  /** A mockup with Text on and one change already waiting (so that Send is there). */
+  const typing = async () => {
+    await open();
+    await from({ tool: { ask: "text" } });
+    await from(typed(1, "First", "body > p"));
+    said = [];
+  };
+  const asked = () => said.map((m) => m.mantaTools?.do).find((d) => d?.kind === "settle");
+  const close = () => dialog().querySelector<HTMLButtonElement>(".wm-sheet-x")!;
+  const shut = () => !dialog().open && dialog().querySelector("iframe") === null;
+  const sendButton = () => byText(dialog().querySelector(".wm-pbar")!, /^Send$/);
+  /** Let `ms` pass with the clock faked from the press on. */
+  const silentFor = async (act_: () => Promise<void>, ms: number) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      await act_();
+      await act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  it("Send waits for the words being typed and puts them in the message", async () => {
+    await typing();
+    const sent = vi.spyOn(window.api, "artifactsSendFeedback");
+    await press(sendButton());
+    expect(asked()).toBeDefined();
+    expect(sent).not.toHaveBeenCalled();
+    await from(typed(2, "Typed title"));
+    await from({ settled: asked().seq });
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent.mock.calls[0]![0].text).toContain("Typed title");
+  });
+
+  it("Send goes on after 1 s when the page doesn't answer", async () => {
+    await typing();
+    const sent = vi.spyOn(window.api, "artifactsSendFeedback");
+    await silentFor(async () => void (await act(async () => void sendButton()!.click())), 999);
+    expect(sent).not.toHaveBeenCalled();
+    await silentFor(async () => void (await act(async () => void sendButton()!.click())), 1000);
+    await flush();
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
+  it("× waits for the words being typed, then closes", async () => {
+    await typing();
+    await press(close());
+    expect(dialog().querySelector("iframe")).not.toBeNull();
+    await from(typed(2, "Closed title"));
+    await from({ settled: asked().seq });
+    await flush();
+    expect(notes().map((n) => n.edits?.text?.to)).toContain("Closed title");
+    await vi.waitFor(() => expect(shut()).toBe(true));
+  });
+
+  it("× closes after 1 s when the page doesn't answer, and at once with Use on", async () => {
+    await typing();
+    await silentFor(async () => void (await act(async () => void close().click())), 1000 + 400);
+    expect(shut()).toBe(true);
+    closeArtifactPage();
+    await flush();
+    await opener(flush)(rowOf(3));
+    said = [];
+    await press(close());
+    expect(asked()).toBeUndefined();
+    await vi.waitFor(() => expect(shut()).toBe(true));
+  });
+
+  it("switching version waits for the words being typed", async () => {
+    await typing();
+    const before = frame().src;
+    await press(byText(dialog().querySelector(".wm-pvers")!, /^v2/));
+    expect(frame().src).toBe(before);
+    await from(typed(2, "Kept on v3"));
+    await from({ settled: asked().seq });
+    expect(notes().find((n) => n.edits?.text?.to === "Kept on v3")?.on).toBe("art_p3");
+    expect(frame().src).not.toBe(before);
+  });
+
+  it("words that arrive after a newer version or a send stay as a change waiting; other edits are still refused", async () => {
+    await typing();
+    api.artifactsFeedbackTarget = () => Promise.resolve({ to: "task", running: false, agent: "a", agentName: "A", number: 1, project: "envie" });
+    let done!: (v: unknown) => void;
+    api.artifactsSendFeedback = () => new Promise((r) => (done = r as never));
+    await press(sendButton());
+    await from({ settled: asked().seq });
+    await from(typed(2, "Arrived late"));
+    await from(resize(3, 111, "body > a"));
+    await act(async () => void done({ ok: true, delivery: "continue", agent: "a", agentName: "A", number: 1 }));
+    await flush();
+    expect(notes().filter((n) => !n.sent).map((n) => n.edits?.text?.to)).toEqual(["Arrived late"]);
+  });
+
+  it("keeps the panel open, saying why, when the words can't be kept", async () => {
+    await typing();
+    await act(async () => {
+      for (let i = 2; i <= 100; i++) putNote(LINE, { id: `chg_${String(i).padStart(16, "0")}`, on: "art_p3", n: i, version: 3, anchor: null, text: "x", voices: [], sent: null });
+    });
+    await press(close());
+    await from(typed(2, "One too many"));
+    await from({ settled: asked().seq });
+    await flush();
+    expect(dialog().open).toBe(true);
+    expect(dialog().textContent).toContain("already has 100 changes waiting");
+    said = [];
+    await press(close());
+    await from({ settled: asked().seq });
+    await vi.waitFor(() => expect(shut()).toBe(true));
+  });
+
+  // ---- Esc ---------------------------------------------------------------------------------------------------------------------------------------------------
+  const pinsSaid = () => said.filter((m) => m.mantaPins).at(-1)?.mantaPins;
+
+  it("says whether the list is open, and an Esc from the page closes it and leaves the keys in the page", async () => {
+    await open();
+    await from({ tool: { ask: "move" } });
+    expect(pinsSaid()).toMatchObject({ show: true, open: false });
+    await press(bar("Notes") ?? dialog().querySelector(".wm-pbar button[popovertarget].wm-pnotes-btn") ?? byText(dialog().querySelector(".wm-pbar")!, /change|Note/));
+    expect(pinsSaid()).toMatchObject({ open: true });
+    const focused = vi.spyOn(HTMLElement.prototype, "focus");
+    await from({ esc: true });
+    expect(pinsSaid()).toMatchObject({ open: false });
+    expect(focused).not.toHaveBeenCalled();
+    focused.mockRestore();
+  });
+
+  it("closing a mockup's comment gives the keys back to the page", async () => {
+    await open();
+    await from({ tool: { ask: "comment" } });
+    await from({ note: { target: target(), x: 5, y: 5 } });
+    expect(pinsSaid()).toMatchObject({ open: true });
+    const focused = vi.spyOn(frame(), "focus");
+    await from({ esc: true });
+    expect(pinsSaid()).toMatchObject({ open: false });
+    expect(focused).toHaveBeenCalled();
+  });
+
+  it("switch off: nothing says `open`, and × closes at once", async () => {
+    setPageTools(false);
+    await open(3, -1);
+    expect(said.filter((m) => m.mantaPins).some((m) => "open" in m.mantaPins)).toBe(false);
+    await press(close());
+    expect(asked()).toBeUndefined();
+    await vi.waitFor(() => expect(shut()).toBe(true));
+  });
 });

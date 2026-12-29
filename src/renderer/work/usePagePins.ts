@@ -118,10 +118,10 @@ export function usePagePins({ page, frameRef, loaded, shownId, tools }: { page: 
   const viewsJson = JSON.stringify(frameViews(page?.views));
   const viewsRef = useRef(frameViews(page?.views));
   viewsRef.current = frameViews(page?.views);
-  const open = adding || listOpen || edit !== null;
-  const show = mockup || open;
+  const notesOpen = adding || listOpen || edit !== null;
+  const show = mockup || notesOpen;
   // (on a mockup the marks are always drawn, so whether something is open is said by itself)
-  const openSaid = mockup ? open : undefined;
+  const openSaid = mockup ? notesOpen : undefined;
   // the frame is told the mode, whether to draw and the marks whenever any changes, and once the page has loaded
   useEffect(() => {
     if (!loaded) return;
