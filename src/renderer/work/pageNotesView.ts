@@ -197,10 +197,10 @@ export function notesBlock(notes: readonly PageNote[], o: { shown: number; spots
     const a = note.anchor;
     const ask = a?.id !== undefined ? o.spots.find((s) => s.id === a.id)?.ask : undefined;
     lines.push("");
-    lines.push(`${note.n}. ${note.edits || note.draw ? "Change to an element" : !a ? "Whole page" : a.id !== undefined ? "Marked spot" : "Free pin"}${note.version !== o.shown ? ` (written on v${note.version})` : ""}`);
+    lines.push(`${note.n}. ${note.target?.name ? "Change to an element" : !a ? "Whole page" : a.id !== undefined ? "Marked spot" : "Free pin"}${note.version !== o.shown ? ` (written on v${note.version})` : ""}`);
     if (a) {
       lines.push("   ```page-provided");
-      if (note.edits || note.draw) {
+      if (note.target?.name) {
         lines.push(`   name: ${pageValue(note.target?.name ?? "")}`);
         lines.push(`   keep_id: ${pageValue(a.id ?? `chg-${(note.id ?? "").slice(4, 12)}`)}`);
       }

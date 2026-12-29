@@ -160,7 +160,7 @@ dialog.wm-sheet:has(:is(.wm-pvers, .wm-pshare):popover-open) .wm-pframe { pointe
 .wm-pnotes:popover-open { display: flex; flex-direction: column; }
 .wm-pn-h { display: flex; align-items: center; gap: 8px; padding: 12px 8px 6px 16px; font-size: 13px; }
 .wm-pn-c { color: var(--tx3); font-weight: 500; }
-.wm-pn-l { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 8px 8px; }
+.wm-pn-l { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 8px 8px; }
 .wm-pn-sec { display: flex; align-items: center; gap: 6px; margin: 0; padding: 10px 8px 4px; color: var(--tx3); font: 600 11.5px var(--font-sans); letter-spacing: 0.05em; text-transform: uppercase; }
 .wm-pn-ul { margin: 0; padding: 0; list-style: none; }
 .wm-pn-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px; }

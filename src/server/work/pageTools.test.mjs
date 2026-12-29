@@ -206,7 +206,7 @@ test("feedback that can't go anywhere says so: a vanished task, a page with no p
       await assert.rejects(refused.sendFeedback({ id: ok.row.id, text: "hi" }), (e) => e.rpcStatus === 409 && e.message === "The task is paused.");
       const fb2 = createPageFeedback({ book: ok.book, delegate: delegateOf({ job_ok: { id: "job_ok", status: "done" } }, sent) });
       await assert.rejects(fb2.sendFeedback({ id: ok.row.id, text: "   " }), /Write something/);
-      await assert.rejects(fb2.sendFeedback({ id: ok.row.id, text: "x".repeat(20_001) }), /too long/);
+      await assert.rejects(fb2.sendFeedback({ id: ok.row.id, text: "x".repeat(60_001) }), /too long/);
       await assert.rejects(fb2.sendFeedback({ id: ok.row.id, text: "x", messageId: "nope" }), /Invalid message id/);
       assert.equal(sent.length, 1, "only the refused delivery reached the task engine");
       const file = ok.book.record(input()).row;
