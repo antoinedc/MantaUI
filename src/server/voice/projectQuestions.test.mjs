@@ -565,8 +565,9 @@ for (const language of ["en", "fr"]) {
       await start(c, screenOf(null));
       await say(c, "s");
       // a short one goes in one breath with "Let me check."
-      assert.equal(spoken(c).at(-1).replace(/^(?:Let me check|Je regarde)\. /, ""), expected);
-      assert.equal(c.said().at(-1), summary);
+      const alone = (line) => line.replace(/^(?:Let me check|Je regarde)\. /, "");
+      assert.equal(alone(spoken(c).at(-1)), expected);
+      assert.equal(alone(c.said().at(-1)), summary);
     }
   });
 }
