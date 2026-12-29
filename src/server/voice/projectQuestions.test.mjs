@@ -569,7 +569,7 @@ for (const [language, playMs, no] of [["en", 3700, "No"], ["fr", 4800, "Non"]]) 
     assert.equal(c.heard.length, 1);
     await c.clock.advance(2000);
     c.on().speechStart();
-    c.on().words({ turn: 7, text: "No" });
+    c.on().words({ turn: 7, text: no });
     c.on().turnEnd({ turn: 7 });
     await c.clock.advance(30_000);
     assert.deepEqual(c.calls.rpc, []);
