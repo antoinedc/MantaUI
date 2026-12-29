@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react"
 import { TEXT_MAX } from "../../shared/voiceWire.mjs";
 import { useVoiceLanguage } from "./availability";
 import { endCall, sendText, setDraft, setMuted, setTyping, takeBarFocus, useCall } from "./call";
+import { PendingAnswer } from "./PendingAnswer";
 import { langOf, VOICE_TEXT } from "./text";
 
 type Layer = "main" | "settings" | "sheet";
@@ -37,7 +38,7 @@ export function VoiceSlot({ layer, active = true }: { layer: Layer; active?: boo
 }
 
 export function VoiceBar() {
-  const { phase, state, muted, line, announced, typing, draft } = useCall();
+  const { phase, state, muted, line, announced, typing, draft, pending } = useCall();
   const connecting = phase === "connecting";
   const language = useVoiceLanguage();
   const t = VOICE_TEXT[language];
@@ -64,6 +65,7 @@ export function VoiceBar() {
   const why = connecting ? t.connecting : undefined;
   return (
     <section ref={bar} tabIndex={-1} className="voice-bar" aria-label={t.barLabel} lang={langOf(language)} data-state={connecting ? "connecting" : state} data-testid="voice-bar">
+      {pending && <PendingAnswer held={pending} t={t} />}
       <p className="voice-bar-state">{connecting ? t.connecting : muted ? t.muted(t.states[state]) : t.states[state]}</p>
       <p className="voice-bar-line">{line}</p>
       <span className="sr-only" aria-live="polite">
