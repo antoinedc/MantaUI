@@ -44,6 +44,13 @@ Spec `docs/superpowers/specs/2026-12-27-voice-mode-v1.md`; code `src/server/voic
   the facts check together; a `detail` that fails is dropped. The `lookup` log line says `mode` and `attempts`. The writer is told his other projects' names: a source may speak of them, and their news is not this project's.
   The writer is Claude Sonnet 5.5 at `low` effort when the box lists it under the Summary model's provider, else the Summary model
   (`answerWriter`); a call with an effort that fails, other than by abort or timeout, is asked once without it.
+- **No silence** (`desk.mjs`, spec `2026-12-29-voice-fluid-calls.md` §3): while the command is chosen (3 s after his words) and while a
+  `check` command runs (3 s after `played`), a short filler fills the wait. A command may speak itself (`ctx.speak`, `ctx.show`) and may return
+  `later`, whose result is said once at the next quiet moment (after "stop", only shown); the call stays open for it. An unanswered question
+  of Manta's holds back fillers and late answers for 8 s. A project list slower than 1 s gives way to the last one read in the call. A
+  command marked `fallback` would run when none does what he asked; none is marked yet, so no command uses it, nor `later`.
+- **Times**: besides `turn` (with `answerMs`, `silenceMs`, `answered`), the log holds one `sound` line per sentence (numbers, codes and ids
+  only). `node scripts/voice/times.mjs <file.jsonl>` sums them per command.
 - **What moved** (`records.mjs`, `createRecords`, built in `wiring.mjs`): what was merged, finished, runs or waits, per project, from the
   tracker, the work feed and local `git log` on the default branch (no fetch, no model, no OpenCode), with the sentences that say it in both
   languages. No command uses it yet.
