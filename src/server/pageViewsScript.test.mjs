@@ -109,6 +109,23 @@ test("a pin says the screen it was made on, derived from what is showing and not
   assert.deepEqual(f.told.filter((m) => m.pin).at(-1).pin.screen, { state: "full", density: "roomy" });
 });
 
+test("a screen whose result is a `display: contents` wrapper is told by what it holds", () => {
+  const f = boot();
+  const { window } = f;
+  // as the browser: an element without a box of its own is never "visible"
+  window.Element.prototype.checkVisibility = function () {
+    if (window.getComputedStyle(this).display === "contents") return false;
+    for (let n = this; n; n = n.parentElement) if (window.getComputedStyle(n).display === "none") return false;
+    return true;
+  };
+  f.choose("full");
+  const shown = window.document.querySelector('section[data-result="s-full"]');
+  shown.style.display = "contents";
+  f.$("state").value = "dead";
+  f.send({ mode: false, show: true, views: VIEWS, marks: [mark(null, { state: "ask", anchor: { id: "", path: "#limit", ox: 0, oy: 0, quote: null } })], reveal: { key: "note:1", seq: 1 } });
+  assert.equal(f.told.filter((m) => m.pin).at(-1).pin.screen.state, "full");
+});
+
 test("without declared controls a pin says no screen", () => {
   const f = boot();
   f.send({ mode: false, show: true, marks: [mark(null, { state: "ask" })], reveal: { key: "note:1", seq: 1 } });
