@@ -75,6 +75,7 @@ export const CAUSES = [
   "history edited (other)",
   "model or effort change",
   "parallel request",
+  "request too large to compare",
   "first request seen",
   "none-explained",
   "no fingerprint",
@@ -100,6 +101,8 @@ export function causeOf(line, earlier = null) {
       return "model or effort change";
     case "messages":
       return line.tool === true ? "history edited (tool output pruned)" : "history edited (other)";
+    case "too-large":
+      return "request too large to compare";
     case "start":
       return earlier && (earlier.proc !== line.proc || earlier.gen !== line.gen) ? "restart / reload" : "first request seen";
     case "none":

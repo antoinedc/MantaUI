@@ -920,3 +920,132 @@ describe("the plugin entry registers the frame hooks, and an unknown hook never 
     assert.ok(reg.some(([n]) => n === "context"));
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// A very large body (docs/superpowers/specs/2026-12-29-opencode-slow-page-images.md): the recorder costs it no parse of its own.
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+describe("a body over 4,000,000 characters is not analysed", () => {
+  const image = (chars) => ({ type: "image", source: { type: "base64", media_type: "image/png", data: "A".repeat(chars) } });
+  const anthropicBody = (chars) => body({ messages: [{ role: "user", content: [image(chars), text("read the page")] }] });
+  const openaiBody = (chars) =>
+    JSON.stringify({ type: "response.create", model: "gpt-6.2-sol", instructions: "sys", input: [{ role: "user", content: [{ type: "input_image", image_url: `data:image/png;base64,${"A".repeat(chars)}` }] }] });
+
+  /** A real fingerprinter whose queue runs only when the test works it off, so what the recorder parses can be told apart. */
+  const held = () => make({ schedule: () => {}, proc: 7 });
+  /** Runs `fn` and returns the lengths of the strings it gave to JSON.parse. */
+  const parsedLengths = (fn) => {
+    const real = JSON.parse;
+    const seen = [];
+    JSON.parse = (s, ...rest) => (seen.push(String(s).length), real(s, ...rest));
+    try {
+      fn();
+    } finally {
+      JSON.parse = real;
+    }
+    return seen;
+  };
+  // the line the recorder wrote for this 1 MB request before there was a limit (captured at ace8606a)
+  const LINE_1MB = { t: 1010, sid: "ses_1", prov: "anthropic", model: "claude-opus-5-5", seat: "seat-a", kind: "primary", tools: "2b19a95e3c", sys: ["2719b7a469", "4b17bf8d59", "3c56545e99"], billing: null, msgs: 1, ttl: [], diff: "start", proc: 7 };
+  const TOO_LARGE_KEYS = ["agent", "bytes", "diff", "gen", "kind", "model", "out", "proc", "prov", "seat", "sid", "t"];
+
+  test("a 10 MB Anthropic image body: the recorder does not parse it and writes one line with its cache result", () => {
+    const { f, lines } = held();
+    const big = anthropicBody(10_000_000);
+    const id = f.record(input({ incoming: big, outgoing: big, agent: "general", awaitResult: true }));
+    const parsed = parsedLengths(() => {
+      f.result(id, { status: 200, read: 90_000, write: 300, input: 7 });
+      f.flushSync();
+    });
+    assert.deepEqual(parsed, []);
+    const all = lines();
+    assert.equal(all.length, 1);
+    const [l] = all;
+    assert.deepEqual(Object.keys(l).sort(), TOO_LARGE_KEYS);
+    assert.deepEqual(
+      [l.sid, l.prov, l.model, l.seat, l.kind, l.agent, l.bytes, l.diff, l.out],
+      ["ses_1", "anthropic", "claude-opus-5-5", "seat-a", "primary", "general", Buffer.byteLength(big), "too-large", { s: 200, cr: 90_000, cw: 300, in: 7 }],
+    );
+  });
+
+  test("a 10 MB OpenAI WebSocket frame: the same, and the frame is not changed", () => {
+    const { f, lines } = held();
+    const ex = exchange.createExchange({
+      resolver: { seatFor: async () => ({ ok: true, result: { seatId: null, live: true } }), refresh: async () => null, limit: async () => null, forget() {}, remember() {} },
+      credentials: creds.createCredentialReader({ rootDir: () => join(scratch, "large-no-seats"), liveFile: () => join(scratch, "large-nope.json") }),
+      parentOf: async () => null,
+      send: async () => new Response("{}"),
+      env: {},
+      fingerprint: f.record,
+      fingerprintResult: f.result,
+    });
+    const frame = openaiBody(10_000_000);
+    const ctx = { sessionID: "ses_o", agent: "build", kind: "primary", model: { providerID: "openai", id: "gpt-6.2-sol" } };
+    const event = { ...ctx, frame };
+    ex.onWsSend(event);
+    assert.equal(event.frame, frame);
+    const parsed = parsedLengths(() => f.flushSync()); // the line is written without a result here, so the result goes first below
+    assert.deepEqual(parsed, []);
+    const [first] = lines();
+    assert.deepEqual([first.prov, first.diff, first.agent, first.bytes], ["openai", "too-large", "build", Buffer.byteLength(frame)]);
+    ex.onWsSend({ ...ctx, frame });
+    ex.onWsReceive({ ...ctx, frame: JSON.stringify({ type: "response.completed", response: { id: "r", usage: { input_tokens: 1000, input_tokens_details: { cached_tokens: 900 } } } }) });
+    const out = lines();
+    assert.equal(out.length, 2);
+    assert.deepEqual(out[1].out, { s: null, cr: 900, cw: null, in: 100 });
+  });
+
+  test("a 1 MB body gives the line it always gave", () => {
+    const { f, lines } = make({ proc: 7 });
+    const b = anthropicBody(1_000_000);
+    f.record(input({ incoming: b, outgoing: b }));
+    const [{ gen, ...l }] = lines();
+    assert.deepEqual(l, LINE_1MB);
+  });
+
+  test("the limit: 4,000,000 characters are analysed, one more is not", () => {
+    const { f, lines } = make();
+    const at = (length) => {
+      const overhead = anthropicBody(0).length;
+      return anthropicBody(length - overhead);
+    };
+    assert.equal(at(4_000_000).length, 4_000_000);
+    f.record(input({ incoming: at(4_000_000) }));
+    f.record(input({ sessionID: "ses_2", incoming: at(4_000_001) }));
+    assert.deepEqual(lines().map((l) => l.diff), ["start", "too-large"]);
+  });
+
+  test("small, large, small in one session: start, too-large, start; another session keeps its history", () => {
+    const { f, lines } = make();
+    f.record(input({ sessionID: "ses_other" }));
+    f.record(input());
+    f.record(input({ incoming: anthropicBody(5_000_000) }));
+    f.record(input());
+    f.record(input({ sessionID: "ses_other" }));
+    assert.deepEqual(lines().map((l) => l.diff), ["start", "start", "too-large", "start", "none"]);
+  });
+
+  test("what is sent is byte for byte the same with the recorder as without it", async () => {
+    const liveFile = join(scratch, "large-live.json");
+    writeFileSync(liveFile, JSON.stringify({ claudeAiOauth: { accessToken: "LIVE-TOKEN", expiresAt: Date.now() + 3_600_000 } }));
+    const { f } = held();
+    const sentBody = async (extra) => {
+      const ex = exchange.createExchange({
+        resolver: { seatFor: async () => ({ ok: true, result: { seatId: null, live: true } }), refresh: async () => null, limit: async () => null, forget() {}, remember() {} },
+        credentials: creds.createCredentialReader({ rootDir: () => join(scratch, "large-no-seats"), liveFile: () => liveFile }),
+        parentOf: async () => null,
+        send: async () => new Response("{}"),
+        env: { ANTHROPIC_CLI_VERSION: "2.1.300" },
+        ...extra,
+      });
+      const event = { request: new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json" }, body: anthropicBody(10_000_000) }), sessionID: "ses_b", kind: "primary", model: { id: "claude-opus-5-5" } };
+      await ex.onRequest(event);
+      f.flushSync();
+      return event.request.text();
+    };
+    const without = await sentBody({});
+    const withIt = await sentBody({ fingerprint: f.record, fingerprintResult: f.result });
+    assert.ok(without.length > 10_000_000);
+    assert.ok(withIt === without, "the outgoing body differs");
+  });
+});
