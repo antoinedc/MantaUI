@@ -159,6 +159,8 @@ test("a route is passed to its own upstream and path, with the route's headers i
 
 test("one workspace's placeholder opens no other workspace's route", async (t) => {
   const w = await routes(t);
+  assert.equal((await w.post("/api/v1/chat/completions", bearer("a"))).status, 200);
+  w.seen.length = 0;
   assert.equal((await w.post("/v1/responses", bearer("a"))).status, 404);
   assert.equal((await w.post("/api/v1/chat/completions", bearer("b"))).status, 404);
   assert.equal((await w.post("/api/v1/chat/completions/../../v1/responses", bearer("a"))).status, 404);
