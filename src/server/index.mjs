@@ -108,7 +108,8 @@ import { createSyncState } from "./syncState.mjs";
 import { createTopologyPersister } from "./topology.mjs";
 import { createStreamInterpreter } from "./streamInterp.mjs";
 import { createContextModelResolver } from "./sessionContext.mjs";
-import { loadModelPrefs } from "./modelPrefs.mjs";
+import { loadModelPrefs, getModelPrefs, setModelPrefs } from "./modelPrefs.mjs";
+import { createDefaultModelKeeper } from "./defaultModel.mjs";
 import { createCommandCorrelator, createOriginStore } from "./commandOrigins.mjs";
 import { createLifecycleAdapter, isQuestionForm } from "../shared/opencodeV2.mjs";
 import { handlePermissionAsk, createAutoAnswerLedger } from "./permissionAskPump.mjs";
@@ -747,8 +748,43 @@ function reconcileSummaryModelAtBoot(attempt = 0) {
     .catch((e) => console.warn("[summary-model] boot reconcile failed:", e?.message ?? e));
 }
 reconcileSummaryModelAtBoot();
-onProviderOauthLanded(() => summaryModel.reconcile());
-onModelCatalogRefreshed(() => void summaryModel.reconcile());
+
+// The default model is set as soon as one can be used, and never moved afterwards (defaultModel.mjs).
+const defaultModelKeeper = createDefaultModelKeeper({
+  listModels: () => oc.listModels({}, { strict: true }),
+  configGet: () => local.configGet(),
+  configUpdate: async (patch) => {
+    const next = await local.configUpdate(patch);
+    syncState.applyConfig(next);
+    if (contextModels.setDefaultModel(next?.defaultModel)) streamInterp.reemitAllContext();
+    return next;
+  },
+  opencodeDefault: () => oc.getDefaultModel(),
+  getModelPrefs: () => getModelPrefs(),
+  saveModel: async (sessionId, selection) => {
+    await setModelPrefs({ sessionId, selection }, { publish: (evt) => bus.publish(evt) });
+    contextModels.invalidatePrefs();
+  },
+  listChatSessions: async () =>
+    (await tmux.listProjects()).flatMap((p) => (p.windows ?? []).map((w) => w.opencodeSessionId).filter(Boolean)),
+  lastReplyModel: (sid) => oc.lastUsedModelStrict(sid),
+});
+// Boot retries while opencode isn't answering yet.
+function ensureDefaultModel(attempt = 0) {
+  defaultModelKeeper.ensure().catch((e) => {
+    console.warn("[default-model] not set yet:", e?.message ?? e);
+    if (attempt < 5) setTimeout(() => ensureDefaultModel(attempt + 1), 30_000).unref();
+  });
+}
+ensureDefaultModel();
+onProviderOauthLanded(() => {
+  ensureDefaultModel();
+  return summaryModel.reconcile();
+});
+onModelCatalogRefreshed(() => {
+  ensureDefaultModel();
+  void summaryModel.reconcile();
+});
 
 // Shared prompt-delivery engine (BET-375). ONE instance, shared by every
 // sender that injects a prompt into an opencode session: the scheduled-prompt
@@ -4288,6 +4324,7 @@ rpcHandlers = buildHandlers({
   delegate: { ...delegateEngine, stopJob: (id) => taskQuestions.userStop(id, () => delegateEngine.stopJob(id)) },
   handoff: handoffEngine,
   summaryModel,
+  onModelsChanged: () => ensureDefaultModel(),
   delegateView,
   sessionStatus,
   // BET-1252: routing-services readers shared with delegate (the routing:choose

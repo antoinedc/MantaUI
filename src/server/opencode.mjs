@@ -2055,11 +2055,16 @@ export async function generateText({ instruction, model, signal } = {}) {
  */
 export async function lastUsedModel(sessionId) {
   try {
-    return newestAnswerModel(await readRecentOrAll({ listMessages }, sessionId, newestAnswerModel));
+    return await lastUsedModelStrict(sessionId);
   } catch {
     /* unreadable → no fallback */
   }
   return null;
+}
+
+/** `lastUsedModel` for a caller that must tell "no reply yet" (null) from "couldn't read the history" (throws). */
+export async function lastUsedModelStrict(sessionId) {
+  return newestAnswerModel(await readRecentOrAll({ listMessages }, sessionId, newestAnswerModel));
 }
 
 /** @param {any[]} messages oldest first */
@@ -2867,6 +2872,25 @@ async function readConfiguredModel() {
   }
 }
 
+/** The models a folder's config names: its own, and `agent`'s. */
+async function readFolderModels(location, agent) {
+  let folderModel;
+  let agentModel;
+  // documents come in precedence order: a later one wins
+  for (const doc of await readList("folderConfig", (c, o) => c.config.get({ location }, o))) {
+    folderModel = doc?.info?.model ?? folderModel;
+    agentModel = doc?.info?.agents?.[agent]?.model ?? agentModel;
+  }
+  return { folderModel, agentModel };
+}
+
+/** The model `agent`'s own block names in `directory`, or null when it names none. Throws when the config can't be read.
+ *  @returns {Promise<{ providerID: string, modelID: string }|null>} */
+export async function getAgentModel(directory, agent) {
+  const { agentModel } = await readFolderModels({ directory: expandTilde(directory) }, agent);
+  return agentModel ? { providerID: agentModel.providerID, modelID: agentModel.model } : null;
+}
+
 /**
  * The model a task of `agent` in `directory` runs on when none is named, as OpenCode picks it: the agent's configured model, else the
  * folder's, else OpenCode's default. Never cached. The configured ones are read from the folder's config, which answers at once; for a
@@ -2875,13 +2899,7 @@ async function readConfiguredModel() {
  */
 export async function getTaskModel(directory, agent, { tries = 20, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const location = { directory: expandTilde(directory) };
-  let folderModel;
-  let agentModel;
-  // documents come in precedence order: a later one wins
-  for (const doc of await readList("folderConfig", (c, o) => c.config.get({ location }, o))) {
-    folderModel = doc?.info?.model ?? folderModel;
-    agentModel = doc?.info?.agents?.[agent]?.model ?? agentModel;
-  }
+  const { folderModel, agentModel } = await readFolderModels(location, agent);
   const set = agentModel ?? folderModel;
   if (set) return { providerID: set.providerID, modelID: set.model };
   // nothing configured. A folder only just opened has no default yet, so ask again for a few seconds.

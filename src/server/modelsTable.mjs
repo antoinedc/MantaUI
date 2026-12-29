@@ -18,6 +18,7 @@ export const UNKNOWN_MODEL_REPLY = Object.freeze({
   code: "unknown-model",
   message: "That model is no longer on this box.",
 });
+export const DEFAULT_REQUIRED_REPLY = Object.freeze({ ok: false, code: "default-required", message: "Pick another default first." });
 const CONTEXT_ERROR = "Context size must be a whole number of tokens above 0.";
 
 const FAST_SUFFIX = "-fast";
@@ -278,13 +279,9 @@ export function createModelsTable({
 
   function setDefault({ key } = {}) {
     return serialize(async () => {
+      if (key === null || key === undefined) return { ...DEFAULT_REQUIRED_REPLY };
       const config = await configGet();
       const models = await loadModels(config);
-      if (key === null || key === undefined) {
-        const next = await configUpdate({ defaultModel: null });
-        hint();
-        return { ok: true, table: await tableFor(next), message: "Default cleared." };
-      }
       const row = buildTableRows({ models, config }).find((r) => r.key === key);
       if (!row) return { ...UNKNOWN_MODEL_REPLY };
       if (!row.canMakeDefault) {
@@ -305,21 +302,14 @@ export function createModelsTable({
       const row = buildTableRows({ models, config }).find((r) => r.key === key);
       if (!row) return { ...UNKNOWN_MODEL_REPLY };
       if (row.deprecatedLocked) return fail("deprecated-locked", "Enable this deprecated model first.");
+      // There is always a default and it is Main-available, so the default itself can't be hidden.
+      if (!on && row.isDefault) return { ...DEFAULT_REQUIRED_REPLY };
       const hidden = new Set(strList(config?.deactivatedMainModels));
       if (on) hidden.delete(key);
       else hidden.add(key);
-      const patch = { deactivatedMainModels: [...hidden] };
-      // A default must be Main-available: hiding the default clears it in the SAME save.
-      const clearsDefault = !on && row.isDefault;
-      if (clearsDefault) patch.defaultModel = null;
-      const next = await configUpdate(patch);
+      const next = await configUpdate({ deactivatedMainModels: [...hidden] });
       hint();
-      const base = on ? "Shown in the model picker." : "Hidden from the model picker.";
-      return {
-        ok: true,
-        table: await tableFor(next),
-        message: clearsDefault ? `${base} The default was cleared.` : base,
-      };
+      return { ok: true, table: await tableFor(next), message: on ? "Shown in the model picker." : "Hidden from the model picker." };
     });
   }
 
