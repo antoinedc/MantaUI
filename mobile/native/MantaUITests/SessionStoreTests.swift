@@ -111,6 +111,7 @@ final class SessionListFake: SessionListMutationAPI {
     private(set) var launcherCalls = 0
     /// While true, `launchersList` doesn't answer.
     var holdLaunchers = false
+    var launcherAskers = 0
 
     func launchersList() async throws -> [AvailableLauncher] {
         launcherCalls += 1
@@ -619,14 +620,13 @@ final class SessionStoreTests: XCTestCase {
 
         // The box answers only once both have asked: otherwise a slow machine runs them one after the other.
         fake.holdLaunchers = true
-        var asked = 0
         let refreshes = (0..<2).map { _ in
             Task { @MainActor in
-                asked += 1
+                fake.launcherAskers += 1
                 await store.refreshLaunchers()
             }
         }
-        await waitUntil { asked == 2 }
+        await waitUntil { fake.launcherAskers == 2 }
         fake.holdLaunchers = false
         for refresh in refreshes { await refresh.value }
 
