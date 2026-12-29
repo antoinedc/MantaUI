@@ -4,7 +4,7 @@
 //
 //   JOIN_MODEL_TOKEN=… node server.mjs <job.json>
 // job.json: { release, dir, publicPort, apiPort, config, forge, task, mock? } (run.mjs writes it). The model token comes only from the
-// environment and goes only into the task's login.
+// environment (a token, or a route as JSON) and goes only into the task's login.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { join } from "node:path";
@@ -103,6 +103,6 @@ note("ready", { pid: coordinator.child().pid });
 if (!existsSync(job.task.submitted)) {
   writeFileSync(job.task.submitted, "");
   note("submit", {});
-  const answer = await coordinator.submit({ jobId: job.task.jobId, attempt: 1, params: job.task.params, login: { token } }).catch((e) => ({ ok: false, error: e.message }));
+  const answer = await coordinator.submit({ jobId: job.task.jobId, attempt: 1, params: job.task.params, login: token.startsWith("{") ? JSON.parse(token) : { token } }).catch((e) => ({ ok: false, error: e.message }));
   note("submitted", answer);
 }
