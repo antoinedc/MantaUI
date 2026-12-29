@@ -89,8 +89,13 @@ const SHELL_GONE_READS = 5;
 // endless bash can't balloon the device stream or box memory.
 const MAX_TOOL_OUTPUT_CHARS = 20_000;
 
-// How often a running shell's output is read (V2 pushes no per-chunk event).
+// How often a running shell's output is read (V2 pushes no per-chunk event): the first reads fast, so a short command streams as it
+// runs, then slower (box load 2026-12-29: a silent command was read four times a second for as long as it ran).
 export const SHELL_POLL_MS = 250;
+const SHELL_FAST_READS = 4;
+const SHELL_POLL_ACTIVE_MS = 1_000;
+/** After a read that found nothing new, and once the display cap is reached. */
+const SHELL_POLL_QUIET_MS = 3_000;
 
 // Bounds of the in-flight streamed-text store (`inFlightText`).
 export const IN_FLIGHT_MAX_CHARS = 200_000; // per part
@@ -620,14 +625,18 @@ export function createStreamInterpreter({
     let timer = null;
     let cursor = 0;
     let gone = 0;
+    let reads = 0;
     const tick = async () => {
       if (stopped) return;
+      let gotOutput = false;
+      reads += 1;
       try {
         const r = await fetchShellOutput({ shellID, cursor, directory, sessionId: sid });
         // null: opencode doesn't know the shell (a restart killed it, and no event ends it here). A few in a row, and it is not coming back.
         gone = r === null ? gone + 1 : 0;
         if (gone >= SHELL_GONE_READS) stopped = true;
         if (!stopped && r && typeof r.output === "string" && r.output.length > 0) {
+          gotOutput = true;
           cursor = Number.isFinite(r.cursor) ? r.cursor : cursor + Buffer.byteLength(r.output);
           // liveness sees every new byte, whatever the display cap does with it
           emitActivity({ type: "toolOutput", sessionId: sid, callID: tool.callID, bytes: Buffer.byteLength(r.output) });
@@ -636,7 +645,9 @@ export function createStreamInterpreter({
       } catch {
         /* the shell may already be gone — the final output still arrives with the tool result */
       }
-      if (!stopped) timer = setTimer(tick, shellPollMs);
+      if (stopped) return;
+      const slow = gotOutput && !tool.truncated ? SHELL_POLL_ACTIVE_MS : SHELL_POLL_QUIET_MS;
+      timer = setTimer(tick, reads < SHELL_FAST_READS ? shellPollMs : slow);
     };
     timer = setTimer(tick, shellPollMs);
     tool.poll = {
