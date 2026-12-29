@@ -29,13 +29,15 @@ const SEED = Number(process.env.SEED) || 20261228;
 const ENGINE = `<script>(function(w,d,p){var pins=(${pinFrame})(w,d,p,(${viewsKit})(w,d));if(!pins)return;var locate=(${locateKit})(w,d,pins);w.__engine={locate:locate,layer:(${layerKit})(w,d,locate),parts:(${partsKit})(w,d,locate)}})(window,document,parent)</script>`;
 
 // `board`: what gets the mark. `screens`: how the page shows each of its screens. `redraw`: its own render.
+// `refit`: the page's own "fit" button, for a page that sizes its canvas to what is on it. When it fits while previews show (seen with seed 777) the canvas keeps that zoom after they are gone,
+// so it is pressed before each of the two readings that are compared. It writes the canvas's zoom only.
 const press = (state) => `document.querySelector('#m-state [data-manta-value="${state}"]').click()`;
 const PAGES = [
   { name: "freestyle", file: "docs/screens/servers/freestyle-mockup.html", board: ".win", screens: ["running", "full", "first", "idle"].map((s) => `load(${JSON.stringify(s)})`), redraw: "draw()" },
   { name: "asks", file: "docs/screens/asks/mockup.html", board: ".win", screens: ["S.v='home';render()", "S.v=null;S.show=false;render()", "S.v='home';render()"], redraw: "render()" },
   { name: "failed-tasks", file: "docs/screens/failed-tasks/mockup.html", board: "#app", screens: ["st.s=2;render()", "st.s=0;render()", "st.s=1;render()"], redraw: "render()" },
   // its script is closed to us: its own switch is how a screen is shown and how it is drawn again
-  { name: "example", file: "docs/screens/visual-mockups/proposal.html", board: ".board", screens: ["ready", "full", "error"].map(press), redraw: press("ready") },
+  { name: "example", file: "docs/screens/visual-mockups/proposal.html", board: ".board", screens: ["ready", "full", "error"].map(press), redraw: press("ready"), refit: "document.querySelector('#zfit').click()" },
 ];
 
 // ---- the page's side. Everything below `lib` runs inside the frame.
@@ -123,7 +125,7 @@ window.__t = {};
 `;
 
 /** 200 random edits, then none. `between` happens to the page while they show; the baseline is the page after the same, without them. */
-const roundTrip = async ([seed, between, noMoveBefore]) => {
+const roundTrip = async ([seed, between, noMoveBefore, refit]) => {
   const t = window.__t;
   const E = t.E;
   if (noMoveBefore) delete Element.prototype.moveBefore;
@@ -155,6 +157,11 @@ const roundTrip = async ([seed, between, noMoveBefore]) => {
       break;
     }
   }
+  const fit = async () => {
+    if (refit) (0, eval)(refit);
+    await t.settle();
+  };
+  await fit();
   const base = t.state();
   await t.settle();
   const still = t.differs(base, t.state());
@@ -164,7 +171,7 @@ const roundTrip = async ([seed, between, noMoveBefore]) => {
   if (between.kind !== "none") await act();
   if (between.kind === "tick") kept = !!window.__ticked.style.getPropertyPriority("width");
   E.layer.apply([]);
-  await t.settle();
+  await fit();
   // back to the number the baseline had: nothing of a preview may be left
   if (between.kind === "tick") {
     tick(-1);
@@ -391,12 +398,16 @@ const timing = async (seed) => {
 const FAULTING = `<!doctype html><body><div data-manta-board="A"><p id="p">Hello</p><button id="b" onclick="this.textContent='pressed'">Press</button></div>
 <script>new MutationObserver(function(){var p=document.getElementById("p");if(p.getAttribute("style"))p.removeAttribute("style")}).observe(document.getElementById("p"),{attributes:true})</script></body>`;
 
+// what none of the pages has: a counter that redraws while someone types in a moved panel, and a grid whose first item fills its row
+const TYPING = `<!doctype html><body style="margin:0"><div data-manta-board="A"><div id="panel"><input id="q" oninput="n.textContent=this.value.length"><span id="n">0</span></div><div id="to"><p>Here</p></div></div>
+<div data-manta-board="B" style="display:grid;grid-template-columns:200px 200px;gap:10px;width:410px"><div style="grid-column:1/-1;height:40px">All</div><div id="c1" style="height:60px">One</div><div id="c2" style="height:60px">Two</div><p id="p">Text</p></div></body>`;
+
 const pageOf = (p) => withEarlyScript(p.html ?? fs.readFileSync(path.join(ROOT, p.file), "utf8"), ENGINE);
 const server = http.createServer((req, res) => {
   const [, kind, name] = req.url.split("/");
   res.setHeader("content-type", "text/html; charset=utf-8");
   if (kind === "host") return res.end(`<!doctype html><body style="margin:0"><iframe sandbox="allow-scripts" src="/page/${name}" style="border:0;width:1440px;height:900px"></iframe>`);
-  const p = name === "faulting" ? { html: FAULTING } : PAGES.find((x) => x.name === name);
+  const p = name === "faulting" ? { html: FAULTING } : name === "typing" ? { html: TYPING } : PAGES.find((x) => x.name === name);
   res.end(pageOf(p));
 });
 await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
@@ -460,7 +471,7 @@ for (const p of PAGES) {
   ];
   for (const [title, between, noMove] of runs) {
     const frame = await open(p.name);
-    const r = await frame.evaluate(roundTrip, [SEED, between, noMove]);
+    const r = await frame.evaluate(roundTrip, [SEED, between, noMove, p.refit]);
     check(`${title}: the page is exactly as before`, !r.left && r.changed && r.kept !== false && r.wrong === 0, `${r.kept === null ? "" : `preview still on the ticked element: ${r.kept}, `}${r.made} edits, ${r.shown} of ${r.listed} changed elements shown at the end, ${r.wrong} on another element, page differed: ${r.changed}, moveBefore: ${r.moveBefore}${r.still ? `, the page moves by itself: ${r.still}` : ""}${r.left ? `, left: ${r.left}` : ""}`);
   }
 
@@ -485,6 +496,41 @@ for (const p of PAGES) {
   frame = await open(p.name);
   const time = await frame.evaluate(timing, SEED);
   say(`one apply, ${time.changes} changes (${time.elements} elements, ${time.parts} parts): median ${time.median} ms, worst ${time.worst} ms; finding alone ${time.find} ms`);
+}
+
+say("---- typing in a moved panel, and a grid");
+{
+  const frame = await open("typing");
+  await frame.evaluate(() => {
+    const { locate, layer } = window.__engine;
+    const panel = document.getElementById("panel");
+    window.__move = [{ key: "c", target: locate.describe(panel), edits: { place: { to: { in: locate.ref(document.getElementById("to")), before: null }, seq: 1 } } }];
+    document.getElementById("q").focus();
+    layer.apply(window.__move);
+  });
+  const active = () => frame.evaluate(() => [document.activeElement.id, document.activeElement.value, document.activeElement.selectionStart, document.getElementById("panel").parentElement.id].join());
+  // as fast as a person types
+  await page.keyboard.type("hello", { delay: 100 });
+  check("typing in a moved panel arrives whole, the caret kept", (await active()) === "q,hello,5,to", await active());
+  await page.keyboard.press("ArrowLeft");
+  const after = await frame.evaluate(() => {
+    const { locate, layer } = window.__engine;
+    const q = document.getElementById("q");
+    const at = () => [document.activeElement.id, q.selectionStart].join();
+    locate.describe(q);
+    const described = at();
+    layer.apply([]);
+    const undone = at();
+    layer.apply(window.__move);
+    return [described, undone, at()].join(";");
+  });
+  check("describing, undoing and applying keep the focus and the caret", after === "q,4;q,4;q,4", after);
+  const slot = await frame.evaluate(() => {
+    const c2 = document.getElementById("c2").getBoundingClientRect();
+    const s = window.__engine.parts.slotAt(c2.left - 5, c2.top + 30, document.getElementById("p"));
+    return s && [s.p.getAttribute("data-manta-board"), s.b && s.b.id, s.ax].join();
+  });
+  check("a drop between two cards under a full-row item lands between them", slot === "B,c2,x", String(slot));
 }
 
 say("---- a page that redraws in answer to us");
