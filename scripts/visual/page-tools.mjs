@@ -727,7 +727,9 @@ for (const scheme of ["light", "dark"]) {
   await one(t, label + ": Comment by finger", "note", ["on an element", (m) => !!m.target]);
   await shot(t, "390-" + scheme + "-comment");
   await t.page.evaluate(() => { window.app.changes = []; }); await t.send({ tool: "use" }); await t.wait(400);
-  check(label + ": an empty list gives back the delivered page exactly", (await snap(t)) === orig);
+  const end = await snap(t);
+  let at = 0; while (at < orig.length && orig[at] === end[at]) at++;
+  check(label + ": an empty list gives back the delivered page exactly", end === orig, end.slice(at - 100, at + 80) + " | was " + orig.slice(at - 100, at + 80));
   await t.button("use").tap(); await t.wait(); await tap(A + ".go");
   check(label + ": back on Use, the mockup works", (await t.frame.evaluate(() => window.started)) === 2);
   check(label + ": no console message", t.errors.length === 0, t.errors.join("; "));
