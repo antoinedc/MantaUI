@@ -3966,6 +3966,54 @@ async function buildResumePrompt(job, deps, childSessionID) {
   return blocks.filter((b) => b && b.trim()).join("\n\n---\n\n");
 }
 
+const REQUEST_TOOL_ALLOWS = [
+  { permission: "request_context", pattern: "*", action: "allow" },
+  { permission: "request_report", pattern: "*", action: "allow" },
+];
+
+/**
+ * The rules of a new session of a handed-off task, from what it started with (`basePermission`) and the settings and project
+ * pages of now. A resume's, and a follow-up's whose record has none.
+ */
+async function handedOffRules(job, sessionID, policy, deps) {
+  const base = Array.isArray(job.basePermission) ? job.basePermission : [];
+  // the project's own commands, read now (the new session gets the current page too)
+  const project = await projectActionsFor(deps, job.parentDirectory);
+  const pp = buildProjectPatterns(project.entries);
+  if (pp.error) return { ok: false, error: pp.error };
+  const home = deps.home ?? homedir();
+  // (not a task with the secret tools: it is given copies under its own session folder, and no project file is opened to it)
+  const projectSecrets = job.architect || job.secretTools
+    ? []
+    : await projectSecretsFor(deps, {
+        workspace: job.tmuxSession ?? resolveChainOwner(await deps.listProjects(), job.parentSessionID, deps)?.tmuxSession ?? null,
+        project: job.project,
+        parentDirectory: job.parentDirectory,
+      });
+  // the Architect's ruleset comes from its own builder: nothing survives from the old attempt but the stamp
+  const permission = job.architect
+    ? normalizeJobRuleset(buildArchitectRuleset({ policy, agentDir: job.agentDir ?? null, home, projectPatterns: pp, sessionID }), { allowQuestion: true })
+    : normalizeJobRuleset([...base, ...jobRules(policy, { base, home, agentDir: job.agentDir ?? null, projectPatterns: pp, sessionID, projectSecrets }), ...trackerAllows(job, { specialist: true })], { allowQuestion: true });
+  return { ok: true, permission, projectPatterns: pp, projectSecrets, promptEntries: project.promptEntries };
+}
+
+const NO_RULES = "This task's permission rules are no longer on record, so it can't be continued on a machine. Start a new task.";
+const hasRules = (job) => job.permission?.length > 0;
+
+/**
+ * For a follow-up going to a machine whose record has no rules (tidied before they were kept): the record fields to start it
+ * with, rebuilt for the round's session. A record with nothing to rebuild from is refused.
+ */
+async function rebuiltRoundRules(old, round, sessionID, deps) {
+  if (old.specialist !== true || !Array.isArray(old.basePermission)) return { ok: false, status: 409, error: NO_RULES };
+  const current = await currentAutonomyPolicy(deps);
+  if (!current.ok) return { ok: false, status: 500, error: current.error };
+  const built = await handedOffRules(old, sessionID, current.policy, deps);
+  if (!built.ok) return { ok: false, status: 409, error: built.error };
+  const permission = [...built.permission, ...(round.requestTracking ? REQUEST_TOOL_ALLOWS : [])];
+  return { ok: true, fields: { permission, projectPatterns: built.projectPatterns, projectSecrets: built.projectSecrets } };
+}
+
 /**
  * Resume a paused job: start a FRESH V2 child session in the SAME worktree +
  * branch (attempt + 1, same job id and result id), re-acquiring a cap slot like
@@ -4010,30 +4058,15 @@ export async function resumeJob(id, deps = {}) {
         const current = await currentAutonomyPolicy(deps);
         if (!current.ok) return { ok: false, error: current.error };
         if (isWriterJob(peek) && decideAutonomy("edit_code", current.policy) === "never") return { ok: false, error: CODE_OFF };
-        const base = Array.isArray(peek.basePermission) ? peek.basePermission : [];
-        // the project's own commands, read now (the resumed child is a fresh session, so it gets the current page too)
-        const project = await projectActionsFor(deps, peek.parentDirectory);
-        const pp = buildProjectPatterns(project.entries);
-        if (pp.error) return { ok: false, error: pp.error };
-        const homeDir = deps.home ?? homedir();
-        // (not a task with the secret tools: it is given copies under its own session folder, and no project file is opened to it)
-        const projectSecrets = peek.architect || peek.secretTools
-          ? []
-          : await projectSecretsFor(deps, {
-              workspace: peek.tmuxSession ?? resolveChainOwner(await deps.listProjects(), peek.parentSessionID, deps)?.tmuxSession ?? null,
-              project: peek.project,
-              parentDirectory: peek.parentDirectory,
-            });
+        const built = await handedOffRules(peek, nextChildId, current.policy, deps);
+        if (!built.ok) return built;
         autonomy = {
-          projectSecrets,
+          projectSecrets: built.projectSecrets,
           key: policyKey(current.policy),
           policy: normalizePolicy(current.policy),
-          projectPatterns: pp,
-          // the Architect's ruleset comes from its own builder on resume too: nothing survives from the old attempt but the stamp
-          permission: peek.architect
-            ? normalizeJobRuleset(buildArchitectRuleset({ policy: current.policy, agentDir: peek.agentDir ?? null, home: homeDir, projectPatterns: pp, sessionID: nextChildId }), { allowQuestion: true })
-            : normalizeJobRuleset([...base, ...jobRules(current.policy, { base, home: homeDir, agentDir: peek.agentDir ?? null, projectPatterns: pp, sessionID: nextChildId, projectSecrets }), ...trackerAllows(peek, { specialist: true })], { allowQuestion: true }),
-          text: taskPromptSection(current.policy, project.promptEntries),
+          projectPatterns: built.projectPatterns,
+          permission: built.permission,
+          text: taskPromptSection(current.policy, built.promptEntries),
         };
       }
       preparedResume = {
@@ -7607,6 +7640,14 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       effortNote = res.note;
     }
 
+    // A round on a machine is made from the record's rules: with none there, they are rebuilt before anything is written
+    // or sent (a task that moves to a machine: `roundToMachine`).
+    let rebuilt = null;
+    if (remoteRound && !hasRules(peeked.job)) {
+      rebuilt = await rebuiltRoundRules(peeked.job, peeked.job, child, deps);
+      if (!rebuilt.ok) return rebuilt;
+    }
+
     // The record write: re-check everything against the LIVE store, then append the successor.
     const reg = await jobsLock.runExclusive(async () => {
       let jobs;
@@ -7647,6 +7688,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       const roundModel = effortModel ?? namedModel ?? lastModelOf(old);
       const job = {
         ...inherited,
+        ...rebuilt?.fields,
         // A round on a machine that was cut off before it reported has no branch on its record: keep the one it was given (`branchOf`,
         // runs/remoteJobs.mjs), so a follow-up under another title doesn't name a new one
         ...(offBox(old) && !old.branch ? { branch: `${old.name}-${rootJobOf(old)}` } : {}),
@@ -8659,10 +8701,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       : specialist
         ? normalizeJobRuleset([...(basePermission ?? []), ...jobRules(autonomyNow, { base: basePermission ?? [], home, agentDir, projectPatterns: projectPatternsNow, sessionID: childSessionID, projectSecrets })], { allowQuestion: true })
         : basePermission;
-    if (tracked) jobPermission = [...(jobPermission ?? []),
-      { permission: "request_context", pattern: "*", action: "allow" },
-      { permission: "request_report", pattern: "*", action: "allow" },
-    ];
+    if (tracked) jobPermission = [...(jobPermission ?? []), ...REQUEST_TOOL_ALLOWS];
     {
       const allows = trackerAllows(input, { specialist, architect });
       if (allows.length) jobPermission = [...(jobPermission ?? []), ...allows];
@@ -9073,13 +9112,14 @@ async function placeTask(job, deps, local = {}) {
     console.warn(`[delegate] ${job.id} runs on the box: ${e.message}`);
     return startOnBox(job, deps, local);
   }
+  if (!hasRules(job)) return startOnBox(job, deps, local); // never to a machine without rules
   await deps.notesTrial?.roundStarted(asked);
   const res = await deps.remote.launch(asked, {
     model: job.launch.model,
     agent: job.agent,
     prompt: job.launch.text,
     // (a task on a machine has no subagents)
-    permission: [...(job.permission ?? []), { permission: "subagent", pattern: "*", action: "deny" }],
+    permission: [...job.permission, { permission: "subagent", pattern: "*", action: "deny" }],
     baseCommit: job.baseSha,
   });
   if (!res.accepted) {
@@ -9337,9 +9377,11 @@ async function startRemoteRound(job, deps, { reconciled = false } = {}) {
     }
   }
   await deps.notesTrial?.roundStarted(job);
-  const res = deps.remote ? await deps.remote.nextRound(job, { text: job.launch.text }) : { accepted: false, why: NOT_CONNECTED };
+  // never to a machine without rules; and not to the box instead, whose new session would be made from none
+  const res = !hasRules(job) ? { accepted: false, why: NO_RULES }
+    : deps.remote ? await deps.remote.nextRound(job, { text: job.launch.text }) : { accepted: false, why: NOT_CONNECTED };
   if (!res.accepted) {
-    const here = await roundToBox(job, res.why, deps, { reconciled });
+    const here = hasRules(job) ? await roundToBox(job, res.why, deps, { reconciled }) : null;
     if (here) return here;
     const error = `couldn't send to the job: ${res.why}`;
     if (job.launch.restore) {
@@ -9419,8 +9461,16 @@ async function roundToMachine(job, old, input, deps) {
   }
   const place = { on: "machine", key: `${root}:${job.attempt}`, tried: job.attempt, conv: `job-${root}-${job.attempt}`, boxSession: old.childSessionID, boxWorktree: job.worktree };
   const sessionId = mintSessionId();
+  let rebuilt = null;
   try {
     if ((await deps.remote.room(job)) !== "yes") return null;
+    if (!hasRules(job)) {
+      rebuilt = await rebuiltRoundRules(old, job, sessionId, deps);
+      if (!rebuilt.ok) {
+        await rollbackContinuation(job, deps);
+        return rebuilt;
+      }
+    }
     await pinKnowledgeSession(deps, { ...job, childSessionID: sessionId, executionDirectory: job.parentDirectory });
     // (the cleanup a finished task gets: it keeps a folder something is still using)
     if ((await pathExistsVia(deps, job.worktree)) && !(await cleanupTerminalJobLocked(old, { ...deps, keptWork: undefined })).cleanedUp) return null;
@@ -9435,7 +9485,7 @@ async function roundToMachine(job, old, input, deps) {
       place: placeFor({ ...j, place }, sessionId),
       childSessionID: sessionId,
       // (its rules about its own session's files name that session)
-      ...(j.permission ? { permission: j.permission.map((r) => ({ ...r, pattern: String(r.pattern).replaceAll(old.childSessionID, sessionId) })) } : {}),
+      ...(rebuilt ? rebuilt.fields : { permission: j.permission.map((r) => ({ ...r, pattern: String(r.pattern).replaceAll(old.childSessionID, sessionId) })) }),
       worktree: null,
       executionDirectory: j.requestTracking ? evidenceDirectory(root) : j.parentDirectory,
       endHead: tip,
@@ -10064,8 +10114,7 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
   inLaunch.add(updated.id);
   try {
     if (tracked) updated.permission = [...(updated.permission ?? []),
-      { permission: "request_context", pattern: "*", action: "allow" },
-      { permission: "request_report", pattern: "*", action: "allow" },
+      ...REQUEST_TOOL_ALLOWS,
       ...((updated.requestCheckout ?? updated.requestReviewCheckout) ? [{ permission: "external_directory", pattern: `${updated.executionDirectory}/**`, action: "allow" }] : []),
     ];
     if (tracked) await tracked.delivery.jobPrepared(updated);

@@ -633,6 +633,10 @@ test("a task with no shell gets no file, and one whose rules don't let it ask ge
   const b = await box(t, { secrets: MIXED(), tasks: { ses_task: task("ses_task", ORCHARD, { permission: none }), ses_lead_task: task("ses_lead_task", ORCHARD, { permission: shellOnly }) } });
   await b.access.provide({ key: "EVERY", sessionID: "ses_home" });
   const of = (sessionID, key) => b.access.machineFiles({ runKey: `${sessionID}:1`, sessionID, projectId: ORCHARD, key });
+  // a record with no rules gives nothing, shared secrets included
+  const bare = await box(t, { secrets: MIXED(), tasks: { ses_task: task("ses_task", ORCHARD, { permission: undefined }) } });
+  await bare.access.provide({ key: "EVERY", sessionID: "ses_home" });
+  for (const key of [undefined, "TOKEN"]) assert.deepEqual(await bare.access.machineFiles({ runKey: "ses_task:1", sessionID: "ses_task", projectId: ORCHARD, key }), []);
   assert.deepEqual(await of("ses_task", "TOKEN"), []);
   assert.deepEqual(await of("ses_task", undefined), []);
   assert.deepEqual(await of("ses_lead_task", undefined), [{ path: "EVERY", value: "s" }]);

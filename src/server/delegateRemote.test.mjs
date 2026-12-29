@@ -23,6 +23,8 @@ import {
   startQueued,
   startSweeper,
 } from "./delegate.mjs";
+import { MODES } from "./autonomy.mjs";
+import { validateEntry } from "./projectActions.mjs";
 import { createRepeatGate } from "./work/recovery/repeatGate.mjs";
 import { statePath } from "../shared/paths.mjs";
 import { gitRun } from "./gitExec.mjs";
@@ -460,6 +462,87 @@ test("a follow-up after the store was tidied sends the machine the task's rules"
   const res = await w.engine.continueJob(job.id, { prompt: "also the lexer", sessionID: PARENT });
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.deepEqual(w.job(res.job.id).permission, first);
+});
+
+// A follow-up of a handed-off task whose record lost its rules (tidied before they were kept).
+const POLICY = { ...MODES.balanced, deploy: "never", publish: "ask" };
+const PAGE = [validateEntry({ kind: "deploy", command: "scripts/deploy-web.sh", what: "x", file: "scripts/deploy-web.sh" })];
+const MODEL = "anthropic/claude-sonnet-4-6";
+function handedOffWorld() {
+  const w = world();
+  w.deps.autonomyPolicy = async () => POLICY;
+  w.deps.projectActions = { forTask: async () => ({ entries: PAGE, promptEntries: PAGE }) };
+  w.deps.listModels = async () => [{ providerID: "anthropic", id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" }];
+  // the rules each follow-up is sent with (the machine is made from the record's)
+  w.sent = [];
+  const { nextRound } = w.remote;
+  w.remote.nextRound = (job, opts) => (w.sent.push(job.permission), nextRound(job, opts));
+  w.engine = w.newEngine();
+  return w;
+}
+const handOff = (w) => start(w, { agent: "agent-dev", specialist: true, autonomy: { load: async () => POLICY, check: () => null }, model: MODEL });
+// (a task is refused an "ask" kind the same way as a "Never" one: it has no one to ask)
+const refuses = (rules, command) => rules.some((r) => r.permission === "bash" && r.action === "deny" && r.pattern.includes(command));
+const forget = (w, id, ...keys) => keys.forEach((k) => delete w.job(id)[k]);
+
+test("a follow-up of a machine task whose rules are gone gets the rules of its first round, and none reach the machine empty", async () => {
+  const w = handedOffWorld();
+  const job = await handOff(w);
+  const first = job.permission;
+  assert.ok(refuses(first, "scripts/deploy-web.sh"), "the deploy Never is among them");
+  assert.ok(refuses(first, "gh gist create"), "the publish ask is among them");
+  await report(w, job);
+  forget(w, job.id, "permission");
+  const res = await w.engine.continueJob(job.id, { prompt: "also the lexer", sessionID: PARENT });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(w.job(res.job.id).permission, first);
+  assert.deepEqual(w.sent, [first]);
+});
+
+test("a box task that moves to a machine without rules on its record is given its first round's, for the new session", async () => {
+  const w = handedOffWorld();
+  w.remote.refuse = "the machine limit";
+  const job = await handOff(w);
+  w.remote.refuse = null;
+  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]);
+  w.say(job.childSessionID, "Rewrote the tokenizer.");
+  w.finish(job.childSessionID, "succeeded");
+  await settleV2Job(w.job(job.id), w.deps);
+  await settled();
+  const first = w.job(job.id).permission;
+  cleanWorktree(w, w.job(job.id));
+  forget(w, job.id, "permission");
+  const round = await follow(w, job.id);
+  assert.equal(round.place.on, "machine");
+  const moved = first.map((r) => ({ ...r, pattern: r.pattern.replaceAll(job.childSessionID, round.childSessionID) }));
+  assert.deepEqual(w.job(round.id).permission, moved);
+  assert.deepEqual(w.sent, [moved]);
+});
+
+test("with nothing to rebuild the rules from, the follow-up is refused and nothing is started", async () => {
+  const w = handedOffWorld();
+  const job = await handOff(w);
+  await report(w, job);
+  forget(w, job.id, "permission", "basePermission");
+  const res = await w.engine.continueJob(job.id, { prompt: "also the lexer", sessionID: PARENT });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /permission rules are no longer on record/);
+  assert.equal(w.jobs.length, 1);
+  assert.deepEqual(w.sent, []);
+});
+
+test("a round with no rules is never sent to a machine, also when it is sent again after a restart", async () => {
+  const w = handedOffWorld();
+  const job = await handOff(w);
+  await report(w, job);
+  const restart = killAt(w, (next) => next.some((j) => j.attempt === 2 && j.launchState === "running"));
+  await assert.rejects(w.engine.continueJob(job.id, { prompt: "more", sessionID: PARENT }), /killed/);
+  restart();
+  forget(w, w.jobs[1].id, "permission");
+  const sent = w.sent.length;
+  await w.engine.reconcileV2();
+  assert.equal(w.sent.length, sent);
+  assert.equal(w.jobs[1].status, "failed");
 });
 
 /** A result whose work is partly on the machine only: what follows it stays there. */

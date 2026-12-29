@@ -409,7 +409,8 @@ export function createSecretAccess({
     if (!task || task.childSessionID !== sessionID) throw new Error("no running task of the box has that run and session");
     const own = await taskProject(task);
     if (own && own !== projectId) throw new Error("that run is not for the task's project");
-    if (!hasShell(task.permission ?? [])) return [];
+    // no rules on the record: nothing says the task may have any
+    if (!task.permission?.length || !hasShell(task.permission)) return [];
     const root = dir ?? secretsRoot();
     if (key === undefined) {
       const files = [];

@@ -612,4 +612,7 @@ test("a machine's secret files are asked of the server each time, over an encryp
   assert.equal(no.status, 502);
   assert.doesNotMatch(no.bytes.toString(), /MARKER|TOKEN/);
   assert.doesNotMatch(rig.logs.join("\n"), /MARKER/);
+  // the server's refusal can name a secret: the log says the run and the fact only
+  assert.ok(rig.logs.join("\n").includes("its secrets were not given"));
+  assert.ok(!rig.logs.join("\n").includes("TOKEN"), "a secret's name is in the log");
 });

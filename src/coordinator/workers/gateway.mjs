@@ -425,8 +425,8 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
     let files;
     try {
       files = await host.secrets({ runKey: key, sessionId: run.params.session?.id, projectId: run.params.projectId, name });
-    } catch (e) {
-      log("warn", `run ${key}: its secrets were not given: ${e?.message ?? e}`);
+    } catch {
+      log("warn", `run ${key}: its secrets were not given`); // the server's sentence can hold a secret's name
       return reply(res, 502, { error: "The server did not give this task its secrets." });
     }
     // the server took a moment to answer: still this machine's?
