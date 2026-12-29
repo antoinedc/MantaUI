@@ -1,4 +1,42 @@
 # Owner review: what moved, from the box's own records (voice T2, 2026-12-29)
+
+## Second look: `a031dfc8`
+**VERDICT: SIGN OFF. All four findings are fixed; nothing blocking.** Reviewed: `0930610a..a031dfc8`, four files. The spec now holds the decisions.
+
+UNVERIFIED: the running server (same method as the first look); a real call.
+
+| Finding | State | Evidence |
+|---|---|---|
+| 1. The week fails | Fixed | `week` read all 13 projects in 1.0 s, with titles. A test reads the query plan; another sends 500 titles per list, 10 are checked and the total stays |
+| 2. Counted twice | Fixed | For every project and period, the merged count equals an independent count of git's commits. One project had none in git and one in the tracker: it is named |
+| 3. Default branch not recorded | Fixed | The projects missed before are now named as merged. A test covers main only, master only, both, neither |
+| 4. "Since yesterday" | Fixed | Both languages, tested |
+
+**Real data** (13 projects, load 8 to 14 on 8 processors, read-only)
+
+| | First, then second run | Unread | Projects with merges named | Counts |
+|---|---|---|---|---|
+| `recent` | 1.5 s, 0.7 s | 0 | all | right |
+| `yesterday` | 1.2 s, 0.7 s | 0 | all | right |
+| `week` | 1.0 s, 1.0 s | 0 | all | right |
+
+Every sentence is within 180 characters.
+
+**`eventsBetween`**
+- Its only other caller is the project question, which reads the last 48 hours. Old and new query gave identical results for all 83 registered projects over 1, 2 and 7 days, and the new one is about 20 to 30 times faster over 2 and 7 days.
+- Moving or placing an item moves its events in the same step. No event carries another project than its item's; 9 moves are on record.
+- Events with no project of their own exist, all more than 10 days old. The old query found them, the new one doesn't: a difference only from about 10 days back, which no caller reads.
+
+**The 1 s git limit**
+- 40 all-project questions, 10 s apart: 2 of 520 project reads passed it (0.4%), both in one question (2.5% of questions). The two projects were named as not read. Half of the reads took under 0.5 s, 95% under 0.83 s.
+- Not blocking. If "I couldn't read…" is heard often in real calls, raise it to 1.3 s; the project limit of 1.5 s still holds.
+
+**Merge with main (`cd535878`):** no conflict, only T2's files differ. On the merged tree: `records` 22, `wiring` 10, `window` 33, `lookup` 19, tracker `engine` 322, all pass.
+
+**@dev's two notes: accepted.** The first follows from fix 2 and is in the spec. The second changes tests only: the limit itself is still tested.
+
+---
+# First look: `0930610a`
 Reviewed: `0930610a` on base `bb47ed54`, against `2026-12-29-voice-fluid-calls.md`. Real projects are described generically.
 
 **VERDICT: CHANGES. Three blocking findings, all seen on real data. One small round fixes them.**

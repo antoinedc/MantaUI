@@ -39,6 +39,8 @@ Why OpenCode froze is a HYPOTHESIS (disk and memory pressure). This spec survive
 - The **late answer** comes at the next quiet moment: "About Harbor: …". A newer question doesn't cancel it. An objection ("that's not what I asked") replaces the lookup it objects to.
 - The lookup ends 120 s after the choice. If it found nothing more: "I couldn't get the rest for Harbor. What I told you comes from the task records."
 - While he waits for a first answer, a short line fills any silence: "Still looking.", then "It's slow, I'm still on it.", in turn.
+- When Manta has asked him something and he hasn't replied, fillers and late answers wait for him, but for 8 s only, counted from the last time either was heard. After that they are said as usual, and a late answer closes that question. News still waits for his reply, however long.
+- An answer still owed keeps the call open: the minute of silence that ends a call doesn't count while one is pending.
 - He interrupts: speech stops at once and the text stays on the bar. "Stop": late answers of earlier questions go to the bar only.
 - Connection lost, box restarted or call ended: the call ends with today's message, and pending answers end with it, logged as `undelivered` (section 6).
 
@@ -54,10 +56,13 @@ Accept (fake clock, fakes only):
 ### Step 2: all projects
 - New command `ask_all_projects { period }` for "what moved / was done / was merged in my projects?". `whats_new` stays for what waits for him.
 - **Moved** = something merged, or a task finished, in the period. Merged projects first, then newest first.
-- **Merged** = a `shipped` record in the tracker, or a commit on the local copy of the default branch. No fetch, so a merge the box hasn't fetched or recorded yet is missed. It never says "live": the box has no record of that.
+- **Merged** = the commits of the period on the local copy of the default branch. The tracker's `shipped` records count only when git has none in the period: a squash gets a new commit id, so counting both would count one piece of work twice. The cost: when git has commits, a task only the tracker knows as merged isn't listed; its project is still named.
+- **Default branch** = the remote's, as the clone records it (`origin/HEAD`). If it isn't recorded: `origin/main` or `origin/master`, when exactly one exists. Without a remote: the only local `main` or `master`. Otherwise git says nothing.
+- No fetch, so a merge the box hasn't fetched yet is missed. It never says "live": the box has no record of that.
+- A shipped task is never listed as finished.
 - One sentence each: "Harbor merged the calendar fix, and 2 more." or "Lantern finished the export task."
 - `period`: `today`, `yesterday`, `week` (7 days) or `recent` (24 hours, the default), in the box's time zone.
-- Nothing moved: "Nothing was merged or finished since yesterday." with the period's own words. A project that couldn't be read is named as such, never taken for a quiet one.
+- Nothing moved: "Nothing was merged or finished in the last 24 hours." with the period's own words. A project that couldn't be read is named as such, never taken for a quiet one.
 
 Accept:
 1. Six fake projects, four with merges (one known only from git, one only from the tracker): all four named.
@@ -121,7 +126,7 @@ outcome = { say?, detail?, kind?, spoken?: true, remember?, later?: Promise<{ sa
 command.fallback = true              // the one command the desk runs for `no_such_command`; never offered to the chooser
 ```
 - `spoken: true`: the command already spoke; the desk says nothing more and logs the turn.
-- `later`: the desk ends the turn, then says the result once at the next quiet moment, as kind `late`. `null`: nothing to say. A rejection is logged and `couldntFinish` is said. Pending promises keep the 60 s silence limit from ending the call; `end()` aborts them through `ctx.callSignal`.
+- `later`: the desk ends the turn, then says the result once at the next quiet moment, as kind `late`. `null`: nothing to say. A rejection is logged and `couldntFinish` is said. Pending promises keep the 60 s silence limit from ending the call; `end()` aborts them through `ctx.callSignal`. An unanswered question of Manta's holds back a late answer and the fillers for `CARRY_HOLD_MS` only.
 - For `no_such_command` the desk runs the fallback command with `{ wanted, project? }`. With none registered, today's sentence stays.
 - Fillers come from the desk, for any command with `ack: "check"`, until its first `answer` or `partial` line.
 - `clip` keeps line breaks in what is shown.
@@ -143,18 +148,23 @@ At most two `say` lines, the direct answer first. Not found: `{"found":false}` a
 
 ### 3.3 Records (`records.mjs`; built by T2)
 ```
-createRecords(readers, { clock }) → {
-  moved({ projects, period, signal }) → { rows: Row[], unread: slug[], label },   // at most 1.5 s per project, 2.5 s in all
-  one({ project, signal }) → Row | null }                                         // last 48 h, plus running and waiting now
-Row = { slug, name, at, merged: string[], finished: string[], running: string[], waiting: string[] }   // titles, newest first
-sayMoved(result, { language, room = 180 }) → { say, full, names: string }
-sayPartial(row | null, { name, language, room = 180 }) → { say, full, names }
+createRecords(readers, { clock, scrub, warn }) → { moved, one }                 // built by wiring.mjs; commands use ctx.records
+moved({ projects: [{ slug, name }], period, signal })
+  → { rows: Row[], unread: slug[], unreadNames: string[], label }               // at most 1.5 s per project, 2.5 s in all
+one({ project: { slug, name }, signal })
+  → Row | Row & { unread: true } | null                                         // last 48 h, plus running and waiting now
+Row = { slug, name, at: ms | null, merged: string[], finished: string[], running: string[], waiting: string[] }   // titles, newest first
+sayMoved(result, { language, room = 180 }) → { say, full, names: string }       // moved()'s result as it is
+sayPartial(row, { name, language, room = 180 }) → { say, full, names }          // one()'s result as it is, null included
 withoutRefs(text) → text                                  // removes "#12", "PR 12", "(#12)" and commit ids
-readers = { trackerEvents(slug, range), mergedCommits(slug, range), workProject(slug), needsYou() }
+readers = { trackerEvents(slug, { from, to, kinds }), mergedCommits(slug, range), workProject(slug), needsYou(), sessionProject(sessionId) }
 ```
-- Titles pass `lookup.scrub` before they are spoken or shown. If that can't run, only names and counts are used.
-- French: titles are stored in English. Only the sentence about to be spoken goes to the existing translator, for at most 1.5 s; else `names` (project names and counts, already in French) is said. The bar keeps titles as written. No other tracker text goes to Meta.
-- A commit already covered by a tracker item (same commit id) counts once.
+- `label` is the period used; an unknown one is `recent`. `null` from `one`: everything was read and nothing is there. `unread: true`: nothing was found and something couldn't be read.
+- An abort rejects with the signal's reason. Any other failed read comes back as unread, never as a rejection. Each folder's git calls have 1 s.
+- Titles pass `lookup.scrub` before they are spoken or shown: the newest 10 of each list. The others, or all of them if the check can't run, are `""`. The length of a list is always the true count. Nobody prints a title from a row: use `say`, `full` and `names`.
+- `sayPartial` holds its own opening and closing sentences and the project's name: nothing is put around it.
+- French: titles are stored in English. Only the sentence about to be spoken goes to the existing translator, for at most 1.5 s, and is said only if it still fits in `room`; else `names` (project names and counts, already in French) is said. The bar keeps titles as written. No other tracker text goes to Meta.
+- `eventsBetween` reads by the events' own project, through its index; `kinds` narrows it. Events that carry no project of their own (written before that column existed) aren't returned.
 
 ### 3.4 Log (`~/.manta/voice-log`, same file and 14 days)
 ```
@@ -178,6 +188,7 @@ Each line has numbers, codes and ids only. `turn` keeps his words and Manta's, a
 |---|---|---|
 | `LIST_MS`: project list before the last good one is used | 1,000 | T1 |
 | `CHOICE_WAIT_MS`: filler while choosing, from the end of words | 3,000 | T1 |
+| `CARRY_HOLD_MS`: an unanswered question of Manta's holds back fillers and late answers | 8,000 | T1 |
 | `FILL_MS`: filler after `played` | 3,000 (plus 0.5 s detection and 0.9 s voice = 4.4 s) | T1 |
 | `PARTIAL_MS`: from the choice | 8,000 | T5 |
 | `LATE_MS`: from the choice | 120,000 | T5 |
@@ -272,7 +283,7 @@ Paid, run by the lead before release: the chooser test (pass marks unchanged) an
 > **Goal:** section 3.3, wired as `records`, with the rules of steps 2 and 3 for many projects.
 > **Read:** `tracker/engine.mjs` (`eventsBetween`, and the landed check for how the default branch is found), `work/feed.mjs`, `voice/lookup.mjs` (`scrub`, `withoutNumbers`), `voice/wiring.mjs`, the voice block of `index.mjs`.
 > **Own:** T2's row. **Forbidden:** `desk.mjs`, `commands.mjs`, `lookup.mjs`, `text.mjs`, `tracker/*`, `work/*`. The sentences live in `records.mjs`, in both languages.
-> **Build:** the readers, `moved`, `one`, `sayMoved`, `sayPartial`, `withoutRefs`. `mergedCommits` runs `git log --first-parent` on the local copy of the default branch in each registered folder: argument array, no shell, no fetch, 1 s limit; a folder that isn't a repository gives nothing. Pass `records` from `wiring.mjs` to `createCall`.
+> **Build:** the readers, `moved`, `one`, `sayMoved`, `sayPartial`, `withoutRefs`. `mergedCommits` runs `git log --first-parent` on the local copy of the default branch in each registered folder (found as in section 2, step 2): argument array, no shell, no fetch, 1 s limit; a folder that isn't a repository gives nothing. Pass `records` from `wiring.mjs` to `createCall`.
 > **Settled:** no model and no OpenCode call. A slow project goes in `unread`. Never say "live" or "deployed".
 > **Checks:** the new `records` test (a temporary git repository is fine) and `wiring`.
 > **Done when:** all of step 3's acceptance and step 2's points 1 and 3 pass at this level, and a test fails if `records.mjs` imports OpenCode or `rpc`.
