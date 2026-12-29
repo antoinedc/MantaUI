@@ -3067,7 +3067,8 @@ async function queuePass(deps) {
 /** "yes": a machine can take this queued record now. "no": not this one. "full": no machine for anything. */
 async function machineRoom(record, deps) {
   const input = record.queued?.input ?? {};
-  // (a queued follow-up round belongs to a task on the box, and is judged by what `roundToMachine` reads off its record)
+  // (a queued follow-up round of a task on the box is judged by what `roundToMachine` reads off its record; one of a task that last ran on a
+  // machine starts from what that machine delivered)
   const round = record.queued?.continuation;
   const keptHere = round ? input.boxResume || input.stayOnBox || record.onBox : input.onBox;
   const at = (deps.now ?? Date.now)();
@@ -3075,7 +3076,7 @@ async function machineRoom(record, deps) {
   try {
     if (round) {
       const old = ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === record.continues);
-      if (!old || !(await machineTipOf(old, deps))) {
+      if (!old || ((!offBox(old) || old.isolation === "none") && !(await machineTipOf(old, deps)))) {
         machineRefused.set(record.id, at + MACHINE_RETRY_MS); // (finding this out costs git calls: not on every pass)
         return "no";
       }
@@ -3239,7 +3240,9 @@ async function cancelQueuedJob(id, deps) {
     // a queued round of an existing task: the task's last round is listed again
     await save(jobs.filter((j) => j.id !== id).map((j) => {
       if (j.id !== job.continues || j.supersededBy !== id) return j;
-      const { supersededBy: _gone, ...rest } = j;
+      const { supersededBy: _gone, ...given } = j;
+      // (the numbers the cancelled round asked a machine under stay used: `nextAttempt`)
+      const rest = job.placeAttempt ? { ...given, placeAttempt: job.placeAttempt } : given;
       // a cancelled automatic resume stays cancelled: the round before it isn't asked again
       return rest.completionDelivery === "deferred" ? { ...rest, completionDelivery: "not-needed" } : rest;
     }));
@@ -7506,7 +7509,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
     // A round on a machine is made from the record's rules: with none there, they are rebuilt before anything is written
     // or sent (a task that moves to a machine: `roundToMachine`).
     let rebuilt = null;
-    if (remoteRound && !hasRules(peeked.job)) {
+    if (remoteRound && !hasRules(stub ?? peeked.job)) {
       rebuilt = await rebuiltRoundRules(peeked.job, peeked.job, child, deps);
       if (!rebuilt.ok) return rebuilt;
     }
@@ -7608,20 +7611,24 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
         // (a caller delivering something it must be able to find again — an answer to a task's question — names the message id)
         launch: { text: [followUp, input?.boxResume === true ? cutWarning : "", old.specialist === true ? taskFooter(old.autonomyPolicy) : ""].filter(Boolean).join("\n\n"), messageId: typeof input?.messageID === "string" && input.messageID ? input.messageID : mintMessageId(), model: roundModel, continuation: true },
       };
+      // the record this round waits in line as, now or when neither a machine nor the box can take it
+      const inLine = stub
+        ? jobs.find((j) => j.id === stub.id)
+        : { ...job, status: "queued", queuedAt: t, startedAt: null, launchState: "queued", queued: { continuation: true, input: queuedInputOf(input) }, ...(notesLater ? { notesRetryAt: t + NOTES_RETRY_MS } : {}) };
       if (queueIt) {
         // Nothing is made: the round is the successor record, waiting (its session, branch and ids are the task's own); the task's last round
         // is already its predecessor, so the task is listed once. A stop takes it away and gives the predecessor back.
-        const waiting = { ...job, status: "queued", queuedAt: t, startedAt: null, launchState: "queued", queued: { continuation: true, input: queuedInputOf(input) }, ...(notesLater ? { notesRetryAt: t + NOTES_RETRY_MS } : {}) };
-        await save([...jobs.map((j) => (j.id === old.id ? { ...j, supersededBy: waiting.id } : j)), waiting]);
-        publish?.({ kind: "delegate.updated", payload: { id: waiting.id, status: "queued", launchState: "queued" } });
-        return { ok: true, queued: true, position: queuePositionOf([...jobs, waiting], waiting.id), job: waiting };
+        await save([...jobs.map((j) => (j.id === old.id ? { ...j, supersededBy: inLine.id } : j)), inLine]);
+        publish?.({ kind: "delegate.updated", payload: { id: inLine.id, status: "queued", launchState: "queued" } });
+        return { ok: true, queued: true, position: queuePositionOf([...jobs, inLine], inLine.id), job: inLine };
       }
       // (the queue starting a waiting round: it becomes the running record it was built as)
-      const waiting = stub ? jobs.find((j) => j.id === stub.id) : {};
-      const { queued: _queue, queuedAt: _at, waitReason: _wr, waitDetail: _wd, notesRetryAt: _nr, startUnanswered: _su, ...waitingRound } = waiting;
+      const { queued: _queue, queuedAt: _at, waitReason: _wr, waitDetail: _wd, notesRetryAt: _nr, startUnanswered: _su, ...waitingRound } = inLine;
       const started = stub ? { ...waitingRound, status: "running", createdAt: t, startedAt: t, launchState: "creating", submittedAt: null } : job;
-      // (the record it goes back to if no machine takes it, also after a restart)
-      if (noSlot) Object.assign(started, { noSlot: true, requeue: requeueOf(waiting) });
+      const mayWait = !!stub || input?.queueIfFull === true;
+      // (the record it goes back to if no machine takes it, and the box is full, also after a restart)
+      if (noSlot) Object.assign(started, { noSlot: true, requeue: requeueOf(inLine) });
+      else if (mayWait && offBox(started)) started.requeue = requeueOf(inLine);
       // a tracked task's round is tracked too: a new attempt on the same request takes over the session, and its end records what the round committed
       Object.assign(started, roundTrackingOf(old, started, deps));
       inLaunch.add(started.id); // from the moment it exists: a sweep must never read it as cut off
@@ -7646,7 +7653,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       }
       publish?.({ kind: "delegate.updated", payload: { id: old.id, status: old.status } });
       publish?.({ kind: "delegate.updated", payload: { id: started.id, status: "running", launchState: "creating" } });
-      return { ok: true, job: started };
+      return { ok: true, job: started, ...(mayWait ? { inLine } : {}) };
     });
     if (!reg.ok) return reg;
     reg.job = await bindRunFor(reg.job, deps, { named: input?.itemRef });
@@ -7658,14 +7665,14 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
     const job = reg.job;
     if (offBox(job)) {
       try {
-        return await startRemoteRound(job, deps);
+        return await startRemoteRound(job, deps, { waited: !!stub });
       } finally {
         inLaunch.delete(job.id);
       }
     }
     let moved;
     try {
-      moved = await roundToMachine(job, peeked.job, input, deps);
+      moved = await roundToMachine(job, peeked.job, input, deps, reg.inLine);
       // no machine took a round that holds no slot of the box: it goes back to its place in line
       if (!moved && job.noSlot) moved = (await requeueRound(job.id, deps)) ?? { ok: false, status: 409, error: "that job was stopped before the new round started" };
     } catch (e) {
@@ -9184,7 +9191,7 @@ async function backInLine(was, waiting, deps) {
 }
 
 /**
- * A follow-up round holding no slot that no machine took: the record it was in line as, in the same place. → `{ ok, queued, position, job }`,
+ * A follow-up round that no machine took and the box has no slot for: the record it is in line as, in the same place. → `{ ok, queued, position, job }`,
  * or null when it was stopped or paused meanwhile.
  */
 async function requeueRound(id, deps) {
@@ -9200,6 +9207,8 @@ async function requeueRound(id, deps) {
       prompt: job.prompt,
       ...JSON.parse(JSON.stringify({ item, itemPending, itemPendingAt, itemSkip })),
       ...(job.place ? { placeAttempt: job.place.tried + 1 } : {}),
+      // (a key is used once: a round of a task on a machine asks under a new number when it starts)
+      ...(job.requeue.place ? { place: { ...job.requeue.place, key: `${rootJobOf(job)}:${job.place.tried + 1}`, tried: job.place.tried + 1 } } : {}),
     };
     jobs[at] = waiting;
     await save(jobs);
@@ -9306,8 +9315,11 @@ async function endTakenBack(job, deps) {
   await finishV2Job(job, "failed", null, deps, { interrupted: true, detachTail: true });
 }
 
+const KEPT_HERE = "the lead kept it on the box";
+const ONLY_THERE = "work of the task may be only on the machine it last ran on, so the box can't go on with it";
+
 /** Send a follow-up or resumed round to its task's machine. Turned down, it goes to the box only when nothing is left on a machine. */
-async function startRemoteRound(job, deps, { reconciled = false } = {}) {
+async function startRemoteRound(job, deps, { reconciled = false, waited = false } = {}) { // `waited`: it was in line until now
   // a read-only round reads what the project's folder holds now: with work there in no commit, it stays with the folder
   let stays = null;
   if (job.isolation === "none" && job.launch.continuation && !job.launch.restore && !reconciled) {
@@ -9332,14 +9344,21 @@ async function startRemoteRound(job, deps, { reconciled = false } = {}) {
   await deps.notesTrial?.roundStarted(job);
   // never to a machine without rules; and not to the box instead, whose new session would be made from none
   const res = !hasRules(job) ? { accepted: false, why: NO_RULES }
+    : job.onBox ? { accepted: false, why: KEPT_HERE }
     : stays ? { accepted: false, why: stays }
     : deps.remote ? await deps.remote.nextRound(job, { text: job.launch.text }) : { accepted: false, why: NOT_CONNECTED };
   if (!res.accepted) {
     const waiting = job.noSlot ? await requeueRound(job.id, deps) : null;
     if (waiting) return waiting;
-    const here = hasRules(job) ? await roundToBox(job, res.why, deps, { reconciled }) : null;
-    if (here) return here;
-    const error = `couldn't send to the job: ${res.why}`;
+    const toBox = () => roundToBox(job, res.why, deps, { reconciled });
+    let here = hasRules(job) ? await toBox() : null;
+    // (not back in line: it was stopped or paused meanwhile, which the box's side ends)
+    if (here?.full && job.requeue) here = (await requeueRound(job.id, deps)) ?? (await toBox());
+    if (here && !here.cant) return here;
+    // (no answer says nothing about the task: a round from the line keeps its place and is asked again)
+    if (here?.unread && waited && (await requeueRound(job.id, deps))) return { ok: false, unanswered: true, error: here.cant };
+    // (that the round was to stay on the box is no reason: why the box can't take it is)
+    const error = `couldn't send to the job: ${[res.why === KEPT_HERE && here ? null : res.why, here?.cant].filter(Boolean).join("; ")}`;
     if (job.launch.restore) {
       const { restore } = job.launch;
       await patchJob(job.id, { ...restore, place: { ...restore.place, tried: job.place.tried }, launch: restore.launch ?? null }, deps);
@@ -9350,12 +9369,12 @@ async function startRemoteRound(job, deps, { reconciled = false } = {}) {
       await finishV2Job(job, "failed", error, deps);
     }
     else await rollbackContinuation(job, deps);
-    return { ok: false, status: 500, error };
+    return { ok: false, status: here?.full ? 409 : 500, error };
   }
   const now = (deps.now ?? (() => Date.now()))();
   const next = await patchJob(
     job.id,
-    (j) => ({ place: placeFor(j, res.sessionId), childSessionID: res.sessionId, launchState: "running", submittedAt: now, launch: { ...j.launch, restore: undefined }, ...(j.isolation === "none" ? { branch: undefined } : {}), ...(j.noSlot ? { noSlot: undefined, requeue: undefined } : {}) }),
+    (j) => ({ place: placeFor(j, res.sessionId), childSessionID: res.sessionId, launchState: "running", submittedAt: now, launch: { ...j.launch, restore: undefined }, ...(j.isolation === "none" ? { branch: undefined } : {}), ...(j.requeue ? { noSlot: undefined, requeue: undefined } : {}) }),
     deps,
     { onlyIf: (j) => j.status === "running" },
   );
@@ -9410,7 +9429,7 @@ const roundMachineModel = async (job, old, deps) =>
  * A follow-up of a task that ran on the box, given to a machine when one takes it and everything is on its branch. The machine gets a
  * new session: the box keeps the old one as it is. null: it goes on here, on the record as it is.
  */
-async function roundToMachine(job, old, input, deps) {
+async function roundToMachine(job, old, input, deps, inLine) {
   if (!deps.remote || input?.boxResume === true || input?.stayOnBox === true || job.onBox) return null;
   const standard = job.noOwnRules ? standardRules(job, deps) : null;
   // (rules tidied off the record with nothing to rebuild them from: it goes on here instead of being refused)
@@ -9457,6 +9476,7 @@ async function roundToMachine(job, old, input, deps) {
       worktree: null,
       executionDirectory: j.requestTracking ? evidenceDirectory(root) : j.parentDirectory,
       endHead: tip,
+      ...(inLine && !j.requeue ? { requeue: requeueOf(inLine) } : {}),
       launch: { ...j.launch, model, boxText: j.launch.text, text: [j.launch.text, j.isolation === "none" ? FOLDER_ON_MACHINE : ON_MACHINE, summary].filter(Boolean).join("\n\n") },
     }),
     deps,
@@ -9469,13 +9489,18 @@ async function roundToMachine(job, old, input, deps) {
 
 /**
  * A machine turned a follow-up round down: the box takes it, when everything the rounds before made is on the box's side of the branch
- * and a slot is free. A round stopped or paused meanwhile ends unsent. null: it can't.
+ * and a slot is free. A round stopped or paused meanwhile ends unsent. `{ cant }`: why it can't, with `full` when only a slot is missing,
+ * `unread` when something didn't answer. null: not a follow-up.
  */
 async function roundToBox(job, why, deps, { reconciled }) {
   if (!job.launch.continuation) return null;
-  const jobs = (await (deps.load ?? loadJobs)()) ?? [];
+  const read = async () => (await (deps.load ?? loadJobs)()) ?? [];
+  const NO_SLOT = { full: true, cant: CAP_ERROR };
+  const halted = (j) => j?.stopRequested || j?.pauseRequested;
+  const noRoom = (live) => live.filter(countsTowardCap).length >= maxRunningJobs();
+  const jobs = await read();
   const noTree = job.isolation === "none"; // (read-only: nothing of it is anywhere but the folder)
-  if (!noTree && !allBackFromMachine(jobs, job)) return null;
+  if (!noTree && !allBackFromMachine(jobs, job)) return { cant: ONLY_THERE };
   const before = jobs.find((j) => j.id === job.continues);
   const fromMachine = offBox(before);
   const branch = noTree ? null : job.branch ?? `${job.name}-${rootJobOf(job)}`;
@@ -9493,24 +9518,32 @@ async function roundToBox(job, why, deps, { reconciled }) {
     }).path;
     if (fromMachine) {
       summary = await summaryOf(before.childSessionID, deps);
+      // (before the session is given up: a round that waits is told of that conversation when it starts)
+      const live = await read();
+      if (!halted(live.find((j) => j.id === job.id)) && noRoom(live)) return NO_SLOT;
       // the coordinator gives the session up, so this box's OpenCode answers for it (also after a restart)
       await deps.remote?.remove({ ...before, status: "running" });
     }
     session = await deps.readSession(sessionId);
-    if (session.state !== "found" && session.state !== "missing") return null;
+    if (session.state !== "found" && session.state !== "missing") return { unread: true, cant: "the box couldn't read the job's session" };
   } catch (e) {
     console.warn(`[delegate] the round ${job.id} can't move to the box:`, e?.message ?? e);
-    return null;
+    return { unread: true, cant: `the box can't take it over (${e?.message ?? e})` };
   }
   const exists = session.state === "found";
   const text = job.launch.boxText ?? job.launch.text;
   let next = await jobsLock.runExclusive(async () => {
-    const live = (await (deps.load ?? loadJobs)()) ?? [];
+    const live = await read();
     const at = live.findIndex((j) => j.id === job.id && j.status === "running");
     if (at === -1) return null;
-    const halted = live[at].stopRequested || live[at].pauseRequested;
-    if (halted && fromMachine) return live[at];
-    if (!halted && live.filter(countsTowardCap).length >= maxRunningJobs()) return null;
+    if (halted(live[at]) && fromMachine) {
+      if (live[at].requeue) {
+        live[at] = { ...live[at], noSlot: undefined, requeue: undefined }; // (parked or ended: it is in no line)
+        await (deps.save ?? saveJobs)(live);
+      }
+      return live[at];
+    }
+    if (!halted(live[at]) && noRoom(live)) return NO_SLOT;
     live[at] = {
       ...live[at],
       placeAttempt: live[at].place.tried + 1,
@@ -9529,7 +9562,8 @@ async function roundToBox(job, why, deps, { reconciled }) {
     await (deps.save ?? saveJobs)(live);
     return live[at];
   });
-  if (!next) return null;
+  if (!next) return { cant: "it was stopped before the new round started" };
+  if (next.full) return next;
   // (a follow-up being placed holds its earlier round's session: ending it must not wait for that lock)
   const end = () => endUnsentRound(next, deps, { resourcesHeld: !reconciled && next.childSessionID === before.childSessionID });
   if (onMachine(next)) return end();
