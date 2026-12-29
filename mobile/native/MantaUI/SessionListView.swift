@@ -377,7 +377,7 @@ struct SessionListView: View {
             do {
                 let api = MantaAPIClient.paired()?.api ?? .live()
                 let found = try await TalkConversations.open(target, api: api)
-                await store.refresh()
+                await loadWindow(of: found)
                 let name = store.window(session: found.tmuxSession, index: found.windowIndex)?.name ?? "Manta"
                 push(SessionOpenTarget(project: found.tmuxSession, windowIndex: found.windowIndex,
                                        name: name, sessionId: found.sessionId,
@@ -385,6 +385,15 @@ struct SessionListView: View {
             } catch {
                 showFeedback("Couldn’t open the conversation: \(HomeErrors.words(error))")
             }
+        }
+    }
+
+    /// A full refresh asks the box about every session in turn: only a window the list doesn't know yet waits for it.
+    private func loadWindow(of chat: TalkConversation) async {
+        if store.window(session: chat.tmuxSession, index: chat.windowIndex)?.opencodeSessionId == chat.sessionId {
+            Task { await store.refresh() }
+        } else {
+            await store.refresh()
         }
     }
 
@@ -637,7 +646,7 @@ struct SessionListView: View {
         do {
             let api = MantaAPIClient.paired()?.api ?? .live()
             let found = try await TalkConversations.open(TalkTarget(slug: project), api: api)
-            await store.refresh()
+            await loadWindow(of: found)
             await dismissPresentations()
             guard routes.isCurrent(ticket) else { return true }
             navigator.open(.message(sessionID: found.sessionId, messageID: messageId, partID: found.sessionId))
