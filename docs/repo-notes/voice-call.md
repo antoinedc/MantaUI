@@ -75,7 +75,7 @@ Spec `docs/superpowers/specs/2026-12-27-voice-mode-v1.md`; code `src/server/voic
   the chooser learns only that the page has controls. A
   second choice (`mockup.mjs`, `PICK_MS`, no retry) sees his words and the stored labels and returns one of our ids, none or unclear; the window
   presses it, and "showing" is said only of `done` / `already`. No outcome puts a label in later choices (`remember`); "don't show…" is refused in code.
-  Tests (paid): `chooser-eval.mjs`, `mockup-eval.mjs`; `times.mjs` sums `pickMs` and `windowMs` from the log.
+  Tests (paid): `chooser-eval.mjs`, `mockup-eval.mjs`; `times.mjs` sums `pickMs` and `windowMs` from the log. Measured 2026-12-29 (180 requests): the second choice adds 0.7 s (median), 1.3 s at the 95th percentile; over a 2 s median, run both choices at once (spec section 6).
   Measured delay (median / 95th percentile, date): second choice not measured yet; end of his words to the screen switching not measured yet.
 - **The bar** (`src/renderer/voiceCall/`): a `pending` card may be `kind: "message"` (wire `voiceWire.mjs`), and a line keeps its line breaks.
 - **News** (`news.mjs`, spec §7): push.mjs offers each notification before sending it (`setNewsOffer`); `desk.offer` answers null with no
