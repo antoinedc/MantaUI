@@ -1,4 +1,54 @@
 # Owner review: voice T1, the call never goes silent (2026-12-29)
+
+# Round 2
+Reviewed: the fix since `95d473a5`, at `26a04a19` (`desk.mjs` and its test). Main's own changes left out. Names are made up.
+
+**VERDICT: SIGN OFF. No blocking finding. It can merge.**
+
+Method: every changed line read. The real desk was probed on a scratch merge of `26a04a19`, main `cd535878` and T2 `236cf335`; no conflict. Probes not committed. No model was called.
+UNVERIFIED: real sound; the full check, which is @dev's report. Typecheck was not run on the scratch merge.
+
+## Finding 1 is fixed
+| Probe | Now |
+|---|---|
+| Stray words, answer ready 20 s later | Said at once, once. Call still open 55 s later |
+| The same, 75 s later | Said at once, once. Call still open 55 s later |
+| Stray words before the first answer | "Still looking." 9.4 s after Manta's question ended, then a filler every 5.4 s |
+
+## The two choices
+- **a. A filler doesn't restart the 8 s: accept.** Restarting would leave 8 s and more between fillers.
+- **b. An answer isn't owed once the voice service is done with it: accept.** It is on the bar. Without this, a sentence the service refuses would keep the call open.
+- **The known gap: agree, a note.** It needs a reply within about 5 s and a choice slower than 3 s; the median choice is 1.7 s.
+
+## Checked
+- **Sending.** After a late answer, "Yes, send it" sends nothing in English or French, even when the model picks the send: Manta asks what to say. After "No" to a card, a later "Yes" sends nothing.
+- **Ending.** With nothing owed, the call ends after a minute. After End, no timer was left one second later, and nothing was sent for 200 s.
+- **T2.** `wiring.mjs` passes the real records to the call. A command reading them through `ctx.records` got its sentence said and its list on the bar.
+
+## Not blocking
+1. **An answer that never settles keeps the call open, silent and billed, to the 55-minute limit.** Probed. No command gives a late answer today, so merging T1 can't cause it. T5 must close it: see the contract.
+2. A *first* answer, unlike a late one, doesn't close "Should I send that or not?". If one is said in between, "Yes, send it" still sends. Same as before T1, and those words do answer that question.
+
+## Tests, on the scratch merge
+desk 90, news 36, log 6, answers 41, newsShutdown 3, projectQuestions 23, pageNotes 32, french 19, wiring 10, records 22, chooser 14, lookup 19, serviceMeta 14, wire 9: all 338 pass.
+
+## Contract for T5: round 1's holds, with these additions
+- **`later` always settles by `LATE_MS`, on T5's own timer.** Don't rely on the lookup or the records obeying an abort. Test: neither ever answers; the closing sentence is said by 120 s and the call ends a minute after it.
+- **Records.** `ctx.records` has only `moved` and `one`. Import `sayMoved`, `sayPartial` and `withoutRefs` from `records.mjs`. Both reads take `{ slug, name }` projects.
+- An aborted read **rejects**. Inside `later`, turn that into `null`.
+- **Partial answer:** `ctx.show(full)`, then `ctx.speak(say, { kind: "partial" })`, then return `{ spoken: true, later }`. `sayPartial` already names the project, opens and closes: put nothing around it. Don't pass `full` as `detail`: it repeats `say`.
+- It ends with "I'll tell you the rest.", so it always comes with a `later` that says something, unless the call ends or he objects.
+- **All projects:** the same with `sayMoved`, kind `answer`, no `later`.
+- After `ctx.show`, sentences spoken later in that turn don't add to the bar. Call `ctx.show` again.
+- An unanswered question of Manta's holds fillers and late answers for 8 s; a late answer then closes it. T5 does nothing for this.
+
+## Next
+1. The lead merges T1. T2 merges in either order.
+2. Live check after wave 2: during a slow answer, say something unclear and ignore Manta's question. The answer must still come.
+
+---
+
+# Round 1
 Reviewed: `95d473a5` on `bb47ed54`, against `docs/superpowers/specs/2026-12-29-voice-fluid-calls.md`. Names are made up.
 
 **VERDICT: CHANGES. One blocking finding, about 13 lines in `desk.mjs`. Everything else can merge as it is.**
