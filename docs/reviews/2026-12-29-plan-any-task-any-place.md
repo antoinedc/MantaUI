@@ -29,7 +29,7 @@ Tests: `npm run test:file -- <files>` while building; once at the end, on a VM, 
   - `headers` holds every secret: the key, and the value of **every** configured header. They go only to the edge rule.
   - `config` is the user's provider block cut to an allowlist: package, name, base URL, model definitions without headers. The key is a placeholder. It travels in the pack as the engine's config file, so the secret scan covers it. The engine waits until it lists the model, as `knowsAgent` does for agents.
   - A small table gives path and auth header per provider package: OpenAI-compatible, OpenAI, Anthropic, Google. A task has one model and no subagents, so one exact path is enough.
-  - The rule is made per run. On wake or renewal the machine's one login rule is replaced whole, so a follow-up may change provider. `renew` compares the whole route; `redact` hides every header value.
+  - The rule is made per run and replaced whole on wake or renewal, so a follow-up may change provider. `renew` compares the whole route; `redact` hides every header value.
   - `loginCheck` becomes one empty call to the run's own path; 401 or 403 means no machine. This replaces `PROVIDERS`, `OPENCODE_GO` and `modelEnv`.
 - **ChatGPT plan** is one more row (two headers, plus the plain-HTTP setting in `config`). Its proof and its placeholder login in the image belong to #440. **If the proof fails:** leave that row out; those tasks stay on the box and nothing else here changes.
 - **Can't work, by fact:** a base URL that is private, loopback or not https; a key inside the URL; providers that sign each request or trade the key for short tokens (Bedrock, Vertex, Copilot); a package outside the table. Each is one logged reason and the task runs on the box.
@@ -50,8 +50,8 @@ Tests: `npm run test:file -- <files>` while building; once at the end, on a VM, 
 - **A routine has no lead to say `onBox`,** so the agent's tools carry it: `routine_create` / `routine_update` take `onBox`, as a handoff does, and `routine_report` takes `needsBox` with a reason. Such a report is not shown as a result: the routine is marked `onBox` and the run is done once more on the box. A machine run's opening text says: if something you need exists only on the box, report `needsBox`, never "nothing found". Nothing is added to a screen.
 - **Main risk:** a false "all clear" from a routine that reads files only the box has. Before release the lead marks this box's known ones.
 - **Must not change:** memory, roll-up, findings cards, the 30-minute limit, schedules.
-- **Tests:** `src/server/routines.test.mjs`, `src/coordinator/workers/{tools,toolParity}.test.mjs`. **Live check:** one edit routine files its report and memory from a machine; one that needs a box file comes back once and stays.
-- Read-only routines have no worktree: they move with step 4.
+- **Tests:** `src/server/routines.test.mjs`, `src/coordinator/workers/{tools,toolParity}.test.mjs`. **Live check:** one edit routine with an agent files its report and memory from a machine; one that needs a box file comes back once and stays.
+- This step frees routines that edit and run as a named agent. Read-only ones, and those with no agent, move with step 4.
 
 ### 4. Tasks without a worktree, and generic jobs (M)
 - **Files:** `src/server/delegate.mjs`; `agentDefinition` in `src/server/workers.mjs`; the worktree line and the `agent-*` test.
@@ -62,7 +62,7 @@ Tests: `npm run test:file -- <files>` while building; once at the end, on a VM, 
 ### 5. The Architect (S)
 - **Files:** `src/coordinator/workers/tools.mjs`, `toolParity.test.mjs`; the Architect line.
 - **Change:** open its read, propose and trial routes, which already check that the caller is a live Architect task. Its trials still run on the box. Started outside a project it has no commit, so it stays by that fact.
-- Last, because it is rare and has no shell. Security review: a machine writes its own conversation, so check what a forged proposal could change without the user.
+- Last, because it is rare. Security review: a machine writes its own conversation, so check what a forged proposal could change without the user.
 
 ## A task that turns out to need the box
 
@@ -72,9 +72,7 @@ Before: the lead's `onBox`. During: the task commits, ends blocked and says why;
 
 Same `unsuitable()` for both. Differences that stay: no project list and no money limit (the user's own hardware); no root step, Docker or private network inside the walls (other people's programs run there). Excluded projects stay excluded from Freestyle by its list.
 
-## Touches other work
-
-"Same instructions on machines" owns the pack's instructions; step 2 adds one file to the pack and changes nothing else in it.
+Overlap: "same instructions on machines" owns the pack; step 2 only adds one file to it.
 
 ## Libraries considered
 
@@ -82,7 +80,7 @@ Same `unsuitable()` for both. Differences that stay: no project list and no mone
 |---|---|---|---|
 | Keys outside the machine | Freestyle's header rules; our proxy on own servers | A gateway such as LiteLLM | Another service holding every key, for what one rule does |
 | Provider definition | OpenCode's own provider block | Our own format | A second format to keep in step |
-| Conversation on the move | Today's summary | Importing the engine's records | Unproven; the branch and summary already work |
+| Conversation on the move | Today's summary | Importing the engine's records | Unproven; the summary works |
 
 Freestyle's rules match a method and an exact path, take several headers and can be replaced in place ([outbound TLS](https://www.freestyle.sh/docs/vms/network/tls-outbound.md), read 2026-12-29).
 
