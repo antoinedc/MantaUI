@@ -295,8 +295,10 @@ const shown = await placed(marks(["meter taller", "footnote narrower", "delete s
 check("markers: placed by the engine, none for what it does not find, away on another screen", shown["meter taller"] === "id" && shown["footnote narrower"] === "none" && shown["delete start B"] === "none" && shown["banner taller (full)"] === "away", JSON.stringify(shown));
 const buttons = await frame.evaluate(() => [...document.querySelector("[data-manta-pins]").shadowRoot.querySelectorAll("button")].map((b) => b.getAttribute("data-key")));
 check("markers: only the found one is drawn", buttons.join() === "meter taller", buttons.join());
-const opened = await placed(marks(["banner taller (full)"]), { key: "banner taller (full)", seq: 1 });
-check("markers: opening one of another screen sets that screen and places it", opened["banner taller (full)"] === "away" && (await frame.evaluate(() => [...document.querySelector("[data-manta-pins]").shadowRoot.querySelectorAll("button")].length)) === 1 && (await page.evaluate(() => window.app.spots.length === 1 && !window.app.spots[0].failed)));
+await placed(marks(["banner taller (full)"]), { key: "banner taller (full)", seq: 1 });
+const drawn = () => frame.evaluate(() => document.querySelector("[data-manta-pins]").shadowRoot.querySelectorAll("button").length);
+const spots = await page.evaluate(() => window.app.spots);
+check("markers: opening one of another screen sets that screen and places it", (await drawn()) === 1 && spots.length === 1 && !spots[0].failed && (await frame.evaluate(() => window.pressed.join())) === "full", JSON.stringify([await drawn(), spots, await frame.evaluate(() => window.pressed)]));
 pages.set("/v4-no-full", mockup({ ...builds, noFull: true }));
 frame = await load("/v4-no-full");
 const cant = await placed(marks(["banner taller (full)"]), { key: "banner taller (full)", seq: 2 });
