@@ -7,9 +7,10 @@
 // `artifacts:feedback-target` says which; `artifacts:send-feedback` does the first. Nothing here composes the words: the app frames them (title, version, id) and sends them as they are.
 import { randomBytes } from "node:crypto";
 import { ArtifactError } from "./artifactBook.mjs";
+import { FEEDBACK_MAX_CHARS } from "../../shared/pageChanges.mjs";
 
 const MESSAGE_ID = /^msg_[0-9a-f]{32}$/;
-export const FEEDBACK_MAX_CHARS = 20_000;
+export { FEEDBACK_MAX_CHARS };
 
 /**
  * @param {{ book: { rowOf: (id: string) => object }, delegate: { getJob: (id: string) => Promise<object|null>, rootJobOf: (job: object) => string,

@@ -32,7 +32,7 @@ export const PIN_ID_MAX = 80;
 const KEY_MAX = 100;
 const RESULTS_MAX = 200;
 const CHOICES_MAX = 8;
-const VALUE_MAX = 80;
+export const PIN_VALUE_MAX = 80;
 const CHOICE_NAME = /^[a-z][a-z0-9-]{0,39}$/;
 const COORD_MAX = 1_000_000;
 
@@ -58,7 +58,7 @@ const rectOf = (v: unknown): PinRect | null => (shaped(v, ["x", "y", "w", "h"]) 
 function screenOf(v: unknown): Screen | null {
   if (!isObject(v)) return null;
   const entries = Object.entries(v);
-  if (entries.length > CHOICES_MAX || !entries.every(([name, value]) => CHOICE_NAME.test(name) && plain(value, VALUE_MAX, 1))) return null;
+  if (entries.length > CHOICES_MAX || !entries.every(([name, value]) => CHOICE_NAME.test(name) && plain(value, PIN_VALUE_MAX, 1))) return null;
   return Object.fromEntries(entries) as Screen;
 }
 

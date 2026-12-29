@@ -4,9 +4,12 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useResolvedTheme } from "../theme";
 import type { PageFrameHandle } from "./PageFrame";
-import { FULL_ANSWER_MS, toolsMessage, type FrameCanvas } from "./pageTools";
+import { FULL_ANSWER_MS, toolsMessage, type FrameCanvas, type ToolState } from "./pageTools";
 
-export function usePageCanvas({ frameRef, loaded, src, latest, foot }: { frameRef: RefObject<PageFrameHandle>; loaded: boolean; src: string | null; /** the latest version's number */ latest: number | null; /** how much of the frame's foot the app covers */ foot: number }) {
+export function usePageCanvas({ frameRef, loaded, src, latest, foot, state }: { frameRef: RefObject<PageFrameHandle>; loaded: boolean; src: string | null; /** the latest version's number */ latest: number | null; /** how much of the frame's foot the app covers */ foot: number; state: ToolState }) {
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const stateJson = JSON.stringify(state);
   const dark = useResolvedTheme() === "dark";
   const [heard, setHeard] = useState<{ src: string; canvas: FrameCanvas } | null>(null);
   const canvas = heard && heard.src === src ? heard.canvas : null;
@@ -24,8 +27,8 @@ export function usePageCanvas({ frameRef, loaded, src, latest, foot }: { frameRe
 
   useEffect(() => {
     if (!loaded || latest === null) return;
-    frameRef.current?.post(toolsMessage({ latest, dark, foot }));
-  }, [frameRef, loaded, src, latest, dark, foot]);
+    frameRef.current?.post(toolsMessage({ latest, dark, foot, state: stateRef.current }));
+  }, [frameRef, loaded, src, latest, dark, foot, stateJson]);
 
   const onCanvas = useCallback(
     (next: FrameCanvas) => {
@@ -40,7 +43,7 @@ export function usePageCanvas({ frameRef, loaded, src, latest, foot }: { frameRe
     if (!canvas || !src || latest === null) return;
     setFailed(null);
     const full = !canvas.full;
-    frameRef.current?.post(toolsMessage({ latest, dark, foot, act: { seq: ++seq.current, kind: full ? "full" : "unfull" } }));
+    frameRef.current?.post(toolsMessage({ latest, dark, foot, state, act: { seq: ++seq.current, kind: full ? "full" : "unfull" } }));
     stopWaiting();
     waiting.current = {
       full,

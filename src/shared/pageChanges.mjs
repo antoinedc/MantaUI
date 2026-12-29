@@ -30,9 +30,14 @@ export const CHANGE_CAPS = Object.freeze({
   // not fixed by the plan: a screen has one entry per declared choice (≤ 8, spec §3.3) with names of ≤ 40
   screenChoices: 8,
   screenName: 40,
+  // as the page reader's LABEL_MAX and the app's PIN_VALUE_MAX
+  screenValue: 80,
   voiceId: 100,
   number: 1_000_000,
 });
+
+/** The longest one message of feedback may be: the box refuses more, and the app says by how much before sending. */
+export const FEEDBACK_MAX_CHARS = 60_000;
 
 const C = CHANGE_CAPS;
 const COORD_MAX = 1_000_000;
@@ -95,7 +100,7 @@ function screenOf(v) {
   need(typeof v === "object" && !Array.isArray(v), "the screen is not in the expected form");
   const entries = Object.entries(v);
   need(entries.length <= C.screenChoices, `the screen has more than ${C.screenChoices} choices`);
-  return Object.fromEntries(entries.map(([k, x]) => [str(k, "a screen’s choice", C.screenName, { min: 1, plain: true }), str(x, "a screen’s value", C.screenName, { plain: true })]));
+  return Object.fromEntries(entries.map(([k, x]) => [str(k, "a screen’s choice", C.screenName, { min: 1, plain: true }), str(x, "a screen’s value", C.screenValue, { plain: true })]));
 }
 
 function target(v) {
