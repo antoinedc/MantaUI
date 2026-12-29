@@ -32,7 +32,7 @@ const rows = [
   ["a cleared routine kept on the box", { routine: { routineId: "r", mayLeave: true }, onBox: true }, {}, "box"],
   ["a tracker handler", { tracker: { itemId: "i" } }, {}, "machine"],
   ["the Architect", { architect: { rootJobId: "a" } }, {}, "box"],
-  ["a round of a task that ran on the box", { continues: "old" }, {}, "box"],
+  ["a round of a task that ran on the box", { continues: "old" }, {}, "machine"],
   ["a round of a task that ran on a machine", { continues: "old", place: { on: "machine" } }, {}, "machine"],
   ["no snapshot ready", {}, { snapshotReady: false }, "box"],
   ["at the machine limit", {}, { machines: 3 }, "box"],

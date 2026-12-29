@@ -2867,3 +2867,209 @@ test("notes test: a sandbox round's row exists before the machine is asked, and 
   assert.equal(row().usd, 0.5);
   assert.equal(row().tokens, 15);
 });
+
+// ---- a follow-up of a box task with the box full: a machine takes it, else it keeps its place in line ----
+
+const fill = (w) => w.jobs.push(...Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) => boxTask(i)));
+/** A task finished on the box (clean, on its branch), then the box filled. `next`: the newest round's record. */
+async function finishedWithBoxFull() {
+  const { w, job } = await finishedOn("box");
+  fill(w);
+  w.deps.deferSettlement = (sid) => sid.startsWith("ses_box"); // (the box's ten are not this test's)
+  w.engine = w.newEngine();
+  const next = () => w.jobs.findLast((j) => j.continues === job.id);
+  const sends = w.calls.send.length;
+  return { w, job, next, sent: () => w.calls.send.length - sends };
+}
+const followQueued = async (w, id, extra = {}) => {
+  const res = await w.engine.continueJob(id, { prompt: "also the lexer", sessionID: PARENT, queueIfFull: true, ...extra });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  await settled(); // (the pass the call sets off)
+  await settled();
+  return res;
+};
+const rounds = (w, job) => w.jobs.filter((j) => j.continues === job.id);
+
+test("box full, machine free: a box task's follow-up starts on a machine, once, on its branch, without a box slot", async () => {
+  const { w, job, next, sent } = await finishedWithBoxFull();
+  await followQueued(w, job.id);
+  await w.engine.startQueued();
+  await settled();
+  const round = next();
+  assert.deepEqual([round.status, round.launchState, round.place?.on, round.branch], ["running", "running", "machine", job.branch]);
+  assert.deepEqual([round.noSlot, round.requeue, rounds(w, job).length, sent()], [undefined, undefined, 1, 0]);
+  assert.equal(onBox(w), DEFAULT_MAX_RUNNING_JOBS);
+  const [[, , { text }], ...more] = w.remote.named("nextRound");
+  assert.match(text, /^also the lexer[\s\S]*Rewrote the tokenizer/);
+  assert.equal(more.length, 0);
+});
+
+test("box full, the machine refuses the follow-up: it goes back to its place in line, then runs where there is room", async () => {
+  const { w, job, next, sent } = await finishedWithBoxFull();
+  w.remote.refuse = "no machine in time";
+  const res = await followQueued(w, job.id);
+  const waiting = next();
+  assert.deepEqual([waiting.status, waiting.noSlot, waiting.place, waiting.childSessionID, waiting.worktree], ["queued", undefined, undefined, job.childSessionID, job.worktree]);
+  assert.equal(waiting.queuedAt, res.job.queuedAt);
+  assert.equal(w.job(job.id).supersededBy, waiting.id);
+  assert.deepEqual([rounds(w, job).length, sent(), texts(w).length], [1, 0, 1], "only the first round's result was told");
+  await w.engine.startQueued();
+  assert.equal(w.remote.named("nextRound").length, 1, "not asked again at once");
+
+  w.job("box0").status = "done";
+  await w.engine.startQueued();
+  await settled();
+  const running = next();
+  assert.deepEqual([running.status, running.place?.on], ["running", w.remote.refuse ? undefined : "machine"]);
+  assert.deepEqual([running.childSessionID, running.worktree, sent()], [job.childSessionID, job.worktree, 1]);
+  assert.equal(w.calls.send.at(-1).text, "also the lexer");
+  assert.equal(rounds(w, job).length, 1);
+});
+
+test("a follow-up a machine refused asks under a new number the next time, and so does the round after it", async () => {
+  const { w, job, next } = await finishedWithBoxFull();
+  w.remote.refuse = "no machine in time";
+  await followQueued(w, job.id);
+  w.remote.refuse = null;
+  w.state.now += 6 * 60_000;
+  await w.engine.startQueued();
+  await settled();
+  assert.deepEqual(w.remote.named("nextRound").map((c) => c[1]), [`${job.id}:2`, `${job.id}:3`]);
+  assert.equal(next().place.on, "machine");
+  await w.engine.remoteResult(job.id, 3, result()); // (the coordinator reports a run under its key's number)
+  await settled();
+  await follow(w, next().id, "and the docs");
+  assert.equal(w.remote.named("nextRound").at(-1)[1], `${job.id}:4`);
+});
+
+test("box full: a follow-up with uncommitted files, or kept on the box, waits for the box and no machine is asked", async () => {
+  for (const extra of [{}, { onBox: true }, { stayOnBox: true }]) {
+    const { w, job, next } = await finishedWithBoxFull();
+    if (!Object.keys(extra).length) cleanWorktree(w, job, { status: " M src/a.js\n" });
+    await followQueued(w, job.id, extra);
+    await w.engine.startQueued();
+    assert.equal(next().status, "queued", JSON.stringify(extra));
+    assert.equal(w.remote.named("nextRound").length, 0);
+  }
+});
+
+test("a follow-up stopped while a machine is looked for ends stopped, with one result, and is not sent again", async () => {
+  for (const when of ["asking for room", "refused", "accepted"]) {
+    const { w, job, next, sent } = await finishedWithBoxFull();
+    let answers = 0;
+    let stopped;
+    const stop = () => (stopped = w.engine.stopJob(next().id));
+    // (the first "room" is the queue's, before the round is taken out of the line: the second is the placing's own)
+    // (a stop's clean-up waits for the placing to let go of the session, so only its record is awaited here)
+    if (when === "asking for room") {
+      w.remote.room = async () => {
+        if (++answers === 2) {
+          const { id } = next();
+          void stop();
+          await settled(() => w.job(id).status === "stopped");
+        }
+        return "yes";
+      };
+    }
+    else {
+      w.remote.nextRound = async (round) => {
+        await stop(); // (on a machine by now: asked through it)
+        return when === "refused" ? { accepted: false, why: "no machine in time" } : { accepted: true, sessionId: round.childSessionID };
+      };
+    }
+    await followQueued(w, job.id);
+    await w.engine.startQueued();
+    await settled();
+    assert.equal((await stopped)?.ok, true, when);
+    assert.equal(rounds(w, job).length, 1, when);
+    assert.equal(sent(), 0, when);
+    if (when === "accepted") {
+      assert.deepEqual(w.remote.named("stop").length > 0, true, when);
+      continue; // the machine's result ends it
+    }
+    await settled();
+    assert.equal(next().status, "stopped", when);
+    assert.equal(texts(w).length, 2, when);
+  }
+});
+
+test("restart while a follow-up is being placed: it is never an eleventh on the box", async () => {
+  for (const [at, refuse] of [["before the place", null], ["before the place", "no"], ["after the place", null], ["after the place", "no"]]) {
+    const label = `${at}, ${refuse ? "refused" : "accepted"}`;
+    const { w, job, next, sent } = await finishedWithBoxFull();
+    w.remote.roomAnswer = "no";
+    await followQueued(w, job.id);
+    w.remote.roomAnswer = "yes";
+    w.state.now += 6 * 60_000;
+    const nextRound = w.remote.nextRound;
+    let restart;
+    if (at === "before the place") restart = killAt(w, (jobs) => jobs.some((j) => j.continues && j.place));
+    else {
+      w.remote.nextRound = async () => Promise.reject(new Error("killed"));
+      restart = killAt(w, (jobs) => jobs.some((j) => j.continues && j.status === "failed"));
+    }
+    await w.engine.startQueued().catch(() => {});
+    await settled();
+    assert.deepEqual([next().status, next().launchState, next().noSlot], ["running", "creating", true], label);
+    w.remote.nextRound = nextRound;
+    w.remote.refuse = refuse;
+    restart();
+    await w.engine.reconcileV2();
+    await settled();
+    if (at === "before the place" && !refuse) {
+      // (it went back in line, and is asked about again after the usual pause)
+      w.state.now += 6 * 60_000;
+      await w.engine.startQueued();
+      await settled();
+    }
+    assert.equal(onBox(w), DEFAULT_MAX_RUNNING_JOBS, label);
+    assert.equal(sent(), 0, label);
+    assert.equal(rounds(w, job).length, 1, label);
+    assert.deepEqual([next().status, next().place?.on, next().noSlot], refuse ? ["queued", undefined, undefined] : ["running", "machine", undefined], label);
+  }
+});
+
+test("a follow-up refused twice and then run on the box: the round after it asks under a number never used", async () => {
+  const { w, job, next } = await finishedWithBoxFull();
+  w.remote.refuse = "no machine in time";
+  await followQueued(w, job.id);
+  w.state.now += 6 * 60_000;
+  await w.engine.startQueued();
+  await settled();
+  w.job("box0").status = "done";
+  await w.engine.startQueued(); // (a slot: asked once more, as any round on the box, then run there)
+  await settled();
+  const round = next();
+  assert.deepEqual([round.status, round.place], ["running", undefined]);
+  const used = w.remote.named("nextRound").map((c) => Number(c[1].split(":")[1]));
+  w.timelines.set(round.childSessionID, [{ type: "user", id: round.launch.messageId }]);
+  w.say(round.childSessionID, "Did the lexer.");
+  w.finish(round.childSessionID, "succeeded", w.state.now + 10);
+  await settleV2Job(w.job(round.id), w.deps);
+  await settled();
+  w.remote.refuse = null;
+  await follow(w, round.id, "and the docs");
+  const asked = Number(w.remote.named("nextRound").at(-1)[1].split(":")[1]);
+  assert.ok(asked > Math.max(...used), `asked ${asked} after ${used}`);
+});
+
+test("box full, own server only: a box task's follow-up starts on the server", async () => {
+  const { remote, machines } = realRemote();
+  const w = world({ remote });
+  w.deps.listModels = async () => MODELS;
+  w.engine = w.newEngine();
+  const job = await start(w, { model: CLAUDE }); // (the server has no place yet: it runs on the box)
+  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]);
+  w.say(job.childSessionID, "Rewrote the tokenizer.");
+  w.finish(job.childSessionID, "succeeded");
+  await settleV2Job(w.job(job.id), w.deps);
+  await settled();
+  cleanWorktree(w, w.job(job.id));
+  fill(w);
+  machines.room = 1;
+  await followQueued(w, job.id);
+  const [round, ...more] = rounds(w, job);
+  assert.deepEqual([round.status, round.place?.on, more.length], ["running", "machine", 0]);
+  assert.deepEqual(machines.submits.map((s) => [s.server.id, s.params.session.id]), [["srv1", round.childSessionID]]);
+  assert.equal(onBox(w), DEFAULT_MAX_RUNNING_JOBS);
+});
