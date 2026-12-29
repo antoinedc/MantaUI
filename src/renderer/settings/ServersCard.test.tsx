@@ -450,3 +450,47 @@ describe("Remove", () => {
     expect(button("Remove alpha")!.disabled).toBe(false);
   });
 });
+
+describe("an own server's tasks at once", () => {
+  const field = () => rowOf("two").querySelector<HTMLInputElement>("#limit-two-tasks");
+  const status = () => rowOf("two").querySelector("#limit-two-tasks-status")!.textContent;
+  async function save(value: string) {
+    const el = field()!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => void el.form!.requestSubmit());
+    await h!.flush();
+  }
+  const two = (over: Partial<ServerRow> = {}) => row("two", { places: 4, memoryPlaces: 4, maxTasks: null, ...over });
+  const MEMORY = "Its memory is enough for only 4 tasks at once, so it runs no more than that.";
+
+  it("shows what its memory allows until set, saves for that server, and says when memory holds it back", async () => {
+    const set = vi.fn(async (_key: string, value: number, _id?: string) => {
+      box.box.list = listOf([two({ maxTasks: value, places: Math.min(value, 4) })]);
+      return { ok: true };
+    });
+    const box = await open(listOf([two()]), { serversSetLimit: set });
+    expect(field()!.value).toBe("4");
+    await save("2");
+    expect(set.mock.calls).toEqual([["serverTasks", 2, "two"]]);
+    expect([field()!.value, status()]).toEqual(["2", "Saved"]);
+    expect(rowOf("two").textContent).toContain("0 of 2 tasks running");
+    expect(rowOf("two").textContent).not.toContain("Its memory is enough");
+    await save("9");
+    expect(rowOf("two").textContent).toContain("0 of 4 tasks running");
+    expect(rowOf("two").textContent).toContain(MEMORY);
+  });
+
+  it("says why a save failed", async () => {
+    await open(listOf([two()]), { serversSetLimit: async () => ({ ok: false, code: "failed", message: "Manta could not save this limit. Try again." }) });
+    await save("2");
+    expect(status()).toBe("Manta could not save this limit. Try again.");
+  });
+
+  it("has no field on an older box, which can't save one", async () => {
+    await open(listOf([row("two")]));
+    expect(field()).toBeNull();
+  });
+});

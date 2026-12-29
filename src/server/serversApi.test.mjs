@@ -37,8 +37,8 @@ test("a row carries what the server says of itself, in the order added; what is 
   const { canAdd, servers: rows } = await servers.list();
   assert.equal(canAdd, true);
   assert.deepEqual(rows, [
-    { id: "s1", name: "box-two", addedAt: 5, addId: "a1", state: "ready", running: 1, places: 4, cpuPct: 100, memUsedPct: 63, diskFreeGb: 40, unsaved: ["Fix it"] },
-    { id: "later", name: "box-two", addedAt: 9, addId: "a1", state: "unreachable", since: 3, until: 8, running: 1, places: null, cpuPct: null, memUsedPct: null, diskFreeGb: null, unsaved: ["Fix it"] },
+    { id: "s1", name: "box-two", addedAt: 5, addId: "a1", state: "ready", running: 1, places: 4, memoryPlaces: 4, maxTasks: null, cpuPct: 100, memUsedPct: 63, diskFreeGb: 40, unsaved: ["Fix it"] },
+    { id: "later", name: "box-two", addedAt: 9, addId: "a1", state: "unreachable", since: 3, until: 8, running: 1, places: null, memoryPlaces: null, maxTasks: null, cpuPct: null, memUsedPct: null, diskFreeGb: null, unsaved: ["Fix it"] },
   ]);
   const [bare] = (await api({ views: [view({ readings: null })] }).servers.list()).servers;
   assert.deepEqual([bare.places, bare.cpuPct, bare.memUsedPct, bare.diskFreeGb], [null, null, null, null]);
@@ -236,4 +236,23 @@ test("the sandbox time calls are the report's", async () => {
   const { servers } = api({ sandboxTime });
   assert.deepEqual([await servers.time(), await servers.timeSteps({ id: "j1" })], ["time", "steps"]);
   assert.deepEqual(asked, [{ id: "j1" }]);
+});
+
+test("a row's places are the user's number, or what its memory allows when that is less", async () => {
+  const rows = (await api({ views: [view({ maxTasks: 2 }), view({ id: "s2", addedAt: 6, maxTasks: 9 })] }).servers.list()).servers;
+  assert.deepEqual(rows.map((r) => [r.places, r.memoryPlaces, r.maxTasks]), [[2, 4, 2], [4, 4, 9]]);
+});
+
+test("a server's number is saved for that server and the list is told; a failed save says so", async () => {
+  const asked = [];
+  const { servers } = api({ setMaxTasks: async (id, value) => (asked.push([id, value]), { ok: true }), setTaskLimit: async () => assert.fail("not the box's"), setFreestyleLimit: async () => assert.fail("not Freestyle's") });
+  assert.deepEqual(await servers.setLimit({ key: "serverTasks", value: 2, id: "s1" }), { ok: true });
+  assert.deepEqual(asked, [["s1", 2]]);
+  const broken = api({
+    setMaxTasks: async () => {
+      throw new Error("disk");
+    },
+  });
+  const answer = await broken.servers.setLimit({ key: "serverTasks", value: 2, id: "s1" });
+  assert.deepEqual([answer.ok, answer.code], [false, "failed"]);
 });

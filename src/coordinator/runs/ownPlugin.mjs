@@ -1,7 +1,8 @@
 // The user's own servers beside Freestyle (`main.mjs` loads this as its `plugin` when there is one): one set of task machines per
 // server, each `plugin.mjs` with its own state file over `machines/ownServer.mjs`, and a small chooser above. Freestyle keeps its
-// own set, file, limits and spend; a server has none of those. A server that is silent for 10 minutes loses its running tasks; one
-// that was removed loses them at once, and is forgotten, its file and its line here, once their results are delivered.
+// own set, file, limits and spend; a server has no spend, and no limit but the user's number of tasks (`maxTasks`, sent with each
+// launch). A server that is silent for 10 minutes loses its running tasks; one that was removed loses them at once, and is
+// forgotten, its file and its line here, once their results are delivered.
 //
 // `config.machines.own`: { servers: [{ id, address }], listed: the ids the box lists now, or null when its list can't be read,
 // lostMs?, acquireMs? }. The way to a server is the server process's (`events.serverCommand`).
@@ -72,7 +73,7 @@ export function createPlugin(args) {
     writeFileSync(`${index}.tmp`, JSON.stringify(known), { mode: 0o600 });
     renameSync(`${index}.tmp`, index);
   };
-  function setOf({ id, address }) {
+  function setOf({ id, address, maxTasks }) {
     if (known[id] !== address) {
       known = { ...known, [id]: address };
       writeKnown();
@@ -81,11 +82,13 @@ export function createPlugin(args) {
     if (set) {
       // (a repair may have moved where the server reaches this box: read at its next enrolment)
       set.machines.url = set.address = address;
+      // (refuses a new machine beyond it, two at once too; a kept one is woken above it)
+      if (maxTasks) set.settings.maxNewMachines = maxTasks;
       return set;
     }
     const call = (argv, stdin, options = {}) => events.serverCommand({ serverId: id, argv, stdin, ...options });
     const provider = createOwnServerProvider({ call, box: base.box, log });
-    const settings = { projects: {}, maxMachines: Infinity, dailyUsd: Infinity };
+    const settings = { projects: {}, maxMachines: Infinity, maxNewMachines: maxTasks || Infinity, dailyUsd: Infinity };
     const machines = { url: address, box: base.box, home: base.home, releaseRoot: base.releaseRoot, stateFile: join(dirname(base.stateFile), `coordinator-machines-own-${id}.json`), settings, acquireMs: own.acquireMs ?? ACQUIRE_MS };
     set = { id, address, machines, provider, settings, plugin: create({ ...args, provider, config: { ...config, machines } }) };
     sets.set(id, set);
@@ -215,12 +218,14 @@ export function createPlugin(args) {
       await recipe(set, projectId, repoDir);
       return set.plugin.prepare({ projectId, repoDir });
     },
-    /** A server's: → also `room`, how many more it takes now. Throws when it is silent. */
+    /** A server's: → also `room`, how many more it takes now, and `taken`, the runs holding a place there. Throws when it is silent. */
     async capacity(projectId, server) {
       if (!server) return main.capacity(projectId);
       const set = setOf(server);
       const { machines } = await set.plugin.capacity(projectId);
-      return { machines, spentUsd: 0, room: (await set.provider.room()).more };
+      const room = (await set.provider.room()).more;
+      const taken = Object.values(set.plugin.records()).filter((r) => r.state !== "paused").map((r) => r.runKey);
+      return { machines, spentUsd: 0, room, taken };
     },
     admit(submission) {
       const { server, ...rest } = submission;
@@ -246,7 +251,7 @@ export function createPlugin(args) {
       if (login) logins.set(jobOf(key), login);
       // a server without room is not a start that failed: the server's process must be able to tell
       const full = (e) => {
-        if (set.provider.refusal(e) === "busy") throw new BadInput("full", e.message);
+        if (set.provider.refusal(e) === "busy" || /limit of \d+ task machines/.test(e.message)) throw new BadInput("full", e.message);
         throw e;
       };
       const row = store.getRun(key);

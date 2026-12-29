@@ -1362,7 +1362,7 @@ export interface Api {
   /** Answers as soon as the removal has begun; the end arrives through the list. */
   serversRemove(id: string): Promise<ServersRemoved | ServersError>;
   /** Saves one limit the user set on the page. */
-  serversSetLimit(key: LimitKey, value: number): Promise<ServersSaved | ServersError>;
+  serversSetLimit(key: LimitKey, value: number, serverId?: string): Promise<ServersSaved | ServersError>;
   /** Where sandbox time goes, and one task step by step (`src/server/sandboxTime/`). */
   serversTime(): Promise<SandboxTime | ServersError>;
   serversTimeSteps(id: string): Promise<TimeSteps | ServersError>;

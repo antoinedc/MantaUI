@@ -124,6 +124,31 @@ async function boxWith(t, options = {}) {
   return { get box() { return box; }, url: `http://127.0.0.1:${http.address().port}`, post, code, join: join_, poll, download, restart, file, port: () => http.address().port, cacheDir: join(dir, "cache") };
 }
 
+test("a server's number of tasks is kept with its record, across a restart, and goes with the server", async (t) => {
+  const w = await boxWith(t);
+  const { serverId, credential } = await w.join();
+  await w.poll(credential);
+  assert.equal(w.box.list()[0].maxTasks, null);
+  assert.deepEqual(await w.box.setMaxTasks(serverId, 2), { ok: true });
+  assert.equal(w.restart().list()[0].maxTasks, 2);
+  assert.equal((await w.box.setMaxTasks(serverId, 0)).code, "invalid");
+  assert.equal((await w.box.setMaxTasks(serverId, 1.5)).code, "invalid");
+  assert.equal(w.box.list()[0].maxTasks, 2);
+  assert.equal((await w.box.setMaxTasks("srv-none", 2)).code, "not_found");
+});
+
+test("removing a silent server removes its number", async (t) => {
+  let time = 1_000_000;
+  const w = await boxWith(t, { now: () => time });
+  const { serverId, credential } = await w.join();
+  await w.poll(credential);
+  await w.box.setMaxTasks(serverId, 2);
+  time += 10 * 60_000;
+  await w.box.remove(serverId);
+  assert.ok(!readFileSync(w.file, "utf8").includes("maxTasks"));
+  assert.equal((await w.box.setMaxTasks(serverId, 3)).code, "not_found");
+});
+
 const stored = async (file, text) => {
   for (let i = 0; i < 500 && !readFileSync(file, "utf8").includes(text); i++) await new Promise((r) => setTimeout(r, 10));
   assert.ok(readFileSync(file, "utf8").includes(text), `${text} was not stored`);

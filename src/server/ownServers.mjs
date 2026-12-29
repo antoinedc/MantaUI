@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { addressOf } from "../coordinator/workers/gateway.mjs";
 import { perMinute } from "../coordinator/workers/limits.mjs";
 import { packRelease, releaseId } from "../coordinator/machines/images.mjs";
+import { limitError } from "../shared/limits.mjs";
 import { statePath } from "../shared/paths.mjs";
 import { writeJsonAtomic } from "./jsonStore.mjs";
 import { respondSafe500 } from "./safeApiError.mjs";
@@ -281,6 +282,24 @@ export function createOwnServers({
     return { ok: true };
   }
 
+  /** The user's number of tasks at once for a server, kept on its row (so it goes with it). */
+  async function setMaxTasks(serverId, value) {
+    const invalid = limitError("serverTasks", value);
+    if (invalid) return { ok: false, code: "invalid", message: invalid };
+    const server = load().servers.find((s) => s.id === serverId);
+    if (!server) return { ok: false, code: "not_found", message: "There is no such server." };
+    const before = server.maxTasks;
+    server.maxTasks = value;
+    try {
+      await save();
+    } catch (e) {
+      server.maxTasks = before;
+      throw e;
+    }
+    changed();
+    return { ok: true };
+  }
+
   /** A server being removed has called: told to clean itself when it has nothing to do, then dropped. A failure is kept for the app. */
   async function clean(server) {
     const state = of(server.id);
@@ -491,6 +510,7 @@ export function createOwnServers({
     /** The server is one heard from just now. */
     reachable: (serverId) => now() - (live.get(serverId)?.heardAt ?? -Infinity) <= HEARD_MS,
     remove,
+    setMaxTasks,
     /** Ends the held polls (a restart must not wait for them). */
     wakeAll: () => live.forEach((state) => state.wake?.()),
     /** Every row's id, those that never called among them. Throws when the list can't be read: that is not "all removed". */
@@ -501,7 +521,7 @@ export function createOwnServers({
         .servers.filter((s) => !s.join?.first)
         .map((s) => {
           const state = contact(s);
-          return { id: s.id, hostname: s.hostname, addedAt: s.addedAt, address: s.address ?? null, addId: s.addId ?? null, contact: state, silentSince: state === "silent" ? silentSince(s) : null, removing: !!s.removing, cleanFailed: !!s.cleanFailed, ...pick(live.get(s.id)) };
+          return { id: s.id, hostname: s.hostname, addedAt: s.addedAt, address: s.address ?? null, addId: s.addId ?? null, contact: state, silentSince: state === "silent" ? silentSince(s) : null, removing: !!s.removing, cleanFailed: !!s.cleanFailed, maxTasks: s.maxTasks ?? null, ...pick(live.get(s.id)) };
         }),
     /** The joins under way: the server has not yet called with what this join gave it. */
     adding: () => load().servers.filter((s) => s.join).map((s) => ({ addId: s.join.addId, name: s.hostname, again: !s.join.first })),

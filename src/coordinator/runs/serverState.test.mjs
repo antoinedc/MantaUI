@@ -107,3 +107,11 @@ test("two failed starts in a row rest a server for 15 minutes; a start between t
   starts.started("s", false); // the one task that tries it again fails: rested again
   assert.equal(starts.restingUntil("s"), now + 15 * 60_000);
 });
+
+test("a server set to 2 takes no third task; fewer is ready; an unedited one is as before; memory's count still applies above the number", () => {
+  assert.deepEqual(state(server({ maxTasks: 2 }), { running: 2 }), { state: "full" });
+  assert.deepEqual(state(server({ maxTasks: 2 }), { running: 1 }), { state: "ready" });
+  assert.deepEqual(state(server({ maxTasks: null }), { running: 2 }), { state: "ready" });
+  assert.deepEqual(state(server({ maxTasks: 20, readings: readings({ running: 10 }) }), { running: 10 }), { state: "full" });
+  assert.equal(state(server({ maxTasks: 20, readings: readings({ memoryAvailable: 0.5 * GB }) }), { running: 0 }).reason, "low_memory");
+});

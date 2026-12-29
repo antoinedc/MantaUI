@@ -5,6 +5,8 @@ import { MIN_MAX_RUNNING_JOBS } from "./jobLimit.mjs";
 
 export const LIMITS = Object.freeze({
   maxRunningJobs: { min: MIN_MAX_RUNNING_JOBS, max: 100, whole: true },
+  // one of the user's own servers (`servers:setLimit` with its id); no share is set aside there, so 1 is allowed
+  serverTasks: { min: 1, max: 100, whole: true },
   maxMachines: { min: 1, max: 100, whole: true },
   dailyUsd: { min: 1, max: 1000, whole: false },
 });

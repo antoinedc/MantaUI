@@ -24,6 +24,10 @@ export interface ServerRow {
   running: number;
   /** Unknown numbers are `null`, never 0. */
   places: number | null;
+  /** How many its memory allows; `places` is never more. Missing: the box is older. */
+  memoryPlaces?: number | null;
+  /** The user's number for it; `null`: never set. Missing: the box is older and it can't be set. */
+  maxTasks?: number | null;
   cpuPct: number | null;
   memUsedPct: number | null;
   diskFreeGb: number | null;

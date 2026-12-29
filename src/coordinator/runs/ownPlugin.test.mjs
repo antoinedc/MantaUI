@@ -470,32 +470,32 @@ test("a server without room fails a submission as full, not as a failed start", 
 
 /** A server with a ready copy of project "p" whose `make` and `wake` answer when the test says. `plain`: one set of machines with no
  *  limit of its own, as Freestyle's is. */
-async function slowServer(t, { plain = false, extra = {}, home } = {}) {
+async function slowServer(t, { plain = false, quick = false, extra = {}, home } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-ownc-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const repo = project(t, [["package-lock.json"]]);
   const rows = new Map();
   const workspaces = new Map();
   const held = {}; // verb → answers it
-  const w = { asked: [], workspaces };
+  const w = { asked: [], workspaces, room: 1 };
   let plugin;
-  let workerId;
+  const workerIds = [];
   const serverCommand = async ({ argv: [verb, name, ...rest] }) => {
     w.asked.push(verb);
     if (verb === "make" || verb === "wake") {
-      await new Promise((resolve) => (held[verb] = resolve));
+      if (!quick) await new Promise((resolve) => (held[verb] = resolve));
       workspaces.set(name, { name, image: verb === "make" ? rest[1] : workspaces.get(name).image, state: "made" });
     }
     if (verb === "prepare") w.image = rest[1];
-    if (verb === "start" || verb === "wake") plugin.worker("online", workerId); // its worker says hello
+    if (verb === "start" || verb === "wake") for (const id of workerIds) plugin.worker("online", id); // its worker says hello
     if (verb === "rest") workspaces.get(name).state = "resting";
     if (verb === "remove") workspaces.delete(name);
-    return { ok: true, room: 1, images: w.image ? [{ name: w.image, setup: "true" }] : [], workspaces: [...workspaces.values()], workspace: workspaces.get(name) ?? null };
+    return { ok: true, room: w.room, images: w.image ? [{ name: w.image, setup: "true" }] : [], workspaces: [...workspaces.values()], workspace: workspaces.get(name) ?? null };
   };
   const server = { id: "s1", address: "https://box.example" };
   const machines = { url: server.address, box: "box-1", releaseRoot: repo, stateFile: join(dir, "machines.json"), settings: { projects: { p: { setup: "true" } }, maxMachines: 3, dailyUsd: 30 } };
   const args = {
-    core: { linkState: () => "online", addWorker: (x) => (workerId = x.id), worker: () => {}, command: () => {} },
+    core: { linkState: () => "online", addWorker: (x) => void workerIds.push(x.id), worker: () => {}, command: () => {} },
     store: { getRun: (key) => structuredClone(rows.get(key)), putRun: (row) => void rows.set(row.key, structuredClone(row)), getResult: () => null, liveRuns: () => [], runBrief: () => null, tx: (work) => work() },
     gateway: { mintEnrol: () => ({ code: "code" }) },
     events: { serverCommand, emit: () => {} },
@@ -538,7 +538,15 @@ async function slowServer(t, { plain = false, extra = {}, home } = {}) {
     await w.until(() => run.done);
     return early;
   };
-  w.pause = (key) => plugin.result({ key, git: CLEAN_GIT });
+  /** A launch as the box sends it: `maxTasks` is the user's number for the server, null when never edited. */
+  w.start = async (key, maxTasks) => {
+    const [jobId, attempt = "1"] = key.split(":");
+    rows.set(`${jobId}:${attempt}`, { key: `${jobId}:${attempt}`, run: { status: "queued" }, params: { projectId: "p", limits: { ceilingMs: 3_600_000 }, workdir: { localPath: repo }, session: { prompt: { messageId: "m", text: "go" } } } });
+    plugin.admit({ jobId, attempt: Number(attempt), server: { ...server, maxTasks } });
+    await plugin.submitted(`${jobId}:${attempt}`, { token: "login" });
+  };
+  w.plugin = plugin;
+  w.pause = (key, git = CLEAN_GIT) => plugin.result({ key, git });
   w.count = (verb) => w.asked.filter((v) => v === verb).length;
   return w;
 }
@@ -590,4 +598,47 @@ test("a follow-up that wakes its workspace has 2 minutes too", async (t) => {
   await w.pause("job:1");
   assert.equal(await w.answer(w.submit("job:2"), "wake", 119_000), undefined);
   assert.deepEqual([w.count("make"), w.count("wake"), w.count("start"), w.workspaces.size], [1, 1, 1, 1]);
+});
+
+const full = (e) => e.code === "full" && /limit of \d/.test(e.message);
+
+test("a server set to 2 takes no third task; lowering the number stops no running task", async (t) => {
+  const w = await slowServer(t, { quick: true });
+  await w.start("a", 2);
+  await w.start("b", 2);
+  await assert.rejects(w.start("c", 2), full);
+  await w.pause("a:1");
+  await w.start("c", 2); // a place is free again
+  const stopped = w.count("rest") + w.count("remove");
+  await assert.rejects(w.start("d", 1), full);
+  assert.equal(w.count("rest") + w.count("remove"), stopped);
+  assert.equal(w.plugin.servers().s1.running, 2);
+});
+
+test("the number is for new tasks: one with its work on the server resumes above it, memory permitting", async (t) => {
+  const w = await slowServer(t, { quick: true });
+  const unsaved = { commits: 1, delivered: false, uncommitted: { count: 0, paths: [] } };
+  await w.start("a", 2);
+  await w.start("b", 2);
+  await w.pause("a:1", unsaved);
+  await w.start("a:2", 1);
+  assert.equal(w.plugin.servers().s1.running, 2);
+  await assert.rejects(w.start("c", 1), full);
+  await w.pause("a:2", unsaved);
+  w.room = 0; // short of memory
+  await assert.rejects(w.start("a:3", 1), /has no room/);
+});
+
+test("capacity says which runs hold a place there", async (t) => {
+  const w = await slowServer(t, { quick: true });
+  await w.start("a", 2);
+  await w.start("b", 2);
+  await w.pause("a:1");
+  assert.deepEqual((await w.plugin.capacity("p", { id: "s1", address: "https://box.example" })).taken, ["b:1"]);
+});
+
+test("a server the user never edited has no limit of the box's own", async (t) => {
+  const w = await slowServer(t, { quick: true });
+  for (const job of ["a", "b", "c", "d"]) await w.start(job, null);
+  assert.equal(w.plugin.servers().s1.running, 4);
 });

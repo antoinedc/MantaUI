@@ -16,7 +16,7 @@ const unused = (reason, more = {}) => ({ state: "unused", reason, ...more });
 
 /**
  * `s`: what the box knows of it (`ownServers.list()`): { removing, cleanFailed, contact, silentSince, updating, updateFailed,
- * wallsFailedSince, readings }. `facts`: { now, running and lostAt (the coordinator's), copies (project copies being made there),
+ * wallsFailedSince, readings, maxTasks (the user's number for it, or null) }. `facts`: { now, running and lostAt (the coordinator's), copies (project copies being made there),
  * startsUntil (resting after failed starts) }. → { state, reason?, since?, until? }; the first row that applies.
  */
 export function serverState(s, { now, running = 0, lostAt, copies = 0, startsUntil } = {}) {
@@ -33,6 +33,7 @@ export function serverState(s, { now, running = 0, lostAt, copies = 0, startsUnt
   if (r.memoryAvailable < GB) return unused("low_memory");
   if (startsUntil > now) return unused("starts_failed", { until: startsUntil });
   if (r.running >= r.max) return { state: copies > 0 && r.running - copies < r.max ? "preparing" : "full" };
+  if (s.maxTasks && running >= s.maxTasks) return { state: "full" };
   return { state: "ready", ...(s.updateFailed ? { reason: "update_failed" } : {}) };
 }
 

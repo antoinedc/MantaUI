@@ -16,9 +16,10 @@ const GB = 1e9;
 const percent = (share) => Math.min(100, Math.max(0, Math.round(share * 100)));
 
 /** A row as the app reads it, of `workers.servers()`'s view. With no contact the last readings are stale: unknown. */
-function rowOf({ id, hostname, addedAt, addId, state, reason, since, until, running, unsaved, contact, readings }) {
+function rowOf({ id, hostname, addedAt, addId, state, reason, since, until, running, unsaved, contact, readings, maxTasks = null }) {
   const r = contact === "heard" ? readings : null;
   const known = (value, of) => (r && Number.isFinite(value) ? of(value) : null);
+  const memoryPlaces = known(r?.max, (n) => n);
   return {
     id,
     name: hostname,
@@ -29,7 +30,9 @@ function rowOf({ id, hostname, addedAt, addId, state, reason, since, until, runn
     ...(since === undefined ? {} : { since }),
     ...(until === undefined ? {} : { until }),
     running,
-    places: known(r?.max, (n) => n),
+    places: memoryPlaces === null ? null : Math.min(memoryPlaces, maxTasks ?? memoryPlaces),
+    memoryPlaces,
+    maxTasks,
     cpuPct: known(r?.load / r?.cores, percent),
     memUsedPct: known(1 - r?.memoryAvailable / r?.memoryTotal, percent),
     diskFreeGb: known(r?.diskFree, (n) => Math.floor(n / GB)),
@@ -144,8 +147,9 @@ export function createServersApi({ ownServers, views, box, sandboxes, setFreesty
       }
     },
     /** A limit the user set on the page. The app's call only: no tool, and no task on a machine, reaches it. */
-    setLimit: async ({ key, value } = {}) => {
+    setLimit: async ({ key, value, id } = {}) => {
       try {
+        if (key === "serverTasks") return await ownServers.setMaxTasks(id, value);
         return await (key === "maxRunningJobs" ? setTaskLimit(value) : setFreestyleLimit(key, value));
       } catch (e) {
         return failed("setLimit", "Manta could not save this limit. Try again.")(e);
