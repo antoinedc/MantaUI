@@ -238,12 +238,6 @@ test("an accepted task's record differs from a local one only by worktree, branc
   assert.deepEqual(differing, []);
 });
 
-test("a task without a worktree of its own is never offered to a machine", async () => {
-  const w = world();
-  await start(w, { isolation: "none" });
-  assert.equal(w.remote.calls.length, 0);
-});
-
 test("after an accepted launch there is no fallback, even when the window can't be made", async () => {
   const w = world();
   w.deps.newWindow = async () => {
@@ -1090,7 +1084,7 @@ test("a clean-up the coordinator never answers doesn't hold the settle pass: que
   let asked = 0;
   w.remote.remove = () => new Promise(() => asked++); // silent: no answer, ever
   // a task only the box can run, waiting while a slot is free
-  w.jobs.push({ id: "waiting1", name: "waiting", prompt: "Look at it", status: "queued", queuedAt: T0, parentSessionID: PARENT, parentDirectory: REPO, childSessionID: "ses_waiting", completionMessageId: "msg_result", launch: { messageId: "msg_open" }, queued: { input: input({ isolation: "none" }) } });
+  w.jobs.push({ id: "waiting1", name: "waiting", prompt: "Look at it", status: "queued", queuedAt: T0, parentSessionID: PARENT, parentDirectory: REPO, childSessionID: "ses_waiting", completionMessageId: "msg_result", launch: { messageId: "msg_open" }, queued: { input: input({ isolation: "none", onBox: true }) } });
   const dir = await mkdtemp(join(tmpdir(), "delegate-remote-"));
   const storePath = join(dir, "jobs.json");
   await saveJobs(structuredClone(w.jobs), storePath);
@@ -3072,4 +3066,171 @@ test("box full, own server only: a box task's follow-up starts on the server", a
   assert.deepEqual([round.status, round.place?.on, more.length], ["running", "machine", 0]);
   assert.deepEqual(machines.submits.map((s) => [s.server.id, s.params.session.id]), [["srv1", round.childSessionID]]);
   assert.equal(onBox(w), DEFAULT_MAX_RUNNING_JOBS);
+});
+
+// ---- a task that works in the project folder (read-only): a machine only while the folder holds nothing its commit doesn't ----
+
+/** The project folder as git has it: its HEAD and what `status` lists. */
+function folder(w, { head = BASE, status = "" } = {}) {
+  const state = { head, status };
+  const git = w.deps.gitRun;
+  w.deps.gitRun = async (args) => {
+    if (args.includes("status")) return (w.calls.git.push(args.join(" ")), { stdout: state.status });
+    if (args.includes("rev-parse") && args.includes("HEAD")) return { stdout: `${state.head}\n` };
+    return git(args);
+  };
+  w.engine = w.newEngine();
+  return state;
+}
+const readOnly = { isolation: "none" };
+const FOLDER_HEAD = "d".repeat(40);
+const sentRounds = (w) => {
+  const sent = [];
+  const { nextRound } = w.remote;
+  w.remote.nextRound = (job, opts) => (sent.push({ ...job }), nextRound(job, opts));
+  return sent;
+};
+/** A read-only task that ran on the box (a machine turned it down) and finished. */
+async function readOnBox(w) {
+  w.remote.refuse = "the machine limit";
+  w.deps.listModels = async () => MODELS;
+  w.engine = w.newEngine();
+  const job = await start(w, { ...readOnly, model: CLAUDE });
+  w.remote.refuse = null;
+  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]);
+  w.say(job.childSessionID, "Read the parser.");
+  w.finish(job.childSessionID, "succeeded");
+  await settleV2Job(w.job(job.id), w.deps);
+  await settled();
+  assert.equal(w.job(job.id).status, "done");
+  return w.job(job.id);
+}
+async function readOnMachine(w) {
+  const job = await start(w, readOnly);
+  assert.equal(job.place?.on, "machine");
+  await report(w, job, { git: { branch: `${job.name}-${job.id}`, baseSha: BASE, headSha: BASE, delivered: true, commits: 0, uncommitted: { count: 1, paths: ["build.log"] } } });
+  return w.job(job.id);
+}
+
+test("a read-only task goes to a machine from the folder's commit when git status there is empty", async () => {
+  const w = world();
+  folder(w, { head: FOLDER_HEAD });
+  const local = world();
+  local.deps.remote = undefined;
+  const plain = await start(local, readOnly);
+  const job = await start(w, readOnly);
+  assert.equal(job.place?.on, "machine");
+  assert.equal(job.worktree, null);
+  assert.equal(w.calls.create.length + w.calls.addWorktree.length, 0);
+  const [[, , opts]] = w.remote.named("launch");
+  assert.equal(opts.baseCommit, FOLDER_HEAD);
+  assert.equal(opts.prompt, plain.launch.text, "the same words as on the box: nothing about committing");
+  assert.deepEqual(opts.permission.slice(0, -1), plain.permission, "read-only on the machine too");
+  assert.ok(w.calls.git.some((c) => c.includes("status --porcelain --untracked-files=all")), "untracked files count");
+});
+
+test("a read-only task stays with a folder that holds work in no commit, or that can't be read", async () => {
+  for (const status of ["?? notes.md\n", " M src/a.js\n", null]) {
+    const w = world();
+    folder(w, { status });
+    if (status === null) {
+      const git = w.deps.gitRun;
+      w.deps.gitRun = async (args) => {
+        if (args.includes("status")) throw new Error("git is busy");
+        return git(args);
+      };
+      w.engine = w.newEngine();
+    }
+    const job = await start(w, readOnly);
+    assert.equal(w.remote.calls.length, 0, String(status));
+    assert.equal(job.place, undefined);
+    assert.equal(job.executionDirectory, REPO);
+  }
+});
+
+test("a read-only task a machine turns down runs in the folder", async () => {
+  const w = world();
+  w.remote.refuse = "the machine limit";
+  const job = await start(w, readOnly);
+  assert.equal(w.remote.named("launch").length, 1);
+  assert.deepEqual([job.place, job.worktree, job.executionDirectory, w.calls.addWorktree.length, w.calls.send.length], [undefined, null, REPO, 0, 1]);
+});
+
+test("the Architect's read-only task is never offered to a machine", async () => {
+  const w = handedOffWorld();
+  await start(w, { ...readOnly, agent: "agent-architect", specialist: true, architect: { mode: "plan" }, autonomy: { load: async () => POLICY, check: () => null }, model: MODEL });
+  assert.equal(w.remote.calls.length, 0);
+});
+
+test("a read-only task's result from a machine names no branch, no files and nothing kept there", async () => {
+  const w = world();
+  const job = await readOnMachine(w);
+  assert.deepEqual([job.status, job.branch, job.filesChanged, job.place.note, job.place.onlyThere], ["done", null, null, undefined, false]);
+  assert.equal(texts(w).length, 1);
+});
+
+test("a later round of a read-only machine task starts from the folder's commit of now", async () => {
+  const w = world();
+  const state = folder(w);
+  const job = await readOnMachine(w);
+  state.head = FOLDER_HEAD;
+  const sent = sentRounds(w);
+  const round = await follow(w, job.id);
+  assert.equal(round.place.on, "machine");
+  assert.deepEqual(sent.map((j) => [j.endHead, j.branch]), [[FOLDER_HEAD, `${job.name}-${job.id}-2`]]);
+  assert.equal(round.branch, undefined, "there is no such branch on the box");
+});
+
+test("a later round the folder or the machine keeps returns to the folder, not to a new worktree", async () => {
+  for (const why of ["dirty", "refused"]) {
+    const w = world();
+    const state = folder(w);
+    const job = await readOnMachine(w);
+    if (why === "dirty") state.status = "?? fresh.md\n";
+    else w.remote.refuse = "the machine limit";
+    const sends = w.calls.send.length;
+    const round = await follow(w, job.id);
+    assert.deepEqual([round.place, round.worktree, round.branch, round.executionDirectory, round.status], [undefined, null, null, REPO, "running"], why);
+    assert.equal(w.remote.named("nextRound").length, why === "dirty" ? 0 : 1);
+    assert.equal(w.calls.addWorktree.length, 0);
+    assert.equal(w.calls.send.length, sends + 1);
+    assert.match(w.calls.send.at(-1).text, /in the project's folder/);
+    assert.doesNotMatch(w.calls.send.at(-1).text, /worktree|branch/);
+  }
+});
+
+test("a follow-up of a read-only box task goes to a machine when the folder is clean, else stays", async () => {
+  for (const status of ["", "?? fresh.md\n"]) {
+    const w = world();
+    const state = folder(w);
+    const job = await readOnBox(w);
+    state.status = status;
+    const round = await follow(w, job.id);
+    if (status) {
+      assert.deepEqual([round.place, round.childSessionID], [undefined, job.childSessionID]);
+      assert.equal(w.remote.named("nextRound").length, 0);
+    } else {
+      assert.equal(round.place?.on, "machine");
+      assert.equal(round.worktree, null);
+      const [[, , { text }]] = w.remote.named("nextRound");
+      assert.match(text, /latest commit/);
+      assert.doesNotMatch(text, /[Cc]ommit your work|your branch/);
+    }
+    assert.equal(w.calls.addWorktree.length, 0);
+  }
+});
+
+test("box full: a waiting read-only task starts on a machine only once its folder is clean", async () => {
+  const w = fullBox(fakeRemote());
+  const state = folder(w, { status: "?? draft.md\n" });
+  const res = await ask(w, readOnly);
+  await settled();
+  assert.equal(w.job(res.job.id).status, "queued");
+  assert.equal(w.remote.named("launch").length, 0);
+  state.status = "";
+  w.state.now += 10 * 60_000;
+  await w.engine.startQueued();
+  await settled();
+  assert.equal(w.job(res.job.id).place?.on, "machine");
+  nothingOnTheBox(w);
 });

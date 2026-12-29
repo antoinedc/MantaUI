@@ -561,6 +561,10 @@ const MACHINE_WHERE_WAS =
   "and if it still doesn't fit, say so in your report.\n" +
   "Add new commits; don't amend or rebase commits already made. " +
   "If a commit holds a secret or private file, don't publish the branch; say so in your result.\n";
+// The same, for a later round of a read-only task, which works in no branch of its own.
+const FOLDER_NOTE = "Folders and files named in earlier rounds may not exist here.";
+const FOLDER_ON_MACHINE = `This round runs on a separate machine, in a fresh copy of the project at its latest commit. ${FOLDER_NOTE}`;
+const FOLDER_ON_BOX = `This round runs on Manta's box, in the project's folder. ${FOLDER_NOTE}`;
 const boxWhere = (worktree, branch) =>
   `You are working in an isolated git worktree at ${worktree}, on branch ${branch}.\n` +
   `Put scratch files in ${taskScratchDir(worktree)}, not /tmp/opencode: your commands' TMPDIR is its tmp/ folder.\n` +
@@ -599,7 +603,7 @@ export function buildJobPrompt({ prompt, worktree, branch, baseLine = "", ceilin
   const autonomySection = typeof autonomy === "string" && autonomy.trim() ? `${autonomy.trim()}\n\n` : "";
   // a specialist's one line on `deliver` (work modes W6): what the user should paste or read is handed over, not left in the transcript
   const deliverLine = specialist ? DELIVER_LINE : "";
-  if (!worktree && !machine) {
+  if (!worktree && (!machine || readOnly)) { // (a read-only task says the same on a machine)
     return (
       head +
       "\n\n---\n" +
@@ -3115,7 +3119,8 @@ export async function compactJobsStore(deps = {}) {
 // A record superseded by a confirmed successor is history, so it also drops what only a continuation or a resume of ITS OWN round could use
 // (`permission`, `basePermission`, `projectPatterns`, `autonomyPolicy` — the successor inherited its own copies) and the progress strip.
 // `permission` is the biggest field in the store (~11 KB a record), but a record whose next round may run on a machine keeps it
-// (`mayUseAMachine`): that machine is made from it, its Manta tools and its "Never" rules included.
+// (`mayUseAMachine`: on a named model, with a worktree or read-only; a routine's read-only run stays on the box): that machine is made
+// from it, its Manta tools and its "Never" rules included.
 // `prompt` and `result` stay: they are the round's own text (the learner and the cards read them).
 const SUPERSEDED_DROPS = ["permission", "basePermission", "projectPatterns", "projectSecrets", "autonomyPolicy", "activity"];
 
@@ -3126,7 +3131,7 @@ const SUPERSEDED_DROPS = ["permission", "basePermission", "projectPatterns", "pr
  */
 export function slimJobRecord(j, superseded = false) {
   if (!j || typeof j !== "object" || !isTerminal(j) || j.launchState !== "running") return j;
-  const mayUseAMachine = offBox(j) || (!!j.worktree && !!j.launch?.model && !j.onBox);
+  const mayUseAMachine = offBox(j) || (!!j.launch?.model && !j.onBox && (!!j.worktree || (j.isolation === "none" && !j.routine)));
   const dropKeys = [...(mayUseAMachine ? [] : ["permission"]), "requeue", ...(superseded ? SUPERSEDED_DROPS : [])].filter((k) => j[k] !== undefined);
   const trimLaunch = j.launch && typeof j.launch === "object" && (j.launch.text !== undefined || j.launch.restore !== undefined);
   if (dropKeys.length === 0 && !trimLaunch) return j;
@@ -3350,7 +3355,7 @@ async function machineRoom(record, deps) {
   const input = record.queued?.input ?? {};
   // (a queued follow-up round belongs to a task on the box, and is judged by what `roundToMachine` reads off its record)
   const round = record.queued?.continuation;
-  const keptHere = round ? input.boxResume || input.stayOnBox || record.onBox : input.isolation !== "worktree" || input.onBox;
+  const keptHere = round ? input.boxResume || input.stayOnBox || record.onBox : (input.isolation !== "worktree" && input.isolation !== "none") || input.onBox;
   const at = (deps.now ?? Date.now)();
   if (keptHere || (machineRefused.get(record.id) ?? 0) > at || notesHeld(record, at)) return "no";
   try {
@@ -4097,6 +4102,7 @@ export async function resumeJob(id, deps = {}) {
           autonomy: autonomy?.text ?? neverLine,
           specialist: peek.specialist === true,
           machine: offBox(peek),
+          readOnly: offBox(peek) && peek.isolation === "none",
         }),
       };
     }
@@ -8691,7 +8697,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     // An agent with isolation "none" works read-only in the parent's own folder: no worktree is made at all.
     const readOnly = input?.isolation === "none";
     // With machines on, the record is written first and the machine asked (`placeTask`); the worktree is made only if the box keeps the task.
-    const placing = deps.remote && input?.isolation === "worktree" && input?.onBox !== true ? await machineBase({ input, parentDirectory, checkout: tracked?.checkout }, deps) : null;
+    const offered = input?.isolation === "worktree" || (readOnly && !input?.architect); // (the Architect's own task stays on the box)
+    const placing = deps.remote && offered && input?.onBox !== true ? await machineBase({ input, parentDirectory, checkout: tracked?.checkout }, deps) : null;
     if (machineOnly && !placing) return { ok: false, error: CAP_ERROR, ...(queuedStub ? { stillQueued: true } : {}) };
     const wt = placing
       ? { worktree: null, branch: null, baseSha: placing.sha, branchedFrom: placing.from, cwd: parentDirectory }
@@ -8883,7 +8890,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     try {
       if (tracked) {
         recordingRequest = true;
-        if (placing) await evidenceCheckout(job, job.baseSha, deps);
+        if (placing && job.executionDirectory === evidenceDirectory(jobId)) await evidenceCheckout(job, job.baseSha, deps);
         await tracked.delivery.jobPrepared(job);
         recordingRequest = false;
       }
@@ -9135,10 +9142,33 @@ async function endEvidence(job, deps) {
   });
 }
 
-/** Where a task on a machine would start: the commit a local worktree would start from, or null (the box's own path says why). */
+/**
+ * The commit of the folder a read-only task reads, when the folder holds nothing else (`git status` empty, untracked files included):
+ * a machine then has what the box has. Else null (logged): the task stays with the folder.
+ */
+async function folderCommit(directory, deps) {
+  try {
+    const git = gitFor(deps);
+    const status = await git(["--no-optional-locks", "-C", directory, "status", "--porcelain", "--untracked-files=all"]);
+    if (String(status?.stdout ?? "").trim()) {
+      console.info(`[delegate] ${directory} holds work in no commit: a read-only task there runs on the box`);
+      return null;
+    }
+    return String((await git(["-C", directory, "rev-parse", "--verify", "--quiet", "HEAD"]))?.stdout ?? "").trim() || null;
+  } catch (e) {
+    console.warn(`[delegate] couldn't read ${directory}; a read-only task there runs on the box:`, e?.message ?? e);
+    return null;
+  }
+}
+
+/** Where a task on a machine would start: a read-only one at its folder's commit, else the commit a local worktree would start from; or null (the box's own path says why). */
 async function machineBase({ input, parentDirectory, checkout }, deps) {
   try {
     if (await startsInFolder(parentDirectory, deps)) return null;
+    if (input?.isolation === "none") {
+      const sha = await folderCommit(checkout?.directory ?? parentDirectory, deps);
+      return sha ? { sha, from: null } : null;
+    }
     if (checkout?.commitSha) return { sha: checkout.commitSha, from: null };
     const git = gitFor(deps);
     const repoRoot = String((await git(["-C", parentDirectory, "rev-parse", "--show-toplevel"]))?.stdout ?? "").trim();
@@ -9467,8 +9497,16 @@ async function endTakenBack(job, deps) {
 
 /** Send a follow-up or resumed round to its task's machine. Turned down, it goes to the box only when nothing is left on a machine. */
 async function startRemoteRound(job, deps, { reconciled = false } = {}) {
+  // a read-only round reads what the project's folder holds now: with work there in no commit, it stays with the folder
+  let stays = null;
+  if (job.isolation === "none" && job.launch.continuation && !job.launch.restore && !reconciled) {
+    const sha = await folderCommit(job.parentDirectory, deps);
+    // (a branch of the round's own: the folder may have left what an earlier round started from. It is on the machine only)
+    if (sha) job = (await patchJob(job.id, { endHead: sha, branch: `${job.name}-${rootJobOf(job)}-${job.attempt}` }, deps)) ?? job;
+    else stays = "its folder holds work in no commit";
+  }
   // a tracked round's receipt: it starts where the last round's commits end
-  if (job.requestTracking && job.launch.continuation && !reconciled) {
+  if (!stays && job.requestTracking && job.launch.continuation && !reconciled) {
     try {
       await evidenceLocks.runExclusive(rootJobOf(job), async () => {
         await evidenceCheckout(job, job.endHead ?? job.baseSha, deps);
@@ -9483,6 +9521,7 @@ async function startRemoteRound(job, deps, { reconciled = false } = {}) {
   await deps.notesTrial?.roundStarted(job);
   // never to a machine without rules; and not to the box instead, whose new session would be made from none
   const res = !hasRules(job) ? { accepted: false, why: NO_RULES }
+    : stays ? { accepted: false, why: stays }
     : deps.remote ? await deps.remote.nextRound(job, { text: job.launch.text }) : { accepted: false, why: NOT_CONNECTED };
   if (!res.accepted) {
     const waiting = job.noSlot ? await requeueRound(job.id, deps) : null;
@@ -9505,7 +9544,7 @@ async function startRemoteRound(job, deps, { reconciled = false } = {}) {
   const now = (deps.now ?? (() => Date.now()))();
   const next = await patchJob(
     job.id,
-    (j) => ({ place: placeFor(j, res.sessionId), childSessionID: res.sessionId, launchState: "running", submittedAt: now, launch: { ...j.launch, restore: undefined }, ...(j.noSlot ? { noSlot: undefined, requeue: undefined } : {}) }),
+    (j) => ({ place: placeFor(j, res.sessionId), childSessionID: res.sessionId, launchState: "running", submittedAt: now, launch: { ...j.launch, restore: undefined }, ...(j.isolation === "none" ? { branch: undefined } : {}), ...(j.noSlot ? { noSlot: undefined, requeue: undefined } : {}) }),
     deps,
     { onlyIf: (j) => j.status === "running" },
   );
@@ -9545,8 +9584,8 @@ async function tellFresh(job, deps) {
   }
 }
 
-/** `branchForMachine` of a task's last round on the box. */
-const machineTipOf = (old, deps) => branchForMachine(old, {
+/** The commit a machine can go on from after a task's last round on the box: `branchForMachine`; a read-only task's is its folder's. */
+const machineTipOf = (old, deps) => old.isolation === "none" ? folderCommit(old.parentDirectory, deps) : branchForMachine(old, {
   git: async (args) => String((await deps.gitRun(args))?.stdout ?? ""),
   pathExists: (p) => pathExistsVia(deps, p),
   stillWorking: () => taskStillWorking(old, deps, { commandsOnly: true }),
@@ -9562,13 +9601,13 @@ const roundMachineModel = async (job, old, deps) =>
  */
 async function roundToMachine(job, old, input, deps) {
   if (!deps.remote || input?.boxResume === true || input?.stayOnBox === true || job.onBox) return null;
-  // (a task on no named model had its rules tidied: with nothing to rebuild them from it goes on here instead of being refused)
-  if (!job.launch.model && !hasRules(job) && !canRebuildRules(old)) return null;
+  // (rules tidied off the record with nothing to rebuild them from: it goes on here instead of being refused)
+  if (!hasRules(job) && !canRebuildRules(old)) return null;
   const tip = await machineTipOf(old, deps);
   if (!tip) return null;
   const root = rootJobOf(job);
   try {
-    if (deps.keptWork && (await deps.keptWork.find(job.parentDirectory, root))) return null; // the machine would start without it
+    if (job.isolation !== "none" && deps.keptWork && (await deps.keptWork.find(job.parentDirectory, root))) return null; // the machine would start without it
   } catch (e) {
     console.warn(`[delegate] the round ${job.id} stays on the box:`, e?.message ?? e);
     return null;
@@ -9590,7 +9629,7 @@ async function roundToMachine(job, old, input, deps) {
     }
     await pinKnowledgeSession(deps, { ...job, childSessionID: sessionId, executionDirectory: job.parentDirectory });
     // (the cleanup a finished task gets: it keeps a folder something is still using)
-    if ((await pathExistsVia(deps, job.worktree)) && !(await cleanupTerminalJobLocked(old, { ...deps, keptWork: undefined })).cleanedUp) return null;
+    if (job.worktree && (await pathExistsVia(deps, job.worktree)) && !(await cleanupTerminalJobLocked(old, { ...deps, keptWork: undefined })).cleanedUp) return null;
   } catch (e) {
     console.warn(`[delegate] the round ${job.id} stays on the box:`, e?.message ?? e);
     return null;
@@ -9606,7 +9645,7 @@ async function roundToMachine(job, old, input, deps) {
       worktree: null,
       executionDirectory: j.requestTracking ? evidenceDirectory(root) : j.parentDirectory,
       endHead: tip,
-      launch: { ...j.launch, model, boxText: j.launch.text, text: [j.launch.text, ON_MACHINE, summary].filter(Boolean).join("\n\n") },
+      launch: { ...j.launch, model, boxText: j.launch.text, text: [j.launch.text, j.isolation === "none" ? FOLDER_ON_MACHINE : ON_MACHINE, summary].filter(Boolean).join("\n\n") },
     }),
     deps,
     { onlyIf: (j) => j.status === "running" },
@@ -9623,16 +9662,17 @@ async function roundToMachine(job, old, input, deps) {
 async function roundToBox(job, why, deps, { reconciled }) {
   if (!job.launch.continuation) return null;
   const jobs = (await (deps.load ?? loadJobs)()) ?? [];
-  if (!allBackFromMachine(jobs, job)) return null;
+  const noTree = job.isolation === "none"; // (read-only: nothing of it is anywhere but the folder)
+  if (!noTree && !allBackFromMachine(jobs, job)) return null;
   const before = jobs.find((j) => j.id === job.continues);
   const fromMachine = offBox(before);
-  const branch = job.branch ?? `${job.name}-${rootJobOf(job)}`;
+  const branch = noTree ? null : job.branch ?? `${job.name}-${rootJobOf(job)}`;
   const sessionId = job.place.boxSession ?? job.childSessionID;
-  let worktree = job.place.boxWorktree;
+  let worktree = noTree ? null : job.place.boxWorktree;
   let session;
   let summary = "";
   try {
-    worktree ??= deriveWorktree({
+    if (!noTree) worktree ??= deriveWorktree({
       repoRoot: String((await deps.gitRun(["-C", job.parentDirectory, "rev-parse", "--show-toplevel"]))?.stdout ?? "").trim(),
       name: branch,
       root: worktreeRootFromEnv(process.env),
@@ -9666,10 +9706,10 @@ async function roundToBox(job, why, deps, { reconciled }) {
       childSessionID: sessionId,
       worktree,
       branch,
-      executionDirectory: worktree,
+      executionDirectory: worktree ?? job.parentDirectory,
       windowIndex: null,
       launchState: "creating",
-      launch: { ...live[at].launch, boxText: undefined, continuation: exists, text: fromMachine ? [text, onBox(worktree), summary].filter(Boolean).join("\n\n") : text },
+      launch: { ...live[at].launch, boxText: undefined, continuation: exists, text: fromMachine ? [text, noTree ? FOLDER_ON_BOX : onBox(worktree), summary].filter(Boolean).join("\n\n") : text },
     };
     await (deps.save ?? saveJobs)(live);
     return live[at];
@@ -9683,12 +9723,12 @@ async function roundToBox(job, why, deps, { reconciled }) {
   if (next.stopRequested || next.pauseRequested) return end();
   if (exists) return runBoxRound(next, session.session?.directory || next.parentDirectory, deps);
   // no session of this task ever ran here: it is made as a first launch makes one
-  const restored = await restoreWorktree(next, deps);
+  const restored = noTree ? { ok: true } : await restoreWorktree(next, deps);
   if (!restored.ok) {
     await finishV2Job(next, "failed", `couldn't send to the job: ${restored.error}`, deps);
     return { ok: false, status: 409, error: `couldn't put that job's worktree back: ${restored.error}` };
   }
-  next = await tellAboutFolder(next, restored, deps);
+  if (!noTree) next = await tellAboutFolder(next, restored, deps);
   if (next.requestTracking) {
     try {
       await deps.requestDelivery.jobPrepared(next);
@@ -9704,7 +9744,7 @@ async function roundToBox(job, why, deps, { reconciled }) {
 /** The end of a round stopped or paused before its message was sent. */
 async function endUnsentRound(job, deps, held) {
   // (a box round ends or parks in its worktree, which the move to a machine removed)
-  const restored = onMachine(job) || (await pathExistsVia(deps, job.worktree)) ? { ok: true } : await restoreWorktree(job, deps);
+  const restored = onMachine(job) || !job.worktree || (await pathExistsVia(deps, job.worktree)) ? { ok: true } : await restoreWorktree(job, deps);
   if (!restored.ok) console.warn(`[delegate] couldn't put the worktree of ${job.id} back: ${restored.error}`);
   if (job.stopRequested) {
     await finishV2Job(job, "stopped", "stopped by user", deps, held);
@@ -9732,6 +9772,7 @@ function keptNote(result) {
 /** Files the task changed: its delivered commits (read on the box) and what it left uncommitted. null when git can't say. */
 async function remoteFilesChanged(job, result, deps) {
   if (Number.isInteger(result.filesChanged)) return result.filesChanged;
+  if (job.isolation === "none") return null;
   const git = result.git;
   const base = git?.baseSha ?? job.baseSha;
   if (!git?.headSha || !base || !git.delivered || typeof deps.gitRun !== "function") return null;
@@ -9795,8 +9836,10 @@ async function remoteResult(jobId, attempt, result, deps) {
   if (end.blocked) await patchJob(job.id, (j) => ({ jobProgress: { ...withLivenessDefaults(j).jobProgress, modelState: "blocked" } }), deps);
   if (end.status === "done") await runEndingGate(job, deps);
   const git = result.git;
-  const note = offBox(job) ? [keptNote(result), result.notSent].filter(Boolean).join("\n") || undefined : undefined;
-  const left = offBox(job) ? leftOnlyThere(result) : undefined;
+  // (a read-only task made nothing: what its machine holds is not work, and no branch of it came back)
+  const reads = job.isolation === "none";
+  const note = offBox(job) ? [reads ? null : keptNote(result), result.notSent].filter(Boolean).join("\n") || undefined : undefined;
+  const left = offBox(job) ? (reads ? false : leftOnlyThere(result)) : undefined;
   // (part of this record never reached the box: no whole-record read may call its repeat safe. A run cancelled before its start did nothing)
   const incomplete = offBox(job) && result.complete === false && result.endCode !== "cancelled-before-start";
   const machine = result.machine ? await machineRecord(job, result.machine, true, deps) : null;
@@ -9812,7 +9855,7 @@ async function remoteResult(jobId, attempt, result, deps) {
       endHead: /^[0-9a-f]{40}$/.test(git?.headSha ?? "") ? git.headSha : null,
       filesChanged: await remoteFilesChanged(job, result, deps),
       failure: offBox(job) ? remoteFailure(job, result) : undefined,
-      fields: { ...(machine ? { machine } : {}), ...(incomplete ? { recordIncomplete: true } : {}), ...(typeof result.note === "string" && result.note ? { cutWarning: result.note } : {}), ...(git?.headSha ? { endHead: git.headSha } : {}), ...(git?.branch ? { branch: git.branch } : {}), place: { ...job.place, ...(note ? { note } : {}), ...(left === undefined ? {} : { onlyThere: left }) } },
+      fields: { ...(machine ? { machine } : {}), ...(incomplete ? { recordIncomplete: true } : {}), ...(typeof result.note === "string" && result.note ? { cutWarning: result.note } : {}), ...(git?.headSha ? { endHead: git.headSha } : {}), ...(git?.branch && !reads ? { branch: git.branch } : {}), place: { ...job.place, ...(note ? { note } : {}), ...(left === undefined ? {} : { onlyThere: left }) } },
     },
   });
   if (!res.ok) throw new Error(`the result of ${job.id} was not stored: ${res.skipped}`);
