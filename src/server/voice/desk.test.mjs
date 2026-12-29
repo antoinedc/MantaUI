@@ -884,3 +884,23 @@ test("no filler behind something Manta is already saying", async () => {
   await c.clock.advance(2000); // the filler falls due while the news is being said
   assert.deepEqual(c.spoken(), [STILL, "Backup finished."]);
 });
+
+test("the bar keeps one project per line and takes up to 1,200 characters; what is spoken stays within 400", async () => {
+  const list = Array.from({ length: 80 }, (_, i) => `Project ${i} merged a fix.`).join("\n");
+  const c = fakeCall({ choices: { q: command("list") }, commands: [{ name: "list", input: {}, sends: false, ack: null, run: async () => ({ say: "Many merged. ".repeat(40), detail: list }) }] });
+  await c.hello();
+  await c.say("q");
+  const [shown] = c.said();
+  assert.match(shown, /Project 0 merged a fix\.\nProject 1 merged a fix\.\n/);
+  assert.ok(shown.length > 1150 && shown.length <= 1200, String(shown.length));
+  assert.ok(c.spoken()[0].length <= 400);
+});
+
+test("a card's kind on the wire is message or left out, never null", async () => {
+  for (const kind of [null, undefined, "answer"]) {
+    const c = fakeCall({ choices: { q: command("card") }, commands: [{ name: "card", input: {}, sends: false, ack: null, run: async (ctx) => (ctx.hold({ kind, title: "Harbor", text: "x", send: async () => ({ outcome: "sent" }) }), {}) }] });
+    await c.hello();
+    await c.say("q");
+    assert.deepEqual(c.sent.find((m) => m.t === "pending"), { t: "pending", id: "p1", title: "Harbor", text: "x", ms: 4000 });
+  }
+});

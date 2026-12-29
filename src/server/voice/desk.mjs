@@ -365,8 +365,9 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
 
   const wordsPending = () => userSpeaking || (!!request && request.state !== "done" && !!wordsOf(request));
 
-  function hold({ kind = "answer", title, text, send: go }, turn, command) {
+  function hold({ kind: asked, title, text, send: go }, turn, command) {
     if (ended || ending) return;
+    const kind = asked === "message" ? "message" : "answer"; // the app rejects a message with any other
     dropHeld("replaced");
     const item = (held = { id: `p${++holdNo}`, kind, title, send: go, due: false, timer: null, turn, command });
     item.timer = clock.setTimeout(() => {
