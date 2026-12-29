@@ -114,7 +114,9 @@ test("'clear all the notes' and 'don't send the notes' send and remove nothing",
   await c.say("Clear all the notes");
   await c.say("Don't send the notes");
   assert.deepEqual(c.dos(), []);
-  assert.deepEqual(c.spoken(), ["I can't clear notes yet.", "Should I send that or not?"]);
+  assert.deepEqual(c.spoken(), ["I can't do that myself. I'm passing it to Harbor's chat.", "Should I send that or not?"]);
+  // the card for the first is taken back by the second
+  assert.deepEqual(c.sent.filter((m) => m.t === "pending_done").map((m) => m.outcome), ["not_sent"]);
 });
 
 test("send_notes names exactly the notes asked for, and says how many went", async () => {

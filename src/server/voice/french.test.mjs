@@ -115,7 +115,9 @@ test("a French call says French sentences: results, what's new, what it can't do
   await c.say("Ouvre Harbor");
   await c.say("Quoi de neuf ?");
   await c.say("Efface les notes");
-  assert.deepEqual(c.spoken(), ["Je m'en occupe. Harbor est ouvert.", "Je regarde. Harbor attend ta réponse, et un autre attend.", "Je ne peux pas encore effacer les notes."]);
+  assert.deepEqual(c.spoken(), ["Je m'en occupe. Harbor est ouvert.", "Je regarde. Harbor attend ta réponse, et un autre attend.", "Je ne peux pas le faire moi-même. Je le passe à la discussion de Harbor."]);
+  assert.equal(c.sent.find((m) => m.t === "pending").text, "Efface les notes");
+  c.window({ t: "dont_send", id: "p1" });
   await c.clock.advance(60_000);
   assert.equal(c.ends()[0].message, "Appel terminé après une minute de silence.");
 });
