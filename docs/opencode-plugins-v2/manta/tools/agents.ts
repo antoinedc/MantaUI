@@ -34,7 +34,7 @@ const draftProps = (): Record<string, Record<string, unknown>> => ({
   instructions: str("The agent's full instructions (Markdown): how it works and what it never does. At most 12,000 characters."),
   useWhen: nullableStr("One line (at most 200 characters): when to hand work to this agent."),
   notFor: nullableStr("One line (at most 200 characters): what not to hand it."),
-  model: nullableStr('A "provider/model" the user approved for agents. Leave it out (Auto) unless the user named one; on an update, leaving it out keeps the current pin.'),
+  model: nullableStr("The model this will run on, as provider/model. Choose it for what the work is (model_list shows what you can use). It is saved and shown to the user. Required for a new agent; on an update, leaving it out keeps the current one. It can't be cleared."),
   color: nullableStr('A colour like "#5A88FF".'),
   trackerDuties: nullableStr('One line (at most 200 characters): the tracker duties this agent can take, comma separated: "sort", "chase", "handle <label name>". A capability; each project decides who actually does a duty. Leave it out unless the user asked.'),
 });
@@ -121,7 +121,7 @@ export const tools: ToolDef[] = [
       "Returns immediately; the result arrives later as a separate message — do not guess it.",
       "When all background slots are busy the box queues the task and starts it by itself; never create a retry schedule for a refused or queued handoff.",
       "To see which tasks you handed off and whether they still run, call `delegate_list`; to end one that is no longer wanted (it also frees its background slot), call `delegate_stop` with its job id; to change what a running one does, send it a message with `delegate_send`. Do these yourself: they work for every task this conversation started, in this part of it or an earlier one.",
-      "Leave `model` empty to use the agent's own model; set it (an approved \"provider/model\") only when the user asks, when a different model family helps independence (for example checking work another model wrote), or when the agent's own model hit a usage limit.",
+      "Leave `model` empty to use the agent's saved model; set it (an approved \"provider/model\") only when the user asks, when a different model family helps independence (for example checking work another model wrote), or when the agent's own model hit a usage limit.",
     ].join(" "),
     input: input(
       {
@@ -136,7 +136,7 @@ export const tools: ToolDef[] = [
             "(same session and branch) instead of starting a new task.",
         ),
         model: str(
-          'Optional: a "provider/model" the user approved for agents, to run this task (or fix round) on instead of the agent\'s own model. ' +
+          'Optional: a "provider/model" the user approved for agents, to run this task (or fix round) on instead of the agent\'s saved model. ' +
             "A fix round keeps the model the task last ran on when this is empty.",
         ),
         effort: str(EFFORT_DESCRIPTION),
