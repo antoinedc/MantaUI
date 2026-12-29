@@ -73,4 +73,77 @@ final class AskPageTests: XCTestCase {
         XCTAssertEqual(AskPage.seenNow(onScreen: ["a"], inFront: false, active: true), [])
         XCTAssertEqual(AskPage.seenNow(onScreen: ["a"], inFront: true, active: false), [])
     }
+
+    private func heldWait(_ id: String) -> ItemWaitView {
+        ItemWaitView(itemId: id, number: 1, project: "harbor", title: "Item", reason: "question", text: "Which?",
+                     since: 5, waitId: id, holdSeq: 3, next: ItemWaitView.Next(kind: "resume"))
+    }
+
+    /// A page with one card question and two questions held on work items.
+    private func heldPage() async -> HomeModel {
+        let model = await page(["mine"])
+        box.needs.itemWaits = [heldWait("itm_line"), heldWait("itm_loose")]
+        box.needs.chatPermissions = [ChatPermissionView(id: "per_1", sessionId: "ses_1", project: "harbor", chatTitle: "Chat",
+                                                        permission: "bash", target: "ls", askedAt: 1)]
+        await model.load()
+        return model
+    }
+
+    private var heldLine: AskLine {
+        var line = line("a", question: "itm_line")
+        line.question?.held = true
+        line.held = ["itm_line"]
+        return line
+    }
+
+    func testTheProjectPageHidesAHeldCardOfALineAndKeepsAnother() async {
+        let model = await heldPage()
+        model.hideLineQuestions(AskPage.questions([heldLine]))
+        XCTAssertEqual(Set(model.shownDecisions.map(\.key)), ["question:mine", "wait:itm_loose:3"])
+    }
+
+    func testASideChatShowsItsOwnCardsAndTheMainChatNoHeldOne() {
+        var both = line("b", question: "mine")
+        both.held = ["itm_line"]
+        XCTAssertEqual(AskPage.lineCards(both), ["mine", "itm_line"])
+        XCTAssertEqual(AskPage.lineCards(heldLine), ["itm_line"])
+        XCTAssertEqual(AskPage.mainCards([both, heldLine, line("c")]), ["mine"])
+    }
+
+    func testAConversationDrawsOnlyItsCardsAndNoOtherRows() async {
+        let model = await heldPage()
+        XCTAssertEqual(model.shownOthers.count, 1)
+        model.showCards(["itm_line"])
+        XCTAssertEqual(model.shownDecisions.map(\.key), ["wait:itm_line:3"])
+        XCTAssertEqual(model.expanded, "wait:itm_line:3")
+        XCTAssertTrue(model.shownOthers.isEmpty)
+    }
+
+    func testAnAnswerInAConversationSettlesTheOneQuestionEverywhere() async throws {
+        let home = await page(["mine"])
+        let chat = HomeModel(scope: "harbor", sender: box.sender(VoiceOutbox(root: root)),
+                             now: { Date(timeIntervalSince1970: 1_000_000) })
+        chat.showCards(["mine"])
+        await chat.load()
+        let card = try XCTUnwrap(chat.shownDecisions.first)
+        let reply = try XCTUnwrap(DecisionReply.of(card, value: "Yes", isChoice: true))
+        // The box no longer lists it once it has the answer.
+        box.onSend = { [box] in box.needs = NeedsYouRead() }
+        await chat.answer(card, reply: reply, shown: "Yes")
+        // The list stops naming it: its done row stays for the visit.
+        chat.showCards([])
+        XCTAssertEqual(chat.shownDecisions.map(\.key), ["question:mine"])
+        XCTAssertTrue(chat.states["question:mine"]?.isDone == true)
+        await home.appeared()
+        XCTAssertTrue(home.decisions.isEmpty)
+        XCTAssertEqual(box.sent.count, 1)
+    }
+
+    func testAQuestionAnsweredElsewhereLeavesTheConversation() async {
+        let model = await page(["mine"])
+        model.showCards(["mine"])
+        box.needs = NeedsYouRead()
+        await model.load()
+        XCTAssertFalse(model.hasNeeds)
+    }
 }

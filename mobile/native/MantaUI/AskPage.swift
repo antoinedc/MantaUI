@@ -19,12 +19,25 @@ enum AskPage {
 
     /// The questions that are a line's: their row stands for them.
     static func questions(_ lines: [AskLine]) -> Set<String> {
-        Set(lines.compactMap(\.question?.id))
+        lines.reduce(into: []) { $0.formUnion(lineCards($1)) }
     }
 
+    /// The cards a side chat shows: its question, and those held on its work items.
+    static func lineCards(_ line: AskLine) -> Set<String> {
+        Set([line.question?.id].compactMap { $0 } + (line.held ?? []))
+    }
+
+    /// The cards the main conversation shows, as the desktop's: its lines' questions, but none held on a work item.
+    static func mainCards(_ lines: [AskLine]) -> Set<String> {
+        Set(lines.compactMap(\.question).filter { $0.held != true }.map(\.id))
+    }
+
+    /// Is this card one of `ids`: a question's own id, or the item a held question is on.
     static func isLineQuestion(_ decision: Decision, _ ids: Set<String>) -> Bool {
-        guard case .question(let question) = decision.source else { return false }
-        return ids.contains(question.id)
+        switch decision.source {
+        case .question(let question): return ids.contains(question.id)
+        case .wait(let wait): return wait.waitId.map(ids.contains) ?? false
+        }
     }
 
     /// The done rows on screen count only with their page in front and the app active.

@@ -203,7 +203,10 @@ struct HomeNeedsSection: View {
 
     var body: some View {
         if model.hasNeeds {
-            HomeSectionTitle(text: model.allAnswered ? "Answered" : "Needs you", tokens: tokens)
+            // In a conversation the cards stand alone.
+            if model.conversationCards == nil {
+                HomeSectionTitle(text: model.allAnswered ? "Answered" : "Needs you", tokens: tokens)
+            }
             if model.offline && !model.allAnswered {
                 Text("You can answer now. It sends later.")
                     .font(.manta(size: Metrics.type.small))
@@ -218,7 +221,7 @@ struct HomeNeedsSection: View {
                     .onAppear { model.lineShown() }
                     .onDisappear { model.lineHidden() }
             }
-            if !model.shownDecisions.isEmpty || !model.others.isEmpty {
+            if !model.shownDecisions.isEmpty || !model.shownOthers.isEmpty {
                 HomeCard(tokens: tokens) {
                     ForEach(Array(model.shownDecisions.enumerated()), id: \.element.key) { index, decision in
                         if index > 0 { Divider() }
@@ -226,7 +229,7 @@ struct HomeNeedsSection: View {
                                     project: projectName(decision.project), onSayElse: onSayElse,
                                     lineLinks: lineLinks)
                     }
-                    ForEach(Array(model.others.enumerated()), id: \.element.key) { index, other in
+                    ForEach(Array(model.shownOthers.enumerated()), id: \.element.key) { index, other in
                         if index > 0 || !model.shownDecisions.isEmpty { Divider() }
                         otherRow(other)
                     }
@@ -311,7 +314,7 @@ private struct DecisionRow: View {
             if let lineLinks, let place = lineLinks.found[decision.key] {
                 HomeLineName(place: place, tokens: tokens, open: lineLinks.open)
             }
-            if decision.form || model.typing == decision.key {
+            if showsForm {
                 // Several questions, a multiple choice or "Type instead": the chat's own answer form.
                 QuestionCard(
                     question: decision.request,
@@ -326,7 +329,7 @@ private struct DecisionRow: View {
                 options
                 actions
             }
-            if let kept, decision.form || !decision.options.contains(where: { $0.value == kept.reply.answers.first?.first }) {
+            if let kept, showsForm || !decision.options.contains(where: { $0.value == kept.reply.answers.first?.first }) {
                 // The answer that didn't arrive, when no option holds it.
                 HomePrimaryButton(title: "Send “\(kept.shown)”", tokens: tokens) {
                     Task { await model.answer(decision, reply: kept.reply, shown: kept.shown) }
@@ -342,6 +345,14 @@ private struct DecisionRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .id(decision.key)
         .task(id: decision.key) { await lineLinks?.look(decision) }
+    }
+
+    /// Several questions, a typed answer, or a question held on a work item inside a side chat: its text box can't
+    /// answer that one, so the card takes the user's own words itself.
+    private var showsForm: Bool {
+        if decision.form || model.typing == decision.key { return true }
+        guard case .wait = decision.source else { return false }
+        return decision.allowOwn && model.conversationCards != nil
     }
 
     /// The answer of a card that failed.
@@ -411,7 +422,8 @@ private struct DecisionRow: View {
 
     @ViewBuilder
     private var secondary: some View {
-        if decision.allowOwn {
+        // In a conversation the text box is below the card.
+        if decision.allowOwn && model.conversationCards == nil {
             HomeSecondaryButton(title: "Say something else", icon: "mic", tokens: tokens, disabled: sending) {
                 onSayElse(decision)
             }
