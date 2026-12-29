@@ -205,7 +205,7 @@ test("a submodule with changes makes the save not whole; an unchanged one does n
   git(lib, "commit", "-q", "-m", "lib");
   git(s.repo, "submodule", "add", "-q", lib, "sub");
   git(s.repo, "commit", "-q", "-m", "sub");
-  const unchanged = await saveAnyway({ worktree: s.repo, taskId: "job-1", savedAt: Date.now(), have: [sha(s.repo)] });
+  const unchanged = await saveAnyway({ worktree: s.repo, taskId: "job-1", savedAt: Date.now(), base: sha(s.repo), have: [sha(s.repo)] });
   assert.equal(unchanged, null);
   await write(s.repo, "sub/lib.txt", "changed\n");
   assert.deepEqual((await s.save()).left, { count: 1, files: [{ path: "sub", bytes: 0 }] });
@@ -267,4 +267,124 @@ test("a repository inside a repository inside the folder is saved too", async (t
   await innerRepo({ repo: outer }, "deps/dep");
   const fresh = await restore(s, await s.save());
   assert.equal(await read(fresh, "vendor/lib/deps/dep/uncommitted.txt"), "u\n");
+});
+
+/** The task starts from a commit that holds a submodule, `sub`; `base` is that commit. */
+async function withSubmodule(t) {
+  const s = await machine(t);
+  const lib = await mkdtemp(join(s.top, "lib-"));
+  git(lib, "init", "-q", "-b", "main");
+  await write(lib, "lib.txt", "lib\n");
+  git(lib, "add", "-A");
+  git(lib, "commit", "-q", "-m", "lib");
+  git(s.repo, "submodule", "add", "-q", lib, "sub");
+  git(s.repo, "commit", "-q", "-m", "sub");
+  const base = sha(s.repo);
+  const save = () => saveAnyway({ worktree: s.repo, taskId: "job-1", savedAt: Date.now(), base, have: [base] });
+  return { ...s, lib, base, save };
+}
+const NOT_SUB = { count: 1, files: [{ path: "sub", bytes: 0 }] };
+
+test("an empty submodule checkout is not reported; a draft written into it is, beside what is saved", async (t) => {
+  const s = await withSubmodule(t);
+  git(s.repo, "submodule", "deinit", "-q", "-f", "sub");
+  assert.equal(await s.save(), null);
+  await write(s.repo, "sub/draft.txt", "draft\n");
+  assert.deepEqual((await s.save())?.left, NOT_SUB);
+  await write(s.repo, "edit.txt", "two\n");
+  const state = await s.save();
+  assert.deepEqual(state.left, NOT_SUB);
+  assert.equal(await read(await restore(s, state), "edit.txt"), "two\n");
+});
+
+test("a submodule commit whose pointer the parent committed is reported, also when the parent's commit is on the box", async (t) => {
+  const s = await withSubmodule(t);
+  await write(s.repo, "sub/lib.txt", "changed\n");
+  git(join(s.repo, "sub"), "commit", "-q", "-am", "only in the submodule");
+  git(s.repo, "commit", "-q", "-am", "pointer");
+  const delivered = () => saveAnyway({ worktree: s.repo, taskId: "job-1", savedAt: Date.now(), base: s.base, have: [sha(s.repo)] });
+  assert.deepEqual((await delivered())?.left, NOT_SUB);
+  git(s.repo, "submodule", "deinit", "-q", "-f", "sub");
+  assert.deepEqual((await delivered())?.left, NOT_SUB, "the commit is in no checkout, and on the machine only");
+});
+
+test("a changed submodule pointer on another branch is reported", async (t) => {
+  const s = await withSubmodule(t);
+  git(s.repo, "checkout", "-q", "-b", "side");
+  await write(s.repo, "sub/lib.txt", "changed\n");
+  git(join(s.repo, "sub"), "commit", "-q", "-am", "only in the submodule");
+  git(s.repo, "commit", "-q", "-am", "pointer");
+  git(s.repo, "checkout", "-q", "task");
+  git(s.repo, "submodule", "update", "-q");
+  assert.deepEqual((await s.save()).left, NOT_SUB);
+});
+
+test("a draft in a submodule's own empty submodule is reported", async (t) => {
+  const s = await withSubmodule(t);
+  const deep = await mkdtemp(join(s.top, "deep-"));
+  git(deep, "init", "-q", "-b", "main");
+  git(deep, "commit", "-q", "--allow-empty", "-m", "deep");
+  git(s.lib, "submodule", "add", "-q", deep, "inner");
+  git(s.lib, "commit", "-q", "-m", "inner");
+  git(join(s.repo, "sub"), "pull", "-q");
+  git(s.repo, "commit", "-q", "-am", "bump");
+  const base = sha(s.repo);
+  const save = () => saveAnyway({ worktree: s.repo, taskId: "job-1", savedAt: Date.now(), base, have: [base] });
+  assert.equal(await save(), null);
+  await write(s.repo, "sub/inner/draft.txt", "draft\n");
+  assert.deepEqual((await save())?.left, NOT_SUB);
+});
+
+test("a nested repository's tracked files are saved even when its ignore rules match them; ignored output is not", async (t) => {
+  const s = await machine(t);
+  const dir = await innerRepo(s, "lib");
+  await write(dir, ".gitignore", "built/\nlib.txt\n*.fix\n");
+  await write(dir, "data.fix", "fixture\n");
+  git(dir, "add", "-f", ".gitignore", "data.fix");
+  git(dir, "commit", "-q", "-m", "ignore");
+  await write(dir, "lib.txt", "edited\n");
+  await write(dir, "other.fix", "output\n");
+  assert.match(git(dir, "status", "--porcelain"), / M lib\.txt/);
+  const state = await s.save();
+  assert.equal(state.left, undefined);
+  const fresh = await restore(s, state);
+  assert.equal(await read(fresh, "lib/lib.txt"), "edited\n");
+  assert.equal(await read(fresh, "lib/data.fix"), "fixture\n");
+  assert.equal(existsSync(join(fresh, "lib/other.fix")), false);
+  assert.equal(existsSync(join(fresh, "lib/built")), false);
+  assert.equal(existsSync(join(fresh, "lib/.git")), false);
+});
+
+test("a staged version counts beside the working one, also when the file was deleted after", async (t) => {
+  const s = await machine(t);
+  const MB = 1024 * 1024;
+  for (const [name, mb] of [["shrunk.bin", 201], ["removed.bin", 202]]) {
+    await write(s.repo, name, "");
+    await truncate(join(s.repo, name), mb * MB);
+    git(s.repo, "add", name);
+  }
+  await write(s.repo, "shrunk.bin", "tiny\n");
+  await rm(join(s.repo, "removed.bin"));
+  await write(s.repo, "small.txt", "small\n");
+  const state = await s.save();
+  assert.deepEqual(state.left, {
+    count: 2,
+    files: [
+      { path: "removed.bin", bytes: 202 * MB },
+      { path: "shrunk.bin", bytes: 201 * MB + 5 },
+    ],
+  });
+  const fresh = await restore(s, state);
+  assert.equal(await read(fresh, "small.txt"), "small\n");
+  assert.equal(git(s.repo, "ls-tree", "-r", "--name-only", `${state.sha}^2`), ".gitignore\nboth.txt\nedit.txt\ngone.txt\n");
+});
+
+test("a staged and a working version that fit only one at a time are not both taken", async (t) => {
+  const s = await machine(t);
+  const MB = 1024 * 1024;
+  await write(s.repo, "two.bin", "");
+  await truncate(join(s.repo, "two.bin"), 120 * MB);
+  git(s.repo, "add", "two.bin");
+  await truncate(join(s.repo, "two.bin"), 121 * MB);
+  assert.deepEqual((await s.save()).left, { count: 1, files: [{ path: "two.bin", bytes: 241 * MB }] });
 });

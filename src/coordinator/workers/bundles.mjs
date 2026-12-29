@@ -315,8 +315,8 @@ export function createBundles({ store, repoDir, git = createGitRunner({ defaultT
   }
 
   /** The objects of `q` into the project, under no ref: the check of every object runs again as they arrive. */
-  async function takeIn(repo, q, fetch) {
-    if ((await tryOut(repo, ...SAFE_TRANSFER, ...fetch, "--no-write-fetch-head", "--no-auto-maintenance", q, "refs/quarantine/head")) === null)
+  async function takeIn(repo, q, fetch, name = "refs/quarantine/head") {
+    if ((await tryOut(repo, ...SAFE_TRANSFER, ...fetch, "--no-write-fetch-head", "--no-auto-maintenance", q, name)) === null)
       refuse(400, "These commits hold objects git refuses (a damaged or unsafe object).");
   }
 
@@ -340,20 +340,26 @@ export function createBundles({ store, repoDir, git = createGitRunner({ defaultT
           const [, ...parents] = (await out(q, "rev-list", "--parents", "-n", "1", head)).split(" ");
           if (parents.length !== 2 || !(await isAncestor(q, parents[0], parents[1]))) refuse(409, "That is not a saved state of a folder.");
           if ((await tryOut(q, "merge-base", baseSha, parents[0])) === null) refuse(409, "These commits share no history with the commit the task started from.");
-          await takeIn(repo, q, fetch);
-
-          const named = /^branch: (.+)$/m.exec(await out(repo, "log", "-1", "--format=%B", head))?.[1];
-          const branch = named && !named.startsWith("-") && (await tryOut(repo, "check-ref-format", `refs/heads/${named}`)) !== null ? named : "HEAD";
+          // Everything is made and compared in the quarantine: an upload refused here leaves nothing in the project.
+          const named = /^branch: (.+)$/m.exec(await out(q, "log", "-1", "--format=%B", head))?.[1];
+          const branch = named && !named.startsWith("-") && (await tryOut(q, "check-ref-format", `refs/heads/${named}`)) !== null ? named : "HEAD";
           const date = `@${Math.floor(now() / 1000)} +0000`;
           const env = { GIT_AUTHOR_NAME: "Manta", GIT_AUTHOR_EMAIL: "manta@localhost", GIT_AUTHOR_DATE: date, GIT_COMMITTER_NAME: "Manta", GIT_COMMITTER_EMAIL: "manta@localhost", GIT_COMMITTER_DATE: date };
           const args = ["commit-tree", `${head}^{tree}`, "-p", parents[0], "-p", parents[1], "-m", `unsaved work of task ${jobId}\n\nbranch: ${branch}`];
-          const sha = (await git(["-C", repo, ...args], { env })).stdout.trim();
-
-          if (!stillHolds()) refuse(403, "This machine no longer holds that task.");
+          const sha = (await git(["-C", q, ...args], { env })).stdout.trim();
+          await git(["-C", q, "update-ref", "refs/quarantine/kept", sha]);
           const old = await tryOut(repo, "rev-parse", "--verify", "--quiet", ref);
           // an earlier state that differs stays under a name of its own; the same one sent again does not
-          const shape = async (commit) => out(repo, "rev-parse", `${commit}^{tree}`, `${commit}^1`, `${commit}^2^{tree}`, `${commit}^2^@`);
-          if (old && (await shape(old)) !== (await shape(sha))) await out(repo, "update-ref", `${ref}.${old.slice(0, 12)}`, old);
+          const shape = async (commit) => out(q, "rev-parse", `${commit}^{tree}`, `${commit}^1`, `${commit}^2^{tree}`, `${commit}^2^@`);
+          const differs = old && (await shape(old)) !== (await shape(sha));
+
+          const stillMine = () => {
+            if (!stillHolds()) refuse(403, "This machine no longer holds that task.");
+          };
+          stillMine();
+          await takeIn(repo, q, fetch, "refs/quarantine/kept");
+          stillMine();
+          if (differs) await out(repo, "update-ref", `${ref}.${old.slice(0, 12)}`, old);
           const moved = await tryOut(repo, "update-ref", "--no-deref", ref, sha, old ?? "0".repeat(sha.length));
           if (moved === null) refuse(409, "The task's saved work changed while this was on its way.");
           store.tx(() => store.putDelivered(`kept:${run.key}`, sha));

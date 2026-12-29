@@ -123,7 +123,7 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
       if (sha) onBox.push(sha);
     }
     const saver = createSaveWork({ git: (args, opts) => exec([...SAFE_CONFIG, ...args], { ...opts, signal }), addTimeoutMs: SAVE_TIMEOUT_MS });
-    const saved = await saver.saveAnyway({ worktree: path, taskId: jobId, savedAt: Date.now(), have: [...onBox, ...(await fetchedTips())] });
+    const saved = await saver.saveAnyway({ worktree: path, taskId: jobId, savedAt: Date.now(), base: baseSha, have: [...onBox, ...(await fetchedTips())] });
     if (!saved) return { kept: null };
     const failed = (what, retry) => {
       log("warn", `what the task left could not be sent ${what}`);

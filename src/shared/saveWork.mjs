@@ -2,7 +2,7 @@
 // described there). It imports only Node's own modules: the worker on a machine uses it too, and the box sends it to machines as it is.
 //
 // `git(args, { env?, timeoutMs? }) → Promise<{ stdout }>`; `addTimeoutMs` is the limit of the one call that reads every changed file.
-import { copyFile, lstat, mkdtemp, readFile, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdtemp, readdir, readFile, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 export const KEPT_REF_PREFIX = "refs/manta/kept/";
@@ -132,10 +132,34 @@ export function createSaveWork({ git, addTimeoutMs, warn = (...a) => console.war
     }
   };
 
-  /** Has a submodule anything that no commit of the folder names? */
+  /** Is there anything in this folder? (A submodule that was never checked out is an empty one.) */
+  const hasContent = async (path) => {
+    try {
+      return (await lstat(path)).isDirectory() && (await readdir(path)).length > 0;
+    } catch (e) {
+      if (isGone(e)) return false;
+      throw e;
+    }
+  };
+  /** The index entries of a repository, a gitlink being mode 160000. */
+  const entries = async (dir, opts) =>
+    names(await out(dir, ["ls-files", "--stage", "-z"], opts)).map((e) => ({ link: e.startsWith("160000 "), path: e.slice(e.indexOf("\t") + 1) }));
+
+  /** Has a submodule's checkout, or one inside it, anything that its commit does not hold? */
+  async function submoduleDirty(dir) {
+    if (await out(dir, ["status", "--porcelain", "-z"])) return true;
+    for (const { link, path } of await entries(dir)) {
+      if (!link) continue;
+      const inside = join(dir, path);
+      if ((await present(join(inside, ".git"))) ? await submoduleDirty(inside) : await hasContent(inside)) return true;
+    }
+    return false;
+  }
+
+  /** Has a checked-out submodule anything that no commit of the folder names? */
   async function submoduleChanged(worktree, path) {
     const dir = join(worktree, path);
-    if (await out(dir, ["status", "--porcelain", "-z"])) return true;
+    if (await submoduleDirty(dir)) return true;
     const recorded = await one(worktree, ["ls-tree", "HEAD", "--", path]);
     return !recorded.includes(await one(dir, ["rev-parse", "HEAD"]));
   }
@@ -143,10 +167,12 @@ export function createSaveWork({ git, addTimeoutMs, warn = (...a) => console.war
   /**
    * For a machine that goes away: save what can be saved, however the folder was left. A half-done merge or rebase is saved as the files are,
    * conflict marks included; a repository inside the folder by its files; of too many new bytes the biggest files are left out. Commits of
-   * other branches that are not in `have` (what the box holds) ride along as further parents of the index commit.
+   * other branches that are not in `have` (what the box holds) ride along as further parents of the index commit. A submodule's files and
+   * commits are not saved: one with anything in its folder that no commit holds, or whose pointer differs from the one at `base` (the
+   * commit the task started from; unknown = every pointer differs), is named in `left`.
    * → null when there is nothing to save, else `{ sha, left?: { count, files: [{ path, bytes }] }, notes?: string[] }`. Rejects on failure.
    */
-  async function saveAnyway({ worktree, taskId, savedAt, have = [] }) {
+  async function saveAnyway({ worktree, taskId, savedAt, base, have = [] }) {
     const admin = await one(worktree, ["rev-parse", "--absolute-git-dir"]);
     const scratch = await mkdtemp(join(admin, "manta-kept-"));
     try {
@@ -181,12 +207,15 @@ export function createSaveWork({ git, addTimeoutMs, warn = (...a) => console.war
             .filter((e) => /^submodule\..*\.path\n/.test(e))
             .map((e) => e.slice(e.indexOf("\n") + 1))
         : [];
-      const links = (await listed(["ls-files", "--stage", "-z"])).filter((e) => e.startsWith("160000 ")).map((e) => e.slice(e.indexOf("\t") + 1));
+      const links = (await entries(worktree, { env })).filter((e) => e.link).map((e) => e.path);
       const pointers = [];
+      /** Submodules (and pointers without a folder of their own) that are not saved, each named once. */
+      const unsavedLinks = new Set();
       for (const path of new Set(links)) {
-        if (!(await present(join(worktree, path, ".git")))) continue;
-        if (!submodules.includes(path)) pointers.push(path);
-        else if (await submoduleChanged(worktree, path)) left.push({ path, bytes: 0 });
+        if (!(await present(join(worktree, path, ".git")))) {
+          if (await hasContent(join(worktree, path))) unsavedLinks.add(path);
+        } else if (!submodules.includes(path)) pointers.push(path);
+        else if (await submoduleChanged(worktree, path)) unsavedLinks.add(path);
       }
       nested.push(...pointers);
 
@@ -201,6 +230,7 @@ export function createSaveWork({ git, addTimeoutMs, warn = (...a) => console.war
           args: [...((await present(exclude)) ? ["-c", `core.excludesFile=${exclude}`] : []), `--git-dir=${admin}`, `--work-tree=${dir}`],
           env: { ...env, GIT_INDEX_FILE: join(scratch, `inner-${inner.length}`) },
           files: [],
+          tracked: [],
           repos: [],
         };
         inner.push(repo);
@@ -211,18 +241,48 @@ export function createSaveWork({ git, addTimeoutMs, warn = (...a) => console.war
             await look(`${path}/${p.slice(0, -1)}`);
           }
         }
+        // what the repository itself tracks is kept whatever its ignore rules say
+        const deleted = new Set(names(await out(dir, ["ls-files", "--deleted", "-z"])));
+        const others = new Set(repo.files);
+        for (const { link, path: p } of await entries(dir)) {
+          if (link) {
+            // its own submodule: what the listing above did not reach is not saved
+            const reached = repo.repos.includes(p) || repo.files.some((f) => f.startsWith(`${p}/`));
+            if (!reached && (await hasContent(join(dir, p)))) unsavedLinks.add(`${path}/${p}`);
+            continue;
+          }
+          if (deleted.has(p) || !(await present(join(dir, p))) || (await lstat(join(dir, p))).isDirectory()) continue;
+          // (a folder that became a repository of its own takes its files by its own rules: a tracked one can't be vouched for)
+          if (repo.repos.some((r) => p.startsWith(`${r}/`))) unsavedLinks.add(`${path}/${p}`);
+          else repo.tracked.push(p);
+        }
+        repo.files = repo.files.concat([...new Set(repo.tracked)].filter((p) => !others.has(p)));
       };
       for (const path of nested) await look(path);
 
       // the new files, and of those the biggest ones that have to stay behind
+      const staged = await listed(["diff", "--cached", "--name-only", "--diff-filter=A", "-z"]);
+      /** A staged version that differs from the file on disk is carried too: path → its size. */
+      const stagedBytes = new Map();
+      if (staged.length && !unmerged) {
+        const differs = new Set(await listed(["--no-optional-locks", "diff", "--name-only", "-z"]));
+        const wanted = new Set(staged.filter((p) => differs.has(p)));
+        if (wanted.size) {
+          for (const entry of await listed(["ls-tree", "-r", "-l", "-z", await one(worktree, ["write-tree"], { env })])) {
+            const tab = entry.indexOf("\t");
+            const path = entry.slice(tab + 1);
+            if (wanted.has(path)) stagedBytes.set(path, Number(entry.slice(0, tab).split(/ +/)[3]) || 0); // (`-` for a pointer)
+          }
+        }
+      }
       const added = [
-        ...(await listed(["diff", "--cached", "--name-only", "--diff-filter=A", "-z"])),
+        ...staged,
         ...(await listed(["--no-optional-locks", "diff", "--name-only", "--diff-filter=A", "-z"])), // `git add -N`
       ];
       const fresh = new Set([...untracked.filter((p) => !p.endsWith("/")), ...added, ...inner.flatMap((r) => r.files.map((p) => `${r.path}/${p}`))]);
       for (const path of nested) fresh.delete(path); // a pointer staged as new
       const sized = [];
-      for (const path of fresh) sized.push({ path, bytes: await sizeOf(join(worktree, path)) });
+      for (const path of fresh) sized.push({ path, bytes: (await sizeOf(join(worktree, path))) + (stagedBytes.get(path) ?? 0) });
       sized.sort((a, b) => b.bytes - a.bytes);
       let bytes = sized.reduce((n, f) => n + f.bytes, 0);
       const dropped = new Set();
@@ -243,6 +303,9 @@ export function createSaveWork({ git, addTimeoutMs, warn = (...a) => console.war
         const treeOf = async (r) => {
           const skip = [...r.files.filter((p) => dropped.has(`${r.path}/${p}`)), ...r.repos];
           await withPaths(r.dir, [...r.args, "add", "--all"], excluded(skip), { env: r.env, timeoutMs: addTimeoutMs });
+          const taken = new Set(names(await out(r.dir, [...r.args, "ls-files", "-z"], { env: r.env })));
+          const ignored = r.tracked.filter((p) => !taken.has(p) && !dropped.has(`${r.path}/${p}`));
+          if (ignored.length) await withPaths(r.dir, [...r.args, "add", "-f"], ignored.map((p) => `:(literal)${p}`), { env: r.env, timeoutMs: addTimeoutMs });
           for (const sub of r.repos) {
             const tree = await treeOf(inner.find((x) => x.path === `${r.path}/${sub}`));
             await git(["-C", r.dir, ...r.args, "read-tree", `--prefix=${sub}/`, tree], { env: r.env });
@@ -266,12 +329,23 @@ export function createSaveWork({ git, addTimeoutMs, warn = (...a) => console.war
       for (const sha of (await out(worktree, ["for-each-ref", "--format=%(objectname)", "refs/heads"])).split("\n").filter(Boolean)) {
         if (await missing(sha, head)) extras.add(sha);
       }
+      // a submodule's commits stay on the machine: a pointer that moved since the task started names one the box may not get
+      const from = base && (await git(["-C", worktree, "cat-file", "-e", `${base}^{commit}`]).then(() => true, () => false)) ? base : await one(worktree, ["hash-object", "-t", "tree", "/dev/null"]);
+      for (const to of [head, indexTree, workTree, ...extras]) {
+        const changes = names(await out(worktree, ["diff-tree", "-r", "--no-renames", "-z", from, to]));
+        for (let i = 0; i < changes.length; i += 2) {
+          const path = changes[i + 1];
+          if (changes[i].split(" ")[1] === "160000" && !nested.includes(path)) unsavedLinks.add(path);
+        }
+      }
+      left.unshift(...[...unsavedLinks].map((path) => ({ path, bytes: 0 })));
+
       const headTree = await one(worktree, ["rev-parse", "HEAD^{tree}"]);
       if (!left.length && !extras.size && workTree === headTree && indexTree === headTree && !(await missing(head))) return null;
 
-      const staged = await one(worktree, ["commit-tree", indexTree, "-p", head, ...[...extras].flatMap((sha) => ["-p", sha]), "-m", "index of unsaved work"], { env });
+      const indexCommit = await one(worktree, ["commit-tree", indexTree, "-p", head, ...[...extras].flatMap((sha) => ["-p", sha]), "-m", "index of unsaved work"], { env });
       const branch = await one(worktree, ["rev-parse", "--abbrev-ref", "HEAD"]);
-      const sha = await one(worktree, ["commit-tree", workTree, "-p", head, "-p", staged, "-m", messageOf(taskId, branch)], { env });
+      const sha = await one(worktree, ["commit-tree", workTree, "-p", head, "-p", indexCommit, "-m", messageOf(taskId, branch)], { env });
       const ref = `${KEPT_REF_PREFIX}${taskId}`;
       const old = await commitOf(worktree, ref);
       if (old && old !== sha) await git(["-C", worktree, "update-ref", `${ref}.${old.slice(0, 12)}`, old]);

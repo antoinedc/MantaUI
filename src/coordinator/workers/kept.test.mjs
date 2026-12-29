@@ -3,12 +3,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { createReadStream, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { gitRun } from "../../server/gitExec.mjs";
 import { createKeptWork } from "../../server/keptWork.mjs";
+import { createBundles } from "./bundles.mjs";
 import { HTTP, HEAD_HEADER } from "../../shared/workerProtocol/constants.mjs";
+import { createSaveWork } from "../../shared/saveWork.mjs";
 import { createGit } from "../../worker/git.mjs";
 import { createApi } from "../../worker/link.mjs";
 import { commit, createRig, git, until } from "./rig.mjs";
@@ -198,4 +200,40 @@ test("a folder the code never came to has nothing to save", async (t) => {
   assert.deepEqual(await s.machine.keep({ ...s.ids, path: empty, baseSha: s.rig.baseSha }), { kept: null });
   git(s.rig.dir, "init", "--quiet", empty);
   assert.deepEqual(await s.machine.keep({ ...s.ids, path: empty, baseSha: s.rig.baseSha }), { kept: null });
+});
+
+for (const [when, answers, left] of [
+  ["when its checks end", [false], "nothing"],
+  ["while its objects were taken in", [true, false], "no reference"],
+]) {
+  test(`an upload whose task was taken away ${when} leaves ${left} in the project`, async (t) => {
+    const s = await setup(t);
+    writeFileSync(join(s.repo, "draft.txt"), "a draft that must not stay\n");
+    const blob = git(s.repo, "hash-object", "draft.txt");
+    const { saveAnyway } = createSaveWork({ git: gitRun, addTimeoutMs: 60_000 });
+    const state = await saveAnyway({ worktree: s.repo, taskId: "j1", savedAt: Date.now(), base: s.rig.baseSha, have: [s.rig.baseSha] });
+    const file = join(s.rig.dir, "refused.bundle");
+    git(s.repo, "bundle", "create", "--quiet", file, REF, `^${s.rig.baseSha}`);
+    const bundles = createBundles({ store: s.rig.store, repoDir: () => s.rig.repo, tmpRoot: () => join(s.rig.dir, "keep-tmp") });
+    const run = { key: "j1:1", params: { workdir: s.a.params.workdir } };
+    const holds = () => answers.shift() ?? false;
+    await assert.rejects(bundles.keep("j1", run, createReadStream(file), state.sha, holds), (e) => e.status === 403);
+    assert.deepEqual(s.boxRefs(), []);
+    assert.equal(s.rig.store.getDelivered("kept:j1:1"), null);
+    if (left === "nothing") assert.throws(() => git(s.rig.repo, "cat-file", "-e", blob), "the draft is not in the project's store");
+  });
+}
+
+test("a submodule commit is named although the parent's commit reached the box", async (t) => {
+  const s = await setup(t);
+  const lib = join(s.rig.dir, "lib");
+  git(s.rig.dir, "init", "--quiet", lib);
+  commit(lib, "lib.txt");
+  git(s.repo, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", lib, "sub");
+  git(s.repo, "commit", "--quiet", "-m", "sub");
+  await s.deliver();
+  const { kept } = await s.keep();
+  assert.deepEqual(kept?.left, { count: 1, files: [{ path: "sub", bytes: 0 }] });
+  // (a task that starts from that commit left the pointer as it found it)
+  assert.deepEqual(await s.machine.keep({ ...s.ids, path: s.repo, baseSha: git(s.repo, "rev-parse", "HEAD") }), { kept: null });
 });
