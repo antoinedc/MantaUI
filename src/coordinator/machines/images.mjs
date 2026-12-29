@@ -1,7 +1,8 @@
 // One image per project: this box's release, pinned Node and OpenCode, the project cloned and installed, the worker service.
-// No credential, and nothing running in it. Rebuilt when the lock file, the release or the recipe changes; the old one is deleted
-// after the new one has started a machine. A copy on a user's own server whose install failed is also made again, 6 hours later;
-// one that found no room there is made again as soon as a workspace is free (`freed`); after a restart, at a launch.
+// No credential, and nothing running in it. Rebuilt when the lock file, the release or the recipe changes; the sweep deletes the old
+// one once the new one is 10 minutes old, whether or not a task has started. A copy on a user's own server whose install failed is
+// also made again, 6 hours later; one that found no room there is made again as soon as a workspace is free (`freed`); after a
+// restart, at a launch.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
@@ -27,6 +28,8 @@ const BUILD_SECONDS = 3600;
 const FULL_WAIT_MS = 3_600_000;
 const FAILED_INSTALL_WAIT_MS = 6 * 3_600_000;
 const NO_ROOM_WAIT_MS = 600_000;
+/** How long a replaced copy stays. Longer than any launch takes, which may still be making its machine from it. */
+const OLD_COPY_WAIT_MS = 10 * 60_000;
 /** Enough to run an agent. A project whose tests or builds run on the machine asks for more in its recipe. */
 export const DEFAULT_SIZE = { cpu: 2, memoryGiB: 4 };
 const LOCK_FILES = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "Cargo.lock", "go.sum", "uv.lock", "poetry.lock", "requirements.txt", "Gemfile.lock"];
@@ -248,19 +251,16 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
       retryNoRoom();
     },
     ready: (projectId) => state.data.snapshots[projectId]?.current ?? null,
-    /** A machine started from the image `imageId`: if that is the newest, the ones before it go. */
-    async started(projectId, imageId) {
-      const entry = state.data.snapshots[projectId];
-      if (entry?.current?.id !== imageId) return;
-      for (const old of [...entry.old]) {
-        await provider.dropImage(old);
-        entry.old = entry.old.filter((s) => s.id !== old.id);
-        state.save();
-      }
-    },
-    /** What a dead process left: its builder machine, and a snapshot it never recorded. */
+    /** What a dead process left (its builder machine, a snapshot it never recorded), and the copies a newer one replaced. */
     async sweep() {
       for (const projectId of Object.keys(state.data.builds)) if (!building.has(projectId) && !again.has(projectId)) await dropBuild(projectId);
+      for (const entry of Object.values(state.data.snapshots)) {
+        // a replaced copy is only forgotten here: the loop below deletes it, and again at the next sweep if that fails
+        // (an older record has no `at`: it is old enough)
+        if (!entry.old.length || now() - (entry.current.at ?? 0) < OLD_COPY_WAIT_MS) continue;
+        entry.old = [];
+        state.save();
+      }
       const known = new Set(Object.values(state.data.snapshots).flatMap((e) => [e.current, ...e.old]).map((s) => s?.id));
       const listed = await provider.images();
       if (building.size || again.size) return; // one may be seconds away from being recorded
