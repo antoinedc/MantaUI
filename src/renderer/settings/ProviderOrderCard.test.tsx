@@ -107,16 +107,50 @@ describe("Settings → Background work → Provider order", () => {
       job("rules", "Rules", { strength: "strong", model: onOpenAI, passedOver: [{ providerID: "anthropic", reason: "not-strong-enough" }] }),
       job("curation", "Tidying", { model: { key: "openrouter/o", name: "Other", providerID: "openrouter" }, passedOver: [{ providerID: "anthropic", reason: "context" }, { providerID: "openai", reason: "context" }] }),
       job("grading", "Grading", { weaker: true }),
-      job("outside", "Outside", { passedOver: [{ providerID: "openai", reason: "at-limit" }] }),
+      job("capped", "Capped", { model: onOpenAI, passedOver: [{ providerID: "anthropic", reason: "at-limit" }] }),
     ];
     await open({ providersOrderList: () => Promise.resolve(list({ work })) });
     expect(uses()).toEqual([
       "GPTChatGPTRulesClaude comes first but has no model strong enough.",
       "OtherOpenRouterTidyingClaude and ChatGPT come first but have no model that can read enough at once.",
       "SonnetClaudeGradingA lighter model than this work normally gets. No provider has a stronger one it can use now.",
-      "SonnetClaudeOutside",
+      "GPTChatGPTCappedClaude comes first but its model for this work is at its limit.",
       "GPTChatGPTNotesClaude comes first but only has stronger models than this work needs.",
     ]);
+  });
+
+  it("a model of a working provider that can't run is named as the reason; a skipped provider's row already says it", async () => {
+    const onRouter = { key: "openrouter/o", name: "Other", providerID: "openrouter" };
+    const over = (a: HiddenWorkRow["passedOver"][number]["reason"], b: HiddenWorkRow["passedOver"][number]["reason"]) => ({
+      model: onRouter, passedOver: [{ providerID: "anthropic", reason: a }, { providerID: "openai", reason: b }],
+    });
+    const work = [job("a", "A", over("at-limit", "at-limit")), job("b", "B", over("unavailable", "at-limit")), job("c", "C", over("unavailable", "not-strong-enough"))];
+    await open({ providersOrderList: () => Promise.resolve(list({ work })) });
+    expect(uses()).toEqual([
+      "OtherOpenRouterAClaude and ChatGPT come first but their models for this work are at their limit.",
+      "OtherOpenRouterBChatGPT comes first but its model for this work is at its limit. Claude comes first but its model for this work isn't available right now.",
+      "OtherOpenRouterCChatGPT comes first but has no model strong enough. Claude comes first but its model for this work isn't available right now.",
+    ]);
+    h!.unmount();
+    const providers = [prov("anthropic", "Claude", { state: "at-limit" }), prov("openai", "ChatGPT", { state: "unavailable" }), router];
+    await open({ providersOrderList: () => Promise.resolve(list({ providers, work: [work[1]] })) });
+    expect(uses()).toEqual(["OtherOpenRouterB"]);
+  });
+
+  it("nothing fits because a working provider's model can't run: gives that reason", async () => {
+    const none = (...passedOver: HiddenWorkRow["passedOver"]) => job("rules", "Rules", { model: null, passedOver });
+    const capped = none({ providerID: "anthropic", reason: "at-limit" }, { providerID: "openai", reason: "not-strong-enough" }, { providerID: "openrouter", reason: "context" });
+    await open({ providersOrderList: () => Promise.resolve(list({ work: [capped] })) });
+    expect(uses()).toEqual(["No model nowRulesClaude's model for this work is at its limit. No other provider has one it can use now. Manta doesn't do this until one is back."]);
+    h!.unmount();
+    await open({ providersOrderList: () => Promise.resolve(list({ providers: [claude], work: [none({ providerID: "anthropic", reason: "unavailable" })] })) });
+    expect(uses()).toEqual(["No model nowRulesClaude's model for this work isn't available right now. Manta doesn't do this until one is back."]);
+  });
+
+  it("nothing reads enough at once: says so", async () => {
+    const passedOver = [claude, gpt, router].map((p) => ({ providerID: p.id, reason: "context" as const }));
+    await open({ providersOrderList: () => Promise.resolve(list({ work: [job("tidying", "Tidying", { model: null, passedOver })] })) });
+    expect(uses()).toEqual(["No model nowTidyingNone of the providers it can use now has a model that can read enough at once. Manta doesn't do this until one has."]);
   });
 
   it("nothing fits: says whether no provider is strong enough or every one is skipped", async () => {
@@ -168,6 +202,57 @@ describe("Settings → Background work → Provider order", () => {
     await press(arrow("Move ChatGPT up"));
     expect(ids()).toEqual(["openrouter", "anthropic"]);
     expect(notice()).toBe("Not saved: the providers changed since you opened this. This is the current list; make your change again.");
+  });
+
+  it("an out-of-date list that can't be read again: puts the order back and says so", async () => {
+    let calls = 0;
+    await open({
+      providersOrderList: () => (calls++ ? Promise.reject(new Error("offline")) : Promise.resolve(list())),
+      providersOrderSave: () => Promise.resolve({ ok: false, stale: true, error: "changed" }),
+    });
+    await press(arrow("Move ChatGPT up"));
+    expect(ids()).toEqual(["anthropic", "openai", "openrouter"]);
+    expect(notice()).toBe("Not saved: the providers changed since you opened this, and the current list couldn't be read. Reopen this page to see it.");
+  });
+
+  it("a read that started before a move and ends after it doesn't undo the move", async () => {
+    let changed: () => void = () => {};
+    let endOld: (l: ProviderOrderList) => void = () => {};
+    let calls = 0;
+    const moved = list({ providers: [gpt, claude, router], version: "v2" });
+    await open({
+      providersOrderList: () => {
+        calls++;
+        return calls === 2 ? new Promise((r) => (endOld = r)) : Promise.resolve(calls === 1 ? list() : moved);
+      },
+      onModelsUpdated: (cb: () => void) => ((changed = cb), () => {}),
+    });
+    await act(async () => changed());
+    await press(arrow("Move ChatGPT up"));
+    await act(async () => endOld(list()));
+    await h!.flush();
+    expect(calls).toBe(3);
+    expect(ids()).toEqual(["openai", "anthropic", "openrouter"]);
+  });
+
+  it("an update that arrives during a save doesn't read the list until the save has ended", async () => {
+    let changed: () => void = () => {};
+    let endSave: (r: unknown) => void = () => {};
+    let calls = 0;
+    await open({
+      providersOrderList: () => Promise.resolve(calls++ ? list({ providers: [gpt, claude, router], version: "v2" }) : list()),
+      providersOrderSave: () => new Promise((r) => (endSave = r)),
+      onModelsUpdated: (cb: () => void) => ((changed = cb), () => {}),
+    });
+    await press(arrow("Move ChatGPT up"));
+    await act(async () => changed());
+    await h!.flush();
+    expect(calls).toBe(1);
+    await act(async () => endSave({ ok: true, version: "v2" }));
+    await h!.flush();
+    expect(calls).toBe(2);
+    expect(ids()).toEqual(["openai", "anthropic", "openrouter"]);
+    expect(notice()).toBe("Saved");
   });
 
   it("saved but the models can't be read again: says so and keeps the new order", async () => {

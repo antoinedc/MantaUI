@@ -58,6 +58,9 @@ No stored "new provider" mark: a new one is simply last, and the line under the 
 | Saved, models not re-read | Saved, but the models below couldn't be read again. They update when you reopen this page. |
 | Not strong enough | OpenCode Go comes first but has no model strong enough. (`context`: "… but has no model that can read enough at once.") |
 | Only stronger | Claude comes first but only has stronger models than this work needs. |
+| Model at its limit, provider fine | Claude comes first but its model for this work is at its limit. |
+| Model down, provider fine | Claude comes first but its model for this work isn't available right now. |
+| Same, and nothing else fits | Claude's model for this work is at its limit. No other provider has one it can use now. Manta doesn't do this until one is back. |
 | Weaker | A lighter model than this work normally gets. No provider has a stronger one it can use now. |
 | Nothing strong enough | None of the providers it can use now has a strong enough model. Manta doesn't do this until one has. |
 | All skipped | Every provider above is skipped right now. Manta doesn't do this until one is back. |
@@ -75,7 +78,7 @@ Job names are the plan's, unchanged. State words are the ones Accounts uses (`pr
 - **Left out:** `ProviderTile`. Claude and ChatGPT both get a "C" in the same colour, so it can't tell them apart.
 
 ## For the build
-- Group `work` rows by model, `weaker` and reason. Order: jobs needing the strongest model first. Name a passed-over provider under a job only for `not-strong-enough`, `only-stronger` and `context`; the other reasons are already on its row.
+- Group `work` rows by model, `weaker` and reason. Order: jobs needing the strongest model first. Name a passed-over provider under a job for `not-strong-enough`, `only-stronger` and `context`, and for a limit or failure of its model alone (its row is then `ready` and says nothing). When the whole provider is skipped, its row says why and the job doesn't repeat it.
 - `work[].last` is not in the contract.
 - Paused background work has no field of its own: the budget's "paused" lines are enough.
 - Settings search: "provider order", "priority" and "subscription" should find this page (`backgroundWorkCard` help text).

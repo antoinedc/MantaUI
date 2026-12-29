@@ -67,30 +67,55 @@ function skipped(p: ProviderOrderRow): { tone: PillTone; words: string; until: s
 
 const joined = (names: string[]): string => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
 
-/** The reasons a job names a passed-over provider for; every other reason is already on that provider's row. */
+/** The reasons a job names a passed-over provider for, after "comes first but has". */
 const PASSED_OVER = [
   ["not-strong-enough", "no model strong enough."],
   ["only-stronger", "only stronger models than this work needs."],
   ["context", "no model that can read enough at once."],
 ] as const;
 
+type HeldBy = "at-limit" | "down";
+/** What stops a provider's own model for this work while the provider itself works: its row then says nothing, so the job does. */
+function heldBy(w: HiddenWorkRow, p: ProviderOrderRow): HeldBy | null {
+  const reason = p.state === "ready" ? w.passedOver.find((o) => o.providerID === p.id)?.reason : undefined;
+  if (reason === "at-limit") return "at-limit";
+  return reason === "unavailable" || reason === "signed-out" || reason === "no-credit" ? "down" : null;
+}
+const heldWords = (by: HeldBy, many: boolean): string =>
+  by === "at-limit" ? (many ? "are at their limit" : "is at its limit") : `${many ? "aren't" : "isn't"} available right now`;
+
 /** Why this kind of work gets this model (or none), or "" when the first provider simply does it. */
 function why(w: HiddenWorkRow, providers: ProviderOrderRow[]): string {
   if (!w.model) {
     const ready = providers.filter((p) => p.state === "ready");
     if (ready.length === 0) return "Every provider above is skipped right now. Manta doesn't do this until one is back.";
+    const held = ready.flatMap((p) => {
+      const by = heldBy(w, p);
+      return by ? [`${p.name}'s model for this work ${heldWords(by, false)}.`] : [];
+    });
+    if (held.length > 0) {
+      const others = held.length < providers.length ? " No other provider has one it can use now." : "";
+      return `${held.join(" ")}${others} Manta doesn't do this until one is back.`;
+    }
     const tooShort = ready.every((p) => w.passedOver.some((o) => o.providerID === p.id && o.reason === "context"));
     return `None of the providers it can use now has ${tooShort ? "a model that can read enough at once" : "a strong enough model"}. Manta doesn't do this until one has.`;
   }
   if (w.weaker) return "A lighter model than this work normally gets. No provider has a stronger one it can use now.";
-  return PASSED_OVER.flatMap(([reason, rest]) => {
+  const lacking = PASSED_OVER.flatMap(([reason, rest]) => {
     const names = w.passedOver.filter((o) => o.reason === reason).map((o) => providers.find((p) => p.id === o.providerID)?.name ?? o.providerID);
     if (names.length === 0) return [];
     const many = names.length > 1;
     // "only-stronger" reads "only has", not "has only"
     const tail = reason === "only-stronger" ? `only ${many ? "have" : "has"} ${rest.slice("only ".length)}` : `${many ? "have" : "has"} ${rest}`;
     return [`${joined(names)} ${many ? "come" : "comes"} first but ${tail}`];
-  }).join(" ");
+  });
+  const held = (["at-limit", "down"] as const).flatMap((by) => {
+    const names = providers.filter((p) => heldBy(w, p) === by).map((p) => p.name);
+    if (names.length === 0) return [];
+    const many = names.length > 1;
+    return [`${joined(names)} ${many ? "come first but their models" : "comes first but its model"} for this work ${heldWords(by, many)}.`];
+  });
+  return [...lacking, ...held].join(" ");
 }
 
 const STRONGEST_FIRST: Record<HiddenWorkRow["strength"], number> = { strong: 0, standard: 1, light: 2 };
@@ -225,7 +250,7 @@ export function ProviderOrderCard({ budget }: { budget: ReactNode }) {
   } else if (load.kind === "error") {
     groups = (
       <GroupCard key="order" title="Provider order">
-        <div role="alert" className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-danger">
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-[13.5px] text-danger">
           <span className="min-w-0 break-words">{load.message}</span>
           <Button tone="default" onClick={reload}>
             Try again

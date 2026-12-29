@@ -157,10 +157,10 @@ export function ModelPicker({
       ? "Default"
       : "High";
 
-  // Friendly display name for the model button: an unavailable choice by name with its state, else the caller's
+  // Friendly display name for the model button: an unavailable choice by name (its state follows it, never cut), else the caller's
   // labelOverride, else the resolved active model name, else the modelLabel prop, else the "opencode" stub.
   const modelDisplayName = unavailable
-    ? `${activeModel?.name ?? modelOverride.modelID} · unavailable`
+    ? activeModel?.name ?? modelOverride.modelID
     : labelOverride ?? activeModel?.name ?? modelLabel ?? "opencode";
 
   // ⚡ fast-mode toggle — the third segment. Flipping it swaps the active model
@@ -207,8 +207,9 @@ export function ModelPicker({
           ) : (
             <span className="flex items-center gap-1 truncate">
               <Sparkles size={13} aria-hidden="true" className="shrink-0 text-accent" />
-              <span className="truncate max-w-[140px]">
-                {modelDisplayName}
+              <span className={`flex min-w-0 ${unavailable ? "max-w-[220px]" : "max-w-[140px]"}`}>
+                <span className="truncate">{modelDisplayName}</span>
+                {unavailable && <span className="shrink-0 whitespace-pre"> · unavailable</span>}
               </span>
               <ChevronDown size={13} aria-hidden="true" className="shrink-0 text-text-faint" />
             </span>
