@@ -7,7 +7,7 @@ import { createReadStream } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { hardenGitArgs } from "../../server/gitHardening.mjs";
 import { createFreestyleClient } from "./client.mjs";
-import { checkRules, edgeRules, HOSTS, loginCheck, OPENCODE_GO, rotate } from "./edge.mjs";
+import { checkRules, edgeRules, loginCheck, rotate } from "./edge.mjs";
 
 const HOUR = 3600;
 const TTL_SECONDS = 30 * HOUR;
@@ -27,7 +27,6 @@ const BASES = [
   { snapshotId: "freestyle/ubuntu", cpu: 4, memoryGiB: 8, storageGiB: 32 },
   { snapshotId: "freestyle/ubuntu-lg", cpu: 8, memoryGiB: 16, storageGiB: 64 },
 ];
-const PROVIDERS = { anthropic: HOSTS, "opencode-go": OPENCODE_GO };
 
 const sh = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
 const hash = (s) => createHash("sha256").update(s).digest("hex");
@@ -36,8 +35,7 @@ const baseFor = ({ cpu, memoryGiB }) => BASES.find((b) => cpu <= b.cpu && memory
 const viewOf = ({ id, slug, state, cpu, memoryGiB, storageGiB }) => ({ id, name: slug, state, cpu, memoryGiB, storageGiB });
 
 /** The enrol code arrives on standard input, never in an argument; the worker starts once it is there. */
-const enrolCommand = (hosts) => [
-  ...modelEnv(hosts),
+const ENROL = [
   "umask 077",
   `install -d -m 700 -o manta-worker -g manta-worker ${WORKER_HOME}/.manta-worker ${PROFILE}`,
   `cat > ${PROFILE}/enroll.tmp`,
@@ -48,14 +46,6 @@ const enrolCommand = (hosts) => [
   "systemd-machine-id-setup >/dev/null 2>&1",
   "systemctl enable -q --now manta-worker",
 ].join(" && ");
-/** A provider's variables for the engine, as a drop-in of the worker's service. Never a credential. */
-function modelEnv(hosts) {
-  const vars = hosts.flatMap((h) => Object.entries(h.env ?? {}));
-  if (!vars.length) return [];
-  const dir = "/etc/systemd/system/manta-worker.service.d";
-  return [`mkdir -p ${dir}`, `printf '%s\\n' '[Service]' ${vars.map(([k, v]) => `'Environment=${k}=${v}'`).join(" ")} > ${dir}/model.conf`, "systemctl daemon-reload"];
-}
-
 /** Ours = our slug AND this box's id. A delete that isn't sure does nothing. */
 const ownsVm = (vm, { prefix, box }) => (vm.slug.startsWith(`${prefix}task-`) || vm.slug.startsWith(`${prefix}build-`)) && vm.metadata.owner === "manta" && vm.metadata.box === box;
 
@@ -65,7 +55,7 @@ export function sizesOf({ cpu, memoryGiB }) {
   return { cpu: Math.max(base.cpu, cpu), memoryGiB: Math.max(base.memoryGiB, memoryGiB), storageGiB: Math.max(base.storageGiB, MIN_STORAGE_GIB) };
 }
 
-export function createFreestyleProvider({ client, box, prefix = "manta-", hosts = HOSTS, runningLimit = 400, imageTtlSeconds, partBytes = PART_BYTES, loginRetryMs = 2000, log = () => {} }) {
+export function createFreestyleProvider({ client, box, prefix = "manta-", runningLimit = 400, imageTtlSeconds, partBytes = PART_BYTES, loginRetryMs = 2000, log = () => {} }) {
   if (!box || box.length > 63) throw new Error("machines need this box's id (1 to 63 characters)");
   const scope = { prefix, box };
   const owned = `${prefix}snap-${hash(box).slice(0, 8)}-`;
@@ -118,9 +108,8 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", hosts 
   }
 
   /** Before a machine's worker may make a call: the rule read back from Freestyle doesn't say that the edge applies it. */
-  async function checkLoginAdded(vmId) {
-    const command = loginCheck(hosts);
-    if (!command) return;
+  async function checkLoginAdded(vmId, login) {
+    const command = loginCheck(login);
     for (let tries = 1; ; tries++) {
       const failed = await client.exec(vmId, command, { timeoutMs: 15000 });
       if (!failed) return;
@@ -133,7 +122,7 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", hosts 
     machineName: (kind, id) => `${prefix}${kind}-${id.slice(-12).toLowerCase()}`,
     imageName: (projectId, key, id) => `${owned}${slugPart(projectId)}-${key.slice(0, 8)}-${id}`,
     refusal,
-    checkLogin: (login) => void edgeRules(login, {}, hosts),
+    checkLogin: (login) => void edgeRules(login),
     /** The key of its usage ledger (`usage.mjs`). */
     usageId: "freestyle",
     sizes: sizesOf,
@@ -164,15 +153,15 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", hosts 
     },
 
     async make({ name, image, limitMs, tag, login, made }) {
-      const rules = edgeRules(login, {}, hosts);
+      const rules = edgeRules(login);
       const vm = await client.createVm({ slug: name, snapshotId: image, ttlSeconds: TTL_SECONDS, maxRunSeconds: limitMs / 1000, metadata: { owner: "manta", box, run: tag }, firewall: INTERNET, tls: { rules } });
       made(vm.id);
-      await checkRules(client, vm.id, hosts);
+      await checkRules(client, vm.id, login);
       return { id: vm.id, kind: KIND };
     },
-    async start(id, { url, code, workerId }, { timeoutMs }) {
-      await checkLoginAdded(id);
-      await client.exec(id, enrolCommand(hosts), { stdin: JSON.stringify({ url, code, kind: KIND, vmId: id, workerId }), timeoutMs });
+    async start(id, { url, code, workerId, login }, { timeoutMs }) {
+      await checkLoginAdded(id, login);
+      await client.exec(id, ENROL, { stdin: JSON.stringify({ url, code, kind: KIND, vmId: id, workerId }), timeoutMs });
     },
     async rest(id, { forMs, ageMs, expiring, unsure }) {
       const seconds = Math.ceil(forMs / 1000);
@@ -190,15 +179,15 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", hosts 
     },
     async wake(id, { limitMs, ageMs, tag, login, ready }) {
       await client.updateVm(id, { autoDeleteSeconds: -1, maxRunSeconds: limitMs / 1000, ttlSeconds: Math.ceil(ageMs / 1000) + TTL_SECONDS, metadata: { run: tag } });
-      await rotate(client, id, login, hosts);
+      await rotate(client, id, login);
       ready();
       await client.startVm(id);
-      await checkLoginAdded(id);
+      await checkLoginAdded(id, login);
       await client.exec(id, "systemctl start manta-worker");
     },
     // counted from the start of this run, and honoured on a running machine
     extend: async (id, { limitMs }) => void (await client.updateVm(id, { maxRunSeconds: limitMs / 1000 })),
-    login: (id, login) => rotate(client, id, login, hosts),
+    login: (id, login) => rotate(client, id, login),
     async remove(ref) {
       const vm = await client.getVm(ref);
       if (!vm) return;
@@ -231,7 +220,5 @@ export async function checkKey(key, { client = createFreestyleClient({ key: () =
 
 /** The provider of the plugin's `config.machines`. `client`: the fake, in tests, or one that asks for another key. */
 export function freestyleFromConfig(m, { client, log }) {
-  const hosts = PROVIDERS[m.provider ?? "anthropic"];
-  if (!hosts) throw new Error(`unknown model provider ${m.provider}`);
-  return createFreestyleProvider({ client: client ?? createFreestyleClient({ keyFile: () => m.keyFile }), box: m.box, prefix: m.prefix, hosts, imageTtlSeconds: m.snapshotTtlSeconds, log });
+  return createFreestyleProvider({ client: client ?? createFreestyleClient({ keyFile: () => m.keyFile }), box: m.box, prefix: m.prefix, imageTtlSeconds: m.snapshotTtlSeconds, log });
 }

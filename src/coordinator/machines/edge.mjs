@@ -1,50 +1,77 @@
-// The model login, added outside the machine: Freestyle's edge puts the header on the one request a model turn needs.
-// One rule per machine and model host. The token is written to Freestyle and never read back (it returns "***").
+// The model login, added outside the machine: Freestyle's edge puts the headers on the one request a model turn needs.
+// One rule per machine. Its header values are written to Freestyle and never read back (they return "***").
+// A `login` is Claude's `{ token }`, or a route of `modelRoute.mjs` for any other model: `{ domain, path, headers }`.
+import { PLACEHOLDER } from "../../server/modelRoute.mjs";
 
-/** M1 is Claude only. */
-export const HOSTS = Object.freeze([{ domain: "api.anthropic.com", method: "POST", path: "/v1/messages" }]);
+const CLAUDE = Object.freeze({ domain: "api.anthropic.com", path: "/v1/messages" });
+const HOSTNAME = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
+const HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
+const sh = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
+
+/** What the machine's one rule holds. Throws for anything that could not be sent, or could add a header of its own. */
+function wanted(login) {
+  const refuse = () => {
+    throw new Error("no usable model login for this task");
+  };
+  if (login?.domain === undefined) {
+    const token = login?.token;
+    if (typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)) refuse();
+    return { ...CLAUDE, headers: { authorization: `Bearer ${token}` } };
+  }
+  const { domain, path, headers } = login;
+  const all = Object.entries(headers ?? {});
+  if (!HOSTNAME.test(domain) || !String(path).startsWith("/") || !all.length) refuse();
+  if (all.some(([name, value]) => !HEADER_NAME.test(name) || !/^[\x20-\x7e]+$/.test(value))) refuse();
+  return { domain, path, headers };
+}
+
 /**
- * For the join's first real task, only when the test asks for it: GLM through an OpenCode Go key, the one path the engine calls. `env`:
- * what the engine needs on the machine to send the request at all; the edge replaces the header.
+ * A command for the machine itself: one empty call to the run's own path, as its worker would make it. It prints nothing when the
+ * answer says the edge put the login in (not 401, for a route not 403 either), else the status and the address the call went to.
  */
-export const OPENCODE_GO = Object.freeze([{ domain: "opencode.ai", method: "POST", path: "/inference/go/openai/v1/chat/completions", env: { OPENCODE_API_KEY: "placeholder-replaced-at-the-edge" } }]);
-const HEADER = "authorization";
-
-/**
- * A command for the machine itself: one empty call to Claude with the placeholder login, as its worker would make it. It prints
- * nothing when the edge put the login in (any answer but 401), else the status and the address the call went to. null: `hosts`
- * make no Claude call.
- */
-export function loginCheck(hosts) {
-  if (!hosts.some((h) => h.domain === "api.anthropic.com")) return null;
-  const headers = ["authorization: Bearer placeholder-replaced-at-the-edge", "anthropic-version: 2023-06-01", "anthropic-beta: oauth-2025-04-20", "content-type: application/json"];
-  const call = `curl -s -o /dev/null -w '%{http_code} %{remote_ip}' --connect-timeout 3 -m 4 -X POST ${headers.map((h) => `-H '${h}'`).join(" ")} --data '{}' https://api.anthropic.com/v1/messages`;
-  return `r=$(${call}); case "$r" in ""|000*|401*) echo "HTTP status \${r%% *}, address \${r#* }";; esac`;
+export function loginCheck(login) {
+  const { domain, path, headers } = wanted(login);
+  const claude = login.domain === undefined;
+  const sent = [];
+  // Placeholders for the edge to replace. None for Google's key header: Google answers a wrong key with 400 and no key with 403.
+  if ("authorization" in headers) sent.push(`authorization: Bearer ${PLACEHOLDER}`);
+  if (!claude && "x-api-key" in headers) sent.push(`x-api-key: ${PLACEHOLDER}`);
+  if (claude || "x-api-key" in headers) sent.push("anthropic-version: 2023-06-01");
+  if (claude) sent.push("anthropic-beta: oauth-2025-04-20");
+  // (OpenCode Go answers 400 to a call without a session, whatever its key is: a wrong key would pass)
+  else sent.push("x-opencode-session: ses_login_check", "x-session-id: ses_login_check");
+  sent.push("content-type: application/json");
+  const call = `curl -s -o /dev/null -w '%{http_code} %{remote_ip}' --connect-timeout 3 -m 4 -X POST ${sent.map((h) => `-H ${sh(h)}`).join(" ")} --data '{}' ${sh(`https://${domain}${path}`)}`;
+  return `r=$(${call}); case "$r" in ""|000*|401*${claude ? "" : "|403*"}) echo "HTTP status \${r%% *}, address \${r#* }";; esac`;
 }
 
-/** The inline rules of a new machine; `source: {}` is that machine, and the rules die with it. `login` = { token } of the task's seat. */
-export function edgeRules(login, source = {}, hosts = HOSTS) {
-  const token = login?.token;
-  if (typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)) throw new Error("no usable model login for this task");
-  return hosts.map(({ domain, method, path }) => ({ action: "allow", domain, source, destination: { public: true }, match: { method: [method], path: { exact: path } }, transform: [{ headers: { [HEADER]: `Bearer ${token}` } }] }));
+/** The inline rules of a new machine; `source: {}` is that machine, and the rules die with it. */
+export function edgeRules(login, source = {}) {
+  const { domain, path, headers } = wanted(login);
+  return [{ action: "allow", domain, source, destination: { public: true }, match: { method: ["POST"], path: { exact: path } }, transform: [{ headers: { ...headers } }] }];
 }
 
-/** Read the machine's rules back and compare what can be compared: host, match and header names. Returns them by host. */
-export async function checkRules(client, vmId, hosts = HOSTS) {
-  const rules = await client.listRules(vmId);
-  return hosts.map(({ domain, method, path }) => {
-    const rule = rules.find((r) => r.domain === domain && r.source?.vmId === vmId);
-    if (!rule) throw new Error(`machine ${vmId} has no login rule for ${domain}`);
-    const names = (rule.transform ?? []).flatMap((t) => Object.keys(t.headers ?? {})).map((n) => n.toLowerCase());
-    if (rule.match?.path?.exact !== path || String(rule.match?.method) !== method || String(names) !== HEADER) throw new Error(`machine ${vmId}: the login rule for ${domain} is not the one asked for`);
-    return rule;
-  });
+async function ruleOf(client, vmId, domain) {
+  const rules = (await client.listRules(vmId)).filter((r) => r.source?.vmId === vmId);
+  if (rules.length !== 1) throw new Error(rules.length ? `machine ${vmId} has more than one login rule` : `machine ${vmId} has no login rule for ${domain}`);
+  return rules[0];
 }
 
-/** The seat's token was refreshed, or the seat changed: replace each rule in place. */
-export async function rotate(client, vmId, login, hosts = HOSTS) {
-  const next = edgeRules(login, { vmId }, hosts);
-  const rules = await checkRules(client, vmId, hosts);
-  for (const [i, rule] of rules.entries()) await client.updateRule(rule.id, next[i]);
-  await checkRules(client, vmId, hosts);
+const namesOf = (transforms) => transforms.flatMap((t) => Object.keys(t.headers ?? {})).map((n) => n.toLowerCase()).sort();
+
+/** Read the machine's rule back and compare what can be compared: host, match and header names. */
+export async function checkRules(client, vmId, login) {
+  const [asked] = edgeRules(login);
+  const rule = await ruleOf(client, vmId, asked.domain);
+  const same = rule.domain === asked.domain && rule.match?.path?.exact === asked.match.path.exact && String(rule.match?.method) === "POST" && String(namesOf(rule.transform ?? [])) === String(namesOf(asked.transform));
+  if (!same) throw new Error(`machine ${vmId}: the login rule for ${asked.domain} is not the one asked for`);
+  return rule;
+}
+
+/** The login was refreshed, or is another one now (another seat, key or provider): the whole rule is replaced in place. */
+export async function rotate(client, vmId, login) {
+  const [next] = edgeRules(login, { vmId });
+  const rule = await ruleOf(client, vmId, next.domain);
+  await client.updateRule(rule.id, next);
+  await checkRules(client, vmId, login);
 }

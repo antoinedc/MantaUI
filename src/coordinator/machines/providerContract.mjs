@@ -50,7 +50,7 @@ export function providerContract(title, harness) {
     const { id, kind } = await w.make(name, (known) => (told = known));
     assert.equal(told, id);
     assert.ok(kind);
-    await w.provider.start(id, { url: "https://box.example", code: CODE, workerId: ulid() }, { timeoutMs: 20000 });
+    await w.provider.start(id, { url: "https://box.example", code: CODE, workerId: ulid(), login: LOGIN }, { timeoutMs: 20000 });
     const machine = await w.provider.get(id);
     assert.deepEqual([machine.id, machine.name, machine.state], [id, name, "running"]);
     assert.equal((await w.provider.get(name)).id, id);
