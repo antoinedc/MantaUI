@@ -129,7 +129,7 @@ function fakeEngine(now) {
   return e;
 }
 
-let root, repos, git, stack, engine, logs, fetched, restarts, said, secretCalls, secretsDown, secretsReal, machine;
+let root, repos, git, stack, engine, logs, fetched, restarts, said, secretCalls, secretsDown, secretsStuck, secretsReal, machine;
 const SID = (id) => `ses_${id.padEnd(26, "0")}`;
 const command = (id, text = "npm test") => ({ id, command: text, startedAt: stack.now() });
 
@@ -144,10 +144,11 @@ beforeEach(async () => {
   said = [];
   secretCalls = [];
   secretsDown = false;
+  secretsStuck = false;
   secretsReal = null;
   // when each was asked, against what the run had done by then
   const note = (what) => secretCalls.push([what, engine.sessions.size, stack.results.size]);
-  const secrets = { bring: async (run, options) => { note("bring"); if (secretsReal) return secretsReal.bring(run, options); if (secretsDown) throw new Error("this task's secrets could not be fetched (HTTP 502)"); }, clear: async () => note("clear") };
+  const secrets = { bring: async (run, options) => { note("bring"); if (secretsReal) return secretsReal.bring(run, options); if (secretsDown) throw new Error("this task's secrets could not be fetched (HTTP 502)"); }, clear: async () => { note("clear"); if (secretsStuck) throw new Error("permission denied"); } };
   machine = { kills: 0, memoryBytes: 10 };
   const readMachine = async () => ({ size: { cpus: 2, memoryBytes: 100, diskBytes: 100 }, shared: false, now: { memoryBytes: machine.memoryBytes, cpuPercent: 5, diskBytes: 1 }, kills: machine.kills });
   const startEngine = async () => {
@@ -159,7 +160,7 @@ beforeEach(async () => {
     fetched.push(a);
     return join(root, `attached ${a.sha256}`);
   };
-  stack = createStack({ engine, git, repos, root, subscribe: engine.subscribe, runnerOptions: { tickMs: 100, stopGiveUpMs: 500, settleMs: 20, quietMs: 20, progressMs: 0, sendLog, fetchAttachment, startEngine, secrets, readMachine, log: (m) => said.push(m) } });
+  stack = createStack({ engine, git, repos, root, subscribe: engine.subscribe, runnerOptions: { tickMs: 100, stopGiveUpMs: 500, settleMs: 20, quietMs: 20, progressMs: 0, saveTryMs: 500, sendLog, fetchAttachment, startEngine, secrets, readMachine, log: (m) => said.push(m) } });
   await stack.startDaemon();
 });
 afterEach(async () => {
@@ -924,6 +925,129 @@ describe("finishing", () => {
     const r = await stack.result("bad", 10_000);
     expect(r).toMatchObject({ outcome: "done", resultText: "done all the same", complete: false });
     expect(joinRecords(stack.store.parts("conv-bad")).map((x) => x.id)).not.toContain(5);
+  });
+});
+
+describe("saving what was left", () => {
+  const SAVED = { sha: "b".repeat(40), left: { count: 1, files: [{ path: "dump.bin", bytes: 9 }] }, notes: ["a merge was half done"] };
+  const failed = (retry) => ({ kept: null, failed: true, retry });
+  /** The box's answers to the tries, in order; the last one goes on. → the arguments of every try */
+  function answers(...list) {
+    const tries = [];
+    git.keep = async (args) => {
+      tries.push(args);
+      const next = list.length > 1 ? list.shift() : list[0];
+      return typeof next === "function" ? next(args) : next;
+    };
+    return tries;
+  }
+  const hang = ({ signal }) => new Promise((_, fail) => signal.addEventListener("abort", () => fail(new Error("cut off"))));
+  async function ended(id) {
+    await running(id);
+    engine.reply(SID(id), "done");
+    const r = await stack.result(id, 15_000);
+    expect(r).toMatchObject({ outcome: "done", resultText: "done" });
+    return r;
+  }
+
+  it("names what the box confirmed, as it came, after a cut upload is tried again", async () => {
+    let logged;
+    const tries = answers(() => ((logged = logs.length), failed(true)), { kept: SAVED });
+    const r = await ended("cut");
+    expect(r.git.kept).toEqual(SAVED);
+    expect(tries).toHaveLength(2);
+    expect(logged).toBe(1); // the engine's log had left
+    expect(tries[0]).toMatchObject({ jobId: "cut", attempt: 1, path: join(root, "work", "cut.1"), baseSha: repos.baseSha });
+  });
+
+  it("says nothing where nothing was left", async () => {
+    answers({ kept: null });
+    expect("kept" in (await ended("clean")).git).toBe(false);
+  });
+
+  for (const [what, answer] of [["was not taken", failed(true)], ["throws", () => Promise.reject(new Error("no space left"))], ["hangs", hang]]) {
+    it(`gives up after three tries of a save that ${what}, and the result is what it was`, async () => {
+      const tries = answers(answer);
+      const r = await ended("three");
+      expect("kept" in r.git).toBe(false);
+      expect(r.git.delivered).toBe(true);
+      expect(tries).toHaveLength(3);
+    });
+  }
+
+  it("does not try again what the box will not take", async () => {
+    const tries = answers(failed(false), { kept: SAVED });
+    expect("kept" in (await ended("final")).git).toBe(false);
+    expect(tries).toHaveLength(1);
+  });
+
+  it("is not done while the task's secret files are still there", async () => {
+    const tries = answers({ kept: SAVED });
+    await running("stuck");
+    secretsStuck = true;
+    engine.reply(SID("stuck"), "done");
+    const r = await stack.result("stuck", 10_000);
+    expect(r.outcome).toBe("done");
+    expect("kept" in r.git).toBe(false);
+    expect(tries).toHaveLength(0);
+  });
+
+  it("does not count the tries made while the link was down", async () => {
+    let up = false;
+    const tries = answers(() => (up ? { kept: SAVED } : failed(true)));
+    await running("down");
+    stack.silence(true);
+    engine.reply(SID("down"), "done");
+    await new Promise((r) => setTimeout(r, 4000)); // three counted tries are over in 3 s
+    up = true;
+    stack.silence(false);
+    stack.redial();
+    expect((await stack.result("down", 15_000)).git.kept).toEqual(SAVED);
+    expect(tries.length).toBe(2);
+  });
+
+  it("stops waiting for the link when the coordinator gives up on the machine", async () => {
+    const tries = answers(failed(true), { kept: SAVED });
+    await running("late");
+    stack.silence(true);
+    engine.reply(SID("late"), "done");
+    await stack.until(() => tries.length === 1, 10_000, "the first try");
+    stack.advance(4 * HOUR + 31 * MIN); // the time limit and the coordinator's 30 minutes
+    await new Promise((r) => setTimeout(r, 1000));
+    stack.silence(false);
+    stack.redial();
+    expect("kept" in (await stack.result("late", 15_000)).git).toBe(false);
+    expect(tries).toHaveLength(1);
+  });
+
+  it("ends at once when the step is called off", async () => {
+    let params;
+    stack.hooks.onStep = (a) => (params = a.params ?? params);
+    await ended("off");
+    const tries = answers(hang);
+    const off = new AbortController();
+    const step = stack.daemon().runner.perform({ step: "finish", jobId: "off", attempt: 1, epoch: 1, params, signal: off.signal });
+    await stack.until(() => tries.length === 1, 10_000, "the try");
+    off.abort();
+    await step;
+    expect(tries[0].signal.aborted).toBe(true);
+    await settleTime();
+    expect(tries).toHaveLength(1);
+  });
+
+  it("is done at the task's real end: after the last turn of a task woken at its hour", async () => {
+    const tries = answers({ kept: SAVED });
+    const s = await running("woke");
+    s.commands = [command("sh_1")];
+    engine.reply(SID("woke"), "waiting for tests");
+    await settleTime();
+    stack.advance(HOUR + MIN);
+    await stack.until(() => engine.prompts.length === 2 && s.active, 10_000, "the wake");
+    await settleTime();
+    expect(tries).toHaveLength(0);
+    engine.reply(SID("woke"), "committed what I could");
+    expect((await stack.result("woke", 10_000)).git.kept).toEqual(SAVED);
+    expect(tries).toHaveLength(1);
   });
 });
 

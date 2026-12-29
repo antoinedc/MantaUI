@@ -94,6 +94,7 @@ export function createRunner({
   quietMs = 500,
   progressMs = 5000,
   finishFlushMs = 60_000,
+  saveTryMs = 15 * 60_000, // one try of saving what was left: over its own 10 minutes for reading the files, and the upload
   stopGiveUpMs = 60_000,
 }) {
   const taskDir = join(dir, "tasks");
@@ -399,28 +400,38 @@ export function createRunner({
   }
 
   /**
-   * The task's last commits leave the machine. An attempt made while the link was down, or cut during it, doesn't count: it is made
+   * Up to three tries of something that sends to the box. A try made while the link was down, or cut during it, doesn't count: it is made
    * again once the server is heard. That wait ends when the coordinator stops waiting for this machine (the task's time limit and
-   * its grace for an unreachable one).
+   * its grace for an unreachable one). `once` → undefined or a rejection: failed, worth another try. → what it gave, or null.
    */
-  async function finalDelivery(t, signal) {
-    const none = { branch: null, baseSha: null, headSha: null, delivered: false, commits: 0 };
-    if (!t.path || !t.params.workdir.branch) return none;
-    const branch = t.params.workdir.branch;
+  async function connectedTries(t, signal, what, once) {
     for (let attempt = 1; attempt <= 3 && !signal?.aborted; ) {
       const on = core.connection();
       try {
-        const r = await orAbort(deliver(t), signal);
-        if (r.delivered) return { branch, baseSha: t.baseSha, headSha: r.headSha, delivered: true, commits: r.commits };
-        log(`task ${t.key}: delivery ${attempt}/3 was not accepted`);
+        const r = await orAbort(once(), signal);
+        if (r !== undefined) return r;
+        log(`task ${t.key}: ${what} ${attempt}/3 was not accepted`);
       } catch (e) {
-        log(`task ${t.key}: delivery ${attempt}/3 failed: ${clean(e)}`);
+        log(`task ${t.key}: ${what} ${attempt}/3 failed: ${clean(e)}`);
       }
       const still = await linkBack(signal, ceilingAt(t) + UNREACHABLE_GRACE_MS);
       if (still === null) break;
       if (still !== on) log(`task ${t.key}: the link was down during that attempt, which doesn't count`);
       else if (attempt++ < 3) await sleep(1000 * (attempt - 1), signal);
     }
+    return null;
+  }
+
+  /** The task's last commits leave the machine. */
+  async function finalDelivery(t, signal) {
+    const none = { branch: null, baseSha: null, headSha: null, delivered: false, commits: 0 };
+    if (!t.path || !t.params.workdir.branch) return none;
+    const branch = t.params.workdir.branch;
+    const sent = await connectedTries(t, signal, "delivery", async () => {
+      const r = await deliver(t);
+      return r.delivered ? r : undefined;
+    });
+    if (sent) return { branch, baseSha: t.baseSha, headSha: sent.headSha, delivered: true, commits: sent.commits };
     let headSha = null;
     let commits = 0;
     try {
@@ -430,6 +441,17 @@ export function createRunner({
       log(`task ${t.key}: the folder can't be read: ${clean(e)}`);
     }
     return { branch, baseSha: t.baseSha, headSha, delivered: false, commits };
+  }
+
+  /** What the task left in no delivered commit is sent to the box. → `git.kept`, only once the box has confirmed it; else null. */
+  async function keepLeftovers(t, signal) {
+    const saved = await connectedTries(t, signal, "saving what it left", async () => {
+      const limited = AbortSignal.any([AbortSignal.timeout(saveTryMs), ...(signal ? [signal] : [])]);
+      // no path where the folder was never opened (git.mjs takes its own), and the base offered to the run: `t.baseSha` is unset there
+      const r = await orAbort(git.keep({ jobId: t.jobId, attempt: t.attempt, baseSha: t.params.workdir.baseSha, ...(t.path ? { path: t.path } : {}), signal: limited }), limited);
+      return r.failed && r.retry ? undefined : r;
+    });
+    return saved?.kept ?? null;
   }
 
   /**
@@ -786,9 +808,11 @@ export function createRunner({
         save(t);
       }
       // every round that ran ends here: no secret file stays on the machine, and they are gone before its result is sent
+      let cleared = true;
       try {
         await secrets?.clear();
       } catch (e) {
+        cleared = false;
         log(`task ${t.key}: its secret files could not be removed: ${clean(e)}`);
       }
       if (t.engineLost || jobOf(t.key)?.pending?.endCode === "engine-lost") {
@@ -829,9 +853,12 @@ export function createRunner({
         log(`task ${t.key}: the engine's log was not sent: ${clean(e)}`);
       }
       if (signal?.aborted) return;
+      // after the log (up to 20 MB, the upload quota holds back less), and never with a secret file still in reach
+      const kept = cleared ? await keepLeftovers(t, signal) : null;
+      if (signal?.aborted) return;
       const decided = jobOf(t.key)?.pending?.resultText;
       const machine = await health(t);
-      await report(t.key, "finished", { ...(machine ? { machine } : {}), git: { ...delivery, ...(uncommitted ? { uncommitted } : {}) }, complete, ...(decided ? {} : { resultText: t.lastText }) });
+      await report(t.key, "finished", { ...(machine ? { machine } : {}), git: { ...delivery, ...(uncommitted ? { uncommitted } : {}), ...(kept ? { kept } : {}) }, complete, ...(decided ? {} : { resultText: t.lastText }) });
     },
   };
 
