@@ -1486,49 +1486,27 @@ test("a queued task pinned to a code version keeps the pin when its machine refu
   assert.deepEqual(bases, [PIN]);
 });
 
-const composed = { taskBrief: "Fix the parser", prompt: "Fix the parser\n\n---\nYour brief for this project:\nThe key is in ~/.keys/x" };
+const files = ["/home/me/.manta-uploads/p/kept/1/my clip.mp4"];
 
-test("a task with attached files keeps that on its record, from launch and from the queue", async () => {
-  assert.equal((await start(world(), { boxFiles: true })).boxFiles, true);
-
-  const remote = placedRemote({ max: 0 });
-  const asked = [];
-  remote.room = async (j) => (asked.push(j.boxFiles), "no");
-  const w = world({ remote });
-  const res = await startJobEngine(input({ boxFiles: true }), w.deps);
-  assert.equal(res.ok, true, JSON.stringify(res));
-  await w.engine.startQueued();
-  assert.equal(w.job(res.job.id).boxFiles, true);
-  assert.ok(asked.every((v) => v === true), JSON.stringify(asked));
-});
-
-test("a handed-off task's record keeps the brief apart from what was put around it, from launch and from the queue", async () => {
-  const direct = world();
-  const job = await start(direct, composed);
-  assert.equal(job.plainBrief, "Fix the parser");
-  // `request` of the lead's handoff is the title; the user's own @mention says its brief as `plainBrief`
-  assert.equal((await start(world(), { plainBrief: "@dev fix it", prompt: "@dev fix it\n\n---\nnotes" })).plainBrief, "@dev fix it");
+test("a task's attached files stay named on its record, at launch, from the queue and in its follow-up", async () => {
+  assert.deepEqual((await start(world(), { attachedFiles: files })).attachedFiles, files);
 
   const remote = placedRemote({ max: 0 });
   const asked = [];
-  remote.room = async (j) => (asked.push(j.plainBrief), "no");
-  const w = fullBox(remote);
-  const queued = (await ask(w, composed)).job;
-  assert.equal(w.job(queued.id).plainBrief, "Fix the parser");
-  await w.engine.startQueued();
-  assert.deepEqual([...new Set(asked)], ["Fix the parser"]);
-  await freeSlot(w);
-  assert.equal(w.job(queued.id).status, "running");
-  assert.equal(w.job(queued.id).plainBrief, "Fix the parser");
-});
+  remote.room = async (j) => (asked.push(j.attachedFiles), "no");
+  const queuedIn = fullBox(remote);
+  const queued = (await ask(queuedIn, { attachedFiles: files })).job;
+  assert.deepEqual(queuedIn.job(queued.id).attachedFiles, files);
+  await queuedIn.engine.startQueued();
+  assert.ok(asked.length > 0);
+  for (const seen of asked) assert.deepEqual(seen, files);
 
-test("a follow-up round doesn't carry the first round's brief", async () => {
   const w = world();
-  const job = await start(w, composed);
+  const job = await start(w, { attachedFiles: files });
   await report(w, job);
-  const res = await w.engine.continueJob(job.id, { prompt: "also the lexer", sessionID: PARENT });
+  const res = await w.engine.continueJob(job.id, { prompt: "again", sessionID: PARENT });
   assert.equal(res.ok, true, JSON.stringify(res));
-  assert.equal(w.job(res.job.id).plainBrief, undefined);
+  assert.deepEqual(w.job(res.job.id).attachedFiles, files);
 });
 
 // The `Result:` line (spec 2026-12-23-iphone-app.md C1) is taken at run end, redacted, and handed to the run table with the record.

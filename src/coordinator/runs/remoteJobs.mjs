@@ -1,6 +1,6 @@
 // What the job engine is given as `deps.remote` (docs/proposals/v3-briefs/M1-F-split.md, seam 2), on top of the link client (seam 1).
 import { permissionKeyToV2 } from "../../shared/opencodeV2.mjs";
-import { boxOnlyPath, placeOnServer, placeRun, UNSAFE_SERVER } from "./placement.mjs";
+import { placeOnServer, placeRun, UNSAFE_SERVER } from "./placement.mjs";
 import { rankServers, takesFollowUp, TAKES_NEW } from "./serverState.mjs";
 import { recipeOf } from "./settings.mjs";
 import { ACQUIRE_MS } from "../machines/machines.mjs";
@@ -69,16 +69,13 @@ const redact = (message, token) => (token ? String(message).replaceAll(token, "[
  * loginFor(job, model) → { token }, onLoginChange(listener) (called when a login on the box was renewed), liveRuns() → the records of
  * the running tasks on machines, packFor(job, slug) → packSources, the box's agent definition included (a throw: not sent),
  * question({ ask }) and conv(event) (the server's handlers of those two link events), keyOfSession(sessionId) → that task's newest `place.key`, or null,
- * realpath(path) → where it really is, or null (only for tests; the disk by default), servers() → the user's own servers as they are
+ * servers() → the user's own servers as they are
  * now, [{ id, address, addedAt, readings, state, reason? }] (`serverState.mjs`), started(serverId, ok) (a launch sent there started,
  * or failed to).
  */
-export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, realpath, servers = async () => [], started = () => {}, launchMs = LAUNCH_MS, askMs = ASK_MS, wait = sleep, log = console.log }) {
+export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, servers = async () => [], started = () => {}, launchMs = LAUNCH_MS, askMs = ASK_MS, wait = sleep, log = console.log }) {
   const factsMs = Math.min(launchMs, FACTS_MS);
   const branchOf = (job) => job.branch ?? `${job.name}-${runOf(job.place.key).jobId}`;
-  /** `plainBrief`: what was asked, on a record whose `prompt` also holds the project notes and the chat around it.
-   *  `boxFiles`: files were attached to the task, so no reading of the brief is needed (a name with spaces would be misread). */
-  const boxOnly = (job) => (job.boxFiles ? "attached files" : boxOnlyPath(job.plainBrief ?? job.prompt, { home, project: job.parentDirectory, realpath }));
   /** serverId → the runs on their way there, which its readings don't count yet. */
   const placing = new Map();
   /** A list that can't be had is no server: the task goes as it would without one. */
@@ -293,7 +290,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
    */
   async function onServer(job, slug, baseExists, views) {
     if (!views.length) return null;
-    const facts = { reachable: true, walls: true, snapshotReady: true, room: 1, baseExists, boxOnly: boxOnly(job) };
+    const facts = { reachable: true, walls: true, snapshotReady: true, room: 1, baseExists };
     const could = placeOnServer(job, facts);
     if (could.on !== "machine") return could;
     if (!slug) return { on: "box", why: "the folder is not a project" };
@@ -416,7 +413,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       // (a full or silent server holds up no line: the task runs on the box)
       if (own && s?.enabled !== true) return "no";
       const asTask = { ...job, launch: { model: job.launch?.model ?? { providerID: "anthropic" } }, continues: null };
-      const listed = placeRun(asTask, { settings: s, projectId: slug, snapshotReady: true, machines: 0, spentUsd: 0, baseExists: true, boxOnly: boxOnly(job) });
+      const listed = placeRun(asTask, { settings: s, projectId: slug, snapshotReady: true, machines: 0, spentUsd: 0, baseExists: true });
       if (listed.on !== "machine") return "no";
       // a launch waits for this answer
       const asked = Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory }), link.capacity(slug)]);
@@ -441,7 +438,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
           link.capacity(slug),
           commitHere(directory, baseCommit),
         ]);
-        const placed = placeRun(asTask, { settings: settings(), projectId: slug, snapshotReady: ready.ready, ...capacity, baseExists, boxOnly: boxOnly(job) });
+        const placed = placeRun(asTask, { settings: settings(), projectId: slug, snapshotReady: ready.ready, ...capacity, baseExists });
         if (placed.on !== "machine") return { accepted: false, why: own && own.why !== placed.why ? `${own.why}; ${placed.why}` : placed.why };
         return submit(job, slug, options, late, longer, there);
       });

@@ -11,3 +11,6 @@ export function sentTo(params, knows = []) {
   const takes = ({ path }) => Object.entries(PACK_NEEDS).every(([folder, word]) => !path.startsWith(folder) || knows.includes(word));
   return { ...params, pack: params.pack.filter(takes) };
 }
+
+/** The attached files of `params` that `sent` (what `sentTo` made of them) leaves out, by their path in the home folder. */
+export const attachedNotTaken = (params, sent) => (params.pack ?? []).filter((f) => f.path.startsWith(".manta-uploads/") && !sent.pack.includes(f)).map((f) => f.path);

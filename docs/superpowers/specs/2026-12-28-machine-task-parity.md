@@ -111,7 +111,7 @@ A path that already exists is never replaced: with a box that runs as `root`, `~
 
 **As built (step 2).**
 - An own server still gets one file when a project is prepared. With commands to install, that file is a tar of the project bundle, the install script and the programs. A server says in `list` that it knows `commands`; one that doesn't is sent the bundle alone.
-- Attached files are sent only from the uploads folder; another listed file is named in the note. Until step 4, `boxFiles` still keeps such a task on the box.
+- Attached files are sent only from the uploads folder; another listed file is named in the note.
 - A package marked `private` is not installed from the registry: what has its name there is someone else's.
 - On an own server the box's home is bound only when it is directly under `/home`.
 - A task on a machine may also open its own checkout through the project's path: the rules sent to the machine allow that path.
@@ -201,6 +201,13 @@ One branch, four commits, in this order: each is useful alone, and the files ove
 2. **Commands, paths, files.** `packs.mjs`, `pack.mjs`, `images.mjs`, `freestyle.mjs`, `provision.sh`, `manta-worker.service`, `scripts/worker/server/{workspace.mjs,units/walls.conf}`, `remoteJobs.mjs`.
 3. **Secrets.** `secretAccess.mjs`, the secret routes in `index.mjs`, `gateway.mjs`, `tools.mjs`, `loopback.mjs`, `src/worker/index.mjs`; the last sentence of `MACHINE_WHERE`.
 4. **Placement stops reading the brief.** `placement.mjs`, `remoteJobs.mjs`. Last, because it relies on 2 and 3.
+
+**As built (step 4).**
+- Gone: `boxOnlyPath` with its reading of sentences, and the "attached files" reason (`boxFiles`). With them the record's `plainBrief`, which only placement read.
+- Kept, each a fact and not a reading of the text: `onBox`, no worktree, not a Claude model, routine, the Architect, a later round of a task that ran on the box; workers off, project or agent not listed, the account or server takes no task, nothing prepared, the limits, the base commit missing.
+- **This step must not reach main before step 3.** Until then a task on a machine lacks the project's secrets, and a brief that needs one no longer keeps it on the box.
+- A worker that doesn't know `paths` (a server not yet updated) is not sent attached files; the result's "Not sent to the machine" line names them.
+- Attached files count towards the pack's 16 MiB. One that doesn't fit is named as not sent; the task still goes to the machine.
 
 5. **Machine facts for the lead** (section 12). A branch and brief of its own; steps 1 to 4 don't wait for it, nor it for them.
 

@@ -3060,7 +3060,6 @@ export function buildHandlers({
         if (files?.length) {
           task.attachedFiles = [];
           task.text = await keepNamedFiles(task.text, files, task.sessionId, task.attachedFiles);
-          task.boxFiles = true;
         }
         return a.dispatch({ ...task, directory });
       }),

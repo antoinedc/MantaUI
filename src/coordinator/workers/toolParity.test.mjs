@@ -20,6 +20,8 @@ const ROUTES = {
   secrets_provide: "POST /api/secrets/provide",
   request_context: "GET /api/requests/context",
   request_report: "POST /api/requests/report",
+  knowledge_search: "GET /api/knowledge/search",
+  knowledge_read: "GET /api/knowledge/page",
   research_fetch: "POST /api/research/fetch",
   research_read: "POST /api/research/read",
   research_search: "POST /api/research/search",

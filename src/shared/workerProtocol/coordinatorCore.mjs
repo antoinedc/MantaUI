@@ -22,7 +22,7 @@ import { BadPart } from "./records.mjs";
 import { createUlid } from "./ids.mjs";
 import { initialRun, reconcileAction, reduceRun } from "./runReducer.mjs";
 import { checkHello } from "./version.mjs";
-import { sentTo } from "./knows.mjs";
+import { attachedNotTaken, sentTo } from "./knows.mjs";
 import { initialWorker, reduceWorker } from "./workerLinkReducer.mjs";
 
 export const runKey = ({ jobId, attempt }) => `${jobId}:${attempt}`;
@@ -428,7 +428,11 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
         log("warn", `run ${key} is not offered to ${workerId}, which was made for ${jobId}`);
         return false;
       }
-      onRun(t, key, { kind: "cmd", name: "offer", workerId, params: sentTo(row.params, knows) });
+      const params = sentTo(row.params, knows);
+      onRun(t, key, { kind: "cmd", name: "offer", workerId, params });
+      // told with the result; of the latest offer only
+      const notTaken = attachedNotTaken(row.params, params);
+      if (notTaken.length || row.notTaken) store.putRun({ ...store.getRun(key), notTaken });
       return true;
     });
   }

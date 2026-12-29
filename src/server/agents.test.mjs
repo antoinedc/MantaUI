@@ -397,14 +397,14 @@ test("create: slug, files, compiled block; a collision numbers the slug; bad inp
   }
 });
 
-test("dispatch: a task with attached files says so to the job, one without doesn't", async () => {
+test("dispatch: a task with attached files names them to the job, one without doesn't", async () => {
   const f = await fixture();
   try {
     await f.engine.init();
     const ask = { sessionId: "ses_parent", directory: "/repo", slug: "dev", text: "@dev look" };
-    await f.engine.dispatch({ ...ask, boxFiles: true });
+    await f.engine.dispatch({ ...ask, attachedFiles: ["/kept/a.txt"] });
     await f.engine.dispatch(ask);
-    assert.deepEqual(f.calls.startJob.map((j) => j.boxFiles), [true, undefined]);
+    assert.deepEqual(f.calls.startJob.map((j) => j.attachedFiles), [["/kept/a.txt"], undefined]);
   } finally {
     await f.cleanup();
   }
@@ -428,7 +428,6 @@ test("dispatch: builds the job input — request, seat brief, conversation — a
     assert.equal(job.agentDir, join(f.root, "dev"));
     assert.equal(job.agentName, "Dev");
     assert.equal(job.request, "@dev fix the flaky login test");
-    assert.equal(job.plainBrief, "@dev fix the flaky login test");
     assert.equal(job.name, "fix the flaky login test");
     assert.equal(job.model, undefined, "no model unless the agent names one");
     assert.ok(job.prompt.startsWith("@dev fix the flaky login test"));
