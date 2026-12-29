@@ -112,6 +112,49 @@ const CATALOG = [
     tier: "balanced",
   },
 
+  // OpenAI GPT-5.6 / GPT-6 family - the name carries the strength, so the names precede the bare "gpt-6" (which covers Sol)
+  // and the "gpt-5" further down.
+  {
+    key: "-astra",
+    blurb: "OpenAI's flagship for the hardest reasoning and coding work.",
+    goodFor: [
+      "Architecture and design decisions",
+      "Hard debugging and root-cause analysis",
+      "Long multi-step work",
+    ],
+    tier: "deep",
+  },
+  {
+    key: "-terra",
+    blurb: "Fast, efficient GPT for visual reasoning and focused fixes.",
+    goodFor: [
+      "Reading screenshots and charts",
+      "Narrowly scoped fixes",
+      "Concise writing",
+    ],
+    tier: "fast",
+  },
+  {
+    key: "-luna",
+    blurb: "OpenAI's most efficient model for focused, high-volume tasks.",
+    goodFor: [
+      "Quick mechanical edits",
+      "Extraction and classification",
+      "Simple repeated tasks",
+    ],
+    tier: "fast",
+  },
+  {
+    key: "gpt-6",
+    blurb: "Balanced GPT-6 for everyday coding and agent work.",
+    goodFor: [
+      "Most feature implementation",
+      "Code review and bug fixes",
+      "Multi-step workflows",
+    ],
+    tier: "balanced",
+  },
+
   // OpenAI Codex / GPT-5 family - ordered with the more specific keys first
   // because match is by case-insensitive substring and first match wins.
   // "codex-mini" and "codex-max" must precede "codex"; every codex entry must

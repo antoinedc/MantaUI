@@ -24,6 +24,17 @@ describe("describeModel", () => {
     expect(r?.blurb).toContain("Deep");
   });
 
+  it.each([
+    ["gpt-6.3-astra", "deep"],
+    ["gpt-6.2-sol", "balanced"],
+    ["gpt-6.1-terra", "fast"],
+    ["gpt-6-luna", "fast"],
+    ["gpt-5.6-luna", "fast"],
+    ["gpt-5.6-sol", "balanced"],
+  ])("knows the strength of %s", (id, tier) => {
+    expect(describeModel("openai", id)?.tier).toBe(tier);
+  });
+
   it("matches gpt-4o-mini", () => {
     const r = describeModel("openai", "gpt-4o-mini");
     expect(r).toBeTruthy();
