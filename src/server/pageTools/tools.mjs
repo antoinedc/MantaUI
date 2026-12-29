@@ -35,6 +35,7 @@ export function toolsKit(window, document, parent, canvas) {
 
   var deps = null;
   var app = null; // the last `mantaTools`
+  var opened; // the app has a comment or the notes list open (`mantaPins.open`); an older app never says
   var changes = [];
   var pending = []; // sent, not answered: [{ seq, key, el, target, set, draw, drop, timer }]
   var live = null; // a resize in progress, shown before it is sent
@@ -346,7 +347,8 @@ export function toolsKit(window, document, parent, canvas) {
       edit.watch.observe(document.documentElement, { childList: true, subtree: true });
     }
   }
-  function endEdit(keep) {
+  /** `away`: the focus has gone to the app, so it is not taken back. */
+  function endEdit(keep, away) {
     var e = edit;
     if (!e) return;
     edit = null;
@@ -362,7 +364,7 @@ export function toolsKit(window, document, parent, canvas) {
     deps.layer.resume();
     if (keep) setText(e.el, typed, e.from, e.was, e.s);
     apply();
-    if (ui && sel) ui.surface.focus({ preventScroll: true });
+    if (ui && !away) ui.surface.focus({ preventScroll: true });
   }
 
   // ---- selection
@@ -926,15 +928,21 @@ export function toolsKit(window, document, parent, canvas) {
       if (movable(picked)) move(picked, deps.parts.step(picked, arrow[0] + arrow[1]));
     }
   }
-  /** One step out at a time: a gesture (typing is handled where it happens), the selection, the app's notes, the tool. */
+  /** One step out at a time: a gesture (typing is handled where it happens), the app's comment or list, the selection, the tool, and only then whatever the app does with it. */
   function escape(e) {
     var t = effective();
     if (gesture) { e.preventDefault(); return cancel(); }
+    if (opened) return appEsc(e);
     if (sel) { e.preventDefault(); return select((sel.el && deps.parts.up(sel.el)) || null); }
-    if (deps.pins.open()) { e.preventDefault(); if (!e.repeat) say({ esc: true }); return; }
+    if (opened === false && t !== "use" && t !== "move" && allowed("move")) { e.preventDefault(); return ask("move"); }
+    if (deps.pins.open()) return appEsc(e);
     if (t === "use") return;
     e.preventDefault();
     if (t !== "move") ask("move");
+  }
+  function appEsc(e) {
+    e.preventDefault();
+    if (!e.repeat) say({ esc: true });
   }
 
   function event(e) {
@@ -946,7 +954,7 @@ export function toolsKit(window, document, parent, canvas) {
         var onBar = mine(e) && targetOf(e) && targetOf(e).closest(".dock");
         endEdit(true);
         outside = !onBar;
-        if (outside) { stopIt(e); e.preventDefault(); return; }
+        if (outside) { ui.surface.setAttribute("data-pointer", ""); stopIt(e); e.preventDefault(); return; }
       }
     }
     // the rest of that press is the glass's, not the page's
@@ -1016,6 +1024,8 @@ export function toolsKit(window, document, parent, canvas) {
   function ok(c) { return c && typeof c === "object" && typeof c.key === "string" && (c.edits || c.draw) && c.target && typeof c.target === "object"; }
   function message(e) {
     if (e.source !== parent) return;
+    var p = e.data && typeof e.data === "object" ? e.data.mantaPins : null;
+    if (p && typeof p === "object") return void (opened = typeof p.open === "boolean" ? p.open : undefined);
     var t = e.data && typeof e.data === "object" ? e.data.mantaTools : null;
     if (!t || typeof t !== "object" || t.v !== 1 || TOOLS.indexOf(t.tool) < 0 || ["none", "all", "old", "sending"].indexOf(t.can) < 0) return;
     var ack = typeof t.ack === "number" ? t.ack : 0;
@@ -1057,6 +1067,11 @@ export function toolsKit(window, document, parent, canvas) {
       place(); // now, not at the next frame
       ui.surface.focus({ preventScroll: true });
     }
+    // the app is about to send or to close: what is being typed goes first (messages keep their order)
+    if (t.do && t.do.kind === "settle") {
+      if (edit) endEdit(true, true);
+      say({ settled: t.do.seq });
+    }
   }
   function close() {
     if (!host) return;
@@ -1095,6 +1110,8 @@ export function toolsKit(window, document, parent, canvas) {
       deps = { pins: pins, locate: locate, layer: layer, parts: parts, ink: inking };
       layer.onFault(function () { say({ fault: "redraws" }); });
       window.addEventListener("message", guard(message));
+      // the focus left the frame (a press in the app): typing is submitted
+      window.addEventListener("blur", guard(function () { if (edit) endEdit(true, true); }));
       window.addEventListener("resize", guard(draw));
       window.addEventListener("scroll", guard(draw), true);
       function watch() {

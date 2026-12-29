@@ -16,6 +16,8 @@ import { pageToolsOn, type FrameChange, type Tool, type ToolMessage, type ToolSt
 import { usePageCanvas } from "./usePageCanvas";
 
 export const UNDO_MAX = 100;
+/** A refusal of typed words this recent is the one a Send or a close has just caused. */
+const JUST_REFUSED_MS = 1500;
 /** As `usePagePins`: how long a loaded page may stay silent before it is taken for an old box's. */
 const SILENCE_MS = 1500;
 
@@ -193,6 +195,8 @@ export function usePageTools({ frameRef, loaded, src, page, shownId, foot }: { f
 
   const live = useRef({ tool, old, sending, page, shownId, toolbar });
   live.current = { tool, old, sending, page, shownId, toolbar };
+  const { settled } = boards;
+  const unkept = useRef(-Infinity);
 
   const onTool = useCallback(
     (m: Exclude<ToolMessage, { kind: "note" }>) => {
@@ -200,12 +204,15 @@ export function usePageTools({ frameRef, loaded, src, page, shownId, foot }: { f
       if (!pageToolsOn() || !now.page) return;
       const line = now.page.lineage;
       if (m.kind === "fault") return setFault(true);
+      if (m.kind === "settled") return settled(m.seq);
       if (m.kind === "tool") return choose(now.old && !["use", "hand", "comment"].includes(m.ask) ? "use" : m.ask);
       const editable = !now.old && !now.sending;
       if (m.kind === "step") return editable ? travel(line, m.step) : undefined;
       // accepted or not, it has been dealt with: the frame then draws from the list
       if (m.kind !== "drop") setAck((a) => Math.max(a, m.seq));
-      if (!editable || !allowed(now.tool, m)) return;
+      // words typed are never dropped: a newer version or a send that began meanwhile leaves them waiting
+      const typed = m.kind === "edit" && Object.keys(m.set).join() === "text";
+      if ((!editable && !typed) || !allowed(now.tool, m)) return;
       setRefusal(null);
       const all = getPageNotes(line);
       if (m.kind === "drop") {
@@ -215,7 +222,10 @@ export function usePageTools({ frameRef, loaded, src, page, shownId, foot }: { f
       }
       const keyed = m.kind === "edit" && m.key ? all.find((n) => n.id === m.key && !n.sent && n.on === now.shownId) : undefined;
       const had = keyed ?? (m.kind === "edit" && !m.set.draw ? draftFor(all, now.shownId, m.target) : undefined);
-      if (!had && all.filter((n) => !n.sent).length >= CHANGE_CAPS.unsentPerPage) return setRefusal(`This page already has ${CHANGE_CAPS.unsentPerPage} changes waiting. Send them or remove some.`);
+      if (!had && all.filter((n) => !n.sent).length >= CHANGE_CAPS.unsentPerPage) {
+        if (typed) unkept.current = performance.now();
+        return setRefusal(`This page already has ${CHANGE_CAPS.unsentPerPage} changes waiting. Send them or remove some.`);
+      }
       let next: PageNote = had ?? noteOn(line, now.page, now.shownId, m.target);
       if (m.kind === "mark") next = { ...next, draw: m.draw };
       else {
@@ -234,11 +244,23 @@ export function usePageTools({ frameRef, loaded, src, page, shownId, foot }: { f
         else if (had) removeNote(line, had.n);
       });
     },
-    [choose],
+    [choose, settled],
   );
+
+  // null: nothing can be being typed, so there is nothing to wait for. False: the words could not be kept, and the panel says why.
+  const settle =
+    mockup && tool !== "use"
+      ? async (): Promise<boolean> => {
+          await boards.settle();
+          const lost = performance.now() - unkept.current < JUST_REFUSED_MS;
+          unkept.current = -Infinity;
+          return !lost;
+        }
+      : null;
 
   return {
     ...boards,
+    settle,
     toolbar,
     mockup,
     /** An old box never answers: today's "Add a note" then. */

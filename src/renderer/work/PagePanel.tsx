@@ -16,12 +16,13 @@ import type { ArtifactGet, ArtifactRow } from "../../shared/workTypes";
 import { errText } from "../agents/agentsView";
 import { nowMs } from "../clock";
 import { useNarrow } from "../shell/WmNarrow";
-import { closeArtifactPage, usePageRow } from "./pagePanelStore";
+import { closeArtifactPage, setPageHold, usePageRow } from "./pagePanelStore";
 import { PageComposer } from "./PageComposer";
 import { HistoryButtons, PageToolsHead } from "./PageToolsHead";
 import { clearSendError, endSend, getSend, subscribeDrafts } from "./pageDraftStore";
 import { pageToolsOn, type ToolMessage } from "./pageTools";
 import { sendPageNotes } from "./sendPageNotes";
+import { getPageNotes } from "./pageNotesStore";
 import { usePageTools } from "./usePageTools";
 import { PageFrame, type PageFrameHandle } from "./PageFrame";
 import type { FrameMessage } from "./pagePins";
@@ -192,9 +193,11 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
     const el = notesPop.current;
     if (el && hasPopover() && !popoverOpen(el)) el.showPopover();
   }, [notesPop]);
-  const closeList = () => {
+  // on a mockup with a tool on the keys belong to the page: Esc goes on stepping out there
+  const keysInPage = mockup && boards.tool !== "use";
+  const closeList = (fromPage?: boolean) => {
     notesPop.current?.hidePopover();
-    notesTrigger.current?.focus();
+    if (!(fromPage && keysInPage)) notesTrigger.current?.focus();
   };
   const { adding, stopAdding, listOpen, edit, back, wentBack } = pins;
   // the list opening by itself (after Send) ends adding: the two are never both on. Never over an open note: that would close it and lose the words not yet added
@@ -206,7 +209,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
     stopAdding();
     showList();
   }, [stopAdding, showList]);
-  usePageVoice(pins, { row: data?.row, page, ready: Boolean(page && src && hasPopover()), audioBase: originOf(page?.url), onSent: openNotes, mockup });
+  usePageVoice(pins, { row: data?.row, page, ready: Boolean(page && src && hasPopover()), audioBase: originOf(page?.url), onSent: openNotes, mockup, settle: boards.settle });
   // the head's Send, on a mockup (it has no message box): every unsent change, one message
   const sending = useSyncExternalStore(subscribeDrafts, () => getSend(page?.lineage ?? ""));
   const sendChanges = async () => {
@@ -214,6 +217,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
     const newest = { id: page.latestId, version: page.versions[0]?.version ?? page.version };
     const lineage = page.lineage;
     clearSendError(lineage);
+    await boards.settle?.();
     let target;
     try {
       target = await window.api.artifactsFeedbackTarget({ id: newest.id });
@@ -221,8 +225,30 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
       endSend(lineage, `Couldn't send — ${errText(e)}`);
       return;
     }
-    const out = await sendPageNotes({ row: data.row, shown: page.version, latest: newest, lineage, target, spots: pins.spots, audioBase: originOf(page.url), mockup: true }, pins.drafts, "");
+    const out = await sendPageNotes({ row: data.row, shown: page.version, latest: newest, lineage, target, spots: pins.spots, audioBase: originOf(page.url), mockup: true }, getPageNotes(lineage).filter((n) => !n.sent && !n.refused), "");
     if (out?.ok) openNotes();
+  };
+  // closing and switching version wait for what is being typed
+  const settleRef = useRef(boards.settle);
+  settleRef.current = boards.settle;
+  useEffect(() => {
+    setPageHold(() => {
+      const wait = settleRef.current?.();
+      return (
+        wait?.then((kept) => {
+          // (Esc and × have already closed the dialog: it comes back to say why the words were not kept)
+          const panel = colRef.current?.closest("dialog");
+          if (!kept && panel && !panel.open) panel.showModal();
+          return kept;
+        }) ?? null
+      );
+    });
+    return () => setPageHold(null);
+  }, []);
+  const pickVersion = (id: string) => {
+    const wait = boards.settle?.();
+    if (!wait) return onPick(id);
+    void wait.then((kept) => kept && onPick(id));
   };
   // a note the person closed: back to the list it came from, else to the bar's button
   useEffect(() => {
@@ -230,17 +256,18 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
     if (back.to === "list") {
       focusAdd.current = true;
       showList();
-    } else notesTrigger.current?.focus();
+    } else if (keysInPage) frameRef.current?.focus();
+    else notesTrigger.current?.focus();
     wentBack();
-  }, [back, wentBack, showList, notesTrigger]);
+  }, [back, wentBack, showList, notesTrigger, keysInPage]);
 
   // Esc goes back one step: the note, then adding or the list; with none of them it is the panel's own (it closes)
-  const goBack = () => {
+  const goBack = (fromPage?: boolean) => {
     if (edit) pins.closeEdit();
     else if (adding) {
       stopAdding();
       notesTrigger.current?.focus();
-    } else if (listOpen) closeList();
+    } else if (listOpen) closeList(fromPage);
   };
   const goBackRef = useRef(goBack);
   goBackRef.current = goBack;
@@ -262,7 +289,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [notesUi]);
-  const fromFrame = (m: FrameMessage) => (m.kind === "esc" ? goBackRef.current() : pins.onFrame(m));
+  const fromFrame = (m: FrameMessage) => (m.kind === "esc" ? goBackRef.current(true) : pins.onFrame(m));
   const fromTools = (m: ToolMessage) => (m.kind === "note" ? pins.onComment(m) : boards.onTool(m));
   const refused = pins.notes.filter((n) => n.refused);
 
@@ -285,7 +312,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
       {bar &&
         createPortal(
           <div className="wm-pbar">
-            {page && <VersionMenu page={page} shownId={shownId} onPick={onPick} />}
+            {page && <VersionMenu page={page} shownId={shownId} onPick={pickVersion} />}
             {pinned && mockup && <HistoryButtons canUndo={boards.canUndo} canRedo={boards.canRedo} onUndo={boards.undo} onRedo={boards.redo} />}
             {pinned && (
               <NotesButton

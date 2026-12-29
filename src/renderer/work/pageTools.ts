@@ -15,6 +15,8 @@ export const setPageTools = (on: boolean): void => void (toolsOn = on);
 export type Tool = "use" | "move" | "hand" | "text" | "comment" | "pen" | "arrow" | "box";
 /** How long a press of Full size waits for the page to say it did it. */
 export const FULL_ANSWER_MS = 1500;
+/** How long Send and close wait for the page to submit what is being typed. */
+export const SETTLE_MS = 1000;
 export const FOOT_MAX = 1000;
 export const BOARDS_MAX = 1000;
 
@@ -22,7 +24,8 @@ export const BOARDS_MAX = 1000;
 export type FrameViews = Array<{ name: string; values: Array<[string, string]> }>;
 
 // ---- app → frame ---------------------------------------------------------------------------------------------------------------------------------------------------
-export type FrameDo = { seq: number; kind: "full" | "unfull" };
+/** `settle`: submit what is being typed, then answer `{ settled: seq }`. */
+export type FrameDo = { seq: number; kind: "full" | "unfull" | "settle" };
 export type FrameToolsMessage = {
   mantaTools: {
     v: 1;
@@ -86,7 +89,8 @@ export type ToolMessage =
   | { kind: "drop"; key: string }
   | { kind: "note"; key?: string; target: Target | null; x: number; y: number }
   | { kind: "step"; step: "undo" | "redo" }
-  | { kind: "fault" };
+  | { kind: "fault" }
+  | { kind: "settled"; seq: number };
 
 const TOOLS: readonly string[] = ["use", "move", "hand", "text", "comment", "pen", "arrow", "box"];
 const has = (v: unknown, required: string[], optional: string[] = []): v is Record<string, unknown> =>
@@ -114,6 +118,7 @@ export function toolFromFrame(data: unknown): ToolMessage | null {
   if (data === null || typeof data !== "object" || Array.isArray(data) || Object.keys(data).length !== 1) return null;
   const [kind, m] = Object.entries(data)[0] as [string, unknown];
   if (kind === "step") return m === "undo" || m === "redo" ? { kind, step: m } : null;
+  if (kind === "settled") return isSeq(m) ? { kind, seq: m } : null;
   if (kind === "fault") return m === "redraws" ? { kind } : null;
   if (kind === "tool") return has(m, ["ask"]) && TOOLS.includes(m.ask as string) ? { kind, ask: m.ask as Tool } : null;
   if (kind === "drop") return has(m, ["key"]) && isKey(m.key) ? { kind, key: m.key } : null;

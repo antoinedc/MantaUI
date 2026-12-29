@@ -33,6 +33,7 @@ const server = http.createServer(async (req, res) => {
     down = p === "/down";
     return res.end("{}");
   }
+  if (p === "/bodies") return res.end(JSON.stringify(handle.all("SELECT body FROM page_change")));
   if (p === "/states") return res.end(JSON.stringify(handle.all("SELECT state FROM page_change")));
   let body = "";
   for await (const c of req) body += c;

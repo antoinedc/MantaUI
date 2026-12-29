@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useResolvedTheme } from "../theme";
 import type { PageFrameHandle } from "./PageFrame";
-import { FULL_ANSWER_MS, toolsMessage, type FrameCanvas, type ToolState } from "./pageTools";
+import { FULL_ANSWER_MS, SETTLE_MS, toolsMessage, type FrameCanvas, type ToolState } from "./pageTools";
 
 export function usePageCanvas({ frameRef, loaded, src, latest, foot, state }: { frameRef: RefObject<PageFrameHandle>; loaded: boolean; src: string | null; /** the latest version's number */ latest: number | null; /** how much of the frame's foot the app covers */ foot: number; state: ToolState }) {
   const stateRef = useRef(state);
@@ -39,6 +39,29 @@ export function usePageCanvas({ frameRef, loaded, src, latest, foot, state }: { 
     [src, stopWaiting],
   );
 
+  // asks the page to submit what is being typed; resolves on its answer, or after `SETTLE_MS` when it gives none
+  const now = useRef({ latest, dark, foot });
+  now.current = { latest, dark, foot };
+  const waiters = useRef(new Map<number, () => void>());
+  const settled = useCallback((n: number) => waiters.current.get(n)?.(), []);
+  const settle = useCallback(
+    () =>
+      new Promise<void>((resolve) => {
+        const { latest, dark, foot } = now.current;
+        if (latest === null || !frameRef.current) return resolve();
+        const n = ++seq.current;
+        const done = () => {
+          clearTimeout(timer);
+          waiters.current.delete(n);
+          resolve();
+        };
+        const timer = setTimeout(done, SETTLE_MS);
+        waiters.current.set(n, done);
+        frameRef.current.post(toolsMessage({ latest, dark, foot, state: stateRef.current, act: { seq: n, kind: "settle" } }));
+      }),
+    [frameRef],
+  );
+
   const toggleFull = () => {
     if (!canvas || !src || latest === null) return;
     setFailed(null);
@@ -55,5 +78,5 @@ export function usePageCanvas({ frameRef, loaded, src, latest, foot, state }: { 
     };
   };
 
-  return { canvas, onCanvas, toggleFull, unanswered };
+  return { canvas, onCanvas, toggleFull, unanswered, settle, settled };
 }

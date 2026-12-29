@@ -34,13 +34,17 @@ const NOBOARD = `<!doctype html><html><head></head><body><h1>A plain report</h1>
 const APP = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;height:100%;overflow:hidden}iframe{border:0;width:100%;height:100%;display:block}</style></head><body>
 <iframe sandbox="allow-scripts" id="f"></iframe><script>
 var f=document.getElementById("f");
-window.app={tool:"use",can:"all",ack:0,changes:[],log:[],answer:true,n:0};
-app.send=function(over){Object.assign(app,over||{});f.contentWindow.postMessage({mantaTools:{v:1,tool:app.tool,can:app.can,latest:4,dark:false,foot:0,ack:app.ack,changes:app.changes,views:[],do:app.do}},"*")};
+window.app={tool:"use",can:"all",ack:0,changes:[],log:[],answer:true,n:0,open:false};
+// (as the app does on a mockup: the marks are always drawn, and `open` says whether a comment or the list is)
+app.pins=function(){if(app.boards)f.contentWindow.postMessage({mantaPins:{mode:false,show:true,open:app.open,marks:[]}},"*")};
+app.send=function(over){Object.assign(app,over||{});app.pins();f.contentWindow.postMessage({mantaTools:{v:1,tool:app.tool,can:app.can,latest:4,dark:false,foot:0,ack:app.ack,changes:app.changes,views:[],do:app.do}},"*")};
 function merge(a,b){var o=Object.assign({},a);for(var k in b){if(b[k]===null)delete o[k];else o[k]=b[k]}return o}
 window.addEventListener("message",function(e){
   if(e.source!==f.contentWindow)return;var d=e.data;
-  if(d.placed||d.canvas||d.height!==undefined)return;
+  if(d.canvas){app.boards=d.canvas.boards;app.pins();return}
+  if(d.placed||d.height!==undefined)return;
   app.log.push(d);
+  if(d.esc&&app.open){app.open=false;app.pins()}
   if(d.tool)app.send({tool:d.tool.ask});
   if(!app.answer)return;
   if(d.edit){var c=app.changes.find(function(x){return x.key===d.edit.key});
@@ -607,17 +611,53 @@ for (const [label, extra, init] of [["mouse 1280", {}], ["dark 1280", { colorSch
   check("keys: reduced motion: no animation left running", (await t.frame.evaluate(() => document.getAnimations().length)) === 0);
   await t.log(); await t.frame.locator("#mbar button").first().click(); await t.page.keyboard.press("v"); await t.page.keyboard.press("h");
   check("keys: letters do nothing when the canvas does not have focus", (await t.log()).length === 0);
-  // Esc with the app's notes open: the gesture, then the selection, then the app
-  await t.frame.evaluate(() => {});
+  // Esc with the app's list open: the list, then the selection, then nothing is left but the app
   await t.send({ tool: "move" });
-  await t.page.evaluate(() => document.getElementById("f").contentWindow.postMessage({ mantaPins: { mode: false, show: true, marks: [], views: [] } }, "*"));
   await pickPart(t, A + ".title");
-  await t.log();
-  const ladder = [await SEL(t)];
-  for (let i = 0; i < 6 && ladder.at(-1) !== ""; i++) { await t.key("Escape"); ladder.push(await SEL(t)); }
-  check("keys: with the notes open, Esc still steps out of the selection", ladder.at(-1) === "" && ladder.length > 2 && !(await t.log()).some((m) => m.esc), ladder.join(" > "));
+  await t.page.evaluate(() => { window.app.open = true; window.app.pins(); });
+  await t.wait(); await t.log();
+  const had = await SEL(t);
   await t.key("Escape");
-  await one(t, "keys: then Esc is the app's", "esc");
+  await one(t, "keys: with a list open, Esc is the app's", "esc");
+  check("keys: and that one Esc leaves the selection", !!had && (await SEL(t)) === had, had + " / " + (await SEL(t)));
+  const ladder = [had];
+  for (let i = 0; i < 6 && ladder.at(-1) !== ""; i++) { await t.key("Escape"); ladder.push(await SEL(t)); }
+  check("keys: with the list closed, Esc steps out of the selection", ladder.at(-1) === "" && ladder.length > 2 && !(await t.log()).some((m) => m.esc), ladder.join(" > "));
+  await t.key("Escape");
+  await one(t, "keys: then on Move, Esc is the app's", "esc");
+  for (const tool of ["text", "hand", "comment"]) {
+    await t.button(tool).click(); await t.wait(); await t.log();
+    await t.key("Escape");
+    await one(t, "keys: Esc on " + tool + " with nothing selected returns to Move", "tool", ["move", (m) => m.ask === "move"]);
+  }
+  await t.button("text").click(); await t.wait();
+  const title = await t.rect(A + ".title"); await t.click(title.cx, title.cy); await t.page.keyboard.type("Typed"); await t.log();
+  await t.key("Escape");
+  await one(t, "keys: Esc while typing only ends the typing", "edit", ["the words", (m) => m.set.text.to === "Typed"]);
+  await t.key("Escape");
+  await one(t, "keys: and the next Esc returns to Move", "tool", ["move", (m) => m.ask === "move"]);
+  // typing is submitted when the frame loses the focus, or when the app asks before a send or a close
+  const away = async (name, act, words) => {
+    await t.send({ tool: "text" });
+    const r = await t.rect(A + ".foot"); await t.click(r.cx, r.cy); await t.page.keyboard.type(words); await t.log();
+    await act(); await t.wait();
+    await one(t, name, "edit", ["the words", (m) => m.set.text.to === words]);
+    check(name + ": nothing is left editable", await t.frame.evaluate(() => !document.querySelector("[contenteditable]")));
+  };
+  await t.page.evaluate(() => { const b = document.createElement("button"); b.id = "head"; b.textContent = "Send"; b.style.cssText = "position:fixed;top:0;right:0"; document.body.appendChild(b); });
+  await away("a press in the app while typing", () => t.page.click("#head"), "Pressed away");
+  await away("the app takes the focus while typing", () => t.page.evaluate(() => document.getElementById("head").focus()), "Focused away");
+  await away("the app asks before it sends", () => t.send({ do: { seq: 7, kind: "settle" } }), "Asked first");
+  await t.send({ do: { seq: 8, kind: "settle" } });
+  check("asked with nothing being typed: it still answers", (await t.log()).some((m) => m.settled === 8));
+  await t.send({ do: undefined });
+  await t.page.evaluate(() => document.getElementById("head").remove());
+  await t.send({ tool: "text" });
+  const foot = await t.rect(A + ".foot"); const before = await t.frame.locator(A + ".foot").textContent();
+  await t.click(foot.cx, foot.cy); await t.page.keyboard.press("Control+a"); await t.page.keyboard.press("Delete"); await t.log();
+  await t.send({ do: { seq: 9, kind: "settle" } });
+  check("an empty text is not kept", !(await t.log()).some((m) => m.edit) && (await t.frame.locator(A + ".foot").textContent()) === before);
+  await t.send({ do: undefined, tool: "move" }); await t.log();
   const bn = await t.rect(A.trim());
   await t.click(bn.x + 24, bn.y - 14);
   check("keys: a board's name selects the board and gives the canvas the keys", (await SEL(t)) !== "" && (await focused(t)) === "surface", (await SEL(t)) + " / " + (await focused(t)));
