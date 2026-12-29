@@ -17,8 +17,8 @@ struct AskListView<Cards: View>: View {
     let onDoneVisible: @MainActor (_ ask: String, _ visible: Bool) -> Void
     @ViewBuilder var cards: Cards
 
-    /// The folded groups the person opened; `earlier` is "Done earlier".
-    @State private var opened: Set<AskState> = []
+    /// The folded groups the person opened (true) or closed; `earlier` is "Done earlier". The others follow `openByDefault`.
+    @State private var pressed: [AskState: Bool] = [:]
 
     var body: some View {
         VStack(spacing: Metrics.spacing.sp3) {
@@ -45,9 +45,9 @@ struct AskListView<Cards: View>: View {
 
     @ViewBuilder
     private func fold(_ state: AskState, title: String, lines: [AskLine]) -> some View {
-        let open = opened.contains(state)
+        let open = pressed[state] ?? (groups.openByDefault == state)
         Button {
-            if open { opened.remove(state) } else { opened.insert(state) }
+            pressed[state] = !open
         } label: {
             HomeSectionTitle(text: title, tokens: tokens, open: open)
                 .frame(minHeight: 44)

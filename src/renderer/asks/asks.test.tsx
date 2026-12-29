@@ -117,6 +117,23 @@ describe("the list", () => {
     expect(screen.getByText("Shorter sign-up")).toBeTruthy();
   });
 
+  it("opens Waiting when nothing is running, Done earlier when nothing waits either, until pressed", () => {
+    const of = (...states: string[]) => EXAMPLE_ASKS_LIST.asks.filter((a) => states.includes(a.state));
+    const element = (asks: typeof EXAMPLE_ASKS_LIST.asks) => <AskList asks={asks} openId={null} onOpen={() => {}} onSeen={() => {}} />;
+    const folds = () => [...document.querySelectorAll(".asks-fold")].map((e) => [e.textContent, e.getAttribute("aria-expanded")]);
+    const rerender = render(element(of("needs", "waiting", "earlier")));
+    expect(folds()).toEqual([["Waiting · 1", "true"], ["Done earlier · 1", "false"]]);
+    rerender(element(of("needs", "earlier")));
+    expect(folds()).toEqual([["Done earlier · 1", "true"]]);
+    rerender(element(of("running", "waiting", "earlier")));
+    expect(folds()).toEqual([["Waiting · 1", "false"], ["Done earlier · 1", "false"]]);
+    fireEvent.click(document.querySelectorAll(".asks-fold")[1]);
+    rerender(element(of("waiting", "earlier")));
+    expect(folds()).toEqual([["Waiting · 1", "true"], ["Done earlier · 1", "true"]]);
+    fireEvent.click(document.querySelector(".asks-fold")!);
+    expect(folds()[0]).toEqual(["Waiting · 1", "false"]);
+  });
+
   it("leaves Waiting out of the narrow bar's counts", () => {
     list();
     expect(texts(".asks-bar-btn span")).toEqual(["1 done", "1 needs you", "1 didn’t finish", "1 running"]);
@@ -130,7 +147,6 @@ describe("the list", () => {
   it("adds the date a line waits for, unless its sentence names one", () => {
     const waits = (id: string, words: string) => ({ ...line(CALENDAR), id, state: "waiting" as const, line: words, until: new Date(2031, 0, 15, 12).getTime() });
     list([waits("a", "The printer's delivery."), waits("b", "The printer, due 15 January")]);
-    fireEvent.click(document.querySelector(".asks-fold")!);
     const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(2031, 0, 15));
     expect(texts(".asks-sub")).toEqual([`The printer's delivery · ${day}`, "The printer, due 15 January"]);
   });
@@ -166,7 +182,6 @@ describe("useAsks", () => {
     expect(result.current.asks[0].state).toBe("waiting");
     render(<AskList asks={result.current.asks} openId={null} onOpen={() => {}} onSeen={() => {}} />);
     expect([...document.querySelectorAll(".asks-fold")].map((e) => e.textContent)).toEqual(["Waiting · 1"]);
-    fireEvent.click(document.querySelector(".asks-fold")!);
     const mark = document.querySelector('[data-state="waiting"] .wm-logo')!;
     expect([mark.getAttribute("data-state"), mark.getAttribute("aria-label")]).toEqual(["idle", "Waiting"]);
     expect(screen.getByText("Nothing has moved")).toBeTruthy();

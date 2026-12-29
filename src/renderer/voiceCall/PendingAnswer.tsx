@@ -1,4 +1,4 @@
-// The answer a call is about to send (spec §6), above the bar: the project, the answer, the 4 seconds and Don't send. The box times it and says what
+// The answer or message a call is about to send (spec §6), above the bar: the project, the words, the 4 seconds and Don't send. The box times it and says what
 // became of it; the bar's live region reads it out, so nothing here announces.
 
 import { useRef } from "react";
@@ -14,7 +14,7 @@ export function PendingAnswer({ held, t }: { held: HeldAnswer; t: VoiceText }) {
     dontSend();
   };
   return (
-    <div ref={card} className="voice-pending" role="group" aria-label={t.answerLabel} data-testid="voice-pending">
+    <div ref={card} className="voice-pending" role="group" aria-label={held.kind === "message" ? t.messageLabel : t.answerLabel} data-testid="voice-pending">
       <div className="voice-pending-words">
         {held.title && <p className="voice-pending-project">{held.title}</p>}
         <p className="voice-pending-answer">{held.text}</p>

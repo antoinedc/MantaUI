@@ -46,6 +46,9 @@ const en = {
   needsTap: "This one needs a tap.",
   answerFailed: "That didn’t work.",
   noQuestion: "That question is no longer there.",
+  messageLabel: "Your message",
+  messageSent: "Sent.",
+  messageNotSent: "Not sent.",
 };
 
 export type VoiceText = typeof en;
@@ -99,6 +102,9 @@ const fr: VoiceText = {
   needsTap: "Pour celle-là, il faut appuyer à l’écran.",
   answerFailed: "Ça n’a pas marché.",
   noQuestion: "Cette question n’est plus là.",
+  messageLabel: "Ton message",
+  messageSent: "Envoyé.",
+  messageNotSent: "Pas envoyé.",
 };
 
 export const VOICE_TEXT: Record<VoiceLanguage, VoiceText> = { en, fr };

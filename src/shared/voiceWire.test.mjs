@@ -86,6 +86,13 @@ test("a screen carries at most 30 notes of at most 200 characters", () => {
   assert.equal(withNotes([note(1, "a".repeat(201))]), null);
 });
 
+test("a held item says whether it is an answer or a message; one that says neither is read as before", () => {
+  const pending = { t: "pending", id: "p1", title: "Harbor", text: "Archive the old invoices", ms: 4000 };
+  for (const kind of ["answer", "message"]) assert.deepEqual(parseToWindow({ ...pending, kind }), { ...pending, kind });
+  assert.equal("kind" in parseToWindow(pending), false);
+  for (const kind of ["note", 3, null]) assert.equal(parseToWindow({ ...pending, kind }), null, String(kind));
+});
+
 test("a message with a missing or wrong field is null", () => {
   const toBox = [
     { t: "hello", v: 2, screen: HOME }, { t: "hello", v: 1 }, { t: "screen", screen: { ...HOME, view: "settings" } },
