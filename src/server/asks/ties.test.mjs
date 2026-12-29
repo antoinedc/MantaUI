@@ -22,7 +22,7 @@ function box(t) {
     handle, configGet: async () => config, facts: async () => ({ led: true, project: PROJECT, own: false }), thread: () => ({ parts: [] }),
     timeline: async () => w.records, runs: async () => w.jobs, card: async () => null, userStarted: () => true, commandOf: () => null,
   });
-  const ties = createTies({ store, lineProjects: engine.lineProjects, timeline: async (_sid, o) => w.records.slice(-o.maxPages * (o.limit ?? 200)), publish: (e) => w.events.push(e), askOfSession: (sid) => askOfSession(store, () => ({ parts: [{ sessionId: sid }] }), sid) });
+  const ties = createTies({ store, lineProjects: engine.lineProjects, timeline: async (_sid, o) => w.records.slice(-o.maxPages * (o.limit ?? 200)), publish: (e) => w.events.push(e), runs: async () => w.jobs, askOfSession: (sid) => askOfSession(store, () => ({ parts: [{ sessionId: sid }] }), sid) });
   w.ties = ties;
   w.engine = engine;
   w.handle = handle;
@@ -46,12 +46,17 @@ function box(t) {
     record({ id: `idle_${n}`, type: "idle", outcome: "succeeded" });
   };
   /** A task launched from the main conversation by the reply being made, as the job engine records it. */
-  w.launch = async (jobId, { commit = null, branch = null, project = PROJECT } = {}) => {
-    w.jobs.push({ id: jobId, status: "running" });
+  w.addItem = (id) => handle.run(
+    "INSERT OR IGNORE INTO item(id,project_slug,number,title,why,filer_kind,filer_id,state_category,suggested,dedupe_key,created_at,updated_at) VALUES (?,?,?,'Post','Why','chat','x','open','{}',?,1,1)",
+    id, PROJECT, Number(id.slice(4)), id,
+  );
+  w.launch = async (jobId, { commit = null, branch = null, project = PROJECT, item = null, session = null, prompt = "Invented brief", taskBrief, base } = {}) => {
+    w.jobs.push({ id: jobId, status: "running", prompt, ...(taskBrief ? { taskBrief } : {}), ...(base ? { branchedFrom: base } : {}) });
     await engine.link({ kind: "run", ref: jobId, fromSession: MAIN, at: ++w.clock });
+    if (item) w.addItem(item);
     handle.run(
-      "INSERT INTO item_run(job_id,project_slug,kind,how,title,status,created_at,code_version,branch) VALUES (?,?,'task','launch','Task','done',?,?,?)",
-      jobId, project, w.clock, commit, branch,
+      "INSERT INTO item_run(job_id,project_slug,kind,how,title,status,created_at,code_version,branch,item_id,session_id) VALUES (?,?,'task','launch','Task','done',?,?,?,?,?)",
+      jobId, project, w.clock, commit, branch, item, session,
     );
   };
   w.lineOf = (kind, ref) => store.link(kind, ref).ask_id;
@@ -92,11 +97,11 @@ test("a task launched from that task's result is tied to the same line", async (
   const cards = w.line("Gift cards");
   w.user(cards.message);
   w.reply();
-  await w.launch("job_1");
+  await w.launch("job_1", { branch: "gift-cards-build" });
   w.ends();
   w.result("job_1");
   w.reply();
-  await w.launch("job_2");
+  await w.launch("job_2", { prompt: "Review gift-cards-build" });
   assert.deepEqual((await w.ties.tieLoose(MAIN)).map((x) => [x.ref, x.ask, x.how]), [["job_1", cards.ask, "message"], ["job_2", cards.ask, "result"]]);
 });
 
@@ -285,13 +290,13 @@ test("new work started from a finished line's result is not tied to it", async (
   const cards = w.line("Gift cards");
   w.user(cards.message);
   w.reply();
-  await w.launch("job_1");
+  await w.launch("job_1", { branch: "gift-cards-build" });
   await w.ties.tieLoose(MAIN);
   w.store.update(cards.ask, { state: "done" });
   w.ends();
   w.result("job_1");
   w.reply();
-  await w.launch("job_2");
+  await w.launch("job_2", { prompt: "Review gift-cards-build" });
   assert.deepEqual(await w.ties.tieLoose(MAIN), []);
   assert.equal(w.lineOf("run", "job_2"), "");
 });
@@ -383,4 +388,151 @@ test("work from a reply to the box's pick-up of open lines is tied to nothing, e
   await w.launch("job_2");
   assert.deepEqual(await w.ties.tieLoose(MAIN), []);
   assert.deepEqual([w.lineOf("run", "job_1"), w.lineOf("run", "job_2")], ["", ""]);
+});
+
+/** A line with one task tied by the user's message; `then` launches from that task's result. */
+async function afterResult(t, first = {}) {
+  const w = box(t);
+  const cards = w.line("Gift cards");
+  w.user(cards.message);
+  w.reply();
+  await w.launch("job_1", first);
+  await w.ties.tieLoose(MAIN);
+  w.ends();
+  w.then = async (from, jobId, task) => {
+    w.ends();
+    w.result(from);
+    w.reply();
+    await w.launch(jobId, task);
+    await w.ties.tieLoose(MAIN);
+    return w.lineOf("run", jobId);
+  };
+  return { w, line: cards.ask };
+}
+
+test("one filed message, then results whose briefs name nothing: only the message's task is tied", async (t) => {
+  const { w, line } = await afterResult(t, { branch: "gift-cards-build" });
+  const tied = [w.lineOf("run", "job_1")];
+  for (let n = 2; n <= 6; n++) tied.push(await w.then(`job_${n - 1}`, `job_${n}`, { branch: `other-work-${n}` }));
+  assert.deepEqual(tied, [line, "", "", "", "", ""]);
+});
+
+test("a build, a review naming its branch and a fix naming the review's commit are all on the line", async (t) => {
+  const { w, line } = await afterResult(t, { branch: "gift-cards-build" });
+  assert.equal(await w.then("job_1", "job_2", { commit: "a1b2c3d4".repeat(5), prompt: "Review the branch gift-cards-build, please" }), line);
+  assert.equal(await w.then("job_2", "job_3", { prompt: "Fix the findings on a1b2c3d." }), line);
+});
+
+for (const [what, fix] of [
+  ["names the build's branch", { prompt: "Fix the review's findings on gift-cards-build" }],
+  ["names the build's commit", { prompt: "Fix the review's findings on a1b2c3d" }],
+  ["was started from the build's branch", { base: { ref: "gift-cards-build", source: "explicit" } }],
+]) {
+  test(`after a review that leaves no commit, a fix that ${what} is on the line, as is what follows it`, async (t) => {
+    const { w, line } = await afterResult(t, { branch: "gift-cards-build", commit: "a1b2c3d4".repeat(5) });
+    assert.equal(await w.then("job_1", "job_2", { prompt: "Review gift-cards-build" }), line);
+    assert.equal(await w.then("job_2", "job_3", { ...fix, branch: "gift-cards-fix" }), line);
+    assert.equal(await w.then("job_3", "job_4", { prompt: "Review gift-cards-fix" }), line);
+  });
+}
+
+test("a task may name the work of a line that was since merged into this one", async (t) => {
+  const { w, line } = await afterResult(t, { branch: "gift-cards-build" });
+  const emails = w.line("Order emails");
+  w.user(emails.message);
+  w.reply();
+  await w.launch("job_2", { branch: "order-emails-build" });
+  await w.ties.tieLoose(MAIN);
+  w.store.mark(line, { merged_into: emails.ask });
+  w.ends();
+  w.result("job_2");
+  w.reply();
+  await w.launch("job_3", { prompt: "Review gift-cards-build" });
+  await w.ties.tieLoose(MAIN);
+  assert.equal(w.lineOf("run", "job_3"), emails.ask);
+});
+
+const FIRST = { branch: "gift-cards", item: "itm_1", session: "ses_child1", commit: "b".repeat(40) };
+for (const [what, task] of [
+  ["is on the same item", { item: "itm_1" }],
+  ["was started from its branch", { base: { ref: "gift-cards", source: "explicit" } }],
+  ["was started from the remote's copy of its branch", { base: { ref: "origin/gift-cards", source: "explicit" } }],
+  ["has a brief naming its job id", { prompt: "Carry on from job_1." }],
+  ["has a brief naming its session", { prompt: "Read ses_child1 first" }],
+  ["has a brief naming its branch with the remote's name", { prompt: "Review origin/gift-cards" }],
+]) {
+  test(`a task started by a result takes its line when it ${what}`, async (t) => {
+    const { w, line } = await afterResult(t, FIRST);
+    assert.equal(await w.then("job_1", "job_2", task), line);
+  });
+}
+
+for (const [what, first, task] of [
+  ["a longer branch name", FIRST, { prompt: "Build gift-cards-2" }],
+  ["a branch that is one plain word", { branch: "review" }, { prompt: "Do a review of the emails" }],
+  ["a commit it doesn't start with", FIRST, { prompt: "Look at abcdef1" }],
+  ["a branch it was not asked to start from", FIRST, { base: { ref: "gift-cards", source: "remote-default" } }],
+  ["its branch only in the chat the box added to the prompt", FIRST, { prompt: "Sort the emails\n\nRecent chat: gift-cards is ready", taskBrief: "Sort the emails" }],
+]) {
+  test(`a task started by a result takes no line from ${what}`, async (t) => {
+    const { w } = await afterResult(t, first);
+    assert.equal(await w.then("job_1", "job_2", task), "");
+  });
+}
+
+test("two starting results on two lines tie nothing, whatever the brief names", async (t) => {
+  const { w } = await afterResult(t, { branch: "gift-cards-build" });
+  const emails = w.line("Order emails");
+  w.user(emails.message);
+  w.reply();
+  await w.launch("job_2", { branch: "order-emails-build" });
+  await w.ties.tieLoose(MAIN);
+  w.ends();
+  w.result("job_1");
+  w.result("job_2");
+  w.reply();
+  await w.launch("job_3", { prompt: "Review gift-cards-build and order-emails-build" });
+  await w.ties.tieLoose(MAIN);
+  assert.equal(w.lineOf("run", "job_3"), "");
+});
+
+const fileItem = (w, id) => w.engine.link({ kind: "item", ref: id, fromSession: MAIN, at: ++w.clock });
+
+test("an item filed after a result, and a later task on it, take no line", async (t) => {
+  const { w } = await afterResult(t, { item: "itm_1" });
+  w.addItem("itm_2");
+  w.result("job_1");
+  w.reply();
+  await fileItem(w, "itm_2");
+  await w.ties.tieLoose(MAIN);
+  assert.equal(w.lineOf("item", "itm_2"), "");
+  w.ends();
+  w.result("job_1");
+  w.reply();
+  await w.engine.link({ kind: "run", ref: "job_2", fromSession: MAIN, item: "itm_2", at: ++w.clock });
+  w.handle.run("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,title,status,created_at) VALUES ('job_2','itm_2',?,'task','launch','Task','running',?)", PROJECT, w.clock);
+  await w.ties.tieLoose(MAIN);
+  assert.equal(w.lineOf("run", "job_2"), "");
+});
+
+test("an item the box filed for a tied task is tied with it", async (t) => {
+  const { w, line } = await afterResult(t, { branch: "gift-cards-build" });
+  w.addItem("itm_2");
+  w.result("job_1");
+  w.reply();
+  await fileItem(w, "itm_2");
+  await w.launch("job_2", { item: "itm_2", prompt: "Review gift-cards-build" });
+  await w.ties.tieLoose(MAIN);
+  assert.deepEqual([w.lineOf("run", "job_2"), w.lineOf("item", "itm_2")], [line, line]);
+});
+
+test("a task whose record is gone takes a line only by being on the same item", async (t) => {
+  const { w, line } = await afterResult(t, FIRST);
+  w.result("job_1");
+  w.reply();
+  await w.launch("job_2", { prompt: "Review gift-cards" });
+  await w.launch("job_3", { item: "itm_1" });
+  w.jobs.length = 0;
+  await w.ties.tieLoose(MAIN);
+  assert.deepEqual([w.lineOf("run", "job_2"), w.lineOf("run", "job_3")], ["", line]);
 });

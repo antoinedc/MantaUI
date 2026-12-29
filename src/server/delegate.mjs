@@ -1138,7 +1138,7 @@ export function resolveForgeOwner(projects, parentDirectory) {
 // `projectPatterns` (the project's own block rules) and `selfReport` (only drives a line of the result text) stay on the box too.
 // `ending` / `continueAfter` / `gateFailed` are the ending gate's marks (spec 2026-11-26 §4.3): server-only.
 // (`noSlot` is sent: the app counts the box's places with it, `takesBoxSlot`.)
-function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, projectSecrets: _ps, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, neverRules: _never, queued: _queued, requeue: _rq, placeAttempt: _pa, reportedStarted: _rep, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, askRef: _ar, askPending: _ap, askNote: _an, ...rest }) {
+function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, projectSecrets: _ps, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, neverRules: _never, queued: _queued, requeue: _rq, placeAttempt: _pa, reportedStarted: _rep, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, askRef: _ar, askPending: _ap, askNote: _an, taskBrief: _tbr, ...rest }) {
   // `modelUsed`: the model the task ran on ("provider/model"), for the cards and Fleet's Details
   const modelUsed = jobModelOf(rest);
   // (a resume in flight keeps the paused record's own copies in `launch.restore`)
@@ -7524,7 +7524,7 @@ function namesOtherWork(old, ticket) {
 function startAfresh(old, input, deps) {
   const itemRef = input.itemRef ?? (old.item ? { item: old.item.id, project: old.item.project } : old.itemRef);
   const askRef = { ...input.askRef, continues: old.id }; // a new record, still the same work
-  return startJob({ ...old, ...input, ...attachedUnion(old, input), itemRef, askRef, parentSessionID: input.sessionID, parentDirectory: old.parentDirectory,
+  return startJob({ ...old, taskBrief: undefined, ...input, ...attachedUnion(old, input), itemRef, askRef, parentSessionID: input.sessionID, parentDirectory: old.parentDirectory,
     prompt: input.prompt, permission: old.basePermission ?? permissionBeforeNever(old), model: input.model ?? old.launch?.model,
     effort: input.effort, inheritedEffort: input.effort ? undefined : old.effort, keepsEffort: true,
     ...(old.specialist ? { autonomy: continuationAutonomy(deps, { autonomyKey: old.autonomyKey, writer: isWriterJob(old) }), continuationAutonomy: { autonomyKey: old.autonomyKey, writer: isWriterJob(old) } } : {}),
@@ -7696,7 +7696,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
         // (the effort is read off the model this round is sent on, below)
         effort: _eff,
         // what an earlier round named and was told about its ask; this round's own is below, and the ask itself comes from `continues`
-        askRef: _ar, askPending: _ap, askNote: _an,
+        askRef: _ar, askPending: _ap, askNote: _an, taskBrief: _tbr,
         // a round someone asked for starts with its own automatic resume and no earlier Stop; only the box's own resume keeps them
         autoResumedFrom, stopTried, cutWarning, ...inherited } = old;
       const baseCeiling = withLivenessDefaults(old).baseCeilingMs;
@@ -8457,6 +8457,8 @@ function askedFieldsOf({ input, prompt, name, jobId, tracked, requestedModel }) 
     name,
     ...initialTitle(input, prompt),
     prompt,
+    // the brief as its author wrote it, when the box wrapped more around it: what a line tie reads (asks/ties.mjs)
+    ...(input?.taskBrief && input.taskBrief !== prompt ? { taskBrief: input.taskBrief } : {}),
     // files attached to the task: exactly these go to a machine with it
     ...(input?.attachedFiles?.length ? { attachedFiles: input.attachedFiles } : {}),
     ...(briefKeyOf(input?.taskBrief ?? prompt) ? { briefKey: briefKeyOf(input?.taskBrief ?? prompt) } : {}),
