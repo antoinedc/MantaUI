@@ -137,6 +137,19 @@ final class TaskWordsTests: XCTestCase {
         }
     }
 
+    /// An older box marks a run its router picked; the phone shows only the model.
+    func testAnOlderBoxsAutoMarkIsNotShown() throws {
+        let task = try JSONDecoder().decode(WorkItem.self, from: Data(#"""
+        {"item":{"id":"itm_1","number":1,"title":"A"},"header":{"pill":"running"},
+         "now":{"agentName":"Dev","model":"anthropic/sonnet","auto":true,"startedAt":0},
+         "history":[{"at":0,"kind":"run-started","agentName":"Dev","model":"anthropic/sonnet","auto":true}],"runs":[]}
+        """#.utf8))
+        let names = ["anthropic/sonnet": "Sonnet 5.5"]
+        XCTAssertEqual(TaskWords.facts(task, now: 60_000, catalogue: names).first { $0.label == "Model" }?.value,
+                       "Sonnet 5.5")
+        XCTAssertEqual(TaskWords.history(task, now: 60_000, catalogue: names).map(\.sub), ["Dev · Sonnet 5.5"])
+    }
+
     private func project(_ earlier: String) throws -> WorkProject {
         try JSONDecoder().decode(WorkProject.self, from: Data(
             "{\"project\":\"atlas\",\"facts\":{},\"now\":[],\"lastLookedAt\":999000000\(earlier)}".utf8))

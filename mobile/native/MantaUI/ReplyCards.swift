@@ -417,9 +417,9 @@ struct RoutineSheet: View {
         if let error = routines.errors[routine.id] { Text(error).foregroundColor(tokens.danger) }
     }
 
-    /// The desktop's words: the model's name and variant, "Auto" when the routine names none.
+    /// The model's name and variant, or "Model not set" when the routine names none.
     private func modelName(_ model: RoutineInfo.Model?) -> String {
-        guard let model else { return "Auto" }
+        guard let model else { return WorkWords.modelLabel(nil) }
         let key = "\(model.providerID)/\(model.modelID)"
         let name = WorkWords.modelLabel(key, catalogue: modelNames)
         return model.variant.map { "\(name) · \($0)" } ?? name

@@ -40,7 +40,7 @@
       "task": {
         "item": { "id": "itm_7", "number": 216, "title": "Rebuild the page" },
         "header": { "pill": "running", "startedFrom": { "requestId": "req_2", "sessionId": "ses_1", "messageId": "msg_1" } },
-        "now": { "agent": "dev", "agentName": "Dev", "model": "anthropic/sonnet", "auto": true, "startedAt": 1799998320000, "line": "Editing the table" },
+        "now": { "agent": "dev", "agentName": "Dev", "model": "anthropic/sonnet", "startedAt": 1799998320000, "line": "Editing the table" },
         "history": [
           { "at": 1799998320000, "kind": "run-started", "agentName": "Dev", "model": "anthropic/sonnet", "text": "Rebuild the page" },
           { "at": 1799998000000, "kind": "request", "text": "newest first please" }
@@ -49,7 +49,7 @@
       },
       "pill": "Running",
       "started": "Started from “newest first please” · {1799998000000}",
-      "facts": [["Now", "Editing the table"], ["Who", "Dev"], ["Model", "Sonnet 5.5 (auto)"], ["Running for", "28 min"]],
+      "facts": [["Now", "Editing the table"], ["Who", "Dev"], ["Model", "Sonnet 5.5"], ["Running for", "28 min"]],
       "history": [["you", "You asked: newest first please", null], ["run", "Rebuild the page", "Dev · Sonnet 5.5"]]
     },
     {
