@@ -314,7 +314,7 @@ private struct DecisionRow: View {
             if let lineLinks, let place = lineLinks.found[decision.key] {
                 HomeLineName(place: place, tokens: tokens, open: lineLinks.open)
             }
-            if decision.form || model.typing == decision.key {
+            if showsForm {
                 // Several questions, a multiple choice or "Type instead": the chat's own answer form.
                 QuestionCard(
                     question: decision.request,
@@ -329,7 +329,7 @@ private struct DecisionRow: View {
                 options
                 actions
             }
-            if let kept, decision.form || !decision.options.contains(where: { $0.value == kept.reply.answers.first?.first }) {
+            if let kept, showsForm || !decision.options.contains(where: { $0.value == kept.reply.answers.first?.first }) {
                 // The answer that didn't arrive, when no option holds it.
                 HomePrimaryButton(title: "Send “\(kept.shown)”", tokens: tokens) {
                     Task { await model.answer(decision, reply: kept.reply, shown: kept.shown) }
@@ -345,6 +345,14 @@ private struct DecisionRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .id(decision.key)
         .task(id: decision.key) { await lineLinks?.look(decision) }
+    }
+
+    /// Several questions, a typed answer, or a question held on a work item inside a side chat: its text box can't
+    /// answer that one, so the card takes the user's own words itself.
+    private var showsForm: Bool {
+        if decision.form || model.typing == decision.key { return true }
+        guard case .wait = decision.source else { return false }
+        return decision.allowOwn && model.conversationCards != nil
     }
 
     /// The answer of a card that failed.
