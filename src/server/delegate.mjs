@@ -3353,7 +3353,9 @@ async function machineRoom(record, deps) {
   if (record.queued?.continuation || input.isolation !== "worktree" || input.onBox || (machineRefused.get(record.id) ?? 0) > at || notesHeld(record, at)) return "no";
   try {
     // the model that was asked for: a waiting record's `launch` gets its own only when the task starts (a tracker's question has it already)
-    const model = parseModelString(record.requestedModel);
+    let model = parseModelString(record.requestedModel) ?? record.launch?.model;
+    // (no await without a reader: the pass a launch sets off keeps its order)
+    if (!model && deps.getTaskModel) model = await unnamedTaskModel(input.parentDirectory ?? record.parentDirectory, record.agent, deps);
     return await deps.remote.room({ ...record, ...input, agent: record.agent, ...(model ? { launch: { ...record.launch, model } } : {}) });
   } catch (e) {
     console.warn(`[delegate] couldn't ask whether a machine can take ${record.id}; it waits for a slot:`, e?.message ?? e);
@@ -4000,13 +4002,14 @@ async function handedOffRules(job, sessionID, policy, deps) {
 
 const NO_RULES = "This task's permission rules are no longer on record, so it can't be continued on a machine. Start a new task.";
 const hasRules = (job) => job.permission?.length > 0;
+const canRebuildRules = (old) => old.specialist === true && Array.isArray(old.basePermission);
 
 /**
  * For a follow-up going to a machine whose record has no rules (tidied before they were kept): the record fields to start it
  * with, rebuilt for the round's session. A record with nothing to rebuild from is refused.
  */
 async function rebuiltRoundRules(old, round, sessionID, deps) {
-  if (old.specialist !== true || !Array.isArray(old.basePermission)) return { ok: false, status: 409, error: NO_RULES };
+  if (!canRebuildRules(old)) return { ok: false, status: 409, error: NO_RULES };
   const current = await currentAutonomyPolicy(deps);
   if (!current.ok) return { ok: false, status: 500, error: current.error };
   const built = await handedOffRules(old, sessionID, current.policy, deps);
@@ -9117,6 +9120,16 @@ async function machineBase({ input, parentDirectory, checkout }, deps) {
   }
 }
 
+/** A machine takes a task by its model: the one a task that names none would run on. Null (logged) when that can't be read: it stays here. */
+async function unnamedTaskModel(directory, agent, deps) {
+  try {
+    return toDeliverModel(await deps.getTaskModel?.(directory, agent));
+  } catch (e) {
+    console.warn(`[delegate] couldn't read the default model of ${agent} in ${directory}; no machine for it:`, e?.message ?? e);
+    return null;
+  }
+}
+
 /** Ask for a machine for a `placing` record. Accepted: `place` and the session in one write. Not accepted: the box, same record. */
 async function placeTask(job, deps, local = {}) {
   const asked = placed(job);
@@ -9129,8 +9142,10 @@ async function placeTask(job, deps, local = {}) {
   }
   if (!hasRules(job)) return startOnBox(job, deps, local); // never to a machine without rules
   await deps.notesTrial?.roundStarted(asked);
+  // (recorded only once a machine has it: on the box the task keeps naming none)
+  const model = job.launch.model ?? (await unnamedTaskModel(job.parentDirectory, job.agent, deps));
   const res = await deps.remote.launch(asked, {
-    model: job.launch.model,
+    model,
     agent: job.agent,
     prompt: job.launch.text,
     // (a task on a machine has no subagents)
@@ -9144,7 +9159,7 @@ async function placeTask(job, deps, local = {}) {
   const now = (deps.now ?? (() => Date.now()))();
   const next = await patchJob(
     job.id,
-    { place: placeFor(asked, res.sessionId), childSessionID: res.sessionId, launchState: "running", submittedAt: now, ...(job.noSlot ? { noSlot: undefined } : {}) },
+    (j) => ({ place: placeFor(asked, res.sessionId), childSessionID: res.sessionId, launch: { ...j.launch, model }, launchState: "running", submittedAt: now, ...(job.noSlot ? { noSlot: undefined } : {}) }),
     deps,
     { onlyIf: (j) => j.status === "running" && j.launchState === "placing" },
   );
@@ -9459,8 +9474,9 @@ async function tellFresh(job, deps) {
  * new session: the box keeps the old one as it is. null: it goes on here, on the record as it is.
  */
 async function roundToMachine(job, old, input, deps) {
-  // (a task on no named model never goes to a machine, at its launch either)
-  if (!deps.remote || input?.boxResume === true || input?.stayOnBox === true || job.onBox || !job.launch.model) return null;
+  if (!deps.remote || input?.boxResume === true || input?.stayOnBox === true || job.onBox) return null;
+  // (a task on no named model had its rules tidied: with nothing to rebuild them from it goes on here instead of being refused)
+  if (!job.launch.model && !hasRules(job) && !canRebuildRules(old)) return null;
   const tip = await branchForMachine(old, {
     git: async (args) => String((await deps.gitRun(args))?.stdout ?? ""),
     pathExists: (p) => pathExistsVia(deps, p),
@@ -9477,8 +9493,11 @@ async function roundToMachine(job, old, input, deps) {
   const place = { on: "machine", key: `${root}:${job.attempt}`, tried: job.attempt, conv: `job-${root}-${job.attempt}`, boxSession: old.childSessionID, boxWorktree: job.worktree };
   const sessionId = mintSessionId();
   let rebuilt = null;
+  let model = job.launch.model;
   try {
-    if ((await deps.remote.room(job)) !== "yes") return null;
+    // the box session's own model, which may have been switched in its window; else the default, as at a launch
+    model ??= toDeliverModel((await deps.readSession(old.childSessionID))?.session?.model) ?? (await unnamedTaskModel(job.parentDirectory, job.agent, deps));
+    if (!model || (await deps.remote.room({ ...job, launch: { ...job.launch, model } })) !== "yes") return null;
     if (!hasRules(job)) {
       rebuilt = await rebuiltRoundRules(old, job, sessionId, deps);
       if (!rebuilt.ok) {
@@ -9504,7 +9523,7 @@ async function roundToMachine(job, old, input, deps) {
       worktree: null,
       executionDirectory: j.requestTracking ? evidenceDirectory(root) : j.parentDirectory,
       endHead: tip,
-      launch: { ...j.launch, boxText: j.launch.text, text: [j.launch.text, ON_MACHINE, summary].filter(Boolean).join("\n\n") },
+      launch: { ...j.launch, model, boxText: j.launch.text, text: [j.launch.text, ON_MACHINE, summary].filter(Boolean).join("\n\n") },
     }),
     deps,
     { onlyIf: (j) => j.status === "running" },
