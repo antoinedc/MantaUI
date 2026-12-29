@@ -906,6 +906,8 @@ describe("httpApi agent-screens channels", () => {
     },
     { name: "agentsChangeFile", call: () => httpApi.agentsChangeFile({ id: "ach_1", path: "skills/a/run.sh" }), channel: "agents:change-file", args: [{ id: "ach_1", path: "skills/a/run.sh" }] },
     { name: "agentsLearnedUndo", call: () => httpApi.agentsLearnedUndo({ slug: "seo", id: "lr_00000001" }), channel: "agents:learned-undo", args: [{ slug: "seo", id: "lr_00000001" }] },
+    { name: "providersOrderList", call: () => httpApi.providersOrderList(), channel: "providers:order-list", args: [] },
+    { name: "providersOrderSave", call: () => httpApi.providersOrderSave({ order: ["a"], version: "v" }), channel: "providers:order-save", args: [{ order: ["a"], version: "v" }] },
     { name: "researchSourcesList", call: () => httpApi.researchSourcesList(), channel: "research:sources-list", args: [] },
     { name: "researchSourcesSave", call: () => httpApi.researchSourcesSave({ sources: [{ id: "web", enabled: false }] }), channel: "research:sources-save", args: [{ sources: [{ id: "web", enabled: false }] }] },
     { name: "researchSourcesTest", call: () => httpApi.researchSourcesTest({ id: "hn", query: "agents" }), channel: "research:sources-test", args: [{ id: "hn", query: "agents" }] },

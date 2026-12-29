@@ -285,6 +285,7 @@ import {
   catalogContextLimit,
 } from "./modelCatalog.mjs";
 import { createSummaryModel } from "./summaryModel.mjs";
+import { createProviderOrder } from "./providerOrder.mjs";
 import { createTopicsEngine } from "./topics/wiring.mjs";
 import { isOpenDecision } from "./openDecision.mjs";
 import { createContainerCheck, projectChatCandidate, projectForFirstSend } from "./topics/container.mjs";
@@ -722,7 +723,24 @@ async function connectedSubscriptionIds() {
   // The ids are opencode PROVIDER ids (the models' providerID): the Kimi row stands for its region providers.
   return new Set(SUBSCRIPTION_PROVIDERS.flatMap((p) => p.regions ?? [p.id]).filter((id) => held.has(id)));
 }
+// The user's provider order for hidden work (providerOrder.mjs); it reads the ticked models from modelChoice, built further
+// down, so both reach each other at call time.
+const providerOrder = createProviderOrder({
+  getProviders: oc.getProviders,
+  readRows: () => modelChoice.readRows(),
+  configGet: () => local.configGet(),
+  configUpdate: async (patch) => {
+    const next = await local.configUpdate(patch);
+    syncState.applyConfig(next);
+    return next;
+  },
+  subscriptionIds: connectedSubscriptionIds,
+  listSnapshots,
+  adapterForProviderID,
+  publish: (evt) => bus.publish(evt),
+});
 const summaryModel = createSummaryModel({
+  providerOrder: () => providerOrder.ids(),
   listModels: () => oc.listModels({}, { strict: true }),
   configGet: () => local.configGet(),
   configUpdate: async (patch) => {
@@ -1587,6 +1605,7 @@ setDefaultResolveReaders({
   providerHealthState: (providerID) => providerHealth.state(providerID),
   endpointHealthSnapshot: () => providerHealth.engine.endpointSnapshot(),
   endpointHealth: providerHealth.engine,
+  hiddenWorkInputs: () => providerOrder.inputs(),
   snapshots: listSnapshots,
   endpointSummary: routingEndpointSummary,
   pacing: optimizerPacing,
@@ -1594,6 +1613,7 @@ setDefaultResolveReaders({
 
 // The models something new may run on (modelChoice.mjs): what the `model_list` tool reads.
 const modelChoice = createModelChoice({
+  providerOrder: () => providerOrder.ids(),
   listModels: (overrides) => oc.listModels(overrides, { strict: true }),
   configGet: () => local.configGet(),
   listSnapshots,
@@ -4346,6 +4366,7 @@ rpcHandlers = buildHandlers({
   delegate: { ...delegateEngine, stopJob: (id) => taskQuestions.userStop(id, () => delegateEngine.stopJob(id)) },
   handoff: handoffEngine,
   summaryModel,
+  providerOrder,
   onModelsChanged: () => ensureDefaultModel(),
   delegateView,
   sessionStatus,
@@ -7379,7 +7400,7 @@ const backgroundWork = {
 const upgradeV2 = createUpgradeV2(
   createUpgradeDeps({
     mantaHome: PROJECT_ROOT,
-    // the verify step's test turn runs on the router's cheapest usable model among the user's approved ones (none: the turn is skipped)
+    // the verify step's test turn runs on a light model of the user's approved ones, by their provider order (none: the turn is skipped)
     resolveVerifyModel: () => resolveModelForClass("upgrade-verify", { configGet: () => local.configGet() }),
     publish: (evt) => bus.publish(evt),
     notify: (args) => push.fireNotify({ ...args, source: "upgrade" }),

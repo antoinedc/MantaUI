@@ -8,6 +8,8 @@ import { describeModel, fuzzyMatchModel, readModalities, suggestModels } from ".
 import { modelUsability } from "../shared/modelUsability.mjs";
 
 export const LIST_CAP = 25;
+// so the first provider in the order can't fill the whole list
+const PER_PROVIDER_CAP = 8;
 const REFUSAL_ROWS = 8;
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const NO_MODEL_CONNECTED = "No model is connected yet.";
@@ -75,13 +77,14 @@ function find(query, rows) {
  * @param {(providerID: string) => string} [deps.providerHealthState]
  * @param {() => Record<string, string>} [deps.endpointHealthSnapshot]
  * @param {() => Promise<(m: any) => ({input: number, output: number}|null)>} [deps.priceReader]  list price in $ per million tokens
+ * @param {() => Promise<string[]>} [deps.providerOrder]     the user's provider order; rows follow it
  * @param {() => number} [deps.now]
  */
 export function createModelChoice(deps) {
   const now = deps.now ?? Date.now;
 
   /** The models the user left ticked for background work, each with whether it can run now. Rejects when they can't be read. */
-  async function listChoices() {
+  async function readRows() {
     const config = await deps.configGet();
     const listed = await deps.listModels(config?.modelOverrides ?? {});
     const models = await listRoutableModels("sub", config, async () => listed);
@@ -104,14 +107,31 @@ export function createModelChoice(deps) {
         reason: usability.reason,
         resetsAt: usability.resetsAt,
       };
-      row.line = lineFor(model, row, priceOf?.(model) ?? null, at);
+      row.price = priceOf?.(model) ?? null;
+      row.line = lineFor(model, row, row.price, at);
       return row;
     });
   }
 
+  /** `readRows`, in the user's provider order (a provider's own rows keep their order). */
+  async function listChoices() {
+    const rows = await readRows();
+    const order = await deps.providerOrder?.();
+    if (!order) return rows;
+    const position = (r) => (order.includes(r.providerID) ? order.indexOf(r.providerID) : order.length);
+    return rows.sort((a, b) => position(a) - position(b));
+  }
+
   const lines = (rows, cap) => {
-    const shown = rows.slice(0, cap).map((r) => r.line);
-    if (rows.length > cap) shown.push(`+${rows.length - cap} more`);
+    const taken = new Map();
+    const shown = rows
+      .filter((r) => {
+        taken.set(r.providerID, (taken.get(r.providerID) ?? 0) + 1);
+        return taken.get(r.providerID) <= PER_PROVIDER_CAP;
+      })
+      .slice(0, cap)
+      .map((r) => r.line);
+    if (rows.length > shown.length) shown.push(`+${rows.length - shown.length} more`);
     return shown.join("\n");
   };
 
@@ -151,5 +171,5 @@ export function createModelChoice(deps) {
     return { model: hit.key };
   }
 
-  return { listChoices, describeChoices, requireModel };
+  return { readRows, listChoices, describeChoices, requireModel };
 }

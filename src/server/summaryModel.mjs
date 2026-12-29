@@ -8,8 +8,9 @@
 //   • the stored choice — `summaryModel` / `summaryModelOptOut` in the box
 //     config, written ONLY here (`config:update` strips both keys);
 //   • the reconciler — ONE serialized queue; picks a model when none is set,
-//     re-picks an automatic choice that stopped being valid, never moves a
-//     user's choice, never changes anything when the model list can't be read;
+//     following the user's provider order; never moves a saved choice (one that
+//     stopped being valid shows "unavailable"), never changes anything when the
+//     model list can't be read;
 //   • the status snapshot the Settings card reads (never a fresh network read);
 //   • `resolveCheapWriter` — the one answer to "which model writes this small job".
 //
@@ -37,6 +38,18 @@ export function readStoredSummaryModel(cfg) {
 }
 
 /**
+ * PURE. The first automatic pick (spec no-auto-model §5): the first provider in the user's order with a model that passes the
+ * quality gate, then the ranking inside it.
+ */
+export function pickByOrder(candidates, order) {
+  for (const id of order) {
+    const hit = candidates.find((c) => c.providerID === id && c.qualityKnown);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/**
  * PURE. A.4 step 3: what the reconciler does with the stored choice.
  *
  * @param {{ stored: ReturnType<typeof readStoredSummaryModel>, optOut: boolean,
@@ -48,28 +61,22 @@ export function readStoredSummaryModel(cfg) {
 export function decideSummaryModel({ stored, optOut, eligible, pick, pickReason }) {
   if (optOut) return { state: "opted-out", reason: REASON_OPTED_OUT, current: null, betterAvailable: false };
   const valid = stored && eligible.has(keyOf(stored.providerID, stored.modelID));
-  if (stored?.source === "user") {
-    return valid
-      ? { state: "ok", current: stored, betterAvailable: false }
-      : {
-          state: "unavailable",
-          reason: "The summary model you chose isn't connected any more, or no longer qualifies. Choose another, or handoffs after a long break will re-read the whole conversation.",
-          current: stored,
-          betterAvailable: false,
-        };
+  // A saved choice, the user's or Manta's, is never moved.
+  if (stored && !valid) {
+    const which = stored.source === "user" ? "The summary model you chose" : "The summary model";
+    return {
+      state: "unavailable",
+      reason: `${which} isn't connected any more, or no longer qualifies. Choose another, or handoffs after a long break will re-read the whole conversation.`,
+      current: stored,
+      betterAvailable: false,
+    };
   }
-  if (valid) {
-    const better = !!pick && keyOf(pick.providerID, pick.modelID) !== keyOf(stored.providerID, stored.modelID);
+  if (stored) {
+    const better = stored.source !== "user" && !!pick && keyOf(pick.providerID, pick.modelID) !== keyOf(stored.providerID, stored.modelID);
     return { state: "ok", current: stored, betterAvailable: better };
   }
   if (pick) return { state: "ok", current: { providerID: pick.providerID, modelID: pick.modelID, source: "auto" }, betterAvailable: false, write: { value: { providerID: pick.providerID, modelID: pick.modelID, source: "auto" } } };
-  return {
-    state: "unset",
-    reason: pickReason ?? REASON_NONE_CONNECTED,
-    current: null,
-    betterAvailable: false,
-    ...(stored ? { write: { value: null } } : {}),
-  };
+  return { state: "unset", reason: pickReason ?? REASON_NONE_CONNECTED, current: null, betterAvailable: false };
 }
 
 const sameStored = (a, b) => (a === null || b === null ? a === b : a.providerID === b.providerID && a.modelID === b.modelID && a.source === b.source && a.pickedAt === b.pickedAt);
@@ -84,6 +91,7 @@ const sameStored = (a, b) => (a === null || b === null ? a === b : a.providerID 
  * @param {() => Promise<any>} [d.readOpencodeConfig]
  * @param {() => Promise<Set<string>>} [d.subscriptionIds]  connected SUBSCRIPTION_PROVIDERS ids
  * @param {(sessionId: string) => Promise<{providerID:string,modelID:string}|null>} [d.lastUsedModel]
+ * @param {() => Promise<string[]>} [d.providerOrder]  the user's provider order, which the first pick follows
  * @param {() => number} [d.now]
  * @param {(msg: string, err?: any) => void} [d.warn]
  */
@@ -153,7 +161,9 @@ export function createSummaryModel(d) {
   async function reconcileOnce() {
     for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
       let models;
+      let order;
       try {
+        order = await d.providerOrder?.();
         models = await d.listModels();
         if (!Array.isArray(models)) throw new Error("model list unavailable");
       } catch (e) {
@@ -175,6 +185,11 @@ export function createSummaryModel(d) {
       const cfg0 = await d.configGet();
       const before = { stored: readStoredSummaryModel(cfg0), optOut: cfg0?.summaryModelOptOut === true };
       const ranked = await buildRanking(models);
+      if (order) {
+        if (ranked.pick) ranked.pick.recommended = false;
+        ranked.pick = pickByOrder(ranked.candidates, order);
+        if (ranked.pick) ranked.pick.recommended = true;
+      }
       const eligible = new Set(ranked.candidates.map((c) => keyOf(c.providerID, c.modelID)));
       const decision = decideSummaryModel({ ...before, eligible, pick: ranked.pick, pickReason: ranked.reason });
       const modelsByKey = new Map(models.map((m) => [keyOf(m.providerID, m.id), m]));

@@ -76,6 +76,8 @@ import type {
   ResearchSourcesList,
   ResearchSourcesSaveResult,
   ResearchSourcesTestResult,
+  ProviderOrderList,
+  ProviderOrderSaveResult,
   AgentDispatchInput,
   DelegateApprovalTool,
   DesktopNotifyPayload,
@@ -1641,6 +1643,10 @@ export interface Api {
   agentsChangeFile(input: { id: string; path: string }): Promise<{ before: string | null; after: string | null; truncated?: boolean }>;
   /** Architect v2 Stage 3: take back one rule an agent learned (`id` = `lr_…`); the answer is the change record that removed it. Its words won't produce it again. */
   agentsLearnedUndo(input: { slug: string; id: string }): Promise<AgentChange>;
+  /** The connected providers in the order Manta's own jobs follow, and the model each kind of job would use now. */
+  providersOrderList(): Promise<ProviderOrderList>;
+  /** Save the WHOLE order. A refusal is returned (`{ ok:false, error, stale? }`), never thrown. */
+  providersOrderSave(input: { order: string[]; version?: string }): Promise<ProviderOrderSaveResult>;
   /** Settings → Research sources: the box-wide ordered list (built-ins and the user's own) and the migration's notices. */
   researchSourcesList(): Promise<ResearchSourcesList>;
   /** Save the WHOLE ordered list. A refusal is returned (`{ ok:false, error, id? }`), never thrown. */

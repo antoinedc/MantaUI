@@ -1,6 +1,6 @@
 // The model an independent check runs on (the Architect's script and change checks, a learned-rule check). A check names a STRENGTH
-// (a task class: `agent-script-review`, `agent-change-review`, `agent-rule-check`), never a model: the router picks from the models the
-// user ticked in Settings → Subagents. It first asks for a model other than the one being checked (the Architect's, the learner's) and,
+// (a task class: `agent-script-review`, `agent-change-review`, `agent-rule-check`), never a model: it is picked from the models the
+// user ticked in Settings → Subagents, in their provider order (hiddenWorkModel.mjs). It first asks for a model other than the one being checked (the Architect's, the learner's) and,
 // when that finds none, for any model — one usable model is enough, a check never waits for a click only because there is no second one.
 // `null` means no approved model can run right now.
 

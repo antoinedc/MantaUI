@@ -14,21 +14,19 @@ import { createJsonStore, patchStore } from "./storeKit.mjs";
 import { listRoutableModels } from "./opencode.mjs";
 import { buildRoutingServices } from "./routingServices.mjs";
 import { lookupModel, matchModel, allModels } from "./modelCatalog.mjs";
-import { chooseSubagentModel } from "./delegate.mjs";
+import { chooseHiddenModel } from "./hiddenWorkModel.mjs";
 import { safeSummaryCode, runFailureClass, canFailover } from "./runOutcome.mjs";
 import { endpointKey } from "../shared/endpointKey.mjs";
 import { modelUsability } from "../shared/modelUsability.mjs";
-import { tierRank } from "../shared/modelGuide.mjs";
-import { tierForScore } from "../shared/modelQuality.mjs";
 
 // ---------------------------------------------------------------------------
 // Task classes (§12.3) — a literal table in code. NEVER a model id.
 //
-// `tier` is the routing band; `contextBudget` is the token cap for the
+// `tier` is the strength the job needs; `contextBudget` is the token cap for the
 // assembled context (absent → no cap). `titlePrefix` titles the headless session
 // (`<prefix><taskClass>`) so the reaper can sweep its own orphans. Model
-// resolution always goes through the existing model catalog/router (never
-// hardcoded).
+// resolution always follows the user's provider order (hiddenWorkModel.mjs),
+// never a hardcoded id.
 // ---------------------------------------------------------------------------
 // Knowledge runs are titled `knowledge:<class>` so the knowledge engine can sweep
 // its own orphans (`createEphemeralReaper({ prefix: KNOWLEDGE_TITLE_PREFIX })`).
@@ -39,8 +37,8 @@ export const TASK_CLASSES = Object.freeze({
   // The check for what of a failed task already went out (work/recovery/outsideCheck.mjs). Its session rules come with the run (`deps.permissions`); with none, every tool is denied.
   "outside-check": Object.freeze({ tier: "mid", timeoutMs: 180_000, titlePrefix: K, agent: "general", denyTools: true }),
   // Shared knowledge (spec 2026-11-16-shared-knowledge §6.2). `timeoutMs` is the
-  // synchronous-session wait; `strict` refuses to widen the band or fall back to
-  // the box default (typed `no-qualifying-model`); `resolutionOnly` classes only
+  // synchronous-session wait; `strict` refuses a model below the class's
+  // strength (typed `no-qualifying-model`); `resolutionOnly` classes only
   // resolve a model for the caller's own session and are never run here.
   //
   // `agent: "general"` + `denyTools` on every class that runs a session (see "knowledge-actions" below for why): each of them asks for a JSON answer to a prompt and needs no
@@ -55,38 +53,28 @@ export const TASK_CLASSES = Object.freeze({
   // the sorter's replies were "Tracker sorter tool-call schema triage" and "Triage of ronda repo, file-read and start issues".
   "agent-learning": Object.freeze({ tier: "nano", contextBudget: 8000, timeoutMs: 90_000, titlePrefix: K, agent: "general", denyTools: true }),
   // Agents Phase 3c: the one-shot scan that lists which commands of a project trigger each autonomy action.
-  // `cheapest` orders the band by price (the router's economy ordering) instead of by quality: a plain read-and-list
-  // job needs no more than the cheapest model of its band (live: the quality ordering put Opus 5.5 — the top of a
-  // "fast" band that its benchmark percentile only just fits — on it).
   // `agent` is the opencode agent the one-shot session runs on. Left unset, runSynchronousSession uses the `title` agent,
   // whose own system prompt ("You output ONLY a thread title") turns every answer into a title — measured live on the
   // scan: the reply to the full instruction was "Classifying deploy and send-external commands in project scripts". The
   // other internal agent without tools, `summary`, writes a summary of the conversation instead ("I made no changes…").
   // `general` has no system prompt of its own; `denyTools` takes its tools away, since the prompt carries project files.
-  "knowledge-actions": Object.freeze({ tier: "nano", contextBudget: 16000, timeoutMs: 120_000, titlePrefix: K, cheapest: true, agent: "general", denyTools: true }),
+  "knowledge-actions": Object.freeze({ tier: "nano", contextBudget: 16000, timeoutMs: 120_000, titlePrefix: K, agent: "general", denyTools: true }),
   "knowledge-trial": Object.freeze({ tier: "mid", resolutionOnly: true }),
   // The independent checks of the Architect's changes and of learned preferences (agentScriptReview.mjs): each one drives its own
-  // tool-less session, so these classes only resolve a model — a strength, never a model id. Not strict: within the models ticked
-  // in Settings → Subagents the router widens the band as for any other class (checkModel.mjs asks for another model than the
-  // one being checked first, and for any model when that finds none).
+  // tool-less session, so these classes only resolve a model — a strength, never a model id. Not strict: they may go one
+  // strength lower like any other class (checkModel.mjs asks for another model than the one being checked first, and for any
+  // model when that finds none).
   "agent-script-review": Object.freeze({ tier: "deep", resolutionOnly: true }),
   "agent-change-review": Object.freeze({ tier: "deep", resolutionOnly: true }),
   "agent-rule-check": Object.freeze({ tier: "mid", resolutionOnly: true }),
   // The independent grader of a trial run (agentTrialGrader.mjs): one tool-less call per run, the same band as the rule check. A strength, never a model id.
   "agent-trial-grade": Object.freeze({ tier: "mid", resolutionOnly: true }),
-  // The V1 → V2 upgrade's one test turn (upgradeV2.mjs verify): the cheapest usable model of the user's approved ones, whatever the
-  // subscription. Only resolves a model; the upgrade drives the turn itself and skips it when none is found.
-  "upgrade-verify": Object.freeze({ tier: "nano", cheapest: true, resolutionOnly: true }),
+  // The V1 → V2 upgrade's one test turn (upgradeV2.mjs verify). Only resolves a model; the upgrade drives the turn itself and
+  // skips it when none is found.
+  "upgrade-verify": Object.freeze({ tier: "nano", resolutionOnly: true }),
   "curator-notes": Object.freeze({ tier: "mid", contextBudget: 12000, timeoutMs: 180_000, titlePrefix: K, agent: "general", denyTools: true }),
   "curator-rules": Object.freeze({ tier: "deep", contextBudget: 24000, timeoutMs: 300_000, strict: true, titlePrefix: K, agent: "general", denyTools: true }),
   "curator-skills": Object.freeze({ tier: "deep", contextBudget: 24000, timeoutMs: 300_000, strict: true, titlePrefix: K, agent: "general", denyTools: true }),
-});
-
-// Route-band per §12.3 tier — what the existing router is asked to satisfy.
-export const TIER_TO_ROUTER_TIER = Object.freeze({
-  nano: "fast", // cheapest qualifying
-  mid: "balanced",
-  deep: "deep",
 });
 
 // The synchronous-session wait polls the message list at this cadence
@@ -99,8 +87,7 @@ export const EPHEMERAL_POLL_INTERVAL_MS = 1000;
 // classes, `deep` and `spawn` never escalate.
 export const TIER_ESCALATION = Object.freeze({ nano: "mid" });
 
-// Typed failure of a strict task class (spec shared-knowledge §6.2): the router
-// had no model in the requested band. Thrown by defaultResolveModel, mapped to a
+// Typed failure: no ticked model is strong enough (or holds the context). Thrown by defaultResolveModel, mapped to a
 // run outcome by resolveModelOrVerdict — never reaches a caller as a throw.
 export const NO_QUALIFYING_MODEL = "no-qualifying-model";
 
@@ -201,8 +188,7 @@ async function activeRemove(sid, { activeStore }) {
 /**
  * Run ONE headless ephemeral session for a task class.
  *
- * 1. Resolves the model for the class tier through the existing model
- *    catalog/router (cheapest qualifying model; null → box default).
+ * 1. Resolves the model for the class through the user's provider order (hiddenWorkModel.mjs).
  * 2. Runs the session via the injected oc.runEphemeralSession — which (a)
  *    creates a headless session (no tmux window, no @manta-session-id stamp →
  *    no sidebar row) titled `<titlePrefix><taskClass>`, (b) calls onCreated(sid) BEFORE
@@ -317,11 +303,11 @@ export async function runEphemeral({ taskClass, context = [], directory = "~", d
   return out;
 }
 
-// BET-1535 (S3): run the model resolver and surface its verdict. A resolver
-// that throws the router's typed no-healthy-endpoint error maps to a
+// Run the model resolver and surface its verdict. A resolver
+// that throws the typed no-healthy-endpoint error maps to a
 // {ok:false, code} result (the run fails with that reason); any other throw
-// propagates unchanged (a resolver crash is still a runner-error, as before).
-// Strict classes add the typed `no-qualifying-model` verdict the same way.
+// propagates unchanged (a resolver crash is still a runner-error).
+// `no-qualifying-model` is the same kind of verdict.
 async function resolveModelOrVerdict(resolveModel, args) {
   try {
     return await resolveModel(args);
@@ -341,7 +327,7 @@ async function resolveModelOrVerdict(resolveModel, args) {
  * @param {string} taskClass  a key of TASK_CLASSES
  * @param {{ configGet?: Function, resolveModel?: Function, excludeEndpointKeys?: string[] }} [opts]  `excludeEndpointKeys`: endpoints (`provider/model`) that must not be picked
  * @returns {Promise<object|null | {ok:false, code:string, taskClass:string, tier:string}>}
- *   a {providerID, modelID} (null → box default, non-strict only) or a verdict
+ *   a {providerID, modelID} (null only from an injected resolver) or a verdict
  *   `{ok:false, code: "no-healthy-endpoint"|"no-qualifying-model", …}`
  */
 export async function resolveModelForClass(taskClass, { configGet, resolveModel = defaultResolveModel, excludeEndpointKeys = [] } = {}) {
@@ -394,7 +380,9 @@ async function runOnce({ taskClass, meta, tier, context, directory, deps, operat
     ? await resolveModelOrVerdict(resolveModel, { taskClass, tier, meta, configGet, excludeEndpointKeys })
     : null;
   if (resolved && typeof resolved === "object" && resolved.ok === false) {
-    return { ok: false, code: resolved.code, taskClass, tier };
+    // on the failover, "nothing left" means there is no other endpoint to retry on
+    const code = requireDifferentEndpointKey && !meta.strict && resolved.code === NO_QUALIFYING_MODEL ? "no-alternate-endpoint" : resolved.code;
+    return { ok: false, code, taskClass, tier };
   }
   const model = resolved;
   // BET-1537 (S5, W6): the failover gate. The retry only runs when resolution
@@ -537,6 +525,8 @@ const defaultResolveReaders = {
   // context and no recovery hook, exactly as before S4.
   endpointHealthSnapshot: null,
   endpointHealth: null,
+  // () => Promise<{order, candidates}> — providerOrder.mjs `inputs`: what the hidden-work rule reads.
+  hiddenWorkInputs: null,
   snapshots: null,
   endpointSummary: null,
   pacing: null,
@@ -575,190 +565,72 @@ export async function readSnapshotsForRouting(reader) {
   return Array.isArray(reader) ? reader : [];
 }
 
-function noQualifyingModelError(taskClass, tier, why) {
-  const err = new Error(`no qualifying model for ${taskClass} (${tier} band): ${why}`);
-  err.code = NO_QUALIFYING_MODEL;
-  err.taskClass = taskClass;
-  err.tier = tier;
+function refusalError(taskClass, tier, { code, excluded, healthOnly }, why) {
+  const err = new Error(`${code} for ${taskClass} (${tier})${why ? `: ${why}` : ""}`);
+  Object.assign(err, { code, taskClass, tier, excluded, healthOnly });
   return err;
 }
 
 /**
- * Pure strict-mode check over `chooseSubagentModel(..., {withTrace:true})`'s
- * `{ model, trace }`: a reason string when the result does not qualify for the
- * class's band, else null. A null model, a widened band (the router fell back
- * to a neighbouring tier because the target was empty) and a winner whose
- * quality tier is below the requested band all refuse.
- */
-export function strictBandRefusal(routed, tier) {
-  if (!routed?.model) return "no model qualified";
-  const trace = routed.trace;
-  if (trace?.target?.widened === true) return "the band is empty (the router would widen it)";
-  const q = trace?.winner?.quality;
-  const winnerTier = tierForScore(q && q.known ? q.score : undefined);
-  if (tierRank(winnerTier) < tierRank(TIER_TO_ROUTER_TIER[tier])) return "the winner is below the band";
-  return null;
-}
-
-/**
- * Default model resolver: pick the CHEAPEST model satisfying the class tier
- * through the existing router. Reuses the same inputs delegate.mjs builds
- * (routable catalogue + RoutingServices), but FORCES the §12.3 tier via a
- * per-agent routing directive, so an ambient (nano) or digest/suggest (mid)
- * step is never up-routed by the user's own modelRouting and never hardcodes a
- * model id. Returns the structured {providerID, modelID} (or null → box
- * default, which chooseSubagentModel returns when nothing survives).
+ * Default model resolver: the hidden-work rule over the user's provider order (hiddenWorkModel.mjs, spec no-auto-model §5).
+ * Answers {providerID, modelID, cost?}; never the box default. Nothing fits → THROWS the typed error
+ * (`no-healthy-endpoint` | `no-qualifying-model`), so runOnce fails the run.
  *
- * BET-1535 (S3): a no-healthy-endpoint verdict is NOT null — it THROWS the
- * router's typed error so runOnce fails the run instead of dispatching on the
- * box default (the very endpoint the verdict refused).
- *
- * BET-1537 (S5, W6): `excludeEndpointKeys` — endpointKeys THIS operation
- * already ran on (the failover exclusion set). Filtering the CANDIDATE
- * CATALOGUE is the whole mechanism: the router cannot pick what is not a
- * candidate, so no new exclusion state, no router change, no second health
- * overlay to keep in sync.
+ * `excludeEndpointKeys`: "provider/model" keys that must not be picked (the failover, the model being checked).
  */
 export async function defaultResolveModel(
-  { taskClass, tier, meta, configGet, excludeEndpointKeys = [] },
-  // Test seams: the routable catalogue reader and the router wrapper.
-  { listModels = listRoutableModels, route = chooseSubagentModel } = {},
+  { taskClass, tier, meta, excludeEndpointKeys = [] },
+  // Test seam: what the rule reads.
+  { inputs = defaultResolveReaders.hiddenWorkInputs } = {},
 ) {
-  const nowMs = Date.now();
-  let cfg = {};
-  if (typeof configGet === "function") {
+  const resolve = async () => {
+    let read;
     try {
-      cfg = (await configGet()) ?? {};
-    } catch {
-      cfg = {};
+      read = await inputs();
+    } catch (e) {
+      console.warn(`[background-model] couldn't read the models for ${taskClass}: ${e?.message ?? e}`);
+      throw refusalError(taskClass, tier, { code: NO_QUALIFYING_MODEL }, "couldn't read the models");
     }
-  }
-  const policy = (cfg && cfg.modelRouting) || {};
-  const agent = `background:${taskClass}`;
-  // Force the class tier; never let the user's own perAgent/preset override it.
-  // A `cheapest` class also forces the economy ordering (within the band the cheapest endpoint wins, where the other
-  // presets put the highest-quality one first), whatever preset the user runs.
-  const forcedPolicy = {
-    ...policy,
-    ...(meta?.cheapest === true ? { preset: "economy" } : {}),
-    perAgent: { ...(policy.perAgent ?? {}), [agent]: TIER_TO_ROUTER_TIER[tier] },
-  };
-
-  let catalog = [];
-  try {
-    catalog = (await listModels("sub", cfg)) ?? [];
-  } catch {
-    catalog = [];
-  }
-  const exclusions = Array.isArray(excludeEndpointKeys) ? excludeEndpointKeys.filter((k) => typeof k === "string" && k) : [];
-  if (exclusions.length > 0) {
-    const dropped = new Set(exclusions);
-    catalog = catalog.filter((m) => !dropped.has(endpointKey(m)));
-  }
-
-  // BET-1535 (W0) reader shapes must match buildRoutingServices' contracts:
-  // `snapshots` is consumed as an ARRAY (delegate calls its reader first —
-  // `quota = listSnapshots()` — and passes the array), so a function-valued
-  // reader is CALLED here via readSnapshotsForRouting and a failure degrades
-  // to an empty array (never an inert function silently read as absent). The
-  // other readers are consumed as functions/state objects and pass through as
-  // registered.
-  const quota = await readSnapshotsForRouting(defaultResolveReaders.snapshots);
-
-  let services = null;
-  try {
-    services = await buildRoutingServices(cfg, {
-      catalogIndex: { lookupModel, matchModel, allModels },
-      endpoints: catalog,
-      snapshots: quota,
-      providerHealthState: defaultResolveReaders.providerHealthState,
-      endpointHealthSnapshot: defaultResolveReaders.endpointHealthSnapshot,
-      endpointSummary: defaultResolveReaders.endpointSummary,
-      pacing: defaultResolveReaders.pacing,
-    }, nowMs);
-  } catch {
-    services = null; // degraded → router routes on absent context (box default)
-  }
-
-  // Strict classes (rule/skill work) never take a widened band, a below-band
-  // winner or the box default: every one of those is a typed refusal.
-  const strict = meta?.strict === true;
-  const nullOrRefuse = (why) => {
-    if (strict) throw noQualifyingModelError(taskClass, tier, why);
-    return null;
-  };
-
-  try {
-    const routed = route({
-      incumbent: null,
-      catalog,
-      policy: forcedPolicy,
-      agent,
-      nowMs,
-      contextTokens: meta?.contextBudget ?? undefined,
-      services,
-      ...(strict ? { withTrace: true } : {}),
+    const { model, refusal } = chooseHiddenModel({
+      ...read,
+      need: { tier, contextBudget: meta?.contextBudget, strict: meta?.strict === true },
+      exclude: excludeEndpointKeys,
     });
-    const chosen = strict ? routed.model : routed;
-    if (strict) {
-      const why = strictBandRefusal(routed, tier);
-      if (why) throw noQualifyingModelError(taskClass, tier, why);
-    }
-    // BET-1388 (§12.1 / §13.3): attach the catalogue's pricing data (`cost`) to
-    // the resolved model so the budget can price the turn. chooseSubagentModel
-    // returns a provider/model id only; the run does not need cost, but the
-    // spend meter prices on it. Unknown → the model is unpriceable (prices 0).
-    if (chosen && chosen.providerID && chosen.modelID) {
-      const priced = catalog.find(
-        (x) => x && x.providerID === chosen.providerID && x.id === chosen.modelID,
-      );
-      if (priced && priced.cost) return { ...chosen, cost: priced.cost };
-    }
-    return chosen;
+    if (!model) throw refusalError(taskClass, tier, refusal);
+    // the budget prices the turn on the model's own `cost`
+    const cost = model.model?.cost;
+    return { providerID: model.providerID, modelID: model.modelID, ...(cost ? { cost } : {}) };
+  };
+
+  try {
+    return await resolve();
   } catch (e) {
-    // BET-1535 (S3): the typed verdict propagates to runOnce — it fails the
-    // run. Everything else is a resolution failure → null (box default), as
-    // before.
-    if (e?.code === NO_QUALIFYING_MODEL) throw e;
-    if (e?.code !== "no-healthy-endpoint") return nullOrRefuse("model resolution failed");
-    // W8 anti-brick (BET-1536): ONE bounded last-resort probe against the
-    // least-recently-failed excluded endpoint before failing the run; a pass
-    // lifts the exclusion and the resolution retries once. The final
-    // fail-closed raises the self-doubt alarm when every drop was a health
-    // drop — the health model may simply be wrong.
-    const engine = defaultResolveReaders.endpointHealth ?? null;
-    if (engine && typeof engine.lastResortRecovery === "function") {
-      let recovered = false;
+    if (e.code !== "no-healthy-endpoint") throw e;
+    // Anti-brick: ONE last-resort probe against the least-recently-failed excluded endpoint; a pass lifts the exclusion
+    // and the resolution runs once more. When health alone removed everything, say so: the health model may be wrong.
+    const engine = defaultResolveReaders.endpointHealth;
+    let last = e;
+    let recovered = false;
+    try {
+      recovered = (await engine?.lastResortRecovery?.(e.excluded)) === true;
+    } catch (probeError) {
+      console.warn(`[background-model] last-resort probe failed: ${probeError?.message ?? probeError}`);
+    }
+    if (recovered) {
       try {
-        recovered = await engine.lastResortRecovery(e.excluded);
-      } catch {
-        recovered = false;
-      }
-      if (recovered) {
-        try {
-          // One re-resolution with fresh readers (the lifted exclusion must be
-          // visible to the router — services are rebuilt inside). The
-          // operation's own exclusion set still applies: the endpoints this
-          // operation already failed on do not re-enter.
-          return await defaultResolveModel({ taskClass, tier, meta, configGet, excludeEndpointKeys }, { listModels, route });
-        } catch (e2) {
-          if (e2?.code === NO_QUALIFYING_MODEL) throw e2;
-          if (e2?.code !== "no-healthy-endpoint") return nullOrRefuse("model resolution failed");
-          if (e2.healthOnly === true && typeof engine.raiseSelfDoubtAlarm === "function") {
-            try {
-              await engine.raiseSelfDoubtAlarm({ excluded: e2.excluded, reason: e2.message });
-            } catch { /* never break the refusal on the alarm */ }
-          }
-          throw e2;
-        }
+        return await resolve();
+      } catch (e2) {
+        last = e2;
       }
     }
-    if (e.healthOnly === true && engine && typeof engine.raiseSelfDoubtAlarm === "function") {
+    if (last.healthOnly === true) {
       try {
-        await engine.raiseSelfDoubtAlarm({ excluded: e.excluded, reason: e.message });
-      } catch { /* never break the refusal on the alarm */ }
+        await engine?.raiseSelfDoubtAlarm?.({ excluded: last.excluded, reason: last.message });
+      } catch (alarmError) {
+        console.warn(`[background-model] self-doubt alarm failed: ${alarmError?.message ?? alarmError}`);
+      }
     }
-    throw e;
+    throw last;
   }
 }
 
