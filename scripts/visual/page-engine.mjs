@@ -505,9 +505,13 @@ say("---- typing in a moved panel, and a grid");
     const { locate, layer } = window.__engine;
     const panel = document.getElementById("panel");
     window.__move = [{ key: "c", target: locate.describe(panel), edits: { place: { to: { in: locate.ref(document.getElementById("to")), before: null }, seq: 1 } } }];
-    document.getElementById("q").focus();
     layer.apply(window.__move);
   });
+  // a real click: it is what gives the frame the keyboard. One sent before a new frame is ready for input reaches nothing (seen in Electron): click until the field has it.
+  for (let i = 0; i < 50 && !(await frame.evaluate(() => document.activeElement.id === "q")); i++) {
+    await frame.click("#q");
+    await page.waitForTimeout(100);
+  }
   const active = () => frame.evaluate(() => [document.activeElement.id, document.activeElement.value, document.activeElement.selectionStart, document.getElementById("panel").parentElement.id].join());
   // as fast as a person types
   await page.keyboard.type("hello", { delay: 100 });
