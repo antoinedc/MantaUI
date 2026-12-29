@@ -26,7 +26,7 @@ const VIEWS: PageViews = {
 
 const got = (n: N, views: PageViews | null): ArtifactGet => ({
   row: rowOf(n), context: null, availability: "available",
-  page: { url: URLS[n], lineage: "lin_onboarding", version: n, latestId: "art_p3", versions: [3, 2, 1].map((v) => ({ id: `art_p${v}`, version: v, createdAt: rowOf(v as N).createdAt })), ...(views ? { views } : {}) },
+  page: { url: URLS[n], lineage: "lin_onboarding", feedback: [], version: n, latestId: "art_p3", versions: [3, 2, 1].map((v) => ({ id: `art_p${v}`, version: v, createdAt: rowOf(v as N).createdAt })), ...(views ? { views } : {}) },
 });
 
 describe("a mockup's controls by voice", () => {
