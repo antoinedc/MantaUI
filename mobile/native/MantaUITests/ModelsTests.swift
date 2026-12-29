@@ -26,13 +26,13 @@ private enum Fx {
 {"ok":false,"field":"context","code":"bad-context","message":"Context size must be a whole number of tokens above 0."}
 """#
     static let unidentified = #"""
-{"supported":true,"intro":"Served under a name the catalogue doesn't recognise.","footer":"Can't say? Leave it.","rows":[{"key":"ep/opaque-id","label":"ep / opaque-id","providerID":"ep","modelID":"opaque-id","state":"exact","confidence":"probable","evidence":"same context size","catalogId":"gpt-5","candidates":[],"missing":["price"],"help":"We think this is GPT 5 — same context size — Auto still needs: what it costs.","actions":["confirm","change"]},{"key":"ep/dup","label":"ep / dup","providerID":"ep","modelID":"dup","state":"ambiguous","candidates":[{"id":"a","name":"A"},{"id":"b","name":"B"}],"missing":["identity"],"help":"2 models share this name — which one is it?","actions":["pick"],"chips":true}]}
+{"supported":true,"intro":"Served under a name the catalogue doesn't recognise.","footer":"Can't say? Leave it.","rows":[{"key":"ep/opaque-id","label":"ep / opaque-id","providerID":"ep","modelID":"opaque-id","state":"exact","confidence":"probable","evidence":"same context size","catalogId":"gpt-5","candidates":[],"missing":["price"],"help":"We think this is GPT 5 — same context size — Still needed: what it costs.","actions":["confirm","change"]},{"key":"ep/dup","label":"ep / dup","providerID":"ep","modelID":"dup","state":"ambiguous","candidates":[{"id":"a","name":"A"},{"id":"b","name":"B"}],"missing":["identity"],"help":"2 models share this name — which one is it?","actions":["pick"],"chips":true}]}
 """#
     static let unidentifiedOff = #"""
 {"supported":false,"intro":"Served under a name the catalogue doesn't recognise.","footer":"x","unavailableText":"Manta couldn't load the model catalogue.","rows":[]}
 """#
     static let declareOK = #"""
-{"ok":true,"outcome":"still-needs","row":{"key":"ep/opaque-id","label":"ep / opaque-id","providerID":"ep","modelID":"opaque-id","state":"exact","confidence":"probable","evidence":"same context size","catalogId":"gpt-5","candidates":[],"missing":["price"],"help":"We think this is GPT 5 — same context size — Auto still needs: what it costs.","actions":["confirm","change"]},"list":{"supported":true,"intro":"Served under a name the catalogue doesn't recognise.","footer":"Can't say? Leave it.","rows":[{"key":"ep/opaque-id","label":"ep / opaque-id","providerID":"ep","modelID":"opaque-id","state":"exact","confidence":"probable","evidence":"same context size","catalogId":"gpt-5","candidates":[],"missing":["price"],"help":"We think this is GPT 5 — same context size — Auto still needs: what it costs.","actions":["confirm","change"]},{"key":"ep/dup","label":"ep / dup","providerID":"ep","modelID":"dup","state":"ambiguous","candidates":[{"id":"a","name":"A"},{"id":"b","name":"B"}],"missing":["identity"],"help":"2 models share this name — which one is it?","actions":["pick"],"chips":true}]},"message":"Identity saved — Auto still needs: what it costs."}
+{"ok":true,"outcome":"still-needs","row":{"key":"ep/opaque-id","label":"ep / opaque-id","providerID":"ep","modelID":"opaque-id","state":"exact","confidence":"probable","evidence":"same context size","catalogId":"gpt-5","candidates":[],"missing":["price"],"help":"We think this is GPT 5 — same context size — Still needed: what it costs.","actions":["confirm","change"]},"list":{"supported":true,"intro":"Served under a name the catalogue doesn't recognise.","footer":"Can't say? Leave it.","rows":[{"key":"ep/opaque-id","label":"ep / opaque-id","providerID":"ep","modelID":"opaque-id","state":"exact","confidence":"probable","evidence":"same context size","catalogId":"gpt-5","candidates":[],"missing":["price"],"help":"We think this is GPT 5 — same context size — Still needed: what it costs.","actions":["confirm","change"]},{"key":"ep/dup","label":"ep / dup","providerID":"ep","modelID":"dup","state":"ambiguous","candidates":[{"id":"a","name":"A"},{"id":"b","name":"B"}],"missing":["identity"],"help":"2 models share this name — which one is it?","actions":["pick"],"chips":true}]},"message":"Identity saved — Still needed: what it costs."}
 """#
     static let declareError = #"""
 {"ok":false,"field":"price","code":"invalid","message":"Choose Free or enter a price."}
@@ -87,6 +87,12 @@ final class ModelsTests: XCTestCase {
         XCTAssertEqual(old.defaultHint, "Enable this deprecated model first")
         XCTAssertNil(old.contextLabel)
         XCTAssertNil(old.editable.context)
+    }
+
+    func testOnlyTheDefaultModelRefusesToBeHidden() throws {
+        let rows = try decode(ModelsTableWire.self, Fx.table).rows
+        XCTAssertEqual(rows.first { $0.isDefault }?.hideRefusal, "Pick another default first.")
+        XCTAssertNil(try XCTUnwrap(rows.first { !$0.isDefault }).hideRefusal)
     }
 
     func testDecodePicker() throws {

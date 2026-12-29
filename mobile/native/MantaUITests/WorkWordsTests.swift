@@ -59,16 +59,9 @@ final class WorkWordsTests: XCTestCase {
     }
 
     func testModelLabelMatchesTheSharedFixture() throws {
-        // The no-model cases are the desktop's own words; the phone's are pinned below.
-        for c in try fixture().modelCases where !(c.key ?? "").isEmpty {
+        for c in try fixture().modelCases {
             XCTAssertEqual(WorkWords.modelLabel(c.key, catalogue: c.catalogue?.names ?? [:]), c.label, c.name)
         }
-    }
-
-    /// An older box still sends a task or routine with no model.
-    func testNoModelReadsAsNotSet() {
-        XCTAssertEqual(WorkWords.modelLabel(nil), "Model not set")
-        XCTAssertEqual(WorkWords.modelLabel(""), "Model not set")
     }
 
     func testCardLineMatchesTheSharedFixture() throws {

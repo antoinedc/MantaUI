@@ -12,7 +12,6 @@ struct ModelsDetailSheet: View {
     let key: String
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
-    @State private var confirmHideDefault = false
 
     private var tokens: Tokens { Tokens.scheme(colorScheme) }
 
@@ -74,16 +73,6 @@ struct ModelsDetailSheet: View {
                 controls(row)
             }
         }
-        .confirmationDialog(
-            "This is your default model. Hiding it also clears the default.",
-            isPresented: $confirmHideDefault,
-            titleVisibility: .visible
-        ) {
-            Button("Hide and clear default", role: .destructive) {
-                Task { await store.setMain(key: row.key, on: false) }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
     }
 
     @ViewBuilder
@@ -91,13 +80,7 @@ struct ModelsDetailSheet: View {
         Section {
             Toggle("Show in model picker", isOn: Binding(
                 get: { row.isMain },
-                set: { on in
-                    if !on && row.isDefault {
-                        confirmHideDefault = true
-                    } else {
-                        Task { await store.setMain(key: row.key, on: on) }
-                    }
-                }
+                set: { on in Task { await store.setMain(key: row.key, on: on) } }
             ))
             .disabled(busy)
             Toggle("Available as subagent", isOn: Binding(

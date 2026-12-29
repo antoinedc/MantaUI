@@ -380,7 +380,7 @@ struct RoutineSheet: View {
         }
         HomeCard(tokens: tokens) {
             RoutineFacts(facts: [
-                ("Folder", content.folder), ("Tell you", content.tellYou), ("Model", modelName(routine.model)),
+                ("Folder", content.folder), ("Tell you", content.tellYou), ("Model", RoutineWords.modelText(routine, catalogue: modelNames)),
             ], tokens: tokens)
             .padding(Metrics.spacing.sp3)
         }
@@ -415,13 +415,5 @@ struct RoutineSheet: View {
         .frame(maxWidth: .infinity)
         if let note = routines.notes[routine.id] { Text(note).foregroundColor(tokens.tx3) }
         if let error = routines.errors[routine.id] { Text(error).foregroundColor(tokens.danger) }
-    }
-
-    /// The model's name and variant, or "Model not set" when the routine names none.
-    private func modelName(_ model: RoutineInfo.Model?) -> String {
-        guard let model else { return WorkWords.modelLabel(nil) }
-        let key = "\(model.providerID)/\(model.modelID)"
-        let name = WorkWords.modelLabel(key, catalogue: modelNames)
-        return model.variant.map { "\(name) · \($0)" } ?? name
     }
 }
