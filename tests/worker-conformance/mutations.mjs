@@ -42,6 +42,7 @@ export const MUTATIONS = [
   ['message-stored-unchecked', 'D15', 'coordinatorCore.mjs', 'must(draft("conv.prompt", { convId, ...args }));', ''],
   ['offer-stored-unchecked', 'D15', 'coordinatorCore.mjs', 'must(draft("offer", { jobId, attempt, epoch: 1, params }));', ''],
   ['result-text-uncut', 'D15', 'workerJobReducer.mjs', 'if (typeof text !== "string" || size(text) <= max) return text;', 'return text;'],
+  ['saved-state-uncut', 'D15', 'workerJobReducer.mjs', '...(g.kept ? { kept: clipKept(g.kept) } : {}),', ''],
   ['nonsense-journalled', 'D15', 'workerCore.mjs', 'const wrong = unsendable(next);', 'const wrong = null;'],
   // 2, 3, 4
   ['replaced-machine-acts', 'D16', 'coordinatorCore.mjs', 'if (row.conv.workerId !== workerId || !["open", "busy"].includes(row.conv.status)) return false;\n    const run = row.runKey ? store.getRun(row.runKey) : null;', 'return true;\n    const run = null;'],

@@ -284,3 +284,13 @@ test("draft + stamp build frames that validate", () => {
   assert.equal(validate(f).ok, true);
   assert.deepEqual(Object.keys(f), ["v", "type", "id", "seq", "body"]);
 });
+
+test("job.result: git.kept is optional; a saved state without its commit, or with a wrong `left`, is refused", () => {
+  const f = clone(valid["job.result"]);
+  const withKept = (kept) => validate({ ...f, body: { ...f.body, git: { ...f.body.git, kept } } }).ok;
+  assert.equal(withKept({ sha: "a".repeat(40) }), true);
+  assert.equal(withKept({ sha: "a".repeat(40), left: { count: 1, files: [{ path: "x", bytes: 3 }] }, setAside: ["y"], notes: ["n"] }), true);
+  assert.equal(withKept({}), false);
+  assert.equal(withKept({ sha: "a".repeat(40), left: { files: [] } }), false);
+  assert.equal(withKept({ sha: "a".repeat(40), notes: [1] }), false);
+});

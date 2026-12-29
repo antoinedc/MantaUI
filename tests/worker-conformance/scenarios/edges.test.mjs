@@ -333,6 +333,18 @@ scenario('uncommitted-work-is-named', async s => {
   assert.deepEqual(byLeft, [[['draft.md'], true], [[], false]])
 })
 
+// What was saved beside the branch (HTTP.kept) travels with the result, however much was left out; it changes nothing about keeping the machine.
+scenario('saved-state-is-named', async s => {
+  const git = { branch: 'test', baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40), delivered: true, commits: 0, uncommitted: { count: 1, paths: ['big.bin'] } }
+  const long = 'p'.repeat(5000)
+  const kept = { sha: 'c'.repeat(40), left: { count: 600, files: Array.from({ length: 600 }, () => ({ path: long, bytes: 1 })) }, notes: Array(600).fill(long) }
+  await s.submitJob({ git: { ...git, kept } })
+  await s.settle()
+  const [r] = s.results()
+  assert.deepEqual([r.git.kept.sha, r.git.kept.left.count, r.git.kept.left.files.length, r.git.kept.notes.length], [kept.sha, 600, 20, 20])
+  assert.equal(s.workLeftOn(r.git), true)
+})
+
 // ---- the way out of a pause (8) ----
 
 for (const [pause, expected] of [['outcome', ['done', 'completed']], ['limit', ['paused', 'paused']]]) {
