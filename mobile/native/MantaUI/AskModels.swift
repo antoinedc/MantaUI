@@ -36,6 +36,8 @@ struct AskTarget: Decodable, Equatable, Sendable {
 struct AskQuestion: Decodable, Equatable, Sendable {
     var id: String
     var text: String
+    /// It is held on a work item (`id` is the item's): only its card answers it, never the text box.
+    var held: Bool? = nil
 }
 
 struct AskLine: Decodable, Equatable, Identifiable, Sendable {

@@ -210,7 +210,7 @@ struct LineScreen: View {
                 title: title,
                 state: store.content == nil ? nil : shown?.state,
                 dropped: shown?.dropped ?? false,
-                hasQuestion: shown?.question != nil,
+                hasQuestion: shown?.question.map { $0.held != true } ?? false,
                 cwd: target.cwd,
                 problem: note ?? lookupError ?? store.seenError,
                 draft: draft))
