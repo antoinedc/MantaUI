@@ -1,4 +1,107 @@
 # Owner review: voice T6, read less and answer sooner (2026-12-29)
+
+# After the paid test
+Same commit, `9710d09c`. The lead ran 20 real questions once each on main, the branch and the branch with `--full`. Only counts and times are repeated here; every example is made up.
+
+**VERDICT: CHANGES. The short reading goes.** Round 1 below said the design holds. It doesn't: my spec's "Read less" picks old text by words, and that can't see what replaced it. The brief here replaces round 1's.
+
+## Causes
+### 1. Sentences cut in the middle: CONFIRMED
+Round 1's finding 1, now seen in about 9 of 40 real answers. When a sentence is longer than its share of the 180, `bySentences` falls back to cutting between words, with no mark. It happens to the first part and to what is still open. Both of the lead's shapes were reproduced, and one in French.
+
+### 2. Older state said as the current one: mechanism CONFIRMED, not checked on the three real answers
+On a busy project the newest 16,000 characters cover only the last hours. From the rest of the 48 hours, passages are taken **by the words of the question, not by time**. A long older record repeating those words wins; the short later message that changed things is left out.
+
+Made-up cases, what the writer received:
+
+| Question | Older state | Later message | Short | Full |
+|---|---|---|---|---|
+| How much budget is left? | "40 left of the 100" | "You raised the limit to 150, so 72 remain." | older only | both |
+| Where does the search feature stand? | "live on the box" | "merged, not installed on the box yet" | older only | both |
+| What is waiting for me? | "blue or green tiles?" | "Blue. Go." | older only | both |
+
+So yes for the third: his answer holds none of the question's words, so it isn't picked. It is the likely cause of the choices listed as still waiting.
+
+**Which questions can safely take the short reading? None that I can prove.** "Always include the newest state of what it quotes" needs to know which later message changed it, and only reading them all tells that. It would be safe when the whole 48 hours fit, but then it saves almost nothing. So every question gets the full reading.
+
+### 3. No gain in time
+- **Writing, 4.4 s against 3.2 s.** The full reading sends the writer the same sources as main (code compared), so the prompt's size isn't the cause. The longer `detail` is the likely one: the branch allows 1,000 characters and asks for all that is left out; main allows 200, and only for a list that didn't fit.
+- **Reading, 1 to 3.5 s on the full path.** Partly the branch's own order: it finishes the short reading, then opens the tasks. Main does both at once.
+- **The true "not found", 5.3 s against 2.1 s.** Short, then full: two calls. Gone with the short reading.
+- **The 22.5 s answer.** Two calls. The log doesn't say why the first was refused. On main a refused reply is simply "I couldn't look that up".
+
+## Is the lead's version sound?
+**Yes: read ahead, speak 180, short reply, full reading always.** I would not cut `detail` below today's yet.
+
+| | A. Today's bar kept (recommended) | B. Strict: no `detail`, reply of about 170 characters |
+|---|---|---|
+| What the bar shows against main | The same limits and rules: nothing less | See below |
+| Lookup, script conditions (main: 4.95 s) | about 4.4 s | about 3.9 s |
+| End of words to first sound (main: about 7.6 s) | **about 7.0 s** (6.3 to 7.5) | **about 6.5 s** (5.8 to 7.1) |
+
+**With B he would no longer see:**
+- on a list ("what was done today?"), what comes after the first three or four things. Today up to about 240 characters of them, plus 200 when they don't fit;
+- on other questions, the second sentence: who, when, why. Today's answer may take 360 characters, against 170.
+
+**Where the numbers come from**
+- Choice 1.7 s (log) and first audio 0.9 s (library, 26 Dec), around the lookup: 1.7 + 4.95 + 0.9 = 7.55 s for main.
+- Reading ahead: 0.5 s saved, a judgement. Main reads 1.1 s; the search and the opened tasks still wait for the choice, and main already reads the conversations ahead.
+- B: 0.5 s more. The branch wrote 1.2 s longer for roughly 500 more characters, so about 0.25 s per 100; B writes about 200 fewer than main. Main's reply length wasn't given: unverified.
+- The 11.8 s of the spec comes from real calls on a busier box. There, expect more than these figures.
+
+**So 6.5 s is not reached with A, and only just with B.** The gain between them is under the lead's own noise. Build A, measure both, then ask him only if B is really faster.
+
+## Measuring
+1. `answer-eval.mjs --ahead`: starts reading, waits 1.7 s, then asks and counts from there. The script also runs on main's lookup, which has the same functions.
+2. The same 20 questions, 3 runs each, main and branch in turn. Compare question by question; estimated median = 1.7 + lookup + 0.9.
+3. B is the same run with three constants changed.
+4. After release: median `answerMs` over at least 20 real questions, with `times.mjs`. That is the figure that counts.
+
+**Pass:** no answer right on main and wrong, stale or missing on the branch; no cut sentence; median lookup below main's. If it isn't below, only the 180 characters are worth merging.
+
+## Decisions for the user
+None now. After the measure, if B is at least half a second faster: "Answers half a second sooner, but the bar shows only what is said, without the rest of long lists?" I recommend no.
+
+## Brief for @dev (launch as written; the only one)
+> **Goal:** a project answer as right as main's, said in whole sentences within 180 characters, that never takes longer than main's.
+> **Start from:** `voice-t6-read-less-answer-sooner` at `9710d09c`, current main merged in.
+> **Read:** "After the paid test" in this review; `lookup.mjs` on the branch **and on main**; `answer-eval.mjs`.
+> **Build:**
+> 1. **Remove the short reading:** `earliestNamed` and its tables, the `SIMPLE_*` limits, `readFirst`, `readAll`, `--full`, the `mode` log field, the separate `opened` reader. Put back main's `gather`, tracker reader, `windowOf` and `prepare`. Every question is read as on main, in one wait.
+> 2. **Reading ahead:** keep the branch's list of reads. The window is used once, within 15 s, as on main. All the other reads start again at each `ahead` call, so nothing he settled in an earlier turn is still "waiting".
+> 3. **What the writer writes: main's limits.** `happened` 240, `open` 120, `detail` 200 with main's rule ("almost always empty… only when a list he asked for did not fit"). Add: `happened` starts with one sentence of at most 100 characters that answers by itself, and `open` with one of at most 60. Keep the three limits as constants side by side.
+> 4. **What is spoken,** in `forSpeech`, whole sentences only, in this order of priority within `room`: the first sentence of `happened` (date included); the sentences of `open` that fit; more of `happened`. What doesn't fit goes to `detail`. `happened` is still said before `open`.
+>    - A sentence too long that is a list after a colon, with at least two separators: the whole items that fit, then ", and more on screen." / ", et d'autres à l'écran." (`text.mjs`).
+>    - Any other first sentence longer than `room` is said whole, up to 380 characters. Longer than that, the reply is refused.
+>    - A sentence doesn't end at the dot of "M.", "Mr.", "Mrs.", "Dr.", "env.", "p. ex.", a single capital or a short month.
+>    - Remove the cut between words from everything spoken.
+> 5. **`full`:** `happened`, `open`, `detail`, as now.
+> 6. **Calls:** keep 35 s each and three at most. "Not found" is final: everything was read. A refused reply is asked once more with the same sources. Log why, as a code, in `stats.retry`.
+> 7. **`answer-eval.mjs`:** `--ahead` as described under Measuring; print the retry's reason and the length of `say`.
+> 8. **Docs:** `voice-call.md` for these rules, with round 1's point 7. In the spec, step 5: replace "Read less" by "Every question gets the full reading: passages picked by words miss what came later", the limits in 3.2, the log fields in 3.4, and the expected times with this review's.
+>
+> **Settled:** the full reading, today's bar, 180 characters, the writer and its effort. All checks before anything is said.
+> **Out of bounds:** `desk.mjs`, `commands.mjs`, `chooser.mjs`, `records.mjs`, `window.mjs`. No control or setting. No paid script.
+> **Done when:**
+> - No spoken answer is cut mid-sentence. Tests in English **and** French, at room 172 and 180: a first sentence of 90 to 115 characters with an `open` of 75 to 105; "Three decisions wait for you: …" with a long `open`; "Merged today: a, b and Nora's …"; the same with an "As of…" date; a list of 12 items; a first sentence of 199; "M. Martin" and "Dr. Omar". Each asserts that every spoken sentence is a whole one of the reply or a list ending in the new words, and that the rest is in `detail` and `full`.
+> - The three cases of the table under Causes, with 40 newer long reports: the prompt holds the later message whole, after the older one in date order. These tests fail on `9710d09c`.
+> - A question open at one `ahead`, answered, then `ahead` again 2 s and 9 s later: not in the prompt. The window is read once.
+> - The sources sent equal main's on one rich fixture (window, search hits, opened tasks, questions).
+> - "Not found" makes one call. A refused reply makes two, with the reason logged.
+> - The branch's tests on secrets, planted instructions, invented numbers, 35 s and abort still pass. An abort during the reading resolves at once.
+>
+> **Checks:** tests `lookup`, `window`, `sourcePicking`, `projectQuestions`, `desk`, `french`, `wiring` with `npm run test:file -- <path>`. Then once on Freestyle: `npm ci && npm run typecheck && npm test`, VM deleted after. Made-up names only.
+> **Report:** branch, commit, each point with its test, the full check, departures, and the size of `lookup.mjs` against main's.
+> **On return:** @tech-lead reviews the diff against main, and the lead reruns the paid test. Both must pass before the merge.
+
+## Merge order
+Unchanged: after both pass, T6 can merge to main before T5, but isn't released without it.
+
+---
+
+# Round 1, before the paid test
+Its brief, its finding 3, its judgement of departure (a) and "the design holds" are replaced by the section above.
+
 Reviewed: `9710d09c` against main `d3b8c67c` (7 files differ), spec `2026-12-29-voice-fluid-calls.md` step 5 and 3.2. Names are made up.
 
 **VERDICT: CHANGES. Three blocking findings, all in `lookup.mjs`, small. The design holds.**
@@ -64,34 +167,3 @@ lookup 40, window 33, sourcePicking 28, wiring 10, projectQuestions 23, desk 90,
 
 ## My spec
 It shares two faults: "used once, within 15 s" was safe for conversations, not for what waits; and it kept a prompt line written for a 48-hour window.
-
-## Brief for @dev (launch as written)
-> **Goal:** the shorter reading never makes a right answer cut, out of date or missing.
-> **Start from:** `voice-t6-read-less-answer-sooner` at `9710d09c`, current main merged in.
-> **Read:** this review; in `src/server/voice/lookup.mjs`: `forSpeech`, `bySentences`, `ahead`, `instruction`, `readFirst`, the final loop.
-> **Build:**
-> 1. `forSpeech`: whole sentences only. If the first sentence of `happened` (date included) doesn't fit beside what is awaited, the awaited part goes to `detail`. If the first sentence of `open` doesn't fit its share, it goes there too. Only a first sentence longer than the room is cut, between words, ending in "…". In the prompt, keep 20 characters of `happened`'s limit for the date.
-> 2. `ahead`: a fresh set of the same project keeps its window read, its start time and its age. Every other read starts again at each call.
-> 3. `instruction`: on the short reading, a question about a time before `reach` must get `"found": false`. The full reading keeps today's line.
-> 4. "Not found" on the short reading with no call left is a failure (`lookupFailed`), never "I didn't find that".
-> 5. After a stop during the first reading, don't start the full one.
-> 6. `voice-call.md`: these rules, and what stops a lookup until T5 is merged.
->
-> **Settled:** the sizes, 35 s, three calls, departures (a) to (d). No longer list of time words.
-> **Out of bounds:** every other file except `lookup.test.mjs`, `window.test.mjs`, `sourcePicking.test.mjs`. No new sentence, control or setting.
-> **Done when (tests that fail today):**
-> - Room 172: replies of 115 + 79 characters, and of 104 + 49 three days old, are spoken in whole sentences; what is left out is in `detail`.
-> - A first sentence of 199 characters ends in "…" within the room.
-> - A question open at one `ahead`, answered, then `ahead` again 2 s and 9 s later: the prompt no longer holds it. The window is read once.
-> - "What have we shipped since the beginning?" on a busy window: the short prompt asks for "not found", and the answer comes from the full reading.
-> - Two calls that time out, then "not found": not said as "I didn't find that".
-> - A stop while the window hangs resolves at once and opens no task.
->
-> **Checks:** tests `lookup`, `window`, `sourcePicking`, `projectQuestions`, `desk`, `french` with `npm run test:file -- <path>`. Then once on Freestyle: `npm ci && npm run typecheck && npm test`, VM deleted after. No paid script. Made-up names only.
-> **Report:** branch, commit, each point with its test, the full check, departures.
-> **On return:** send the branch to @tech-lead for a second look at that diff only.
-
-## Next
-1. The lead launches the brief. The paid test running now covers `9710d09c`: read its answers for cut sentences and "I only have everything since". Because points 1 and 3 change what the writer is asked, run it again on the fixed branch, with and without `--full`.
-2. Second look, then merge. Release only with T5.
-3. Live check: answer a question by voice, then ask at once what else waits; it must not be named.
