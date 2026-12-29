@@ -4,6 +4,8 @@ import { callToolPrompt } from "../lib/model.mjs";
 export { callToolPrompt };
 
 export const MODEL = { providerID: "anthropic", modelID: "claude-haiku-4-5" };
+/** MODEL as the agents' tools take it: a launch and a routine made by a tool have to name one. */
+export const MODEL_NAME = `${MODEL.providerID}/${MODEL.modelID}`;
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const ids = (v) => (Array.isArray(v) ? v : []);
 

@@ -2,7 +2,7 @@
 // App routes are /rpc channels; the agents' routes are /api/* reached through the Manta plugin by making the scripted model call the
 // tool, exactly as production does (a few are also hit directly to record their refusals).
 
-import { callToolPrompt, describeMsgs, fixture, readMessages, sleep, textOf, toolCall, toolParts, turn } from "./_kit.mjs";
+import { MODEL_NAME, callToolPrompt, describeMsgs, fixture, readMessages, sleep, textOf, toolCall, toolParts, turn } from "./_kit.mjs";
 
 async function runStatus(ctx, runId) {
   const r = (await ctx.client.rpc("routines:run-get", runId)).body?.result;
@@ -80,7 +80,7 @@ export const cases = [
       await ctx.rpc("routines:convert-commit", ["no-such-followup", { name: "x", prompt: "x", directory: dir, cron: "0 7 * * *", memory: "" }], { name: "commit a conversion (unknown)", mode: "status" });
 
       // the agents' routes, through the plugin
-      const viaTool = await toolCall(ctx, "beta/Chat one", "routine_create", { name: "Tool routine", prompt: "Summarise.", cron: "0 6 * * *" }, ["http:POST /api/routines"], { mask: [/Id [0-9a-f]{8}/g, /Next run: .*?\./g] });
+      const viaTool = await toolCall(ctx, "beta/Chat one", "routine_create", { name: "Tool routine", prompt: "Summarise.", cron: "0 6 * * *", model: MODEL_NAME }, ["http:POST /api/routines"], { mask: [/Id [0-9a-f]{8}/g, /Next run: .*?\./g] });
       const list = await toolCall(ctx, "beta/Chat one", "routine_list", {}, ["http:GET /api/routines"], { record: false });
       ctx.expect(list.output.includes("Tool routine"), "routine_list shows the routine the tool made");
       const toolId = (viaTool.output.match(/Id ([0-9a-f]{8})/) ?? [])[1];

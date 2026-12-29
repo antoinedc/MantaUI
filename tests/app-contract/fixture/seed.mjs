@@ -55,6 +55,17 @@ const must = (r, what) => {
   return r.body?.result ?? r.body;
 };
 
+/** The box refuses a model it hasn't listed yet (HTTP 200, `ok:false`), so ask until OpenCode has loaded its list. */
+async function setDefaultModel(c, timeoutMs = 60_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const answer = must(await c.rpc("models:set-default", { key: `${MODEL.providerID}/${MODEL.modelID}` }), "default model");
+    if (answer.ok) return;
+    if (Date.now() > deadline) throw new Error(`seed: default model refused: ${answer.message}`);
+    await sleep(400);
+  }
+}
+
 /**
  * @param {ReturnType<import("../lib/client.mjs").createClient>} c
  * @param {{ projects: {alpha:string,beta:string}, uploadsDir: string }} fixture
@@ -63,6 +74,10 @@ export async function seedFixture(c, fixture) {
   const A = fixture.projects.alpha;
   const B = fixture.projects.beta;
   const out = { sessions: {}, jobs: {} };
+
+  // a box in use has a default model, and an older app's routine (it names none) runs on it. The server would set one itself
+  // only once its model list has settled, two minutes after start: too late for the seed
+  await setDefaultModel(c);
 
   const a1 = must(await c.rpc("tmux:new-session", { name: "alpha", cwd: A, windowName: "Chat one", chatMode: true }), "new-session alpha");
   const a2 = must(await c.rpc("tmux:new-window", { sessionName: "alpha", windowName: "Chat two", cwd: A, chatMode: true }), "new-window alpha");
