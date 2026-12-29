@@ -11,11 +11,11 @@ const MODELS = catalogueOf([{ providerID: "anthropic", id: "claude-sonnet-5-5", 
 describe("withRunModel", () => {
   const facts = [{ label: "Who", value: "Dev" }, { label: "Model", value: "Opus 5.5", note: "ran on" }];
   it("puts the pressed run's model in the Model row and keeps the row's note", () => {
-    expect(withRunModel(facts, { model: "anthropic/claude-sonnet-5-5", auto: true }, MODELS)).toEqual([facts[0], { label: "Model", value: "Sonnet 5.5", note: "ran on" }]);
+    expect(withRunModel(facts, { model: "anthropic/claude-sonnet-5-5" }, MODELS)).toEqual([facts[0], { label: "Model", value: "Sonnet 5.5", note: "ran on" }]);
   });
   it("adds the row when the task has none, and leaves the task's row alone for a run with no known model or no run", () => {
-    expect(withRunModel([facts[0]], { model: "anthropic/claude-sonnet-5-5", auto: false }, MODELS)).toEqual([facts[0], { label: "Model", value: "Sonnet 5.5" }]);
-    expect(withRunModel(facts, { model: null, auto: false }, MODELS)).toBe(facts);
+    expect(withRunModel([facts[0]], { model: "anthropic/claude-sonnet-5-5" }, MODELS)).toEqual([facts[0], { label: "Model", value: "Sonnet 5.5" }]);
+    expect(withRunModel(facts, { model: null }, MODELS)).toBe(facts);
     expect(withRunModel(facts, null, MODELS)).toBe(facts);
   });
 });

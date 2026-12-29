@@ -244,16 +244,6 @@ const ENTRIES = [
   { id: "x/ornith-large", name: "Ornith Large", family: "ornith" },
 ];
 
-// One model per identity case (models.dev catalogue fixtures).
-const EXACT_MODEL = {
-  providerID: "acme",
-  id: "my-endpoint",
-  family: "claude-haiku-4",
-  name: "My Endpoint",
-  cost: { cacheRead: 0.3, cacheWrite: 0.3 },
-};
-const AMBIG_MODEL = { providerID: "custom", id: "ornith", family: "ornith", name: "Ornith" };
-const NONE_MODEL = { providerID: "custom", id: "default-model", family: "", name: "Default" };
 
 const SONNET: OpencodeModel = {
   providerID: "anthropic",

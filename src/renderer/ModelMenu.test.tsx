@@ -8,7 +8,6 @@
 // break the opener).
 
 import { describe, it, expect, afterEach } from "vitest";
-import { act } from "react";
 import { mount, type Harness } from "./testHarness";
 import { ModelMenu } from "./ModelMenu";
 import type { OpencodeModel } from "../shared/types";

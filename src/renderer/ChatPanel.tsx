@@ -72,7 +72,6 @@ import {
   type Attachment,
   type ModelSelection,
   type TaskContextValue,
-  type TokenUsage,
 } from "./chatShared";
 import { resolveMaxRunningJobs, takesBoxSlot } from "../shared/jobLimit.mjs";
 // The box-level model catalog, per-session model choice, and agent catalog are
@@ -787,7 +786,6 @@ export function ChatPanel({
     setPermissions,
     questions,
     setQuestions,
-    stepTokens,
     contextPayload,
     cachePayload,
     todosDismissed,
@@ -2747,49 +2745,6 @@ export function ChatPanel({
       [forkSession],
     ),
   });
-
-  // The composer's model-name pill (`modelLabel`, derived from the last
-  // assistant message's modelID) is computed inside useComposerController now.
-
-  // Latest assistant message's token usage — drives the running indicator's
-  // `↑ N tokens · X% ctx` readout. Updates live as message parts stream in
-  // (the refetch on message.part.updated reads fresh tokens from opencode).
-  // session.next.step.ended (item 2) feeds stepTokens on every step boundary
-  // and we prefer it here so the footer reflects the latest snapshot without
-  // waiting for a re-fetch cycle.
-  //
-  // **GOTCHA — fall through "empty" tokens.** A freshly-streaming assistant
-  // message has `tokens` either absent or all-zeros until the first step
-  // boundary lands. The naive "first assistant from the tail" loop returned
-  // that empty object, which made `ctxTokens === 0` and hid the context bar
-  // for the entire streaming turn — the bar only re-appeared after the
-  // step.ended event arrived (sometimes minutes later, after a long tool
-  // call). Skip empty entries and keep walking back to the PRIOR turn's
-  // tokens so the bar shows the last known good value during streaming.
-  const latestTokens = useMemo<TokenUsage | null>(() => {
-    if (stepTokens) {
-      return {
-        input: stepTokens.input,
-        output: stepTokens.output,
-        reasoning: stepTokens.reasoning,
-        cache: stepTokens.cache,
-      };
-    }
-    if (!messages) return null;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const info = messages[i].info;
-      if (info.role !== "assistant") continue;
-      // `tokens` is declared on OpencodeMessageInfo (BET-733/L10) — shape
-      // matches AssistantMessage.tokens from the OpenAPI doc.
-      const t = info.tokens;
-      if (!t) continue;
-      const totalInput =
-        (t.input ?? 0) + (t.cache?.read ?? 0) + (t.cache?.write ?? 0);
-      if (totalInput <= 0) continue;
-      return t;
-    }
-    return null;
-  }, [messages, stepTokens]);
 
   // ===== Stale prompt-cache + context window (WS11 D2) =====
   //
