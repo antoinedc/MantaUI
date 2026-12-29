@@ -90,5 +90,6 @@
 {"n":88,"name":"forge:ship-preview","surface":"rpc:forge:ship-preview","mode":"status","request":{"args":[{}]},"response":{"status":200,"error":false}},
 {"n":89,"name":"forge:thread-reply","surface":"rpc:forge:thread-reply","mode":"status","request":{"args":[{}]},"response":{"status":200,"error":false}},
 {"n":90,"name":"forge:diff","surface":"rpc:forge:diff","mode":"status","request":{"args":[{}]},"response":{"status":200,"error":false}},
-{"n":91,"name":"routines:run-get","surface":"rpc:routines:run-get","mode":"status","request":{"args":["0000000000"]},"response":{"status":404,"error":true}}
+{"n":91,"name":"routines:run-get","surface":"rpc:routines:run-get","mode":"status","request":{"args":["0000000000"]},"response":{"status":404,"error":true}},
+{"n":92,"name":"providers:order-save","surface":"rpc:providers:order-save","mode":"status","request":{"args":[{"order":["no-such"]}]},"response":{"status":200,"error":false}}
 ]}

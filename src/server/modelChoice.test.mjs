@@ -49,6 +49,11 @@ describe("listChoices", () => {
     assert.deepEqual((await c.listChoices()).map((r) => r.key), ["anthropic/claude-sonnet-5", "openai/mystery-1"]);
   });
 
+  test("rows follow the user's provider order, a provider's own rows staying as they were", async () => {
+    const c = choice({ providerOrder: async () => ["openai", "anthropic"] });
+    assert.deepEqual((await c.listChoices()).map((r) => r.key), ["openai/mystery-1", "anthropic/claude-sonnet-5", "anthropic/claude-opus-5"]);
+  });
+
   test("a model at its limit says until when; a signed-out provider says so", async () => {
     const c = choice({ listSnapshots: atLimit, providerHealthState: (p) => (p === "openai" ? "unauthorized" : "working") });
     const rows = await c.listChoices();
@@ -56,11 +61,18 @@ describe("listChoices", () => {
     assert.equal(rows[2].line, "openai/mystery-1 · signed out");
   });
 
-  test("the list is capped at 25 rows and says how many are left", async () => {
-    const models = Array.from({ length: 28 }, (_, i) => ({ providerID: "openai", id: `m-${i}` }));
-    const text = await choice({ models }).describeChoices();
-    assert.equal(text.split("\n").length, 26);
-    assert.equal(text.split("\n")[25], "+3 more");
+  test("the list is capped at 25 rows, 8 a provider, and says how many are left", async () => {
+    const models = ["a", "b", "c", "d"].flatMap((providerID) => Array.from({ length: 10 }, (_, i) => ({ providerID, id: `m-${i}` })));
+    const text = (await choice({ models }).describeChoices()).split("\n");
+    assert.equal(text.length, 26);
+    assert.equal(text.filter((l) => l.startsWith("a/")).length, 8);
+    assert.equal(text.filter((l) => l.startsWith("d/")).length, 1);
+    assert.equal(text[25], "+15 more");
+  });
+
+  test("with one provider its rows aren't cut to 8", async () => {
+    const models = Array.from({ length: 10 }, (_, i) => ({ providerID: "a", id: `m-${i}` }));
+    assert.equal((await choice({ models }).describeChoices()).split("\n").length, 10);
   });
 
   test("nothing connected is said in words", async () => {

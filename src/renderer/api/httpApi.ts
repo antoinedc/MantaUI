@@ -1437,6 +1437,8 @@ export const httpApi: Api = {
   agentsChangeFile: (input) => rpc("agents:change-file", input),
   agentsLearnedUndo: (input) => rpc("agents:learned-undo", input),
   // The box publishes `taskQuestion` ({id, parentSessionID, rootJobId, state}) and `agentFleet` ({}): hints, refetch.
+  providersOrderList: () => rpc("providers:order-list"),
+  providersOrderSave: (input) => rpc("providers:order-save", input),
   researchSourcesList: () => rpc("research:sources-list"),
   researchSourcesSave: (input) => rpc("research:sources-save", input),
   researchSourcesTest: (input) => rpc("research:sources-test", input),

@@ -15,7 +15,7 @@ const HAIKU = model("anthropic", "claude-haiku-4", { family: "haiku", cost: { in
 const SONNET = model("anthropic", "claude-sonnet-4", { family: "sonnet", cost: { input: 3, output: 15 } });
 const CHEAP = model("openai", "gpt-4o-mini", { family: "gpt-4o-mini", cost: { input: 0.1, output: 0.4 } });
 
-function world({ models = [HAIKU, SONNET], cfg = {}, subs = [], lastUsed = null } = {}) {
+function world({ models = [HAIKU, SONNET], cfg = {}, subs = [], lastUsed = null, order = null } = {}) {
   const w = {
     models,
     cfg: { ...cfg },
@@ -27,7 +27,17 @@ function world({ models = [HAIKU, SONNET], cfg = {}, subs = [], lastUsed = null 
     now: 1_000,
     warnings: [],
   };
+  w.order = order;
+  w.settlesIn = 0;
+  const settled = Promise.withResolvers();
+  w.settle = () => {
+    w.settlesIn = 0;
+    settled.resolve();
+  };
   w.api = createSummaryModel({
+    listSettlesInMs: () => w.settlesIn,
+    whenListSettled: () => settled.promise,
+    providerOrder: async () => w.order,
     listModels: async () => {
       w.listCalls++;
       if (w.listFails) throw new Error("model list unavailable");
@@ -60,11 +70,13 @@ test("decideSummaryModel: the A.4 table", () => {
   assert.equal(du.state, "unavailable");
   assert.equal(du.write, undefined, "a user choice is never changed");
   const auto = { providerID: "x", modelID: "gone", source: "auto", pickedAt: 1 };
-  assert.deepEqual(decideSummaryModel({ stored: auto, optOut: false, eligible, pick }).write.value, { providerID: "a", modelID: "m1", source: "auto" });
-  const none = decideSummaryModel({ stored: auto, optOut: false, eligible, pick: null, pickReason: "why" });
+  const gone = decideSummaryModel({ stored: auto, optOut: false, eligible, pick });
+  assert.equal(gone.state, "unavailable");
+  assert.equal(gone.write, undefined, "Manta's own saved pick is never moved either");
+  assert.deepEqual(decideSummaryModel({ stored: null, optOut: false, eligible, pick }).write.value, { providerID: "a", modelID: "m1", source: "auto" });
+  const none = decideSummaryModel({ stored: null, optOut: false, eligible, pick: null, pickReason: "why" });
   assert.equal(none.state, "unset");
   assert.equal(none.reason, "why");
-  assert.deepEqual(none.write, { value: null });
   assert.equal(decideSummaryModel({ stored: null, optOut: false, eligible, pick: null }).write, undefined, "already null → no write");
   assert.equal(readStoredSummaryModel({ summaryModel: { providerID: "a" } }), null, "malformed → null");
 });
@@ -105,16 +117,68 @@ test("a user's choice is never changed: when it disconnects the status is `unava
   assert.equal(s.candidates.some((c) => c.modelID === "gone"), false, "an unavailable current model is not listed");
 });
 
-test("an automatic choice is re-picked when it is gone, or no longer passes the hard gates", async () => {
+test("a saved choice that stopped being valid is reported, never re-picked", async () => {
   const w = world({ cfg: { summaryModel: { providerID: "anthropic", modelID: "claude-haiku-4", source: "auto", pickedAt: 1 } }, models: [{ ...HAIKU, status: "deprecated" }, SONNET] });
   const s = await w.api.status();
-  assert.equal(s.state, "ok");
-  assert.equal(s.current.modelID, "claude-sonnet-4");
-  assert.equal(w.cfg.summaryModel.source, "auto");
+  assert.equal(s.state, "unavailable");
+  assert.equal(s.current.modelID, "claude-haiku-4");
+  assert.match(s.reason, /^The summary model isn't connected any more/);
+  assert.equal(w.writes.length, 0);
+  assert.equal(await w.api.activeModel(), null);
   // …and a user choice that went deprecated is only reported
   const u = world({ cfg: { summaryModel: { providerID: "anthropic", modelID: "claude-haiku-4", source: "user", pickedAt: 1 } }, models: [{ ...HAIKU, status: "deprecated" }, SONNET] });
   assert.equal((await u.api.status()).state, "unavailable");
   assert.equal(u.writes.length, 0);
+});
+
+test("the first pick follows the provider order; a later reorder never moves it", async () => {
+  const w = world({ models: [HAIKU, SONNET, CHEAP], subs: ["anthropic"], order: ["openai", "anthropic"] });
+  const s = await w.api.status();
+  assert.equal(s.current.modelID, "gpt-4o-mini", "the first provider in the order, not the subscription");
+  assert.equal(s.candidates.find((c) => c.recommended).modelID, "gpt-4o-mini");
+  w.order = ["anthropic", "openai"];
+  await w.api.reconcile();
+  assert.equal((await w.api.status()).current.modelID, "gpt-4o-mini");
+  assert.equal(w.writes.length, 1);
+});
+
+test("a pick made while the list may be partial is used but not saved, and is decided again once the list is complete", async () => {
+  const w = world({ models: [SONNET], order: ["openai", "anthropic"] });
+  w.settlesIn = 60_000;
+  assert.equal((await w.api.status()).current.modelID, "claude-sonnet-4");
+  assert.equal((await w.api.activeModel()).modelID, "claude-sonnet-4");
+  assert.equal(w.writes.length, 0);
+  w.models = [SONNET, CHEAP];
+  w.settle();
+  await new Promise((r) => setImmediate(r));
+  assert.equal((await w.api.status()).current.modelID, "gpt-4o-mini");
+  assert.equal(w.writes.length, 1);
+  assert.equal(w.cfg.summaryModel.modelID, "gpt-4o-mini");
+});
+
+test("a saved pick missing from a list that may be partial is back to ok once the list is complete, with nothing written", async () => {
+  const w = world({ models: [CHEAP], cfg: { summaryModel: { providerID: "anthropic", modelID: SONNET.id, source: "auto", pickedAt: 1 } } });
+  w.settlesIn = 60_000;
+  assert.equal((await w.api.status()).state, "unavailable");
+  w.models = [CHEAP, SONNET];
+  w.settle();
+  await new Promise((r) => setImmediate(r));
+  const s = await w.api.status();
+  assert.equal(s.state, "ok");
+  assert.equal(s.current.modelID, SONNET.id);
+  assert.equal(w.writes.length, 0);
+});
+
+test("a model of a provider outside the order (nobody signed in) is never the first pick", async () => {
+  const w = world({ models: [CHEAP], order: [] });
+  assert.equal((await w.api.status()).state, "unset");
+  assert.equal(w.writes.length, 0);
+});
+
+test("the first provider with no capable model is passed over", async () => {
+  const unknown = model("zzz", "mystery-1");
+  const w = world({ models: [unknown, SONNET], order: ["zzz", "anthropic"] });
+  assert.equal((await w.api.status()).current.providerID, "anthropic");
 });
 
 test("no churn: a kept automatic choice stays, and `betterAvailable` flags a cheaper capable model", async () => {

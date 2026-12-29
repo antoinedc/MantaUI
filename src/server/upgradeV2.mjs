@@ -500,7 +500,7 @@ export function createUpgradeV2(deps) {
           );
         }
       }
-      // The test turn runs on whatever the router picks as the cheapest usable model among the user's approved ones; with none, it is skipped
+      // The test turn runs on a light usable model among the user's approved ones, by their provider order; with none, it is skipped
       const model = await verifyModel();
       if (model) {
         await setProgress("verify", { label: "Running a test turn" });
@@ -1123,7 +1123,7 @@ export function createDefaultDeps({
   // { binPath, runningPid, openFiles, fs }.
   reclaimIo = {},
   notify,
-  resolveVerifyModel = null, // async () => { providerID, modelID } | null: the model of the verify step's test turn (index.mjs: the router's cheapest usable approved model)
+  resolveVerifyModel = null, // async () => { providerID, modelID } | null: the model of the verify step's test turn (index.mjs: a light usable approved model, by the user's provider order)
   log = (m) => console.log(m),
 } = {}) {
   const statePathFile = migrationStatePath();

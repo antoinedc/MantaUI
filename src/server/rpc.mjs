@@ -791,6 +791,8 @@ export function buildHandlers({
   // actionable error, titles are skipped (never an opencode-chosen model), and
   // provider connect/disconnect has no reconciler to nudge.
   summaryModel = null,
+  // The user's provider order for hidden work (src/server/providerOrder.mjs). Null when not wired (tests): `providers:order-*` answer 503.
+  providerOrder = null,
   // A provider connected or disconnected: the default model may now be settable (defaultModel.mjs, wired in index.mjs).
   onModelsChanged = null,
 }) {
@@ -1149,6 +1151,16 @@ export function buildHandlers({
     }
   };
 
+  const providerOrderCall = async (route, fn) => {
+    if (!providerOrder) throw Object.assign(new Error("The provider order isn't available on this box."), { rpcStatus: 503 });
+    try {
+      return await fn(providerOrder);
+    } catch (e) {
+      console.warn(`[provider-order] ${route} failed:`, e?.message ?? e);
+      throw Object.assign(new Error("Something went wrong on the box — try again."), { rpcStatus: 500 });
+    }
+  };
+
   // The list of asks (side chats). `off`: what a box without the list answers. A refusal keeps its own sentence and status; anything else is
   // logged and answered with a safe literal.
   const asksCall = async (failed, value, fn, off) => {
@@ -1272,6 +1284,10 @@ export function buildHandlers({
       if (patch && typeof patch === "object" && ("summaryModel" in patch || "summaryModelOptOut" in patch)) {
         const { summaryModel: _s, summaryModelOptOut: _o, ...rest } = patch;
         patch = rest;
+      }
+      // The provider order is written only by `providers:order-save` (providerOrder.mjs).
+      if (patch && typeof patch === "object" && Object.keys(patch).some((k) => k === "providerOrder" || k.startsWith("providerOrder."))) {
+        patch = Object.fromEntries(Object.entries(patch).filter(([k]) => k !== "providerOrder" && !k.startsWith("providerOrder.")));
       }
       // The Knowledge settings are written only by `knowledge:settings-set` (validated, sole
       // writer): a generic config write can never set them. Dotted `knowledge.*` keys too.
@@ -3086,6 +3102,10 @@ export function buildHandlers({
     "servers:setLimit": (input) => (servers ? servers.setLimit(input) : NO_SERVERS),
     "servers:time": () => (servers ? servers.time() : NO_SERVERS),
     "servers:timeSteps": (input) => (servers ? servers.timeSteps(input) : NO_SERVERS),
+    // ---- the user's provider order for hidden work (spec no-auto-model §5) ----
+    "providers:order-list": () => providerOrderCall("list", (p) => p.list()),
+    "providers:order-save": (input) => providerOrderCall("save", (p) => p.save(input)),
+
     "research:sources-list": () => researchCall("list", (r) => r.list()),
     "research:sources-save": (input) => researchCall("save", (r) => r.save(input)),
     "research:sources-test": (input) => researchCall("test", (r) => r.test(input)),

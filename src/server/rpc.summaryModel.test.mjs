@@ -31,6 +31,12 @@ test("config:update strips the two server-owned summary-model keys — a generic
   assert.deepEqual(updates.at(-1), {});
 });
 
+test("config:update strips the provider order, whole or by a dotted key", async () => {
+  const { handlers, updates } = rig();
+  await dispatch(handlers, "config:update", [{ providerOrder: ["x"], "providerOrder.0": "x", handoffMode: "off" }]);
+  assert.deepEqual(updates, [{ handoffMode: "off" }]);
+});
+
 test("summary-model:status / search / set pass their payloads straight to the module and return its answers", async () => {
   const log = [];
   const status = { current: null, state: "unset", reason: "r", betterAvailable: false, candidates: [] };

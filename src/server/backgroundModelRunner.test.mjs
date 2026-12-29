@@ -63,17 +63,6 @@ test("the default active set lives in ~/.manta/background-runner.json ", async (
   assert.deepEqual((await activeSessionsStore.load()).activeEphemeral, []);
 });
 
-test("the routing agent label is neutral: background:<class>", async () => {
-  const seen = [];
-  const { defaultResolveModel } = await import("./backgroundModelRunner.mjs");
-  await defaultResolveModel(
-    { taskClass: "knowledge-capture", tier: "nano", meta: getTaskClass("knowledge-capture"), configGet: async () => ({}) },
-    { listModels: async () => [], route: (args) => { seen.push(args); return null; } },
-  );
-  assert.equal(seen[0].agent, "background:knowledge-capture");
-  assert.equal(seen[0].policy.perAgent["background:knowledge-capture"], "fast");
-});
-
 test("onOperation observes every attempt and outcome; a throwing observer never changes the run", async () => {
   const events = [];
   const oc = { async runEphemeralSession() { return { text: "fine", sid: "s" }; } };
