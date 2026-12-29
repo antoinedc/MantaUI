@@ -185,7 +185,7 @@ import { createTopicsLeadRoutes } from "./topics/leadRoutes.mjs"; // topics lead
 import { createTranscriptIndex } from "./transcriptIndex.mjs";
 import { describeModel } from "../shared/modelGuide.mjs";
 import { createFolderNotice, startFolderNotice } from "./routineFolderNotice.mjs";
-import { createRoutinesEngine, startRoutinesPoller, compactRoutinesStore, defaultStoreDeps as routinesStoreDeps, RoutineError, registryProjectName } from "./routines.mjs";
+import { createRoutinesEngine, createRoutineRemote, startRoutinesPoller, compactRoutinesStore, defaultStoreDeps as routinesStoreDeps, RoutineError, registryProjectName } from "./routines.mjs";
 import { createUnauthorizedHandler } from "./codexLiveRefresh.mjs";
 import { createClaudeSeatHealth } from "./claudeSeatHealth.mjs";
 import { readCodexEntry } from "./codexRefresh.mjs";
@@ -1799,9 +1799,11 @@ async function lookForQuietAsks() {
   });
 }
 
+// (the routines engine is built further down, so it is read at call time)
+const routineRemote = createRoutineRemote((runId) => routinesEngine.mayLeave(runId));
 const delegateEngine = createDelegateEngine({
   get remote() {
-    return workers.remote();
+    return routineRemote(workers.remote());
   },
   get local() {
     return workers.local();

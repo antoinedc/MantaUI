@@ -27,10 +27,9 @@ const rows = [
   ["no worktree asked for", { isolation: undefined }, {}, "box"],
   ["not a Claude model", { launch: { model: { providerID: "openai", modelID: "gpt" } } }, {}, "box"],
   ["no model named", { launch: { model: null } }, {}, "box"],
-  ["a routine that edits, as a named agent", { routine: { routineId: "r" } }, {}, "machine"],
-  ["a routine kept on the box", { routine: { routineId: "r" }, onBox: true }, {}, "box"],
-  ["a read-only routine", { routine: { routineId: "r" }, isolation: "none" }, {}, "box"],
-  ["a routine with no agent", { routine: { routineId: "r" }, agent: "build" }, {}, "box"],
+  ["a routine cleared to leave", { routine: { routineId: "r", mayLeave: true } }, {}, "machine"],
+  ["a routine with no mark", { routine: { routineId: "r" } }, {}, "box"],
+  ["a cleared routine kept on the box", { routine: { routineId: "r", mayLeave: true }, onBox: true }, {}, "box"],
   ["a tracker handler", { tracker: { itemId: "i" } }, {}, "machine"],
   ["the Architect", { architect: { rootJobId: "a" } }, {}, "box"],
   ["a round of a task that ran on the box", { continues: "old" }, {}, "box"],
@@ -90,6 +89,6 @@ test("a server of the user's own: what the task is first, then whether the serve
     assert.equal(placed.on, "box");
     assert.match(placed.why, why);
   }
-  assert.equal(placeOnServer({ ...job, routine: true }, facts).on, "machine");
-  assert.match(placeOnServer({ ...job, routine: true, onBox: true }, facts).why, /on the box/);
+  assert.equal(placeOnServer({ ...job, routine: { mayLeave: true } }, facts).on, "machine");
+  assert.match(placeOnServer({ ...job, routine: {} }, facts).why, /not cleared to leave/);
 });

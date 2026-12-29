@@ -23,6 +23,7 @@ import { createRecoveryEngine } from "./work/recovery/engine.mjs";
 import { createRecoveryLedger, recordRunNow } from "./work/recovery/ledger.mjs";
 import {
   createRoutinesEngine,
+  createRoutineRemote,
   startRoutinesPoller,
   buildOpeningText,
   buildRunPrompt,
@@ -62,6 +63,7 @@ import {
   ROUTINE_FOLDER_REFUSAL,
 } from "./routines.mjs";
 import { readJobCutCommands } from "./delegate.mjs";
+import { placeOnServer, placeRun } from "../coordinator/runs/placement.mjs";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -3102,6 +3104,7 @@ const item = (key, over = {}) => ({ key, title: `Problem ${key}`, detail: `Detai
 /** A routine in a project, its first run started as a job (a `jobMode` world). */
 async function jobRun(extra = {}, opts = {}) {
   const w = makeWorld({ jobMode: true, ...opts });
+  w.agentsDb.set("seo", { key: "agent-seo", seat: "" });
   const r = await w.make(extra);
   await w.tickAt(at(9, 0, 10));
   return { w, r, run: w.runs(r.id)[0] };
@@ -4792,7 +4795,7 @@ test("agent: a headless run is sent on the model carrying the agent's default ef
 
 // ---- a run on a machine (plan any-task-any-place, step 3) -------------------
 const MACHINE = { place: { on: "machine", key: "j:1" } };
-const EDIT = { access: "edit", model: { providerID: "anthropic", modelID: "opus" } };
+const EDIT = { access: "edit", agent: "seo", model: { providerID: "anthropic", modelID: "opus" } };
 /** An edit routine whose first run's task is on a machine. */
 async function machineRun(extra = {}) {
   const out = await jobRun({ ...EDIT, ...extra });
@@ -4805,11 +4808,7 @@ test("a machine run's opening text says to report needsBox; a box-only or read-o
   assert.match(w.startedJobs[0].prompt, /only on the box[^]*needsBox[^]*NEVER report "nothing"/);
   assert.equal("onBox" in w.startedJobs[0], false);
   await assert.rejects(w.engine.update(r.id, { onBox: "yes" }), /onBox must be true or false/);
-  for (const extra of [{ ...EDIT, onBox: true }, { access: "read" }]) {
-    const other = await jobRun(extra);
-    assert.doesNotMatch(other.w.startedJobs[0].prompt, /needsBox/);
-    assert.equal(other.w.startedJobs[0].onBox, extra.onBox);
-  }
+  assert.match(w.startedJobs[0].prompt, /left somewhere outside this checkout[^]*BEFORE you send[^]*gone out, do NOT use `needsBox`/);
 });
 
 test("a machine run files its report and memory, and says where its changes are", async () => {
@@ -4829,12 +4828,13 @@ test("needsBox: nothing is shown, the routine stays on the box, the run is done 
   assert.equal(w.routine(r.id).onBox, true);
   assert.equal(w.run(run.id).report, null, "an earlier report is not shown while the task winds down");
   await assert.rejects(w.report(run.sessionID, { outcome: "nothing" }), /done again on the box/);
-  assert.equal(w.memory.get(r.id), "kept?", "a needsBox report writes no memory");
+  assert.equal(w.memory.get(r.id), "", "a needsBox run leaves no memory, an earlier report's included");
   w.jobQueued = true; // the box is full
   const job = await w.endJob(run.id);
   const first = w.run(run.id);
   assert.deepEqual([first.status, first.report, first.readAt !== null], ["skipped", null, true]);
   assert.match(first.notes[0], /Needed the box.*the orders database/);
+  assert.deepEqual((await w.engine.recentRuns(0)).map((x) => x.status), ["running"], "the unshown run is not one that didn't finish");
   assert.deepEqual(await w.engine.routineResult({ ...job }), { post: false });
   assert.equal(w.runs(r.id).length, 2);
   assert.equal(w.startedJobs.length, 2);
@@ -4863,9 +4863,10 @@ test("needsBox: a task that then fails is still run on the box; one the user sto
 test("needsBox: another session, or another routine's run, can't move a routine", async () => {
   const { w, r, run } = await machineRun();
   const other = await w.make({ ...EDIT, name: "Other" });
+  assert.equal(w.routine(other.id).onBox, false);
   await assert.rejects(w.report("ses_nobody", { needsBox: "x" }), /only works inside a routine run/);
   await w.report(run.sessionID, { needsBox: "x" });
-  assert.deepEqual([w.routine(r.id).onBox, w.routine(other.id).onBox], [true, undefined]);
+  assert.deepEqual([w.routine(r.id).onBox, w.routine(other.id).onBox], [true, false]);
 });
 
 test("needsBox from a failed run recovery still holds: it is closed there and run again on the box at once", async () => {
@@ -4882,5 +4883,86 @@ test("needsBox from a failed run recovery still holds: it is closed there and ru
   // without recovery holding it, an ended run takes no needsBox
   await w.endJob(run.id, { status: "failed", error: "boom" });
   await assert.rejects(w.report(run.sessionID, { needsBox: "a file" }), /already finished/);
-  assert.equal(w.routine(r.id).onBox, undefined);
+  assert.equal(w.routine(r.id).onBox, false);
+});
+
+// ---- a routine leaves the box only when it is known safe --------------------
+const MODEL = { providerID: "anthropic", modelID: "opus" };
+/** Where the run's task would go, on Freestyle and on a server of the user's own, as the job engine asks: its record through the guard. */
+async function places(w, input) {
+  const job = { ...input, agent: input.agent ?? "build", launch: { model: MODEL } };
+  const settings = { enabled: true, projects: "all", agents: "all", maxMachines: 9, dailyUsd: 9 };
+  const remote = createRoutineRemote((id) => w.engine.mayLeave(id))({
+    room: async (j) => [
+      placeRun(j, { settings, projectId: "p", snapshotReady: true, machines: 0, spentUsd: 0, baseExists: true }).on,
+      placeOnServer(j, { reachable: true, snapshotReady: true, room: 1, baseExists: true }).on,
+    ],
+  });
+  return remote.room(job);
+}
+const BOX_ONLY = ["box", "box"];
+
+test("a new routine stores onBox either way: false only when it edits as a named agent, and only that one leaves", async () => {
+  for (const [name, extra, onBox, where] of [
+    ["edit, named agent", EDIT, false, ["machine", "machine"]],
+    ["edit, named agent, kept", { ...EDIT, onBox: true }, true, BOX_ONLY],
+    ["edit, no agent", { access: "edit" }, true, BOX_ONLY],
+    ["edit, no agent, cleared", { access: "edit", onBox: false }, false, BOX_ONLY],
+    ["read, named agent, cleared", { access: "read", agent: "seo", onBox: false }, false, BOX_ONLY],
+  ]) {
+    const { w, r } = await jobRun(extra);
+    const [input] = w.startedJobs;
+    assert.equal(w.routine(r.id).onBox, onBox, name);
+    const leaves = where !== BOX_ONLY;
+    assert.equal(input.onBox, leaves ? undefined : true, `${name}: the task keeps to the box for its later rounds`);
+    assert.equal(/needsBox/.test(input.prompt), leaves, name);
+    // (also a task record that had lost its own stamp)
+    assert.deepEqual(await places(w, { ...input, onBox: input.onBox }), where, name);
+  }
+});
+
+test("a routine from before the update (no onBox value) stays on the box until it is set to false", async () => {
+  const { w, r } = await jobRun(EDIT);
+  delete w.store.routines[0].onBox;
+  await w.endJob(w.runs(r.id)[0].id);
+  await w.tickAt(at(9, 0, 10, 31));
+  assert.equal(w.startedJobs[1].onBox, true);
+  assert.deepEqual(await places(w, w.startedJobs[1]), BOX_ONLY);
+  await w.endJob(w.runs(r.id)[1].id);
+  await w.engine.update(r.id, { onBox: false });
+  await w.tickAt(at(9, 0, 10, 32));
+  assert.equal(w.startedJobs[2].onBox, undefined);
+  assert.deepEqual(await places(w, w.startedJobs[2]), ["machine", "machine"]);
+  // kept on the box again while its task still waits: it no longer leaves
+  await w.engine.update(r.id, { onBox: true });
+  assert.deepEqual(await places(w, w.startedJobs[2]), BOX_ONLY);
+});
+
+test("a run queued before the update carries no mark and is not placed", async () => {
+  const { w, run } = await jobRun(EDIT);
+  delete w.store.runs[0].mayLeave; // as the version before stored it, its job's input without onBox
+  assert.deepEqual(await places(w, w.startedJobs[0]), BOX_ONLY);
+  assert.equal("mayLeave" in runWire(w.run(run.id)), false);
+});
+
+test("a run whose agent is unavailable stays on the box", async () => {
+  const { w, r, run } = await jobRun(EDIT);
+  await w.endJob(run.id);
+  w.agentsDb.delete("seo");
+  await w.tickAt(at(9, 0, 10, 31));
+  assert.equal(w.runs(r.id).length, 2);
+  assert.equal(w.startedJobs[1].onBox, true);
+  assert.deepEqual(await places(w, w.startedJobs[1]), BOX_ONLY);
+});
+
+test("the guarded remote: one per remote, and a task that is no routine's is handed on as it is", async () => {
+  const guard = createRoutineRemote(async () => assert.fail("not asked"));
+  const seen = [];
+  const remote = { launch: (...a) => seen.push(a), stop: () => {} };
+  assert.equal(guard(remote), guard(remote));
+  assert.equal(guard(undefined), undefined);
+  const job = { id: "j" };
+  guard(remote).launch(job, "opts");
+  assert.equal(seen[0][0], job);
+  assert.equal(seen[0][1], "opts");
 });

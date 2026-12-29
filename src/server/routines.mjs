@@ -122,7 +122,7 @@ const isLive = (run) => run?.status === "running" || run?.status === "needs_inpu
 // `chat` / `delivery` (routine runs as background jobs): the project chat picked when the run started, and what the box decided about the run's
 // findings card (what was new, what was already open). Clients read the outcome through `sent` and `alreadyOpen`.
 // `projectSlug` (S2): the project the run started in (a run as a job of its chat); it is on the wire (the report page opens the run's session in that project). `artifactRev` / `artifactRetry` (work modes S2): the report revision handed to the project's artifact book (or found to have nowhere to go), and the one an attempt failed on (the sweep asks again).
-const RUN_SERVER_ONLY = ["abortReason", "erroredWith", "erroredAt", "queuedBehind", "submittedAt", "phaseSince", "unreadPrompt", "terminalNotified", "agentKey", "openingText", "chat", "delivery", "artifactRev", "artifactRetry", "endedBlocked", "sendModel"];
+const RUN_SERVER_ONLY = ["abortReason", "erroredWith", "erroredAt", "queuedBehind", "submittedAt", "phaseSince", "unreadPrompt", "terminalNotified", "agentKey", "openingText", "chat", "delivery", "artifactRev", "artifactRetry", "endedBlocked", "sendModel", "mayLeave"];
 // `openItems`: the findings a run already sent to the project chat and that are still open (§6.4 of the routines-as-jobs spec).
 const ROUTINE_SERVER_ONLY = ["disabledBy", "openItems"];
 
@@ -198,11 +198,31 @@ export const WATCH_PROMPT = [
 export const MAY_LEAVE_PROMPT = [
   "## You may be running away from Manta's box",
   "This run may be on a separate machine with only a checkout of the project (your task notes say where you work).",
-  "If anything the instructions need exists only on the box (a file that isn't in this checkout, a database, a local service, a login, a tool that isn't installed),",
-  'call `routine_report` with `needsBox` set to the reason. The routine then runs on the box, and this run is done again there.',
+  "If anything the instructions need exists only on the box (a file that isn't in this checkout, a list of what was already sent, a database, a local service, a login, a tool that isn't installed),",
+  "or if the result must be left somewhere outside this checkout, call `routine_report` with `needsBox` set to the reason. The routine then runs on the box, and this run is done again there.",
+  "Check that everything you need is there BEFORE you send or change anything outside this checkout.",
+  'Once something has gone out, do NOT use `needsBox` (the run would be done again and send it twice): report "findings" and say what went out and what is left.',
   'NEVER report "nothing" or "all clear" for something you could not check. If `routine_report` has no `needsBox`, report "findings" and say what you could not check.',
   "",
 ];
+
+/**
+ * The job engine's `deps.remote`, with a routine's task marked `mayLeave` when its run is (placement refuses one that isn't marked: a
+ * run made before this rule, one kept on the box). One wrapper per remote: the job engine knows a remote by its identity.
+ */
+export function createRoutineRemote(mayLeave) {
+  const made = new WeakMap();
+  const marked = async (job) => ({ ...job, routine: { ...job.routine, mayLeave: await mayLeave(job.routine.runId) } });
+  return (remote) => {
+    if (!remote) return remote;
+    if (!made.has(remote)) {
+      // (a task that is no routine's is handed on at once)
+      const through = (name) => (job, ...rest) => (job.routine ? marked(job).then((j) => remote[name](j, ...rest)) : remote[name](job, ...rest));
+      made.set(remote, { ...remote, room: through("room"), launch: through("launch"), nextRound: through("nextRound") });
+    }
+    return made.get(remote);
+  };
+}
 
 /**
  * The opening prompt of a run (spec §4.2) — pure. The memory block is DATA the model
@@ -1481,6 +1501,7 @@ export function createRoutinesEngine(deps) {
     for (const run of store.runs) {
       const routine = byId.get(run.routineId);
       if (!routine || !Number.isFinite(run.startedAt) || run.startedAt <= 0) continue;
+      if (run.needsBox && run.status === "skipped") continue; // no result of its own: the rerun on the box is the run
       if ((run.endedAt ?? run.startedAt) < sinceMs) continue; // finished (or started) before the window
       out.push({
         id: run.id,
@@ -1531,6 +1552,13 @@ export function createRoutinesEngine(deps) {
       endedAt: Number.isFinite(run.endedAt) ? run.endedAt : null,
       sessionID: run.sessionID ?? null,
     };
+  }
+
+  /** May this run's task be given a machine, now? The run was told it may, and its routine still says so. */
+  async function mayLeave(runId) {
+    const store = await readStore();
+    const run = store.runs.find((r) => r.id === runId);
+    return run?.mayLeave === true && store.routines.find((r) => r.id === run.routineId)?.onBox === false;
   }
 
   /** Every session a routine run names (any status; the live ones from memory too). Read-only; throws when the store can't be read. */
@@ -1653,7 +1681,8 @@ export function createRoutinesEngine(deps) {
         notify: rest.notify,
         rollUp: rest.rollUp,
         reportKind: rest.reportKind,
-        ...(rest.onBox ? { onBox: true } : {}),
+        // always stored: a routine without a value is from before runs could leave the box, and stays on it
+        onBox: rest.onBox ?? !(rest.access === "edit" && agent),
         enabled,
         destination: { type: "new-session" },
         catchUpHours: rest.catchUpHours,
@@ -2172,11 +2201,11 @@ export function createRoutinesEngine(deps) {
         throw new Error(`Couldn't open the ${project.name ?? "project"} chat: ${humanError(e)}`);
       }
       await repairChatFolder(chat.sessionId, routine, project);
-      // only a run with its own worktree can be given a machine (placement.mjs)
-      const mayLeave = routine.access === "edit" && !routine.onBox;
+      // only a run that edits (its own worktree), as a named agent, of a routine cleared to leave can be given a machine
+      const mayLeave = routine.access === "edit" && !!agentKey && routine.onBox === false;
       const openingText = buildOpeningText(buildRunPrompt(routine, run.memoryAtStart, run, { mayLeave }), { seat, unavailable });
       const jobId = `job_${randomBytes(16).toString("hex")}`;
-      const saved = await patchRun(run.id, { agentKey, openingText, jobId, via: "job", projectSlug: project.slug, chat: { sessionId: chat.sessionId, chatName: chat.chatName ?? project.name ?? "project" } });
+      const saved = await patchRun(run.id, { agentKey, openingText, jobId, mayLeave, via: "job", projectSlug: project.slug, chat: { sessionId: chat.sessionId, chatName: chat.chatName ?? project.name ?? "project" } });
       if (!saved) return;
       const res = await jobs.start({
         prompt: openingText,
@@ -2190,7 +2219,7 @@ export function createRoutinesEngine(deps) {
         ...(agentKey ? { agent: agentKey } : {}),
         maxDurationMinutes: RUN_JOB_MINUTES,
         queueIfFull: true,
-        ...(routine.onBox ? { onBox: true } : {}),
+        ...(mayLeave ? {} : { onBox: true }), // on the job, so its later rounds stay too
         routine: { routineId: routine.id, runId: run.id },
         ...(routine.itemId ? { itemRef: { item: routine.itemId, project: null } } : {}), // the item the routine's runs are for (else the box keeps one item per routine)
         premint: { jobId, childSessionId: run.sessionID, launchMessageId: `msg_${randomBytes(16).toString("hex")}`, completionMessageId: `msg_${randomBytes(16).toString("hex")}` },
@@ -3159,6 +3188,12 @@ export function createRoutinesEngine(deps) {
       routine.updatedAt = now();
       run.needsBox = reason;
       run.report = null;
+      // notes an earlier report of this run left: it could not see what it needed
+      if (routine.memoryUpdatedByRunId === run.id) {
+        await writeMemory(routine.id, run.memoryAtStart);
+        routine.memoryUpdatedByRunId = null;
+        run.memoryDiff = null;
+      }
       if (recovering) {
         runAgainOnBox(store, run, now(), touch);
         recovered = run.id;
@@ -3429,6 +3464,7 @@ export function createRoutinesEngine(deps) {
     recentRuns,
     liveRunStarts,
     runFacts,
+    mayLeave,
     runSessionIds,
     isRunSession,
     routineNames,

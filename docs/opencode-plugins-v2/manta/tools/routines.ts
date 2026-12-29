@@ -36,8 +36,8 @@ const ITEM_HELP =
   "Optional: the tracker item (its id or #number) of the routine's project that its runs are for. Without one, all runs of the routine share one item the box files for it.";
 
 const ON_BOX_HELP =
-  "true: every run happens on Manta's own box. Set it when a run needs something only the box has (a file in no commit, a local database or service, a login). " +
-  "Default false: a run that edits and runs as a named agent may be given another machine.";
+  "true: every run happens on Manta's own box. Set it true when the routine needs files, logins, lists of what was already sent or databases that exist only on the box. " +
+  "false: a run that edits and runs as a named agent may be given another machine, with only a checkout of the project. No other run leaves the box.";
 
 const when = (ms: unknown): string =>
   typeof ms === "number" && Number.isFinite(ms) ? new Date(ms).toLocaleString() : "not scheduled";
@@ -83,7 +83,7 @@ export const tools: ToolDef[] = [
         agent: agentSchema(),
         directory: str(DIRECTORY_HELP),
         item: str(ITEM_HELP),
-        onBox: bool(ON_BOX_HELP),
+        onBox: bool(ON_BOX_HELP + " Omitted: false for a routine with access edit and an agent, true otherwise."),
       },
       ["access", "kind", "notify", "icon", "memory", "rollUp", "agent", "directory", "item", "onBox"],
     ),
@@ -146,7 +146,7 @@ export const tools: ToolDef[] = [
         agent: agentSchema(),
         directory: str("Move the routine to another folder: a project's folder on this box (for example /home/dev/projects/envie). Omit to keep it where it is."),
         item: str(ITEM_HELP + " Pass an empty string to clear it."),
-        onBox: bool(ON_BOX_HELP + " false lifts it."),
+        onBox: bool(ON_BOX_HELP + " A routine made before this setting stays on the box until you set false."),
       },
       ["name", "prompt", "cron", "access", "kind", "notify", "icon", "enabled", "rollUp", "agent", "directory", "item", "onBox"],
     ),
