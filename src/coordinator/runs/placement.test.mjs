@@ -25,7 +25,7 @@ const rows = [
   ["not an agent's task", { agent: "build" }, {}, "box"],
   ["works in the chat's folder", { isolation: "none" }, {}, "box"],
   ["no worktree asked for", { isolation: undefined }, {}, "box"],
-  ["not a Claude model", { launch: { model: { providerID: "openai", modelID: "gpt" } } }, {}, "box"],
+  ["another provider's model (its route is asked for when it is sent)", { launch: { model: { providerID: "openai", modelID: "gpt" } } }, {}, "machine"],
   ["no model named", { launch: { model: null } }, {}, "box"],
   ["a routine", { routine: { routineId: "r" } }, {}, "box"],
   ["a tracker handler", { tracker: { itemId: "i" } }, {}, "machine"],

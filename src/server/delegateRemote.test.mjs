@@ -1439,15 +1439,15 @@ for (const restarted of [false, true]) {
   });
 }
 
-test("box full: a waiting task that names a model other than Claude is offered to no machine, also not to a Freestyle one", async () => {
+test("box full: a waiting task that names another provider's model goes to a Freestyle machine, never to the user's own server", async () => {
   const { w, machines } = fullRealBox({ freestyle: true });
   machines.room = 1;
   const res = await ask(w, { model: "openai/gpt-5", agent: "agent-dev" });
   await w.engine.startQueued();
-  assert.equal(w.job(res.job.id).status, "queued");
-  assert.ok(machines.answers.length > 0);
-  assert.deepEqual([...new Set(machines.answers)], ["no"]);
-  assert.deepEqual([machines.prepared, machines.submits], [[], []]);
+  await settled();
+  assert.equal(w.job(res.job.id).place?.on, "machine", JSON.stringify(res));
+  assert.ok(!machines.prepared.includes("srv1"), "the server isn't asked");
+  assert.deepEqual(machines.submits.map((s) => [s.params.session.model, "server" in s]), [["openai/gpt-5", false]]);
 });
 
 test("box full: a waiting task that names no model is not offered to the server, and Freestyle's answer is as before", async () => {
