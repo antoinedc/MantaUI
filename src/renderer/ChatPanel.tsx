@@ -2471,15 +2471,20 @@ export function ChatPanel({
     setSoughtQuestion(null);
     // The cards live in the transcript's footer: go to the tail, then, once that has been laid out, up to a card that sits above it.
     scrollToTail();
-    requestAnimationFrame(() => requestAnimationFrame(() => {
+    const showWhole = () => {
       const el = scrollerElRef.current;
-      scrollElementToTail(el);
       const card = id ? el?.querySelector(`[data-question-id="${CSS.escape(id)}"]`) : null;
       const above = el && card ? card.getBoundingClientRect().top - el.getBoundingClientRect().top : 0;
       if (above < 0) {
         setFollowing(false);
         el!.scrollTop += above;
       }
+    };
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      scrollElementToTail(scrollerElRef.current);
+      showWhole();
+      // a transcript that has just been mounted is still measuring its rows, which moves the tail again
+      setTimeout(showWhole, 400);
     }));
   }, [soughtQuestion, isActive, messagesReady, questions, taskQuestionRequests, scrollToTail, setFollowing]);
 
