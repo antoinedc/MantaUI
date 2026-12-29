@@ -256,3 +256,17 @@ describe("ModelMenu footerNote (WS09 older-box note)", () => {
     expect(surface().textContent).toContain("Manage models…");
   });
 });
+
+describe("ModelMenu Server default row", () => {
+  let h: Harness | null = null;
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+  });
+
+  it("isn't drawn when there is no default model it could select", () => {
+    h = mount(<ModelMenu open anchorRef={anchorRef()} groups={GROUPS} modelOverride={null} defaultModel={null} onSelect={() => {}} onClose={() => {}} />);
+    expect(surface().textContent).not.toContain("Server default");
+    expect(surface().textContent).toContain("Claude Opus 4.7");
+  });
+});
