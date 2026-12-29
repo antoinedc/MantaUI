@@ -1,0 +1,13 @@
+Asked through the app's own call path in Electron 31.7.7, at 7023ae89 (wm-voice-press-electron.cjs, with these two pages in place of its own).
+ratio / later: IntersectionObserver's visible share of the named result, at the verdict and 0.7 s later.
+
+PROBE views 5
+PROBE dead already at verdict {"h":785,"ratio":0,"top":53,"w":1499} later {"h":785,"ratio":0,"top":53,"w":1499} handler ran false
+PROBE acc already at verdict {"h":785,"ratio":1,"top":37,"w":1499} later {"h":785,"ratio":1,"top":37,"w":1499} handler ran false
+PROBE dr already at verdict {"h":785,"ratio":0,"top":0,"w":1499} later {"h":785,"ratio":0,"top":0,"w":1499} handler ran false
+PROBE toast not-done at verdict {"h":785,"ratio":0.7,"top":756,"w":1499} later {"h":785,"ratio":1,"top":705,"w":1499} handler ran true
+PROBE sc done at verdict {"h":785,"ratio":0,"top":354,"w":1499} later {"h":785,"ratio":0,"top":354,"w":1499} handler ran true
+PROBE FULL root not-done {"h":785,"ratio":1,"top":16,"w":1499}
+PROBE FULL board done {"h":785,"ratio":1,"top":635,"w":1499}
+PROBE NARROW before {"h":725,"ratio":0,"top":1851,"w":719}
+PROBE NARROW done {"h":725,"ratio":1,"top":588,"w":719}
