@@ -1,6 +1,6 @@
 # No automatic model choice (2026-12-29)
 
-Base: c85d6852. Amended the same day: decisions, migration checked on live data, every launcher listed (§12). Rule: **a run uses a model somebody named and Manta saved. Nothing chooses at run time.** Not in scope: the voice writer (a named model, being rebuilt by a voice task), autonomy levels, seat (account) mode "Automatic", automatic handoff.
+Base: c85d6852. Amended the same day: decisions, migration checked on live data, every launcher listed (§12). Rule: **a run uses a model somebody named and Manta saved. Nothing chooses at run time.** One exception, asked for by the user: Manta's hidden work follows the user's own provider order (§5). Not in scope: the voice writer (a named model, being rebuilt by a voice task), autonomy levels, seat (account) mode "Automatic", automatic handoff.
 
 ## 1. What "no model" does today
 There are two Autos.
@@ -63,20 +63,97 @@ Never switch. Check at start with the same `modelUsability`.
 ## 5. Hidden models
 **Decided.** The Summary model counts. It is picked once, saved and visible, then never moved by Manta. When it becomes invalid it shows the existing "unavailable" state, and its jobs use the chat's own model until someone picks. The "auto" tag and the "better available" prompt go; `source` stays readable.
 
-Background classes stop using the router: `nano` → Summary model. `mid` / `deep` → one constant in `backgroundModelRunner.mjs`:
+Its **first** pick follows the provider order below: the first provider with a model that passes today's summary gates, then today's ranking inside it. Reordering later never moves it.
 
-    const CHECKS_RUN_ON = "default"; // PENDING, question A: "default" | "summary"
+### Hidden work: the user's provider order
+Covers every class in `TASK_CLASSES`: notes, curation, checks, grading. Not titles, handoffs or summaries (Summary model), nor anything a person or conversation created: those keep their named model and never switch.
 
-A check that must differ from the checked model takes whichever of the default and Summary models differs, else the same one (already allowed). None usable → the existing typed refusal. The background budget still limits spend.
+**The rule, as shown to the user:** "Manta goes down your list, stops at the first provider with a usable model strong enough for the job, and uses the least powerful one that is enough, the cheapest if several are."
+
+1. **Needs** come from the class: strength (`nano` light, `mid` standard, `deep` strong), `contextBudget`, and the models to avoid.
+2. **Candidates:** models the user ticked for background work (`listRoutableModels("sub")`), that write text, whose known context is at least 1.25 × the budget, and that `modelUsability` says can run now. A signed-out or used-up provider therefore has none and is passed over.
+3. **Strong enough:** `describeModel().tier` is at or above the need. A model the guide doesn't know counts as light, after known ones.
+4. **Inside the provider:** lowest sufficient strength; then lowest list price (`blendedPrice` of `shared/summaryModel.mjs`), unpriced last; then id. Standard work takes a standard model even when a stronger one is there.
+5. **No provider fits:** a class that isn't `strict` tries once more one strength lower, as it could before, and the result is marked `weaker`. Then, and at once for a strict class, the existing typed refusal: `no-healthy-endpoint` when health or limits removed every candidate, else `no-qualifying-model`. Never the default model.
+6. **"Different from the checked model":** `checkModel.mjs` keeps its two tries, first without the checked model, then with it.
+
+Kept around it: one retry on another model after a provider failure, one step up after an invalid answer, and the single last-resort health probe.
+
+**Spending limit:** the model is chosen first, then `backgroundBudget.check({ workType, model })` is asked about that model, where it is asked today. A budget refusal means **wait**; it never moves the work down the list, or a plan's saved share would become a bill on a paid key. When plans are at their real limit, work can reach a pay-per-token provider lower in the list; the existing daily cap applies to it. Trial grading is counted but never refused, as today.
+
+**Why this is not Auto again**
+
+| | Router | This rule |
+|---|---|---|
+| Applies to | everything unnamed | hidden work only |
+| Who ranks providers | Manta, from a live cost estimate | the user |
+| Inputs | presets, benchmark percentiles, quota pace, eco level, cache mix, reliability, latency | order, tick, usable now, strength, context, list price |
+| Same state, same answer | hard to predict | yes, one pure function |
+| Seen by the user | a log line | the model per kind of work, before and after it runs |
+
+Reused: `describeModel`, `listRoutableModels`, `modelUsability`, `resolveListPrice`, `blendedPrice`. Deleted from this path: `chooseSubagentModel`, `buildRoutingServices`, `TIER_TO_ROUTER_TIER`, the `cheapest` flag (now true of every class), `strictBandRefusal`. Known limit: strength is a hand-kept family table, so a new family counts as light until it is added.
+
+**Stored:** `config.json` `providerOrder: string[]` (OpenCode provider ids). Written only by the save below; `config:update` strips it, as it does for `summaryModel`.
+- **Never set:** subscriptions first (flat fee), then the others; in each group the default model's provider first, then by id. Computed, not saved, so it stays right as providers change.
+- **Newly connected:** last, once an order is saved. **Disconnected:** not listed; its id is kept, and moves to the end at the next save.
+- **One provider:** a list of one; the rule works the same.
+- One row per provider id: a Claude plan and a Claude key share one, and several accounts inside it stay with the existing balancing.
+- **Old clients** never call this and lose nothing. A new desktop on an older box gets an unknown-channel error and doesn't draw the section. iPhone has no screen for it.
+
+**Contract**, shaped like `research:sources-list` / `-save` (whole list, array order = priority, `version`, `stale`):
+
+```ts
+// providers:order-list
+interface ProviderOrderList {
+  providers: ProviderOrderRow[];   // connected ones, in effective order
+  work: HiddenWorkRow[];           // what each kind of hidden work would use now
+  custom: boolean;                 // false = the user never set an order
+  version?: string;                // hash of the listed ids; send it back
+  error?: string;                  // safe sentence, with empty lists
+}
+interface ProviderOrderRow {
+  id: string; name: string;
+  billing: "subscription" | "pay-per-token" | "unknown";
+  state: "ready" | "at-limit" | "signed-out" | "no-credit" | "unavailable" | "no-model"; // no-model: nothing ticked
+  resetsAt?: number;               // at-limit, when known
+}
+interface HiddenWorkRow {
+  id: string; name: string;
+  strength: "light" | "standard" | "strong";
+  model: { key: string; name: string; providerID: string } | null; // null: nothing fits now
+  weaker?: true;                   // one strength below the need
+  passedOver: { providerID: string; reason: ProviderOrderRow["state"] | "not-strong-enough" | "context" }[];
+  last?: { key: string; name: string; at: number }; // the model it last used
+}
+// providers:order-save  { order: string[]; version?: string }
+type ProviderOrderSaveResult = { ok: true; version: string } | { ok: false; error: string; stale?: true };
+```
+
+- `state` is `ready` when any ticked model can run. The list makes no network or model call.
+- Save refuses, writing nothing: an id that isn't connected, a duplicate or missing id ("The list of providers is incomplete. Reload and try again."), or an old `version` (`stale: true`, "The providers changed since you opened this. Reload and try again.").
+- After a save, publish `models.updated`; the page reads the list again.
+- `last` is kept in `statePath("hidden-work.json")`, one entry per kind, written when a model is resolved for a run, never for the preview.
+
+| `work` id | Name | Classes | Strength |
+|---|---|---|---|
+| `notes` | Learning from finished work | `knowledge-capture`, `knowledge-corrections`, `agent-learning`, `knowledge-actions` | light |
+| `curation` | Tidying project notes | `curator-notes` | standard |
+| `rules` | Writing rules and skills | `curator-rules`, `curator-skills` | strong |
+| `agent-checks` | Checking changes to agents | `agent-script-review`, `agent-change-review` | strong |
+| `rule-checks` | Checking learned preferences | `agent-rule-check` | standard |
+| `grading` | Grading test runs | `agent-trial-grade`, `knowledge-trial` | standard |
+| `outside` | Checking what a failed task already did | `outside-check` | standard |
+
+A row is computed with the largest context of its classes. `upgrade-verify` runs once in an upgrade and has no row. Names may be changed by design.
 
 ## 6. Migration
 `src/server/namedModelsMigration.mjs`, run by the server after boot, through each store's own writer and lock. It starts only after a **strict** model-list read; otherwise it does nothing and retries at sign-in and list refresh. It fills only empty values, so it is idempotent without a marker and never touches a chosen model.
 
 **Live data (29 Dec, read by the lead):** 94 active routines have no model and no agent. 53 have a recorded `run.model`, all the same cheap model the router picked. 41 have none; 40 of those never ran. The default costs about 40 times more per token, so "else default" would raise cost sharply.
 
-Routine fallbacks are one ordered list, so either answer is a one-line change:
+**Decided:** routines that never ran keep what unassigned routines run on today.
 
-    const ROUTINE_FALLBACKS = [ownLastRun, boxLastUnassignedRun, defaultModel]; // PENDING, question B: drop the second entry for "default"
+    const ROUTINE_FALLBACKS = [ownLastRun, boxLastUnassignedRun, defaultModel];
 
 - `ownLastRun`: newest ended run with a model: `run.model`, else the headless read below.
 - `boxLastUnassignedRun`: newest run on the box with `modelAuto === true` whose routine has no agent. That flag is already stored on runs, so a retry after a partial fill finds the same answer; "routine has no model now" would not.
@@ -114,6 +191,7 @@ Routine fallbacks are one ordered list, so either answer is a one-line change:
 | Need | Chosen | Considered |
 |---|---|---|
 | Validation, listing, migration | existing code (`modelGuide`, `jsonStore`, store locks) | none: no dependency is needed, so no registry figures were gathered |
+| Reordering providers | the ↑ / ↓ buttons, move helper and announcement of the Research sources list | `@dnd-kit/sortable` 10.0.0 (MIT, 42.6M downloads a week, 18,180 stars): a new dependency for a short list, and buttons are needed for the keyboard anyway. `framer-motion` 15.0.3 (MIT, 68.0M, 37,696 stars; we have ^11): its drag would need the same buttons. Read 29 Dec 2026 |
 | Model facts | existing models.dev cache | a second catalogue: same facts, another feed to maintain |
 
 ## 9. Acceptance
@@ -126,6 +204,9 @@ Routine fallbacks are one ordered list, so either answer is a one-line change:
 7. Every row of §12 has a test that its launch names a model; a project routine with an agent passes the agent's model.
 8. No screen or tool text offers Auto for a model.
 
+9. Hidden work, table-driven on one pure function: order wins over price; standard work picks standard over strong; an at-limit or signed-out provider is passed over and named; unknown model only for light work; strict never goes weaker; nothing fits → typed refusal; a budget refusal does not change provider; same input, same answer.
+10. Reordering changes no chat, task, agent, routine or Summary model. An old `version` is refused and nothing is written. Preview and next run agree when nothing changed.
+
 ## 10. Dev briefs, in order
 Each follows this spec, runs related tests only while iterating, then `npm run typecheck && npm test` once on a VM through `fs-run.sh`.
 - **B1, safe first.** `modelChoice.mjs`, `modelUsability.mjs`, `model_list`, default always set, prompt fill (§4). Owns `rpc.mjs`, `opencode.mjs`, `modelsTable.mjs`, `sessionContext.mjs`, `index.mjs`. Check: `npm run test:file -- src/server/modelChoice.test.mjs`.
@@ -133,7 +214,7 @@ Each follows this spec, runs related tests only while iterating, then `npm run t
   - Build: the tool rules of §2; §3; §6; every row of §12. `startJob` refuses an unnamed launch only after the callers in §12 pass one. Save the model on the record when queued and pass it back in `startQueuedJob`. Remove `modelHint` and the routing block in `startJob`. `pickOtherModel` follows §1.
   - One helper gives "the chat's model" (§4 order) for the rows that need it. Use the one B1 wrote for prompts; if it is private, export it.
   - Owns: `delegate.mjs`, `routines.mjs`, `agents.mjs`, `agentTrials.mjs`, `namedModelsMigration.mjs`, `dbTasks.mjs`, the delegate / routines / agents tools (V2, and the V1 `delegate.ts`), `scripts/opencode-v2/parent-folder.e2e.mjs`; in `index.mjs` only the forge launch and migration wiring; in `rpc.mjs` only `delegate:start`.
-  - Bounds: no new setting or step. One merge: migration, callers and the requirement together. Question B must be answered before merge, not before starting.
+  - Bounds: no new setting or step. One merge: migration, callers and the requirement together.
   - Check: `npm run test:file -- src/server/namedModelsMigration.test.mjs`, then the same for `delegate.test.mjs`, `delegateQueue.test.mjs`, `routines.test.mjs`, `agents.test.mjs`, `agentTrials.test.mjs`.
 - **B3, after B1, parallel with B2. Desktop.**
   - Build: remove the Auto rows and `kind:"auto"`; stop calling `routing:choose` in `ChatPanel`, with its boundary and eco state; delete `manta:model-auto:*` keys once; show a saved but unavailable model by name; show the box's refusal in the existing send-error banner; Summary card per §5; remove `ModelsWeCouldntIdentify` and the "Auto needs" lines. A routine with an agent and no model reads "{agent}'s model".
@@ -141,10 +222,16 @@ Each follows this spec, runs related tests only while iterating, then `npm run t
   - Check: `npx vitest run src/renderer/work/RoutineSettingsPage.test.tsx src/renderer/ChatPanel.harness.test.tsx src/renderer/AgentChangeCard.test.tsx src/renderer/Settings.test.tsx`.
 - **B4, any time.** iPhone: the "Auto" fallbacks in `ReplyCards.swift` and `WorkWords.swift` become "Model not set". Check through the iOS build in `mobile/native/AGENTS.md`.
 - **B5, last, after B2 and B3. Hidden models and deletion.**
-  - Build: §5, then §7. Find importers of each router file first; move what the optimizer or summary ranking uses; keep the `routing:choose` stub.
-  - Owns: `backgroundModelRunner.mjs`, `summaryModel.mjs`, `checkModel.mjs`, `modelsUnidentified.mjs`, `routingServices.mjs`, the shared router files, `scripts/routing/`, repo notes; in `index.mjs` / `rpc.mjs` only their wiring. **Not `voice/**`.** Voice calls `resolveCheapWriter`, so keep that function's contract.
-  - Question A must be answered before merge, not before starting.
-  - Check: `npm run test:file -- src/server/summaryModel.test.mjs`, then the same for `checkModel.test.mjs`, `backgroundModelRunner.runs.test.mjs`, `rpc.summaryModel.test.mjs`.
+  - Build: `providerOrder.mjs` (order, list, save) and `hiddenWorkModel.mjs` (the pure rule) per §5; switch `defaultResolveModel` to it; the two RPC channels and their types; the Summary model's first pick; then §7. Find importers of each router file first; move what the optimizer or summary ranking uses; keep the `routing:choose` stub.
+  - `model_list` sorting: `listChoices()` (B1's `modelChoice.mjs`) orders rows by provider order, then as B1 does, with at most 8 rows a provider so the first can't fill the 25. B1 needs no change now.
+  - Owns: `providerOrder.mjs`, `hiddenWorkModel.mjs`, `modelChoice.mjs` (sorting only), `backgroundModelRunner.mjs`, `summaryModel.mjs`, `checkModel.mjs`, `modelsUnidentified.mjs`, `routingServices.mjs`, the shared router files, `scripts/routing/`, repo notes; in `index.mjs` / `rpc.mjs` only their wiring. **Not `voice/**`.** Voice calls `resolveCheapWriter`, so keep that function's contract.
+  - Order: two merges if useful. First the order, rule and RPC (B6 can then start); then the deletions.
+  - Check: `npm run test:file -- src/server/hiddenWorkModel.test.mjs`, then the same for `providerOrder.test.mjs`, `modelChoice.test.mjs`, `summaryModel.test.mjs`, `checkModel.test.mjs`, `backgroundModelRunner.runs.test.mjs`, `rpc.summaryModel.test.mjs`.
+- **B6, after B3 and B5's first merge. Desktop provider order.**
+  - Build: the section from the approved design over the §5 contract. Reuse the Research sources list's buttons, focus handling, announcement and instant save; share its pure move helper, don't build a flag-steered common card. Every press shows its result or the box's sentence; `stale` reloads. Load `modern-web-guidance` first.
+  - Owns: new `src/renderer/settings/ProviderOrderCard.tsx` and its test, its mount in Settings, `api/httpApi.ts`, `src/shared/api.ts`, demo data.
+  - Bounds: only the reorder control and read-only facts. No model picker per kind of work.
+  - Check: `npx vitest run src/renderer/settings/ProviderOrderCard.test.tsx src/renderer/Settings.test.tsx`, then the Research sources card's test.
 
 Likely conflicts: voice tasks (`index.mjs`); "Needs you" cards (`agents.mjs`, `ChatPanel.tsx`).
 
@@ -182,8 +269,12 @@ Not launchers of ours: `adoptSubagentJob` (OpenCode already started it), `capabi
 
 **Cost note:** Inbox and forge tasks were routed, often to a cheap model. No picker may be added there, so they now run on the chat's model and may cost more.
 
-## 13. Pending with the user
-| Question | Options | Recommended | Line that changes |
-|---|---|---|---|
-| A. What do hidden checks run on? | default model / Summary model | default | `CHECKS_RUN_ON` (§5) |
-| B. What does a routine that never ran get? | the model unassigned routines have been using / default | the former | `ROUTINE_FALLBACKS` (§6) |
+## 13. Answers and what is left
+- **Never-run routines (answered):** keep what unassigned routines run on; `ROUTINE_FALLBACKS` stands.
+- **Hidden checks (answered):** the best fit from what is available, in a provider order the user sets (§5).
+
+| Open question | Options | Recommended |
+|---|---|---|
+| The first provider has only a stronger, dearer model than the job needs. What then? | use it, the order wins / go on to the next provider with a right-sized one | the order wins: it is what the user set, and the screen shows the model |
+
+The spec builds the recommended answer. The other one swaps two sort keys in `hiddenWorkModel.mjs`: strength before provider.
