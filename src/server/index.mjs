@@ -2397,8 +2397,9 @@ forgeRulesEngine = createRulesEngine({
       { permission: "edit", pattern: "**" },
       { permission: "webfetch", pattern: "**" },
     ]);
+    // onBox: a rule's job may be asked for a pull request, and a machine has no forge sign-in
     return delegateEngine.startJob(
-      forgeLaunch({ prompt, parentSessionID: owner.parentSessionID, parentDirectory: cwd, permission, link }, await chatModelOf(owner.parentSessionID)),
+      forgeLaunch({ prompt, parentSessionID: owner.parentSessionID, parentDirectory: cwd, permission, link, onBox: true }, await chatModelOf(owner.parentSessionID)),
     );
   },
   // not awaited: a forge gives its webhook 10 s, and a notification said in a voice call can take 30

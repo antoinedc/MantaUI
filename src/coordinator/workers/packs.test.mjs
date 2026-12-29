@@ -119,6 +119,19 @@ test("the next pack reads and scans only what changed; a new secret has every fi
   assert.deepEqual(await next(), [0, ["agent two"]]);
 });
 
+test("a route's config goes along and passes the real scanner; one holding a secret fails the whole pack", async (t) => {
+  const { dir } = home(t);
+  const blobs = new Map();
+  const store = { tx: (fn) => fn(), putBlob: (sha, data) => blobs.set(sha, data) };
+  const scanner = createSecretScanner({ secretValues: () => [STORED] });
+  const settings = { baseURL: "https://api.example.com/v1", apiKey: "placeholder-replaced-at-the-edge" };
+  const config = { providers: { acme: { package: "@opencode/ai/providers/openai-compatible", settings, models: { m1: { name: "M1", limit: { context: 200000, output: 8000 }, variants: [{ id: "high", settings: { reasoningEffort: "high" } }] } } } } };
+  const { pack } = await buildPack({ home: dir, agent: "dev", config, store, scanner });
+  const file = pack.find((f) => f.path === ".config/opencode/opencode.json");
+  assert.deepEqual(JSON.parse(blobs.get(file.sha256)), config);
+  await assert.rejects(buildPack({ home: dir, agent: "dev", config: { ...config, extra: STORED }, store, scanner }), (e) => /model's config is not sent/.test(e.message) && !e.message.includes(STORED));
+});
+
 test("what no longer fits is counted in one log line", async (t) => {
   const { dir, put } = home(t);
   for (const n of ["a", "b", "c"]) put(`.manta/agents/dev/skills/${n}/SKILL.md`, n);

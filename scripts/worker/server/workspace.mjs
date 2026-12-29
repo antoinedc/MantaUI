@@ -17,7 +17,7 @@
 //   <state>/tmp/<name>/            its /tmp and /var/tmp: they outlive a restart of the service, as the engine does
 //   <state>/images/<name>/         a prepared home (with `project/` in it), copied by `make`; `prepare` makes one
 //   <state>/images/<name>.json     its record: { setup (what a task runs), failed, usedAt }; an image unused for 14 days goes
-//   <run>/<name>.json              the login proxy's file of a workspace; memory only
+//   <run>/<name>.json              the login proxy's file of a workspace (its Claude login, or its model route with the key); memory only
 //   <run>/walls-ok                 `probe` proved the walls since this boot (memory only): without it nothing starts
 import { createHash, randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
@@ -56,6 +56,8 @@ const KEEP_STOPPED_MS = 7 * DAY;
 const IMAGE_UNUSED_MS = 14 * DAY;
 /** The install is ended after this; the service and the wait for it get a little more. */
 const INSTALL_SECONDS = 600;
+/** In a workspace's home: its placeholder, for the engine to sign a model route's calls with. */
+const MODEL_KEY = ".manta-model-key";
 /** The preparing script's exit status for "the install failed": the project is prepared without it. */
 const INSTALL_FAILED = 3;
 
@@ -152,6 +154,34 @@ export function parseToken(text) {
   const token = text.replace(/\r?\n$/, "");
   if (!/^[\x21-\x7e]{1,4096}$/.test(token)) throw new Refused("no usable login on standard input");
   return token;
+}
+
+/**
+ * `login`'s standard input: the Claude token on a line of its own, or a model route as JSON, `{ domain, path, headers, provider,
+ * base }`. `headers` hold the key and go to the login proxy only; `provider` and `base` (the path of its base URL) are what the
+ * engine is pointed at the proxy with. A refusal never quotes the input.
+ */
+export function parseLogin(text) {
+  if (!text.startsWith("{")) return { token: parseToken(text) };
+  const refused = () => new Refused("the model route can't be used");
+  let j;
+  try {
+    j = JSON.parse(text);
+  } catch {
+    throw refused(); // never the parser's message: it quotes the key
+  }
+  const plainPath = (p) => typeof p === "string" && /^[A-Za-z0-9\/._~:@!$&'()*+,;=%-]{0,1024}$/.test(p) && !p.includes("..");
+  const headers = Object.entries(typeof j?.headers === "object" && j.headers ? j.headers : {});
+  const ok =
+    /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(j?.domain ?? "") &&
+    /[A-Za-z]/.test(j.domain.split(".").at(-1)) &&
+    plainPath(j.path) && j.path.startsWith("/") &&
+    plainPath(j.base) && (j.base === "" || j.base.startsWith("/")) &&
+    /^[A-Za-z0-9._\/:@-]{1,128}$/.test(j.provider ?? "") &&
+    headers.length > 0 &&
+    headers.every(([k, v]) => /^[a-z0-9!#$%&'*+.^_`|~-]+$/.test(k) && typeof v === "string" && /^[\x20-\x7e]+$/.test(v));
+  if (!ok) throw refused();
+  return { route: { upstream: `https://${j.domain}`, path: j.path, headers: Object.fromEntries(headers) }, engine: { provider: j.provider, base: j.base } };
 }
 
 /** `prepare`'s standard input: where the project's bundle is on the box, and how it is installed. */
@@ -346,6 +376,10 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   async function writeDropIn(rec, addresses, more = [], { needsLogin = true } = {}) {
     const config = JSON.parse(await readFile(join(paths.state, "config.json"), "utf8"));
     const rel = rec.release;
+    const proxy = `http://127.0.0.1:${config.proxyPort}`;
+    // over every other config of the engine, also the project's own: a task's repository can't point its model elsewhere. The unit is
+    // readable by anyone on the server, so the placeholder is only named, never written here
+    const modelAt = rec.engine && { providers: { [rec.engine.provider]: { settings: { baseURL: `${proxy}${rec.engine.base}`, apiKey: `{file:${HOME}/${MODEL_KEY}}` } } } };
     const lines = [
       "[Unit]",
       // never without its port held
@@ -365,7 +399,9 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       ...(rec.boxHome ? [`BindPaths=/run/manta-secrets-%N:${rec.boxHome}/.manta-secrets`] : []),
       `Environment=MANTA_OPENCODE_BIN=${rel}/opencode/opencode`,
       `Environment=MANTA_WORKER_LOOPBACK_PORT=${rec.port}`,
-      `Environment=MANTA_CLAUDE_LOGIN_PROXY=http://127.0.0.1:${config.proxyPort}`,
+      `Environment=MANTA_CLAUDE_LOGIN_PROXY=${proxy}`,
+      // (quoted as systemd reads it; `%` would be one of its specifiers)
+      ...(modelAt ? [`Environment=${JSON.stringify(`OPENCODE_CONFIG_CONTENT=${JSON.stringify(modelAt)}`).replaceAll("%", "%%")}`] : []),
       // the last word on what is opened, whoever made the list
       ...(addresses ? [`IPAddressAllow=${addresses.filter((a) => !isMetadata(a)).join(" ")}`] : []),
       ...more,
@@ -545,6 +581,12 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     }
   }
 
+  /** As the workspace's user, and only while none of its processes is alive. */
+  async function writeModelKey(rec, home) {
+    await asUser(rec.name, `cat >"$1/${MODEL_KEY}"`, [home], { input: rec.placeholder });
+    rec.modelKey = true;
+  }
+
   async function make({ name, image, limitMs, keepMs }) {
     const old = await read(name);
     if (old && !["making", "removing"].includes(old.state)) {
@@ -575,6 +617,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     // exists; the login proxy replaces the placeholder
     const credentials = JSON.stringify({ claudeAiOauth: { accessToken: rec.placeholder, refreshToken: "placeholder", expiresAt: 4102444800000, scopes: ["user:inference"], subscriptionType: "max" } });
     await asUser(name, 'mkdir -p "$1/.config/opencode/plugins" "$1/.claude" && cp -r "$2/." "$1/.config/opencode/plugins/" && cat >"$1/.claude/.credentials.json"', [half, join(rel, "app/docs/opencode-plugins-v2")], { input: credentials });
+    await writeModelKey(rec, half);
     await rename(half, home);
     // as a /tmp is (1777, root's); the folder above it lets no one else in
     const temp = join(temps, name);
@@ -590,6 +633,11 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   async function begin(rec, url, { limitMs, keepMs }) {
     needWalls();
     const addresses = await allowed(url); // refused before anything is held or written
+    // a workspace kept from an older release has no key file yet
+    if (rec.engine && !rec.modelKey) {
+      await halt(rec.name);
+      await writeModelKey(rec, join(homes, rec.name));
+    }
     await holdPort(rec);
     await writeDropIn(rec, addresses);
     // recorded before it runs: cut here, it is held to these times and not to the older ones
@@ -646,13 +694,19 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   }
 
   async function login({ name }, stdin) {
-    const token = parseToken(await stdin());
+    const { token, route, engine } = parseLogin(await stdin());
     const rec = await need(name);
+    // what the service's next start points the engine with
+    if (JSON.stringify(rec.engine) !== JSON.stringify(engine)) {
+      if (engine) rec.engine = engine;
+      else delete rec.engine;
+      await save(rec);
+    }
     // root's folder, which the proxy's group may only read
     await mkdir(paths.run, { recursive: true });
     await chmod(paths.run, 0o750);
     const file = loginFile(name);
-    await writeFile(`${file}.tmp`, JSON.stringify({ placeholder: rec.placeholder, token }), { mode: 0o600 });
+    await writeFile(`${file}.tmp`, JSON.stringify({ placeholder: rec.placeholder, ...(route ?? { token }) }), { mode: 0o600 });
     await exec("chown", [`root:${LOGIN_USER}`, paths.run, `${file}.tmp`]);
     await chmod(`${file}.tmp`, 0o640);
     await rename(`${file}.tmp`, file);
@@ -843,7 +897,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       return { name, removed: true };
     },
     get,
-    list: async () => ({ knows: ["commands"], workspaces: (await all()).map(view), images: await Promise.all(imageNames().map(async (name) => {
+    list: async () => ({ knows: ["commands", "routes"], workspaces: (await all()).map(view), images: await Promise.all(imageNames().map(async (name) => {
       const record = await imageRecord(name);
       return { name, setup: record?.setup, failed: record?.failed };
     })) }),

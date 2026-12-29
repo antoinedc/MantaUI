@@ -1,7 +1,7 @@
 #!/opt/manta-releases/current/node/bin/node
 // The only program Manta may call on a server of the user's own. Verbs:
 //   prepare <name> --image <image>  (stdin: the project's bundle on the box and its install)      drop <image>
-//   make <name> --image <image> --limit-ms <ms> --keep-ms <ms>   login <name>  (stdin: the access token)
+//   make <name> --image <image> --limit-ms <ms> --keep-ms <ms>   login <name>  (stdin: the access token, or a model route)
 //   start <name>  (stdin: the enrol file)                        wake <name> --limit-ms <ms> --keep-ms <ms>
 //   rest <name> --for-ms <ms>                     remove <name> | get <name> | list | room | readings | expire
 //   probe | release (stdin: what to install) | uninstall

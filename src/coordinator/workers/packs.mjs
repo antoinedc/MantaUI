@@ -29,6 +29,8 @@ export function packSources({ agent, seat }) {
 /**
  * `definition`: { name, text } — the agent's OpenCode definition, written from the box's (not a file read here). Scanned like the
  * others, but never left out: without it no task of the agent can run, so this throws.
+ * `config`: the engine's config file for a model other than Claude (`modelRoute.mjs`, no key in it). Scanned too, and it throws
+ * the same way: without it the engine doesn't know the model.
  * `checked`: a Map the caller keeps between packs. A file that hasn't changed since is not read and scanned again (each launch needs a
  * pack, and hundreds of files take seconds of the server's one thread); it is emptied when the secrets do change.
  * `commands`: the user's own commands go too (`commands.mjs`): the scripts here; what npm installed and programs are the image's, but
@@ -36,7 +38,7 @@ export function packSources({ agent, seat }) {
  * → { pack: [{ path, sha256, bytes }], skipped: [{ path, reason }] }. The files are stored in `store` under their hash.
  * Throws when the secret scanner can't run: nothing leaves this box unchecked.
  */
-export async function buildPack({ home, agent, seat, definition, store, scanner = createSecretScanner(), limits = PACK_LIMITS, checked = new Map(), log = () => {}, commands = false, attached = [], secretValues = defaultSecretValues }) {
+export async function buildPack({ home, agent, seat, definition, config, store, scanner = createSecretScanner(), limits = PACK_LIMITS, checked = new Map(), log = () => {}, commands = false, attached = [], secretValues = defaultSecretValues }) {
   const scan = scanner.snapshot();
   if (checked.valuesId !== scan.valuesId) checked.clear();
   checked.valuesId = scan.valuesId;
@@ -128,6 +130,10 @@ export async function buildPack({ home, agent, seat, definition, store, scanner 
     if (!NAME.test(definition.name)) throw new Error("pack: that is not an agent or brief name");
     const why = keep(`.config/opencode/agents/${definition.name}.md`, await check(Buffer.from(definition.text)));
     if (why) throw new Error(`pack: the definition of "${definition.name}" is not sent (${why})`);
+  }
+  if (config) {
+    const why = keep(".config/opencode/opencode.json", await check(Buffer.from(JSON.stringify(config, null, 2))));
+    if (why) throw new Error(`pack: the model's config is not sent (${why})`);
   }
   // the agent's own folder and brief and the instructions, then the attached files and the scripts
   for (const source of sources) await take(source, 0);

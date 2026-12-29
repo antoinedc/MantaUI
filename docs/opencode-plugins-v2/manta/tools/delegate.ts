@@ -18,6 +18,11 @@ export function queuedText(position: unknown, jobId: unknown): string {
   );
 }
 
+// The `onBox` argument of `delegate` and `delegate_send` (the V1 twin imports it too), as `agent_handoff` words it.
+export const ON_BOX_DESCRIPTION =
+  "Optional: true keeps this task on the box, for work that needs Docker or a private network, to open a pull request with no `git_publish` tool, " +
+  "or when the user says so. Otherwise a suitable task may run on another server or machine. The task keeps it, follow-ups included.";
+
 // The `base` argument of `delegate` (the V1 twin imports it, so the two never drift).
 export const BASE_DESCRIPTION =
   "Optional: the branch (or commit) the job's branch starts from, only for a job that must stack on unmerged work, " +
@@ -163,10 +168,11 @@ export const createTools = (call = serverCall) => ({
         topic: str("Optional: the id of an existing topic of this chat (from the topic note's list) whose work this job continues. The job then joins that topic. Leave it out otherwise: topics are retired and no new one is made."),
         item: str("Optional: the tracker item (its id or #number) this job is for. Without one the box files an item from the job's title; give new work a title that names the deliverable."),
         base: str(BASE_DESCRIPTION),
+        onBox: { type: "boolean", description: ON_BOX_DESCRIPTION },
         ...requestFields(),
         ...askFields(),
       },
-      ["effort", "subagent_type", "tools", "maxDurationMinutes", "topic", "item", "base", ...requestOptional, ...askOptional],
+      ["effort", "subagent_type", "tools", "maxDurationMinutes", "topic", "item", "base", "onBox", ...requestOptional, ...askOptional],
     ),
     async execute(args, context) {
       const res = await call("POST", "/api/delegate", {
@@ -179,6 +185,7 @@ export const createTools = (call = serverCall) => ({
         ...(args.topic ? { topic: args.topic } : {}),
         ...(args.item ? { item: args.item } : {}),
         ...(args.base ? { base: args.base } : {}),
+        onBox: args.onBox,
         sessionID: context.sessionID,
         directory: context.directory,
         messageID: context.messageID,
@@ -254,14 +261,16 @@ export const createTools = (call = serverCall) => ({
         "The message. For a running job: what to change or answer, in a few plain sentences. For a finished one: what the job should do in " +
           "this round; it keeps its earlier context, but state the new task, paths and constraints explicitly.",
       ),
+      onBox: { type: "boolean", description: `${ON_BOX_DESCRIPTION} Counts when the message starts another round; a running job is only steered.` },
       ...requestFields(),
       ...askFields(),
-    }, [...requestOptional, ...askOptional]),
+    }, ["onBox", ...requestOptional, ...askOptional]),
     async execute(args, context) {
       let res: any;
       try {
         res = await call("POST", `/api/delegate/${encodeURIComponent(args.id)}/send`, {
           prompt: args.prompt,
+          onBox: args.onBox,
           sessionID: context.sessionID,
           messageID: context.messageID,
           callID: context.callID,
@@ -278,6 +287,7 @@ export const createTools = (call = serverCall) => ({
         return `Sent your message to the running job "${args.id}". It reads it at its next step and goes on; its result will still arrive as a separate message. Do not report or guess it before then.${askNoteText(res)}`;
       }
       const id = res?.job?.id ?? "";
+      if (res?.queued === true) return queuedText(res.position, id) + effortText(res?.job?.effort, res?.effortNote) + askNoteText(res);
       return (
         `Sent another round to background job "${name}" (id ${id}). You do NOT have its\n` +
         "result yet — it will arrive as a separate message when this round finishes. Do\n" +

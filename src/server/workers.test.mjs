@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttp } from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import ts from "typescript";
@@ -224,6 +224,9 @@ test("an agent's definition is the box's block with its compiled prompt; missing
   assert.deepEqual(await agentDefinition("agent-dev", { readConfig }), { description: "Dev", mode: "all", permission: block.permission, prompt: "You are Dev.\n" });
   await assert.rejects(agentDefinition("agent-ops", { readConfig }), /no definition of "agent-ops"/);
   await assert.rejects(agentDefinition("agent-gone", { readConfig }), /compiled prompt of "agent-gone"/);
+  // the engine's own agent needs none; one this box gives a prompt still travels
+  assert.equal(await agentDefinition("build", { readConfig }), null);
+  assert.equal((await agentDefinition("build", { readConfig: async () => ({ agent: { build: { prompt: "Mine." } } }) })).prompt, "Mine.");
 });
 
 test("a question or permission request from a machine reaches the server once, from the stored event and not from the live one", async (t) => {
@@ -635,4 +638,57 @@ test("a folder a machine names in an event moves no session to another project: 
     const notes = await engine.briefing({ sessionID, directory: own, offBox: true });
     assert.ok(!notes.text.includes("B only"), why);
   }
+});
+
+test("a task of another provider is given the route of what OpenCode uses for it, not a Claude seat", async (t) => {
+  const dir = temp(t);
+  process.env.MANTA_OPENCODE_CONFIG = join(dir, "opencode.json");
+  t.after(() => delete process.env.MANTA_OPENCODE_CONFIG);
+  writeFileSync(process.env.MANTA_OPENCODE_CONFIG, JSON.stringify({ agent: { "agent-dev": { prompt: "Build it." } } }));
+  const sent = [];
+  const folders = [];
+  const link = serverLink({ prepare: async () => ({ ready: true }), holder: async () => null, submit: async (s) => (sent.push(s), { ok: true }) });
+  const { workers } = await world(t, { settings: ON, start: () => link, git: async () => ({ stdout: "x" }) });
+  _setWorkerTestOverrides({
+    publicUrl: "https://box.example",
+    listModels: async ({ directory }) => (folders.push(directory), [{ id: "m1", providerID: "acme", package: "@opencode/ai/providers/openai-compatible", settings: { baseURL: "https://api.example.com/v1" } }]),
+    route: {
+      apiKey: async () => "key-secret-1",
+      oauthToken: async () => "",
+      lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+    },
+  });
+  workers.start();
+  const job = { id: "a", childSessionID: "ses_a", parentDirectory: dir, agent: "agent-dev", isolation: "worktree", launch: { model: { providerID: "acme", modelID: "m1" } }, permission: [], place: { on: "machine", key: "a:1" } };
+  const answer = await workers.remote().nextRound(job, { text: "again" });
+  assert.equal(answer.accepted, true, answer.why);
+  assert.deepEqual(folders.slice(0, 2).sort(), [dir, homedir()].sort(), "the task's folder, and no project's");
+  assert.deepEqual([sent[0].login.path, sent[0].login.headers], ["/v1/chat/completions", { authorization: "Bearer key-secret-1" }]);
+  assert.doesNotMatch(JSON.stringify([sent[0].params, sent[0].packSources.config]), /key-secret-1/);
+});
+
+test("a ChatGPT task's route carries the login of the seat serving it, and a renewed live login is read again", async (t) => {
+  const dir = temp(t);
+  process.env.MANTA_OPENCODE_CONFIG = join(dir, "opencode.json");
+  t.after(() => delete process.env.MANTA_OPENCODE_CONFIG);
+  writeFileSync(process.env.MANTA_OPENCODE_CONFIG, JSON.stringify({ agent: { "agent-dev": { prompt: "Build it." } } }));
+  const sent = [];
+  const link = serverLink({ prepare: async () => ({ ready: true }), holder: async () => null, submit: async (s) => (sent.push(s), { ok: true }) });
+  const asked = [];
+  const { workers } = await world(t, { settings: ON, start: () => link, git: async () => ({ stdout: "x" }), seats: () => ({ resolve: async (...a) => (asked.push(a[0]), { live: true }) }) });
+  let access = "live-token-1";
+  _setWorkerTestOverrides({
+    publicUrl: "https://box.example",
+    liveCodex: async () => ({ access, accountId: "acct-1" }),
+    listModels: async () => [{ id: "m1", providerID: "openai", package: "@opencode/ai/providers/openai/responses", settings: {} }],
+    route: { apiKey: async () => "", oauthToken: async () => access },
+  });
+  workers.start();
+  const job = { id: "a", childSessionID: "ses_a", parentDirectory: dir, agent: "agent-dev", isolation: "worktree", launch: { model: { providerID: "openai", modelID: "m1" } }, permission: [], place: { on: "machine", key: "a:1" } };
+  assert.equal((await workers.remote().nextRound(job, { text: "go" })).accepted, true);
+  access = "live-token-2";
+  assert.equal((await workers.remote().nextRound({ ...job, place: { on: "machine", key: "a:2" } }, { text: "go" })).accepted, true);
+  assert.deepEqual(sent.map((s) => [s.login.headers.authorization, s.login.headers["chatgpt-account-id"]]), [["Bearer live-token-1", "acct-1"], ["Bearer live-token-2", "acct-1"]]);
+  assert.ok(asked.length && asked.every((p) => p === "codex"));
+  assert.doesNotMatch(JSON.stringify(sent.map((s) => [s.params, s.packSources?.config])), /live-token|acct-1/);
 });

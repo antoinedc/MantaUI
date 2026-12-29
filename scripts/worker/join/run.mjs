@@ -31,6 +31,9 @@ const PORTS = { public: 47611, api: 47612 };
 const [dir, ...phases] = process.argv.slice(2);
 const goKey = process.env.OPENCODE_GO_KEY?.trim();
 delete process.env.OPENCODE_GO_KEY;
+// a task's `login` as the server is given it: a route for GLM; for the scripted runs one whose host the machine never needs
+const goRoute = () => JSON.stringify({ domain: "opencode.ai", path: "/inference/go/openai/v1/chat/completions", headers: { authorization: `Bearer ${goKey}` } });
+const dryRoute = (token) => JSON.stringify({ domain: "example.com", path: "/manta-join", headers: { authorization: `Bearer ${token}` } });
 const release = join(dir, "release");
 const project = join(dir, "project");
 const t0 = Date.now();
@@ -114,7 +117,6 @@ function writeJob(name, { model, baseSha, prompt, mock, repo = { id: "mantaui", 
         stateFile: machinesFile,
         keyFile: KEY_FILE,
         releaseRoot: release,
-        provider: "opencode-go",
         snapshotTtlSeconds: 6 * 3600,
         settings: { maxMachines: 2, dailyUsd: 8, projects: { mantaui: { setup: SETUP, cpu: 8, memoryGiB: 16 }, [PNPM.id]: { setup: PNPM.setup } } },
       },
@@ -243,6 +245,19 @@ const stopServer = async () => {
   await sleep(1000);
 };
 
+/** A base commit with `config` as the task's own engine config: never in the release. */
+function configBase(repo, config, why) {
+  git(repo, "checkout", "-q", "-B", "dry-base", "main");
+  writeFileSync(join(repo, "opencode.jsonc"), JSON.stringify(config));
+  git(repo, "add", "opencode.jsonc");
+  git(repo, "commit", "-qm", why);
+  const baseSha = git(repo, "rev-parse", "HEAD");
+  git(repo, "checkout", "-q", "main");
+  return baseSha;
+}
+// (the engine sends a request only when it holds a key: the edge replaces it)
+const goBase = (repo) => configBase(repo, { providers: { "opencode-go": { settings: { apiKey: "placeholder-replaced-at-the-edge" } } } }, "the model's placeholder key");
+
 /** A scripted model, and the base commit of a task that talks to it: named in the task's own base, never in the release. */
 async function scripted(repo, scripts) {
   const seen = [];
@@ -256,12 +271,7 @@ async function scripted(repo, scripts) {
       return typeof step === "string" ? { kind: "text", text: step } : { kind: "tool", ...step };
     },
   });
-  git(repo, "checkout", "-q", "-B", "dry-base", "main");
-  writeFileSync(join(repo, "opencode.jsonc"), JSON.stringify({ providers: { anthropic: { settings: { baseURL: `https://${domain}/mock/v1` } } } }));
-  git(repo, "add", "opencode.jsonc");
-  git(repo, "commit", "-qm", "dry run: the scripted model");
-  const baseSha = git(repo, "rev-parse", "HEAD");
-  git(repo, "checkout", "-q", "main");
+  const baseSha = configBase(repo, { providers: { anthropic: { settings: { baseURL: `https://${domain}/mock/v1` } } } }, "dry run: the scripted model");
   return { mock, seen, baseSha };
 }
 
@@ -295,7 +305,7 @@ const PHASES = {
     ];
     const scripts = { pnpm: (turn, text) => steps[turn] ?? (text.includes("DEP-2000") ? "the dependency works" : "the dependency is missing") };
     const { mock, baseSha } = await scripted(repo.path, scripts);
-    const { task, result } = await runTask("pnpm", { model: "anthropic/claude-haiku-4-5", baseSha, prompt: "SCRIPT[pnpm] go", mock: Number(new URL(mock.url).port), repo }, "placeholder-no-real-model");
+    const { task, result } = await runTask("pnpm", { model: "anthropic/claude-haiku-4-5", baseSha, prompt: "SCRIPT[pnpm] go", mock: Number(new URL(mock.url).port), repo }, dryRoute("placeholder-no-real-model"));
     assert.equal(result.outcome, "done", JSON.stringify(result));
     assert.equal(result.resultText, "the dependency works");
     assert.deepEqual([result.git.commits, result.git.delivered, result.git.uncommitted], [1, true, { count: 0, paths: [] }]);
@@ -310,7 +320,7 @@ const PHASES = {
   // one line, no tools: the path, the rule and the key work; a clean machine is paused, then removed
   async probe() {
     assert.ok(goKey, "OPENCODE_GO_KEY is not set");
-    const { task, result } = await runTask("probe", { model: "opencode-go/glm-5.4", baseSha: git(project, "rev-parse", "main"), prompt: "Reply with the single word OK. Do not use any tool." }, goKey);
+    const { task, result } = await runTask("probe", { model: "opencode-go/glm-5.4", baseSha: goBase(project), prompt: "Reply with the single word OK. Do not use any tool." }, goRoute());
     assert.equal(result.outcome, "done", JSON.stringify(result));
     const vmId = machineOf(task.key)?.vmId;
     say(`machine after the result: ${await settled(vmId)}`);
@@ -333,7 +343,7 @@ const PHASES = {
     const { mock, seen, baseSha } = await scripted(project, scripts);
     const dryToken = `sk-dry${randomBytes(30).toString("hex").slice(0, 45)}`;
     let vmBefore;
-    const { task, result } = await runTask("dry", { model: "anthropic/claude-haiku-4-5", baseSha, prompt: "SCRIPT[work] go", mock: Number(new URL(mock.url).port) }, dryToken, async (task) => {
+    const { task, result } = await runTask("dry", { model: "anthropic/claude-haiku-4-5", baseSha, prompt: "SCRIPT[work] go", mock: Number(new URL(mock.url).port) }, dryRoute(dryToken), async (task) => {
       await until(task, "the task to wait for its command", () => seen.includes("work:4"), 40 * 60000);
       vmBefore = machineOf(task.key).vmId;
       const first = (await control("/control/pid")).pid;
@@ -345,7 +355,7 @@ const PHASES = {
       say("killing the stand-in server with -9 and starting it again");
       await stopServer();
       await sleep(3000);
-      startServer(task, dryToken);
+      startServer(task, dryRoute(dryToken));
     });
     assert.equal(result.outcome, "done", JSON.stringify(result));
     assert.equal(machineOf(task.key).vmId, vmBefore, "the machine the same");
@@ -366,7 +376,7 @@ const PHASES = {
 
   async real() {
     assert.ok(goKey, "OPENCODE_GO_KEY is not set");
-    const { task, result } = await runTask("424", { model: "opencode-go/glm-5.4", baseSha: git(project, "rev-parse", "main"), prompt: readFileSync(join(dir, "brief.md"), "utf8") }, goKey);
+    const { task, result } = await runTask("424", { model: "opencode-go/glm-5.4", baseSha: goBase(project), prompt: readFileSync(join(dir, "brief.md"), "utf8") }, goRoute());
     const vmId = machineOf(task.key)?.vmId;
     say(`machine after the result: ${await settled(vmId)}, ${machineOf(task.key)?.keep ? "kept" : "not kept"}`);
     await wake(vmId);
