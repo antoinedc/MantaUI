@@ -42,7 +42,7 @@ dialog.wm-sheet[data-wide] > .wm-pagecol { flex: 1 1 auto; min-height: 0; margin
 /* The frame that checks a new version lies behind the page's frame, in the same box: never off screen (a frame there stops drawing), never seen. */
 .wm-pview:has(> .wm-pcheck) { isolation: isolate; }
 .wm-pcheck { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
-.wm-pcheck-frame { visibility: hidden; border: 0; background: #fff; color-scheme: light; }
+.wm-pcheck-frame { border: 0; background: #fff; color-scheme: light; }
 .wm-pnote { margin: 0; padding: 32px 24px; color: var(--tx2); font-size: 13.5px; }
 .wm-pview > .wm-read-error { padding-inline: 24px; }
 

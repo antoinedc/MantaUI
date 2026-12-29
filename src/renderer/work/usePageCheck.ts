@@ -1,7 +1,7 @@
 // The check of a new version (visual mockups T7b, spec 2026-12-28-visual-mockups-technical.md P1.6): the latest version is loaded once more in a hidden frame, the sent changes are measured there
 // (`mantaCheck`), and the box decides what became of each (`artifacts:page-changes-checked`). Nothing is claimed for a page that doesn't answer.
 
-import { createElement, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createElement, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { CHANGE_CAPS } from "../../shared/pageChanges.mjs";
 import type { ArtifactPage } from "../../shared/workTypes";
 import { PageFrame, type PageFrameHandle } from "./PageFrame";
@@ -39,6 +39,14 @@ export function usePageCheck({ page, src, shownId, loaded, title }: { page: Arti
   // each change is asked about once per opening of a version
   const asked = useRef<{ src: string | null; ids: Set<string> }>({ src: null, ids: new Set() });
   const handle = useRef<PageFrameHandle>(null);
+  // `inert` doesn't stop the checking page's own script from taking the keys: they are handed back to where they were
+  const keys = useRef<HTMLElement | null>(null);
+  const giveBack = useCallback(() => {
+    const now = document.activeElement as HTMLElement | null;
+    if (!now?.classList.contains("wm-pcheck-frame")) return void (keys.current = now);
+    now.blur();
+    keys.current?.focus({ preventScroll: true });
+  }, []);
   const current = run && measuring && run.src === src ? run : null;
   const failure = failed && failed.src === src ? failed.why : null;
 
@@ -62,12 +70,19 @@ export function usePageCheck({ page, src, shownId, loaded, title }: { page: Arti
   const waiting = current && !current.answered ? current.seq : null;
   useEffect(() => {
     if (waiting === null) return;
+    giveBack();
+    // (no event says that a frame took the keys from another frame, so it is looked at while the check runs)
+    const watch = setInterval(giveBack, 50);
     const timer = setTimeout(() => {
+      giveBack();
       setFailed({ src: src!, why: "unanswered" });
       setRun(null);
     }, CHECK_WAIT_MS);
-    return () => clearTimeout(timer);
-  }, [waiting, src]);
+    return () => {
+      clearInterval(watch);
+      clearTimeout(timer);
+    };
+  }, [waiting, src, giveBack]);
 
   if (!current || current.answered) return { frame: null, failure };
 
@@ -76,6 +91,7 @@ export function usePageCheck({ page, src, shownId, loaded, title }: { page: Arti
     const results = checkedFromFrame(data, current.seq, current.jobs);
     if (!results || heard) return;
     heard = true;
+    giveBack();
     // the frame goes at once; the next one waits for the box to have this answer
     setRun({ ...current, answered: true });
     const gaveUp = (why: CheckFailure) => {

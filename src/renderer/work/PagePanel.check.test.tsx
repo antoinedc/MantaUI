@@ -121,6 +121,20 @@ describe("checking a new version", () => {
     expect(said.every((m) => m.mantaCheck)).toBe(true); // no pins, no tools
   });
 
+  it("hands the keys back when the checking page takes them", async () => {
+    await open([change(1)]);
+    await loadHidden();
+    shownFrame().focus();
+    await act(async () => void (await new Promise((ok) => setTimeout(ok, 120))));
+    hidden()!.focus();
+    await act(async () => void (await new Promise((ok) => setTimeout(ok, 120))));
+    expect(document.activeElement).toBe(shownFrame());
+    // taken right before the answer
+    hidden()!.focus();
+    await answer([{ id: id(1), how: "id", size: { w: 274, h: 40 } }]);
+    expect(document.activeElement).toBe(shownFrame());
+  });
+
   it("drops a link request, a wrong seq and a malformed answer; stores the right one and says what became of it", async () => {
     answers = [{ n: 1, text: "The row sets its own width." }];
     await open([change(1)]);
