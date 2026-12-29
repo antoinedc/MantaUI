@@ -103,7 +103,7 @@ import { createStatusReconciler } from "./statusReconcile.mjs";
 import { createPendingAsks } from "./pendingAsks.mjs";
 import { backoffWhileOcQueued, PRIORITY_QUEUE_THRESHOLD } from "./ocBackoff.mjs";
 import { createLocationUnloader, PASS_MS, UNLOAD_SOURCE } from "./locationUnload.mjs";
-import { runAsOcSource, DEFAULT_POLLER_CAP, ocSourceWaiting, currentOcSourceLabel } from "./ocSource.mjs";
+import { runAsOcSource, runAsRouteOcSource, DEFAULT_POLLER_CAP, ocSourceWaiting, currentOcSourceLabel } from "./ocSource.mjs";
 import { createSyncState } from "./syncState.mjs";
 import { createTopologyPersister } from "./topology.mjs";
 import { createStreamInterpreter } from "./streamInterp.mjs";
@@ -185,7 +185,7 @@ import { createTopicsLeadRoutes } from "./topics/leadRoutes.mjs"; // topics lead
 import { createTranscriptIndex } from "./transcriptIndex.mjs";
 import { describeModel } from "../shared/modelGuide.mjs";
 import { createFolderNotice, startFolderNotice } from "./routineFolderNotice.mjs";
-import { createRoutinesEngine, startRoutinesPoller, compactRoutinesStore, defaultStoreDeps as routinesStoreDeps, RoutineError, registryProjectName } from "./routines.mjs";
+import { createRoutinesEngine, createRoutineRemote, startRoutinesPoller, compactRoutinesStore, defaultStoreDeps as routinesStoreDeps, RoutineError, registryProjectName } from "./routines.mjs";
 import { createUnauthorizedHandler } from "./codexLiveRefresh.mjs";
 import { createClaudeSeatHealth } from "./claudeSeatHealth.mjs";
 import { readCodexEntry } from "./codexRefresh.mjs";
@@ -1799,9 +1799,11 @@ async function lookForQuietAsks() {
   });
 }
 
+// (the routines engine is built further down, so it is read at call time)
+const routineRemote = createRoutineRemote((runId) => routinesEngine.mayLeave(runId));
 const delegateEngine = createDelegateEngine({
   get remote() {
-    return workers.remote();
+    return routineRemote(workers.remote());
   },
   get local() {
     return workers.local();
@@ -5776,7 +5778,7 @@ const handleRequest = async (req, res) => {
   }
 
   // ---------- Routines (AI tools: docs/opencode-plugins-v2/manta/tools/routines.ts) ----------
-  // POST   /api/routines/report   body {sessionID, outcome, title, summary, body?, memory?, items?, escalate?} → {ok}
+  // POST   /api/routines/report   body {sessionID, outcome, title, summary, body?, memory?, items?, escalate?, needsBox?} → {ok, rerun?}; also open to a task's machine
   // POST   /api/routines          body RoutineInput (kind: "digest"|"watch") + {sessionID, directory?} → {routine}
   // GET    /api/routines          → {routines:[{id,name,cron,enabled,kind,nextRunAt,lastRun}]}
   // PATCH  /api/routines/:id      body partial RoutineInput                       → {routine}
@@ -7441,7 +7443,9 @@ historyShrink
 
 // The stop is graceful (drain.mjs): the listeners below are registered with the drain, and every request goes through its wrapper.
 httpDrain = createDrain({ wsClients: () => wss.clients });
-const server = httpDrain.attach(createServer(httpDrain.wrap(handleRequest)));
+// opencode requests made for an /api request are counted under its route in `[latency] oc-req` (ocSource.mjs).
+const handleRouted = (req, res) => runAsRouteOcSource(req.method, req.url, () => handleRequest(req, res));
+const server = httpDrain.attach(createServer(httpDrain.wrap(handleRouted)));
 
 // ---------- WebSocket: /events live stream + /pty terminal bridge ----------
 //
@@ -7552,7 +7556,7 @@ server.listen(PORT, HOST, () => {
 // bound (a tailnet without IPv6, a host with it disabled) must never take the
 // working IPv4 listener down with it.
 for (const tailnetHost of parseTailnetHosts(TAILNET_HOST)) {
-  const tailnetServer = httpDrain.attach(createServer(httpDrain.wrap(handleRequest)));
+  const tailnetServer = httpDrain.attach(createServer(httpDrain.wrap(handleRouted)));
   tailnetServer.on("upgrade", handleUpgrade);
   // IPv6 literals need brackets in a URL, but NOT when handed to listen().
   const display = tailnetHost.includes(":") ? `[${tailnetHost}]` : tailnetHost;

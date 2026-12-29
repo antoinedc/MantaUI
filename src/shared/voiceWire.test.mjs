@@ -109,3 +109,13 @@ test("a message with a missing or wrong field is null", () => {
   ];
   for (const msg of toWindow) assert.equal(parseToWindow(msg), null, JSON.stringify(msg));
 });
+
+test("a screen may say which version is on screen and whether it has controls; without it, and from an older window, it still parses", () => {
+  const withShown = (shown) => ({ t: "screen", screen: { ...PAGE, page: { ...PAGE.page, shown } } });
+  assert.deepEqual(parseToBox(withShown({ id: "a2", controls: true })), withShown({ id: "a2", controls: true }));
+  assert.deepEqual(parseToBox({ t: "screen", screen: PAGE }), { t: "screen", screen: PAGE });
+  assert.deepEqual(parseToBox(withShown({ id: "x".repeat(200), controls: false, extra: 1 })).screen.page.shown, { id: "x".repeat(200), controls: false });
+  for (const shown of [null, "a2", {}, { id: "a2" }, { id: "", controls: true }, { id: "x".repeat(201), controls: true }, { id: "a2", controls: "yes" }, { id: 2, controls: true }]) {
+    assert.equal(parseToBox(withShown(shown)), null, JSON.stringify(shown));
+  }
+});

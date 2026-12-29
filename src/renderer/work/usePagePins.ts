@@ -16,9 +16,9 @@ import { getSend } from "./pageDraftStore";
 import type { PageFrameHandle } from "./PageFrame";
 import { getPageNotes, getRetiredNumbers, getSentLine, newChangeId, patchNote, putNote, removeNote, subscribeNotes, type NoteVoice, type PageNote } from "./pageNotesStore";
 import type { Target } from "../../shared/pageChanges.mjs";
-import { pageToolsOn, type Tool } from "./pageTools";
+import { pageToolsOn, type FramePressMessage, type Pressed, type Tool } from "./pageTools";
 import { draftFor, noteOn, tellMainCommentMode, withUndo } from "./usePageTools";
-import { askedSpots, askKey, frameViews, marksFor, nextNumber, noteGroups, verdictsFor, noteKey, sameScreen, screenOfPin, screenWords, valueLabel, type Groups, type Spot } from "./pageNotesView";
+import { askedSpots, askKey, frameActions, frameViews, marksFor, nextNumber, noteGroups, verdictsFor, noteKey, sameScreen, screenOfPin, screenWords, valueLabel, type Groups, type Spot } from "./pageNotesView";
 import type { FrameMessage, PinAnchor, Placement, Screen } from "./pagePins";
 import { sendPageNotes } from "./sendPageNotes";
 
@@ -362,10 +362,11 @@ export function usePagePins({ page, frameRef, loaded, shownId, tools }: { page: 
 }
 
 /**
- * The page's notes for a voice call: registers what the box's note commands do (`windowCommands.ts`) and tells it the notes on screen.
- * `ready`: the page is on screen and can hold notes. `onSent`: what the composer's Send does after a send.
+ * The page for a voice call: registers what the box's page commands do (`windowCommands.ts`) and tells it the notes on screen and which version is shown.
+ * `ready`: the page is on screen and can hold notes. `onSent`: what the composer's Send does after a send. `onScreen`: the version on screen, and whether its
+ * document has loaded. `press`: ask the page to press one of its controls (`usePageCanvas.ts`).
  */
-export function usePageVoice(pins: ReturnType<typeof usePagePins>, o: { row: ArtifactRow | undefined; page: ArtifactPage | undefined; ready: boolean; audioBase: string | null; onSent: () => void; mockup?: boolean; /** takes in what is being typed on a mockup before a send */ settle?: (() => Promise<unknown>) | null }) {
+export function usePageVoice(pins: ReturnType<typeof usePagePins>, o: { row: ArtifactRow | undefined; page: ArtifactPage | undefined; ready: boolean; audioBase: string | null; onSent: () => void; mockup?: boolean; onScreen: { id: string; loaded: boolean }; press: (ask: Omit<FramePressMessage["mantaPress"], "v" | "seq">) => Promise<Pressed | null>; /** takes in what is being typed on a mockup before a send */ settle?: (() => Promise<unknown>) | null }) {
   const latest = useRef({ pins, ...o });
   latest.current = { pins, ...o };
 
@@ -373,6 +374,15 @@ export function usePageVoice(pins: ReturnType<typeof usePagePins>, o: { row: Art
     if (!o.ready) return;
     const fail = (code: "not_found" | "nothing_there" | "ambiguous" | "failed", message: string): DidResult => ({ ok: false, code, message });
     const host: PageHost = {
+      async press(id, press, ageMs) {
+        const { pins, page, onScreen } = latest.current;
+        const refused = (verdict: Pressed["verdict"]): DidResult => ({ ok: true, data: { verdict } });
+        if (onScreen.id !== id) return refused("stale");
+        if (pins.unsaved.current) return refused("typing");
+        if (!page || !onScreen.loaded) return fail("failed", voiceText().mockupNotReady);
+        const answer = await latest.current.press({ ageMs, views: frameViews(page.views) ?? [], actions: frameActions(page.views), press });
+        return answer ? { ok: true, data: answer } : fail("failed", voiceText().mockupDidNotAnswer);
+      },
       async show(which) {
         const { pins } = latest.current;
         const all = [...getPageNotes(pins.lineage)].sort((a, b) => a.n - b.n);
@@ -430,8 +440,10 @@ export function usePageVoice(pins: ReturnType<typeof usePagePins>, o: { row: Art
     return () => setPageHost(null);
   }, [o.ready]);
 
+  const shownId = o.ready && o.onScreen.loaded ? o.onScreen.id : null;
+  const controls = Boolean(o.page?.views?.choices.length || o.page?.views?.actions.length);
   useEffect(() => {
-    notePageNotes(o.ready ? { current: pins.edit?.note?.n ?? null, notes: screenNotes(pins.notes) } : null);
-  }, [o.ready, pins.edit, pins.notes]);
+    notePageNotes(o.ready ? { current: pins.edit?.note?.n ?? null, notes: screenNotes(pins.notes), ...(shownId ? { shown: { id: shownId, controls } } : {}) } : null);
+  }, [o.ready, pins.edit, pins.notes, shownId, controls]);
   useEffect(() => () => notePageNotes(null), []);
 }
