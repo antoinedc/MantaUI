@@ -240,6 +240,8 @@ export const DEMO_UNIMPLEMENTED = [
   "progressGet",
   "projectMetaDelete",
   "projectsStartTarget",
+  "providersOrderList",
+  "providersOrderSave",
   "ptyKill",
   "ptyResize",
   "ptySpawn",

@@ -20,7 +20,7 @@ export const cases = [
       "rpc:knowledge:settings-get", "rpc:knowledge:changes", "rpc:research:sources-list", "rpc:forge:status", "rpc:forge:probe", "rpc:forge:repos", "rpc:forge:inbox", "rpc:handoff:list", "rpc:handoff:get",
       "rpc:work:counts", "rpc:work:home", "rpc:work:project", "rpc:work:activity", "rpc:work:item", "rpc:artifacts:all", "rpc:artifacts:ready", "rpc:artifacts:get", "rpc:artifacts:feedback-target", "rpc:artifacts:page-changes", "rpc:needs:context", "rpc:agents:tracker-item", "rpc:voice:list-notes", "rpc:claude:login-cancel", "rpc:server:changelog",
       "rpc:agents:change-for", "rpc:agents:changes-for-job", "rpc:agents:task-research", "rpc:agents:trial-transcript", "rpc:accounts:seat-status", "rpc:accounts:resign-status",
-      "rpc:clipboard:write-text", "rpc:clipboard:read-image", "rpc:usage-stopped:stamp-last-looked", "rpc:routing:choose", "rpc:model-prefs:seed",
+      "rpc:clipboard:write-text", "rpc:clipboard:read-image", "rpc:usage-stopped:stamp-last-looked", "rpc:routing:choose", "rpc:model-prefs:seed", "rpc:providers:order-list",
     ],
     async run(ctx) {
       await fixture(ctx);
@@ -39,7 +39,7 @@ export const cases = [
         ["work:counts", [], none], ["work:home", [], none], ["work:project", [{ project: "alpha" }], none], ["work:activity", [{ project: "alpha" }], none], ["work:item", [{ item: "no-such" }], none],
         ["artifacts:all", [{}], none], ["artifacts:ready", [{}], none], ["artifacts:get", [{ id: "no-such" }], none], ["artifacts:feedback-target", [{ id: "no-such" }], none], ["artifacts:page-changes", [{ id: "no-such" }], none], ["needs:context", [{ key: "no-such" }], none], ["agents:tracker-item", [{ item: "no-such" }], none],
         ["voice:list-notes", [sid]], ["claude:login-cancel"], ["server:changelog", [], none],
-        ["clipboard:write-text", ["x"], none], ["clipboard:read-image", [], none], ["routing:choose", [{ sessionId: sid, text: "hi" }], none], ["model-prefs:seed", [{ sessions: {} }], none],
+        ["clipboard:write-text", ["x"], none], ["clipboard:read-image", [], none], ["routing:choose", [{ sessionId: sid, text: "hi" }], none], ["model-prefs:seed", [{ sessions: {} }], none], ["providers:order-list"],
       ]);
     },
   },
@@ -77,7 +77,7 @@ export const cases = [
       "rpc:agents:learned-undo", "rpc:agents:project-summary-refresh", "rpc:agents:trial", "rpc:handoff:create", "rpc:handoff:start", "rpc:handoff:retry", "rpc:handoff:rewrite", "rpc:handoff:dismiss", "rpc:handoff:set-mode", "rpc:handoff:draft-consumed",
       "rpc:knowledge:settings-set", "rpc:knowledge:undo", "rpc:research:sources-save", "rpc:research:sources-test", "rpc:work:looked", "rpc:work:resume", "rpc:work:run-again", "rpc:work:drop", "rpc:artifacts:seen", "rpc:artifacts:dismiss", "rpc:artifacts:send-feedback", "rpc:artifacts:share-page", "rpc:artifacts:page-changes-write", "rpc:artifacts:page-changes-sent", "rpc:artifacts:page-changes-checked", "rpc:agents:item-wait-answer", "rpc:agents:item-wait-dismiss", "rpc:agents:open-session-chat", "rpc:routines:send-to-chat", "rpc:delegate:approve", "rpc:forge:clone-cancel", "rpc:forge:clone-status", "rpc:forge:device-cancel",
       "rpc:forge:disconnect", "rpc:forge:draft-comment", "rpc:forge:draft-get", "rpc:forge:draft-submit", "rpc:forge:merge", "rpc:forge:pull-request", "rpc:forge:ship", "rpc:forge:ship-preview", "rpc:forge:thread-reply", "rpc:forge:diff",
-      "rpc:routines:run-get",
+      "rpc:routines:run-get", "rpc:providers:order-save",
     ],
     async run(ctx) {
       await fixture(ctx);
@@ -110,7 +110,7 @@ export const cases = [
         ["delegate:approve", [{ id: "00000000" }], refused],
         ["forge:clone-cancel", [{ id: "no-such" }], refused], ["forge:clone-status", [{ id: "no-such" }], refused], ["forge:device-cancel", [{ grantId: "no-such" }], refused], ["forge:disconnect", [], refused],
         ["forge:draft-comment", [{}], refused], ["forge:draft-get", [{}], refused], ["forge:draft-submit", [{}], refused], ["forge:merge", [{}], refused], ["forge:pull-request", [{ cwd: ctx.fixture.projects.alpha }], refused],
-        ["forge:ship", [{}], refused], ["forge:ship-preview", [{}], refused], ["forge:thread-reply", [{}], refused], ["forge:diff", [{}], refused], ["routines:run-get", ["0000000000"], refused],
+        ["forge:ship", [{}], refused], ["forge:ship-preview", [{}], refused], ["forge:thread-reply", [{}], refused], ["forge:diff", [{}], refused], ["routines:run-get", ["0000000000"], refused], ["providers:order-save", [{ order: ["no-such"] }], refused],
       ]);
     },
   },
