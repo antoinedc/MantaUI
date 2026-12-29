@@ -324,8 +324,9 @@ export function createPromptDelivery({
   // Stale-busy re-check: a session marked busy with no event for staleAfterMs
   // may have lost its idle signal. Ask opencode; only a definitive "idle"
   // releases it. Any failure leaves the state alone for the next sweep.
+  // `all`: after a reconnect the ends said meanwhile are lost, so every busy session is asked, however recently it was heard of.
   let sweeping = false;
-  async function sweepStale() {
+  async function sweepStale({ all = false } = {}) {
     if (!getSessionStatus || sweeping) return;
     sweeping = true;
     try {
@@ -335,7 +336,7 @@ export function createPromptDelivery({
       }
       for (const sid of [...busy]) {
         const at = lastEventAt.get(sid);
-        if (at !== undefined && now() - at <= staleAfterMs) continue;
+        if (!all && at !== undefined && now() - at <= staleAfterMs) continue;
         let status;
         try {
           status = await getSessionStatus(sid);

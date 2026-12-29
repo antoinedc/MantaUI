@@ -144,7 +144,7 @@ const DEFS = {
     accept: shape({ min: str, max: str }),
     timers: shape({ heartbeatMs: int, deadAfterMs: int, idleAfterMs: int }),
     reconcile: arrOf(shape({ jobId: str, attempt: pint, epoch: pint, action: oneOf("continue", "start", "cancel", "withdraw", "report") })),
-  }),
+  }, { health: bool }), // health: this server takes `machine.health`
   // says nothing but `ack` (in the envelope): a worker that streams is never idle, so nothing else would ever carry it
   ack: def("C2W", "", {}),
   refuse: def("C2W", "", { reason: oneOf("revoked", "version", "unknown") }),
@@ -170,8 +170,10 @@ const DEFS = {
     "d",
     { ...ids, outcome: oneOf(...OUTCOMES), endCode: oneOf(...END_CODES), resultText: str, git: gitShape, at: num },
     // `complete` false: the conversation parts could not all be sent before the end; stoppedCommands: what was killed with the task
-    { endReason: str, complete: bool, stoppedCommands: commands },
+    { endReason: str, complete: bool, stoppedCommands: commands, machine: obj },
   ),
+  // what the machine has and uses (src/shared/machineHealth.mjs): each holds the whole truth so far, so a lost one costs nothing
+  "machine.health": def("W2C", "e", { ...ids, health: obj }),
   "job.cancel": def("C2W", "", { ...ids, mode: oneOf("stop", "pause") }, { reason: str }),
   "job.limits": def("C2W", "", { ...ids, limits: shape({}, limitsShape) }),
   "conv.open": def(

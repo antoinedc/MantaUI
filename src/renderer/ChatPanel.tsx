@@ -29,6 +29,7 @@ import type {
   PullRequest,
   QuestionRequest,
   OpencodeMessage,
+  NeedsYou,
 } from "../shared/types";
 import { useStore } from "./store";
 import { useModelsPicker } from "./modelsPicker";
@@ -101,6 +102,8 @@ import { DelegateApprovalCard, ReadOnlyJobBar, ScheduledTasksCard, SecretsCard, 
 import { CardStack, type PinnedCardRender } from "./components/CardStack";
 import { useSessionResources } from "./hooks/useSessionResources";
 import { LineHeader, StoppedCard } from "./asks/LineParts";
+import { LineNeeds } from "./asks/LineNeeds";
+import type { AgentsRead } from "./agents/useAgentsRead";
 import type { AskLine, AskState } from "../shared/askTypes";
 import type { MainAsks } from "./asks/model";
 import { useComposerController } from "./hooks/useComposerController";
@@ -240,6 +243,8 @@ type Props = {
     line: AskLine;
     project: string;
     show: (project: string, from: { sessionId: string; messageId: string }) => void;
+    /** Home's Needs-you read: the cards of the line's work items come from it. */
+    needs?: AgentsRead<NeedsYou>;
   };
   // What the main conversation shows about the lines, where the project's list is on.
   mainAsks?: MainAsks;
@@ -953,7 +958,7 @@ export function ChatPanel({
   //     card (no "pending" flash on an ordinary send).
   const [localPending, setLocalPending] = useState<Array<PendingCardItem & { settledAt?: number }>>([]);
   const [idleHiddenIds, setIdleHiddenIds] = useState<ReadonlySet<string>>(() => new Set());
-  // The timers that drop a settled "sending…" row; cleared with the panel so none fires into an unmounted tree.
+  // Delayed updates started outside their own effect; cleared with the panel so none fires into an unmounted tree.
   const lingerTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   useEffect(() => {
     const timers = lingerTimersRef.current;
@@ -979,13 +984,16 @@ export function ChatPanel({
         setIdleHiddenIds((prev) => new Set([...prev, ...fresh]));
         // Never hidden for long: an item still pending after this really is
         // waiting, and the card should say so.
-        setTimeout(() => {
+        const lingerTimers = lingerTimersRef.current;
+        const hideId = setTimeout(() => {
+          lingerTimers.delete(hideId);
           setIdleHiddenIds((prev) => {
             const next = new Set(prev);
             for (const id of fresh) next.delete(id);
             return next;
           });
         }, IDLE_SEND_HIDE_MS);
+        lingerTimers.add(hideId);
       }
     }
     // A sent row the box now lists itself (same id) has done its job; a sent
@@ -1969,7 +1977,12 @@ export function ChatPanel({
           const { jobId } = await window.api.agentsDispatch({ sessionId, directory: cwd ?? "", slug: pick.slug, ...agentTaskRequest(text, media) });
           setPendingAgentTasks((list) => list.map((p) => (p.key === key ? { ...p, jobId } : p)));
           // Backstop: never leave a "starting" card if the job never reaches the store.
-          setTimeout(() => setPendingAgentTasks((list) => list.filter((p) => p.key !== key)), 15_000);
+          const lingerTimers = lingerTimersRef.current;
+          const backstopId = setTimeout(() => {
+            lingerTimers.delete(backstopId);
+            setPendingAgentTasks((list) => list.filter((p) => p.key !== key));
+          }, 15_000);
+          lingerTimers.add(backstopId);
         } catch (e) {
           setPendingAgentTasks((list) => list.filter((p) => p.key !== key));
           // Not started: the files go back, the text too if the composer is still empty, and the reason is shown.
@@ -3515,6 +3528,19 @@ export function ChatPanel({
     return null;
   }, [planQuestions, planDataByQuestion, delegateSelectable, rememberedDelegateModel, sessionModel, activeModel, atDelegateCap, pendingAction, buildHere, keepPlanning, startPlanDelegate, rememberDelegateModel]);
 
+  // A line's tail also holds the cards of its work items' questions.
+  const lineNeeds = askLine?.needs;
+  const lineHeld = lineData?.held;
+  const tailCard = useMemo(
+    () => lineNeeds ? (
+      <>
+        <LineNeeds data={lineNeeds.data} error={lineNeeds.error} reload={lineNeeds.reload} held={lineHeld} />
+        {planCard}
+      </>
+    ) : planCard,
+    [lineNeeds?.data, lineNeeds?.error, lineNeeds?.reload, lineHeld, planCard],
+  );
+
   // Background-run cards in the transcript (v2-next N5), from the job store.
   // The transcript is only scanned for finished results when some job of this
   // session could still need a card, and the derived list keeps its identity
@@ -3953,10 +3979,10 @@ export function ChatPanel({
             planCard={
               routineRun && hasReportView(routineRun.run) ? <RoutineReportCard /> : askLine?.state === "stopped" && !running ? (
                 <>
-                  {planCard}
+                  {tailCard}
                   <StoppedCard send={sendFromUser} disabled={paused} />
                 </>
-              ) : planCard
+              ) : tailCard
             }
             backgroundCards={backgroundCards}
             insideLine={insideLine}

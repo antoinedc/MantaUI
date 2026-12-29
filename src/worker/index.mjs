@@ -32,6 +32,7 @@ import { createGit, runPath } from "./git.mjs";
 import { createApi, createLink } from "./link.mjs";
 import { createLoopback } from "./loopback.mjs";
 import { createFolderGit } from "./folderGit.mjs";
+import { createHealthReader } from "./health.mjs";
 import { installPack } from "./pack.mjs";
 import { createSecretFiles } from "./secrets.mjs";
 
@@ -352,7 +353,7 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
       clearTimer: (key) => clearTimeout(timers.get(key)),
       log: say,
     });
-    runner = createRunner({ core, engine, git, dir, now, fetchAttachment, sendLog, startEngine, secrets });
+    runner = createRunner({ core, engine, git, dir, now, fetchAttachment, sendLog, startEngine, secrets, ...(colocated ? {} : { readMachine: createHealthReader({ shared: cred.kind === "byo", home, now }) }) });
     await core.recover({ engine: survived ? "alive" : "lost" });
     subscribe();
     ready();

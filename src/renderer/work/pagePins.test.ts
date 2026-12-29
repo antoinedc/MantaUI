@@ -113,3 +113,32 @@ describe("endSpaceFromFrame: the page's answer about the room at its end", () =>
     for (const bad of [null, "x", [], {}, { endSpace: -1 }, { endSpace: 1001 }, { endSpace: 1.5 }, { endSpace: "3" }, { endSpace: NaN }, { endSpace: 3, pin: 1 }]) expect(endSpaceFromFrame(bad), JSON.stringify(bad)).toBeNull();
   });
 });
+
+describe("a screen (step 1b)", () => {
+  it("is accepted on a pin, also an empty one (nothing could be told)", () => {
+    expect(pinMessageFromFrame(pin({ screen: { state: "full", density: "Sold out" } }))).toMatchObject({ kind: "pin", pin: { screen: { state: "full", density: "Sold out" } } });
+    expect(pinMessageFromFrame(pin({ screen: {} }))).toMatchObject({ kind: "pin" });
+  });
+
+  it.each([
+    ["too long a value", { state: "x".repeat(81) }],
+    ["too long a name", { ["a".repeat(41)]: "x" }],
+    ["9 choices", Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`c${i}`, "v"]))],
+    ["a value that is not text", { state: 1 }],
+    ["a line break in a value", { state: "a\nb" }],
+    ["a list", ["full"]],
+    ["text", "full"],
+    ["null", null],
+  ])("drops the message for a screen with %s", (_name, screen) => expect(pinMessageFromFrame(pin({ screen }))).toBeNull());
+
+  it("a spot may say which choices could not be set: at most 8 names", () => {
+    const spot = (failed: unknown) => pinMessageFromFrame({ spot: { key: "note:1", x: 1, y: 2, failed } });
+    expect(spot(["state"])).toEqual({ kind: "spot", key: "note:1", x: 1, y: 2, failed: ["state"] });
+    for (const bad of [["State!"], [1], "state", Array.from({ length: 9 }, (_, i) => `c${i}`)]) expect(spot(bad)).toBeNull();
+  });
+
+  it("a mark on another screen is 'away', with no position", () => {
+    expect(pinMessageFromFrame({ placed: { results: [{ key: "note:1", how: "away" }] } })).toMatchObject({ results: [{ how: "away" }] });
+    expect(pinMessageFromFrame({ placed: { results: [{ key: "note:1", how: "away", x: 1, y: 1 }] } })).toBeNull();
+  });
+});

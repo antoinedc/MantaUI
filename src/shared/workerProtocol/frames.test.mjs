@@ -11,7 +11,7 @@ const clone = (x) => structuredClone(x);
 // Every row of Appendix A's table.
 const APPENDIX_A = [
   "hello", "welcome", "refuse", "ping", "pong", "claim", "offer", "accept", "decline", "start", "withdraw",
-  "job.state", "job.progress", "job.usage", "job.result", "job.cancel", "job.limits",
+  "job.state", "job.progress", "job.usage", "job.result", "job.cancel", "job.limits", "machine.health",
   "conv.open", "conv.prompt", "conv.abort", "conv.answer", "conv.status", "conv.part", "conv.child", "conv.ask",
   "watch", "unwatch", "conv.event", "conv.resync", "ack", "tool.call", "exec", "fs.read", "fs.list", "fs.grep",
   "pty.open", "pty.in", "pty.resize", "pty.close", "pty.out", "pty.attach", "worker.idle", "revoke",
@@ -22,7 +22,7 @@ test("the table has exactly the frame types of Appendix A, with the documented f
   const durable = Object.entries(FRAME_TYPES).filter(([, t]) => t.durable).map(([k]) => k).sort();
   assert.deepEqual(durable, ["accept", "conv.ask", "conv.child", "conv.part", "conv.status", "decline", "job.progress", "job.result", "job.state", "job.usage", "worker.idle"]);
   const ephemeral = Object.entries(FRAME_TYPES).filter(([, t]) => t.ephemeral).map(([k]) => k).sort();
-  assert.deepEqual(ephemeral, ["conv.event", "pty.out"]);
+  assert.deepEqual(ephemeral, ["conv.event", "machine.health", "pty.out"]);
   const rpc = Object.entries(FRAME_TYPES).filter(([, t]) => t.rpc).map(([k]) => k).sort();
   assert.deepEqual(rpc, ["exec", "fs.grep", "fs.list", "fs.read", "pty.attach", "pty.open", "tool.call"]);
   assert.equal(FRAME_TYPES.hello.dir, "W2C");

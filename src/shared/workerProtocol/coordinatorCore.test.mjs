@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createCoordinatorCore, memStore } from "./index.mjs";
+import { createCoordinatorCore, createJournal, createWorkerCore, memFs, memStore } from "./index.mjs";
 import { OFFER_PARAMS } from "./testkit.mjs";
 
 /** One worker holding one running task, on a store that can fail. */
-function rig() {
+function rig(more = {}) {
   const store = memStore();
   const log = [];
   const tx = store.tx;
@@ -13,7 +13,7 @@ function rig() {
   const id = () => String(++n).padStart(26, "0");
   const core = createCoordinatorCore({
     store: s, ulid: id, setTimer() {}, clearTimer() {}, now: () => 1, accept: { min: "1.0.0", max: "1.0.0" }, kinds: ["local"], desired: { build: "1.0.0", sha256: "", url: "" },
-    transmit: (w, f) => log.push(f.type), close: (w, code) => log.push(`close ${code}`), host: { pick: () => [], onResult() {}, callTool() {}, onPart: () => log.push("told") },
+    transmit: (w, f) => log.push(f.type), close: (w, code) => log.push(`close ${code}`), host: { pick: () => [], onResult() {}, callTool() {}, onPart: () => log.push("told"), ...more },
   });
   core.addWorker({ id: "w1", kind: "local" });
   const key = core.submit({ jobId: "j", attempt: 1, params: { ...OFFER_PARAMS, convId: "c" } });
@@ -152,5 +152,26 @@ test("a worker is offered only the new file places it says it knows", () => {
     core.offer(key, "w1");
     assert.equal(sent.find((f) => f.type === "offer").body.params.pack.length, want, String(knows));
     assert.equal(store.getRun(key).params.pack.length, 4, "the run keeps them all for a later worker");
+  }
+});
+
+test("a machine's health is told only for the run this machine holds now", () => {
+  const told = [];
+  const { core, conn } = rig({ onHealth: (key, health) => told.push([key, health]) });
+  const frame = (epoch) => ({ v: 1, type: "machine.health", id: String(900 + epoch).padStart(26, "0"), body: { jobId: "j", attempt: 1, epoch, health: { v: 1 } } });
+  core.onFrame(conn, frame(2)); // an earlier or unknown stay of the run
+  core.onFrame(conn, frame(1));
+  assert.deepEqual(told, [["j:1", { v: 1 }]]);
+});
+
+test("a worker sends its health only to a server that said it takes it", async () => {
+  for (const takes of [true, false]) {
+    const sent = [];
+    const journal = createJournal({ fs: memFs(), dir: "/j" });
+    await journal.load();
+    const worker = createWorkerCore({ journal, slots: 1, identity: {}, transmit: (f) => sent.push(f.type), perform() {}, fatal: assert.fail, setTimer() {}, clearTimer() {} });
+    await worker.onFrame({ type: "welcome", ack: 0, body: { reconcile: [], ...(takes ? { health: true } : {}) } });
+    worker.health({ jobId: "j", attempt: 1, epoch: 1, health: { v: 1 } });
+    assert.equal(sent.includes("machine.health"), takes);
   }
 });

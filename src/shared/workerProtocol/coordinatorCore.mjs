@@ -28,7 +28,7 @@ import { initialWorker, reduceWorker } from "./workerLinkReducer.mjs";
 export const runKey = ({ jobId, attempt }) => `${jobId}:${attempt}`;
 const CALL_KEEP_MS = 600000;
 const RESULT_RETRY_MS = 5000;
-const RUN_FRAMES = ["accept", "decline", "job.state", "job.progress", "job.usage", "job.result"];
+const RUN_FRAMES = ["accept", "decline", "job.state", "job.progress", "job.usage", "job.result", "machine.health"];
 const CONV_FRAMES = ["conv.part", "conv.status", "conv.ask"];
 const LIVE = ["assigned", "running"];
 /** The caller asked for something that can't travel: say so before a word of it is stored. */
@@ -264,7 +264,7 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
       }
       const reconcile = b.runs.map((r) => ({ jobId: r.jobId, attempt: r.attempt, epoch: r.epoch, action: mine(r) ? reconcileAction(store.getRun(runKey(r)).run, r) : "cancel" }));
       l.welcomed = true;
-      t.out.unshift({ workerId, d: draft("welcome", { ack: l.tracker.ack(), serverTime: now(), desired, accept, timers: { heartbeatMs: TIMERS.heartbeatMs, deadAfterMs: TIMERS.deadAfterMs, idleAfterMs: TIMERS.idleAfterMs }, reconcile }) });
+      t.out.unshift({ workerId, d: draft("welcome", { health: true, ack: l.tracker.ack(), serverTime: now(), desired, accept, timers: { heartbeatMs: TIMERS.heartbeatMs, deadAfterMs: TIMERS.deadAfterMs, idleAfterMs: TIMERS.idleAfterMs }, reconcile }) });
       for (const row of store.runsOf(workerId)) {
         onRun(t, row.key, { kind: "cmd", name: "resync" });
         if (row.limitsChanged && row.run.status !== "terminal") sendLimits(t, row);
@@ -339,6 +339,11 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
     } else if (f.type === "claim") offer(workerId, f.body.free);
     else if (f.type === "conv.event") {
       if (s === "ok" && holdsNow(workerId, store.getConv(f.body.convId))) tell("onEvent", f.body);
+    }
+    else if (f.type === "machine.health") {
+      // only the machine that has the task now
+      const run = s === "ok" && store.getRun(runKey(f.body)).run;
+      if (run && run.epoch === f.body.epoch && run.holders[run.epoch] === workerId) tell("onHealth", runKey(f.body), f.body.health);
     }
     else if (f.type === "tool.call") toolCall(workerId, l, f, s).catch((e) => log("error", `tool call ${f.body.path}: ${e?.stack ?? e}`));
   }

@@ -15,6 +15,7 @@ import { COULDNT_CHECK_COMMANDS, firstLine, redactCommandSecrets } from "../shar
 import { UNREACHABLE_GRACE_MS } from "../shared/workerProtocol/constants.mjs";
 import { BadInput } from "../shared/workerProtocol/frames.mjs";
 import { chunkPart, splitRecord } from "../shared/workerProtocol/records.mjs";
+import { addReading } from "./health.mjs";
 import { jobKey } from "../shared/workerProtocol/workerJobReducer.mjs";
 
 const run = promisify(execFile);
@@ -85,6 +86,7 @@ export function createRunner({
   sendLog = notGiven("sendLog"), // ({ jobId, attempt, file })
   startEngine = () => engine.start(), // the daemon's: it also saves how to find the engine and subscribes its events again
   secrets = null, // the task's secret files (secrets.mjs); none for a folder of the box itself, whose files are there
+  readMachine = null, // health.mjs; null beside the box, whose use isn't measured per task
   now = Date.now,
   log = (message) => console.log(`[runner] ${message}`),
   tickMs = 5000,
@@ -671,6 +673,7 @@ export function createRunner({
         const { path, baseSha } = await orAbort(git.checkout({ jobId, attempt, workdir: t.params.workdir }), signal);
         Object.assign(t, { path, baseSha });
         save(t);
+        await health(t); // the kill counter starts before the setup
         if (t.params.workdir.source !== "local") await setup(t, signal); // a folder of this box is taken as it is
         if (!signal?.aborted) await report(t.key, "prepared");
       } catch (e) {
@@ -800,7 +803,8 @@ export function createRunner({
       }
       if (signal?.aborted) return;
       const decided = jobOf(t.key)?.pending?.resultText;
-      await report(t.key, "finished", { git: { ...delivery, ...(uncommitted ? { uncommitted } : {}) }, complete, ...(decided ? {} : { resultText: t.lastText }) });
+      const machine = await health(t);
+      await report(t.key, "finished", { ...(machine ? { machine } : {}), git: { ...delivery, ...(uncommitted ? { uncommitted } : {}) }, complete, ...(decided ? {} : { resultText: t.lastText }) });
     },
   };
 
@@ -925,12 +929,13 @@ export function createRunner({
       l.lastProgressAt = now();
       if (e.kind === "toolStarted") {
         const timeoutMs = typeof e.input?.timeout === "number" && e.input.timeout > 0 ? e.input.timeout : null;
-        l.tools.set(e.callId, { startedAt: now(), timeoutMs, lastOutputAt: null });
+        l.tools.set(e.callId, { startedAt: now(), timeoutMs, lastOutputAt: null, shell: typeof e.input?.command === "string" });
         l.label = firstLine(redactCommandSecrets(e.input?.command ?? e.input?.filePath ?? ""), 80) || l.label;
       } else if (e.kind === "toolOutput") {
         const tool = l.tools.get(e.callId);
         if (tool) tool.lastOutputAt = now();
       } else if (e.kind === "toolEnded") {
+        if (l.tools.get(e.callId)?.shell) (l.ran ??= []).push(e.callId); // a kill is seen at the next reading, after the command ended
         l.tools.delete(e.callId);
         l.boundary?.();
         void track(checkpoint(t), `task ${t.key}: delivering`);
@@ -963,6 +968,30 @@ export function createRunner({
     l.shown = shown;
     l.progressAt = now();
     await emit("job.progress", { ...ids(t), at: now(), lastActivityAt: l.lastProgressAt, ...(l.label ? { label: l.label } : {}), ...(waiting.length ? { waiting: commandList(waiting) } : {}) });
+  }
+
+  const HEALTH_EVERY_MS = 60_000;
+  /** Reads the machine for a task; sends at the first reading, every minute, and at once after a memory kill. → the health, or null. */
+  async function health(t) {
+    if (!readMachine) return null;
+    // a reading is never worth the task's result: what fails is logged, and the server says the machine's last known figures
+    try {
+      const reading = await readMachine();
+      const l = liveOf(t.key);
+      const callIds = [...new Set([...(l.ran ?? []), ...[...l.tools].filter(([, tool]) => tool.shell).map(([id]) => id)])];
+      l.ran = [];
+      const r = addReading(t.health ?? null, reading, callIds, now());
+      t.health = r.kept;
+      save(t);
+      if (r.killed || l.healthAt === undefined || now() - l.healthAt >= HEALTH_EVERY_MS) {
+        l.healthAt = now();
+        core.health({ ...ids(t), health: r.health });
+      }
+      return r.health;
+    } catch (e) {
+      log(`task ${t.key}: the machine can't be read: ${clean(e)}`);
+      return null;
+    }
   }
 
   async function engineCheck() {
@@ -1000,6 +1029,7 @@ export function createRunner({
     const jobs = core.jobs();
     for (const t of [...tasks.values()]) {
       const state = jobs[t.key]?.status;
+      if (["preparing", "launching", "running", "pausing", "stopping"].includes(state)) await health(t);
       if ((state === "preparing" || state === "launching") && now() >= ceilingAt(t)) await report(t.key, "limit", { which: "ceiling" });
       else if (state === "running") {
         await judge(t.key);

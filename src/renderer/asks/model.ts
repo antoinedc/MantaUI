@@ -61,7 +61,7 @@ export function closingWords(a: Pick<AskLine, "state" | "dropped" | "line" | "mo
 
 /** The text box's words for a line's conversation. */
 export function linePlaceholder(a: Pick<AskLine, "state" | "question">): string {
-  if (a.question) return "Answer in your own words…";
+  if (a.question && !a.question.held) return "Answer in your own words…";
   if (a.state === "done" || a.state === "earlier") return "Write here to pick this up again…";
   return "Reply, or say what to change…";
 }

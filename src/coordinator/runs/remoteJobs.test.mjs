@@ -756,3 +756,10 @@ test("a rule about the box's home holds under both of its names", async () => {
   const rules = machineRules([{ permission: "read", pattern: "/home/me/.manta-secrets/*", action: "deny" }, { permission: "read", pattern: "~/x", action: "deny" }], "/home/me");
   assert.deepEqual(rules.map((r) => r.resource), ["/home/manta-worker/.manta-secrets/*", "/home/me/.manta-secrets/*", "~/x", "/home/manta-worker/x", "/home/me/x", "*"]);
 });
+
+test("a machine's health reaches the server under the run's key", async () => {
+  const { remote, calls, engine } = setup();
+  engine.remoteHealth = async (...a) => calls.push(["health", ...a]);
+  await remote.handlers.health({ key: "j1:3", health: { v: 1 } });
+  assert.deepEqual(calls, [["health", "j1:3", { v: 1 }]]);
+});

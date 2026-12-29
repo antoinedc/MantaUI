@@ -19,13 +19,13 @@ function plainText(text, agents, max = NOW_MAX) {
 }
 
 /** One run as a folded step: what it is, then its outcome. */
-function runLine(job, said, agents) {
+function runLine(job, said, agents, carried) {
   const what = plainText(said, agents) ?? "A step of the work";
   if (job.status === "running") return what;
   if (job.status === "queued") return `${what}: waiting to start`;
-  if (job.status === "failed") return `${what}: didn't finish`;
+  if (job.status === "failed") return `${what}: didn't finish${carried ? ", the chat carried on" : ""}`;
   if (job.status === "done") return `${what}: ${plainText(job.resultLine, agents, OUTCOME_MAX) ?? "done"}`;
-  return `${what}: ${job.status}`; // paused, stopped
+  return `${what}: ${job.status}${carried ? ", the chat carried on" : ""}`; // paused, stopped
 }
 
 const endedAt = (job) => job.finishedAt ?? job.createdAt ?? 0;
@@ -41,9 +41,15 @@ const endedAt = (job) => job.finishedAt ?? job.createdAt ?? 0;
  * @param {(sessionID: string) => string} deps.liveSession  where a conversation is now, after handoffs
  * @param {(sessionID: string) => Promise<{state: string, session?: {directory?: string}}>} deps.readSession
  * @param {() => Iterable<string>} [deps.runningSessions]  the conversations running a turn now
+ * @param {() => Map<string, object[]>} [deps.held]  ask id → the tracker's questions on its items (questions.mjs `heldByAsk`)
+ * @param {(sessionID: string) => Promise<boolean|null>} [deps.inBackground]  a command or subagent of the conversation still running
+ * @param {(sessionID: string, at: number) => Promise<boolean|null>} [deps.completedSince]  a turn of it ended well after `at`
  * @param {(project: string) => object[] | Promise<object[]>} [deps.finishes]  the finish sentences of the last 7 days, passed through
  */
-export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSession, readSession, runningSessions = () => [], finishes = () => [], now = Date.now }) {
+export function createAsksRead({
+  store, lineEnabled, publish, runs, card, liveSession, readSession, runningSessions = () => [], inBackground = async () => false, completedSince = async () => false, finishes = () => [],
+  held = () => new Map(), now = Date.now,
+}) {
   const folders = new Map(); // session -> {cwd, at}; the app reads the list on every change
 
   async function folderOf(sessionID) {
@@ -76,12 +82,24 @@ export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSe
     return null;
   }
 
-  async function view({ ask, mine, cards, family }, busy) {
-    const question = ask.state === "dropped" ? null : await openQuestion(cards);
+  /** Did the conversation that got this run's result complete a turn after it? null: couldn't tell. */
+  async function carriedOn(job) {
+    if (!UNFINISHED.has(job.status) || job.completionDelivery !== "delivered") return false;
+    return completedSince(liveSession(job.parentSessionID), job.finishedAt);
+  }
+
+  async function view({ ask, mine, cards, family }, busy, heldBy) {
+    const waits = heldBy.get(ask.id) ?? []; // (none for a dropped ask)
+    const card = ask.state === "dropped" ? null : await openQuestion(cards);
+    const question = card ?? (waits.length ? { id: waits[0].itemId, text: waits[0].question || waits[0].title, held: true } : null);
     const work = ask.work_session ? liveSession(ask.work_session) : null;
-    const running = busy.has(work) || mine.some((r) => r.job.status === "running");
+    let running = busy.has(work) || mine.some((r) => r.job.status === "running");
+    // Between turns the conversation may still wait for a command or subagent of its own.
+    const background = !running && work && ask.state === "open" ? await inBackground(work) : false;
+    running ||= background === true;
     const queued = mine.some((r) => r.job.status === "queued");
     const last = [...mine].sort((x, y) => endedAt(x.job) - endedAt(y.job)).at(-1)?.job;
+    const carried = new Map(await Promise.all(mine.map(async (r) => [r.job.id, await carriedOn(r.job)])));
 
     let state;
     if (question) state = "needs";
@@ -90,7 +108,8 @@ export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSe
     else if (running) state = "running";
     else if (ask.needs_text) state = "needs";
     else if (isWaiting(ask, now())) state = "waiting";
-    else if (!queued && UNFINISHED.has(last?.status)) state = "stopped";
+    // (what couldn't be read is never "didn't finish")
+    else if (!queued && UNFINISHED.has(last?.status) && background === false && carried.get(last.id) === false) state = "stopped";
     else if (!queued && ask.gave_up) state = "needs";
     else state = "waiting";
 
@@ -125,10 +144,11 @@ export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSe
       ...(ask.link ? { link: ask.link } : {}),
       movedAt: Math.max(ask.updated_at, ...mine.map((r) => endedAt(r.job))),
       ...(question ? { question } : {}),
+      ...(waits.length ? { held: waits.map((w) => w.itemId) } : {}),
       ...(state === "waiting" && isWaiting(ask, now()) && ask.wait_until ? { until: ask.wait_until } : {}),
       seen: ask.seen_at !== null,
       open: { sessionId: work ?? liveSession(ask.home_session), ...(messageId ? { messageId } : {}) },
-      runs: mine.map((r) => ({ id: r.job.id, line: runLine(r.job, r.said, agents), state: r.job.status })),
+      runs: mine.map((r) => ({ id: r.job.id, line: runLine(r.job, r.said, agents, carried.get(r.job.id) === true), state: r.job.status })),
     };
   }
 
@@ -166,7 +186,8 @@ export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSe
       const asks = new Map([...store.openAsks(project, -1), ...store.recentAsks(project, LIST_MAX)].map((a) => [a.id, a]));
       const gathered = [...asks.values()].map((a) => gather(a, jobs));
       const busy = new Set(runningSessions());
-      const views = await Promise.all(gathered.map((g) => view(g, busy)));
+      const heldBy = held();
+      const views = await Promise.all(gathered.map((g) => view(g, busy, heldBy)));
 
       const sessions = [...new Set(views.map((v) => v.open.sessionId))];
       const cwds = new Map(await Promise.all(sessions.map(async (sid) => [sid, await folderOf(sid)])));

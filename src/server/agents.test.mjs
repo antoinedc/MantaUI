@@ -5,7 +5,7 @@ import { CODE_OFF, HANDOFF_OFF } from "./autonomy.mjs";
 import { assertOpenChatRefusedCreatingNothing } from "./fixtures/agentOpenChatAssertions.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat, rename, copyFile, symlink } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat, rename, copyFile, symlink, utimes } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -2703,6 +2703,9 @@ test("scan: an edit, a rename-over, an added skill and a deletion all show on th
     const before = await f.engine.scan();
     // a hand edit in place
     await writeFile(f.agentFile, "---\nname: Dev\ndescription: Edited by hand.\n---\nNew prompt.\n");
+    // (two writes in a row can get the same timestamp: give the edit its own)
+    const later = new Date(Date.now() + 60_000);
+    await utimes(f.agentFile, later, later);
     const edited = await f.engine.scan();
     assert.equal(edited.entries[0].info.description, "Edited by hand.");
     assert.equal(edited.entries[0].body, "New prompt.");

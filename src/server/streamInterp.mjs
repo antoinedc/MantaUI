@@ -105,9 +105,10 @@ const ENDED_TOOLS_KEPT = 500; // per session, see releaseEndedTool
 // move entries are never shown). Ops are the three things an inbox event can do.
 // ---------------------------------------------------------------------------
 
-/** `Session.Inbox.User` (GET) or an `enqueued` event's `data.item` → the K2 item, else null (not a user item). */
+/** `Session.Inbox.User` (GET) or an `enqueued` event's `data.item` → the K2 item, else null (not something the user sent). */
 export function inboxItemFromV2(raw, { id, created } = {}) {
   if (!raw || typeof raw !== "object" || raw.type !== "user") return null;
+  if (raw.payload?.metadata?.askManta) return null; // Manta's words in a side chat: not the user's to edit or cancel
   const itemId = typeof id === "string" && id ? id : raw.id;
   if (typeof itemId !== "string" || !itemId) return null;
   const createdAt = Number.isFinite(raw.time?.created) ? raw.time.created : Number.isFinite(created) ? created : 0;

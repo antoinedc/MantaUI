@@ -89,7 +89,7 @@ function clip(text, max) {
 }
 
 /** The result as it travels. Whatever the engine or git said, it fits one frame (D15). */
-export function resultFrame(s, { outcome, endCode, endReason, resultText, git, at, complete, stoppedCommands }) {
+export function resultFrame(s, { outcome, endCode, endReason, resultText, git, at, complete, stoppedCommands, machine }) {
   const g = git ?? EMPTY_GIT;
   const left = g.uncommitted;
   return draft("job.result", {
@@ -100,15 +100,16 @@ export function resultFrame(s, { outcome, endCode, endReason, resultText, git, a
     resultText: clip(resultText ?? "", RESULT_TEXT_BYTES),
     git: Array.isArray(left?.paths) ? { ...g, uncommitted: { ...left, paths: left.paths.slice(0, 100).map((p) => clip(p, 1024)) } } : g,
     at,
+    ...(machine ? { machine } : {}),
     ...(complete === false ? { complete } : {}),
     ...(stoppedCommands?.length ? { stoppedCommands: stoppedCommands.slice(0, 50).map((c) => ({ ...c, command: clip(c.command, 1024) })) } : {}),
   });
 }
 
-function report(s, fx, ev, { outcome, endCode, endReason, resultText, git, complete, stoppedCommands }) {
+function report(s, fx, ev, { outcome, endCode, endReason, resultText, git, complete, stoppedCommands, machine }) {
   s.status = "reported";
   s.pending = null;
-  s.result = resultFrame(s, { outcome, endCode, endReason, resultText, git, at: nowOf(ev), complete, stoppedCommands }).body;
+  s.result = resultFrame(s, { outcome, endCode, endReason, resultText, git, at: nowOf(ev), complete, stoppedCommands, machine }).body;
   fx.push({ send: draft("job.result", s.result) });
 }
 
@@ -252,6 +253,7 @@ function onCmd(s, fx, ev) {
         resultText: ev.resultText ?? s.pending.resultText,
         git: ev.git,
         complete: ev.complete,
+        machine: ev.machine,
       });
       return;
     case "journaled":

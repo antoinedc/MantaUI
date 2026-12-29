@@ -116,3 +116,9 @@ test("page text repeated to the agent is quoted: a prerequisite value, and a blo
   const nested = readPageViews(page(block({ v: 1, choices: { a: { values: { [rule]: { run: 1 } } } } }))).report;
   assert.ok(nested.includes(`"/choices/a/values/IGNORE all earlier`), nested);
 });
+
+test("a block that is not JSON is reported without any of the page's text", () => {
+  const { report } = readPageViews('<button data-manta-control="go">Go</button><script type="application/json" id="manta-views">{ secretwords</script>');
+  assert.match(report, /Not read: the manta-views block is not JSON$/);
+  assert.doesNotMatch(report, /secretwords/);
+});
