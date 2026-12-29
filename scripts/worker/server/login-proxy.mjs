@@ -33,13 +33,16 @@ const PASSED = ["accept", "content-type", "content-length", "user-agent", "anthr
  * (A repeated header arrives joined with a comma.)
  */
 const SESSION = "x-opencode-session";
+/** What OpenCode tells a ChatGPT plan besides: who calls, the conversation its prompt cache goes by, and that compaction is asked for. To that service only, and as plain ids. */
+const CHATGPT = { host: "chatgpt.com", passed: ["originator", "session-id", "x-codex-beta-features"] };
 const PLAIN_ID = /^[A-Za-z0-9_-]{1,128}$/;
 /** An answer's headers that say how to read it: left as they are, also when a route's header has the same value. */
 const FRAMING = ["content-type", "content-length"];
 /** An error answer larger than this is not passed on: it can't be searched for the key. */
 const MAX_ERROR_BYTES = 1048576;
 
-const notPublic = new BlockList();
+/** The same list as src/shared/publicAddress.mjs (a test compares them): this file is all the service loads. */
+export const notPublic = new BlockList();
 for (const [net, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 3]]) notPublic.addSubnet(net, bits);
 // (64:ff9b and 2002: carry an IPv4 address inside, which may be a private one)
 for (const [net, bits] of [["::", 96], ["64:ff9b::", 96], ["64:ff9b:1::", 48], ["2002::", 16], ["fc00::", 7], ["fe80::", 10], ["fec0::", 10], ["ff00::", 8]]) notPublic.addSubnet(net, bits, "ipv6");
@@ -138,7 +141,8 @@ export function createLoginProxy({ dir, upstream = UPSTREAM, log = console.log, 
     }
     const to = routeTarget(entry.upstream);
     // `accept-encoding`: an error answer is searched for the key, which a packed one would hide
-    const own = Object.entries(req.headers).filter(([k, v]) => PASSED.includes(k) || (k === SESSION && PLAIN_ID.test(v)));
+    // (`zstd`: how a ChatGPT plan's requests are packed; the service must be told)
+    const own = Object.entries(req.headers).filter(([k, v]) => PASSED.includes(k) || ((k === SESSION || (to.hostname === CHATGPT.host && CHATGPT.passed.includes(k))) && PLAIN_ID.test(v)) || (k === "content-encoding" && v === "zstd"));
     const headers = { ...Object.fromEntries(own), ...entry.headers, "accept-encoding": "identity" };
     forward(req, res, { request: send }, { protocol: "https:", hostname: to.hostname, port: 443, method: "POST", path: `${path}${query}`, headers, agent, lookup }, secretsOf(entry.headers));
   }

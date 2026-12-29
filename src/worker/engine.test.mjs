@@ -60,6 +60,7 @@ test("a session of another provider's model waits until the engine lists it; Cla
 test("only a ChatGPT plan's model gets the placeholder login, once; another route removes it", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "manta-engine-"));
   let baseURL = "https://chatgpt.com/backend-api/codex";
+  let apiKey;
   let creds = [];
   const changes = [];
   const server = createServer((req, res) => {
@@ -69,7 +70,7 @@ test("only a ChatGPT plan's model gets the placeholder login, once; another rout
       const path = req.url.split("?")[0];
       if (req.method === "POST" && path === "/api/credential") changes.push(JSON.parse(body)), (creds = [{ id: "cred_1", integrationID: "openai", label: JSON.parse(body).label }]);
       if (req.method === "DELETE") changes.push(path), (creds = []);
-      res.end(JSON.stringify(path === "/api/model" ? { data: [{ providerID: "openai", id: "g", settings: { baseURL } }] } : path === "/api/credential" ? { data: creds } : { data: { model: { providerID: "openai", id: "g" } } }));
+      res.end(JSON.stringify(path === "/api/model" ? { data: [{ providerID: "openai", id: "g", settings: { baseURL, apiKey } }] } : path === "/api/credential" ? { data: creds } : { data: { model: { providerID: "openai", id: "g" } } }));
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -89,6 +90,13 @@ test("only a ChatGPT plan's model gets the placeholder login, once; another rout
   baseURL = "https://api.openai.com/v1";
   await start("ses_2");
   assert.deepEqual(changes.slice(1), ["/api/credential/cred_1"]);
+  // on a server of the user's own: the login proxy stands for ChatGPT, and knows the workspace by its own placeholder
+  [baseURL, apiKey] = ["http://127.0.0.1:8790/backend-api/codex", "manta-placeholder-of-this-workspace"];
+  await start("ses_3");
+  assert.equal(changes.at(-1).value?.access, "manta-placeholder-of-this-workspace");
+  baseURL = "http://127.0.0.1:8790/v1";
+  await start("ses_4");
+  assert.equal(changes.at(-1), "/api/credential/cred_1");
 });
 
 /** An engine that leaves a session it already has as it is, model included, as the real one does. → the calls that switch it. */

@@ -820,3 +820,27 @@ test("a route with anything but a public name, a plain path and sendable headers
   await assert.rejects(w.call("login a", `{"headers":"${KEY}`), (e) => !e.message.includes("MARKER"));
   assert.ok(!existsSync(join(w.paths.run, "a.json")));
 });
+
+test("the engine calls a route as it must from its first call on, and the Claude add-on takes none of it for Claude's", async (t) => {
+  const w = world(t);
+  await w.make();
+  await w.call("login a", JSON.stringify({ ...ROUTE, transport: "http", encoding: "zstd" }));
+  await w.call("start a", ENROL);
+  const { transport, encoding } = engineConfig(w).providers.acme.settings;
+  assert.deepEqual([transport, encoding], ["http", "zstd"]);
+  assert.doesNotMatch(w.dropIn("a"), /MANTA_CLAUDE_LOGIN_PROXY/);
+  for (const bad of [{ transport: "websocket" }, { encoding: "gzip" }]) await assert.rejects(w.call("login a", JSON.stringify({ ...ROUTE, ...bad })), /can't be used/);
+});
+
+test("a running workspace is never given a login for another address, only a renewed one for its own", async (t) => {
+  const w = world(t);
+  await w.make();
+  await w.call("login a", JSON.stringify(ROUTE));
+  await w.call("start a", ENROL);
+  const renewed = { ...ROUTE, headers: { authorization: "Bearer MARKER-RENEWED" } };
+  assert.equal((await w.call("login a", JSON.stringify(renewed))).login, true);
+  for (const next of [JSON.stringify({ ...ROUTE, domain: "other.example.com" }), JSON.stringify({ ...ROUTE, path: "/v2" }), "MARKER-TOKEN\n"]) {
+    assert.equal((await w.call("login a", next)).login, false);
+    assert.deepEqual([loginFileOf(w).upstream, loginFileOf(w).headers], ["https://models.example.com", renewed.headers]);
+  }
+});

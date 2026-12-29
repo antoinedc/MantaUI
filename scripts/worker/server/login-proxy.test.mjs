@@ -7,7 +7,8 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createLoginProxy, upstreamUrl } from "./login-proxy.mjs";
+import { createLoginProxy, upstreamUrl, notPublic } from "./login-proxy.mjs";
+import { notPublic as boxNotPublic } from "../../../src/shared/publicAddress.mjs";
 
 const listen = (server) => new Promise((r) => server.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${server.address().port}`)));
 
@@ -259,4 +260,32 @@ test("Claude's call takes the task's headers as before: the rule for routes is n
   const sent = { "x-opencode-session": "not.a plain:id", "x-other": "1" };
   await (await fetch(`${url}/v1/messages`, { method: "POST", headers: { authorization: "Bearer ph-a", ...sent }, body: "{}" })).text();
   assert.deepEqual([seen[0]["x-opencode-session"], seen[0]["x-other"]], ["not.a plain:id", "1"]);
+});
+
+test("a route is told that a body is zstd, and no other encoding", async (t) => {
+  const w = await routes(t);
+  for (const [value, passed] of [["zstd", "zstd"], ["gzip", undefined], ["zstd, gzip", undefined], ["https://mine.example", undefined]]) {
+    w.seen.length = 0;
+    await (await w.post("/api/v1/chat/completions", { ...bearer("a"), "content-encoding": value })).text();
+    assert.equal(w.seen[0].headers["content-encoding"], passed, value);
+  }
+});
+
+test("the proxy and the box refuse the same addresses", () => {
+  assert.ok(notPublic.rules.length > 0);
+  assert.deepEqual([...notPublic.rules].sort(), [...boxNotPublic.rules].sort());
+});
+
+test("what OpenCode tells a ChatGPT plan besides goes to that service only, as plain ids", async (t) => {
+  const w = await routes(t);
+  const extra = { originator: "opencode", "session-id": "ses_1", "x-codex-beta-features": "remote_compaction_v2" };
+  const passed = async (headers) => {
+    w.seen.length = 0;
+    await (await w.post("/v1/responses", { ...bearer("b"), ...headers })).text();
+    return Object.fromEntries(Object.keys(extra).filter((k) => k in w.seen[0].headers).map((k) => [k, w.seen[0].headers[k]]));
+  };
+  assert.deepEqual(await passed(extra), {});
+  w.route("b", { upstream: "https://chatgpt.com", path: "/v1/responses", headers: { authorization: `Bearer ${KEY}` } });
+  assert.deepEqual(await passed(extra), extra);
+  assert.deepEqual(await passed({ ...extra, "session-id": "https://mine.example" }), { originator: "opencode", "x-codex-beta-features": "remote_compaction_v2" });
 });

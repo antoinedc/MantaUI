@@ -218,14 +218,15 @@ export function createPlugin(args) {
       await recipe(set, projectId, repoDir);
       return set.plugin.prepare({ projectId, repoDir });
     },
-    /** A server's: → also `room`, how many more it takes now, and `taken`, the runs holding a place there. Throws when it is silent. */
+    /** A server's: → also `room`, how many more it takes now, `taken`, the runs holding a place there, and, asked with
+     * `route` (for a model other than Claude), `routes`: does its release know them. Throws when it is silent. */
     async capacity(projectId, server) {
       if (!server) return main.capacity(projectId);
       const set = setOf(server);
       const { machines } = await set.plugin.capacity(projectId);
-      const room = (await set.provider.room()).more;
+      const [{ more: room }, routes] = await Promise.all([set.provider.room(), server.route ? set.provider.knowsRoutes() : undefined]);
       const taken = Object.values(set.plugin.records()).filter((r) => r.state !== "paused").map((r) => r.runKey);
-      return { machines, spentUsd: 0, room, taken };
+      return { machines, spentUsd: 0, room, taken, ...(server.route ? { routes } : {}) };
     },
     admit(submission) {
       const { server, ...rest } = submission;

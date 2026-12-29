@@ -10,6 +10,8 @@ import { notPublic } from "../shared/publicAddress.mjs";
 export const PLACEHOLDER = "placeholder-replaced-at-the-edge";
 /** `stays`: the message is the one reason the task runs on the box; it names no secret, so it may be logged. */
 const stays = (why) => Object.assign(new Error(why), { stays: true });
+/** OpenCode's built-in gateways that put the key in a header of their own, whatever their package says (2.6.7). */
+const OWN_KEY_HEADER = { kong: "apikey", bifrost: "x-bf-vk" };
 const PROVIDERS = "@opencode/ai/providers/";
 /** A ChatGPT plan's one address (#440): plain requests only, compressed, as measured on a Freestyle machine. */
 const CHATGPT = { domain: "chatgpt.com", base: "/backend-api/codex" };
@@ -148,6 +150,7 @@ export async function resolveRoute(model, { models, outsideModels, apiKey, oauth
   const name = String(found.package ?? "").replace(PROVIDERS, "");
   const kind = String(found.package ?? "").startsWith(PROVIDERS) && Object.hasOwn(PACKAGES, name) ? PACKAGES[name] : null;
   if (!kind) throw stays(`its provider's package (${found.package}) can't be given to a machine`);
+  if (Object.hasOwn(OWN_KEY_HEADER, providerID)) throw stays(`its provider sends its key in a header of its own (${OWN_KEY_HEADER[providerID]}), which can't be replaced outside a machine`);
   if (providerID === "openai" && (await oauthToken(providerID))) return chatgptRoute(found, modelID, await chatgpt?.());
   if (await oauthToken(providerID)) throw stays("its provider is signed in with an account, not an API key");
   // (the account's key wins over the config's)

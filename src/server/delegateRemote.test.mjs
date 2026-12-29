@@ -1375,13 +1375,13 @@ test("workers off: a full box queues, and the record and the pass are as they we
 const CLAUDE = "anthropic/claude-sonnet-4-6";
 const MODELS = [{ providerID: "anthropic", id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" }, { providerID: "openai", id: "gpt-5", name: "GPT-5" }];
 
-/** The real coordinator side over a fake link: the user's own server, and Freestyle when `freestyle`. `machines.room`: the server's places. */
-function realRemote({ freestyle = false, limits = { machines: 0 } } = {}) {
+/** The real coordinator side over a fake link: the user's own server, and Freestyle when `freestyle`. `routes`: the server's release takes any provider's model. `machines.room`: the server's places. */
+function realRemote({ freestyle = false, routes = false, limits = { machines: 0 } } = {}) {
   const machines = { room: 0, submits: [], answers: [], prepared: [] };
   const remote = createRemoteJobs({
     link: {
       prepare: async (p) => (machines.prepared.push(p.server?.id ?? "freestyle"), { ready: true }),
-      capacity: async () => ({ room: machines.room, machines: limits.machines, spentUsd: 0 }),
+      capacity: async (_slug, server) => ({ ...(server?.route ? { routes } : {}), room: machines.room, machines: limits.machines, spentUsd: 0 }),
       submit: async (s) => (machines.submits.push(s), { ok: true, fresh: true }),
       holder: async () => null,
       remove: async () => ({ ok: true }),
@@ -1442,15 +1442,16 @@ for (const restarted of [false, true]) {
   });
 }
 
-test("box full: a waiting task that names another provider's model goes to a Freestyle machine, never to the user's own server", async () => {
-  const { w, machines } = fullRealBox({ freestyle: true });
-  machines.room = 1;
-  const res = await ask(w, { model: "openai/gpt-5", agent: "agent-dev" });
-  await w.engine.startQueued();
-  await settled();
-  assert.equal(w.job(res.job.id).place?.on, "machine", JSON.stringify(res));
-  assert.ok(!machines.prepared.includes("srv1"), "the server isn't asked");
-  assert.deepEqual(machines.submits.map((s) => [s.params.session.model, "server" in s]), [["openai/gpt-5", false]]);
+test("box full: a waiting task that names another provider's model goes to the user's own server, or past one on an older release to Freestyle", async () => {
+  for (const routes of [true, false]) {
+    const { w, machines } = fullRealBox({ freestyle: true, routes });
+    machines.room = 1;
+    const res = await ask(w, { model: "openai/gpt-5", agent: "agent-dev" });
+    await w.engine.startQueued();
+    await settled();
+    assert.equal(w.job(res.job.id).place?.on, "machine", JSON.stringify(res));
+    assert.deepEqual(machines.submits.map((s) => [s.params.session.model, s.server?.id]), [["openai/gpt-5", routes ? "srv1" : undefined]]);
+  }
 });
 
 test("box full: a tracker launch is answered as before", async () => {

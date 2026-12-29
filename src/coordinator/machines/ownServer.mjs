@@ -43,7 +43,7 @@ function loginInput(login) {
   try {
     const [provider, block] = Object.entries(login.config.providers)[0];
     const base = new URL(block.settings.baseURL).pathname.replace(/\/+$/, "");
-    input = JSON.stringify({ domain: login.domain, path: login.path, headers: login.headers, provider, base });
+    input = JSON.stringify({ domain: login.domain, path: login.path, headers: login.headers, provider, base, transport: block.settings.transport, encoding: block.settings.encoding });
     parseLogin(input);
   } catch {
     throw refused();
@@ -75,6 +75,7 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
     if (!answer?.ok) throw new Error(answer?.error ?? "the server gave no answer");
     return answer;
   }
+  const moved = new Set(); // workspaces whose login's address changed during a run: said once
   const checkLogin = (login) => void loginInput(login);
   const knowsRoutes = async () => (await verb(["list"])).knows?.includes("routes") === true;
   /** An older release could read a route as a Claude token, and send its key to Anthropic: it is never given one. */
@@ -86,7 +87,10 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
   const workspace = async (ref) => (await verb(["get", ref])).workspace;
   const loginTo = async (id, login) => {
     await checkTaken(login);
-    await verb(["login", id], loginInput(login));
+    return (await verb(["login", id], loginInput(login))).login !== false;
+  };
+  const loginToStart = async (id, login) => {
+    if (!(await loginTo(id, login))) throw new Error("the workspace still runs with another model's login");
   };
   const lifetime = (limitMs) => ["--limit-ms", String(Math.ceil(limitMs)), "--keep-ms", String(KEEP_MS)];
   const images = async () => (await verb(["list"])).images;
@@ -151,7 +155,7 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
       await checkTaken(login);
       await verb(["make", name, "--image", image, ...lifetime(limitMs)]);
       made(name);
-      await loginTo(name, login);
+      await loginToStart(name, login);
       return { id: name, kind: KIND };
     },
     async start(id, { url, code, workerId }) {
@@ -162,12 +166,16 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
       expiring();
     },
     async wake(id, { limitMs, login, ready }) {
-      await loginTo(id, login);
+      await loginToStart(id, login);
       ready();
       await verb(["wake", id, ...lifetime(limitMs)]);
     },
     extend: async (id, { limitMs }) => void (await verb(["wake", id, ...lifetime(limitMs)])),
-    login: loginTo,
+    async login(id, login) {
+      if (await loginTo(id, login)) return void moved.delete(id);
+      if (!moved.has(id)) log("warn", `workspace ${id}: its new login goes to another address, so it keeps the one it has`);
+      moved.add(id);
+    },
     async remove(ref) {
       const w = await workspace(ref);
       if (!w) return;

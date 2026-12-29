@@ -69,7 +69,7 @@ function machineDefinition({ prompt, ...meta }, home) {
 /** Takes the token, and every header value of a route (with and without its "Bearer "), out of a message. */
 const redact = (message, login) =>
   [login?.token, ...Object.values(login?.headers ?? {}).flatMap((v) => [v, v.replace(/^\w+ /, "")])].reduce((m, secret) => (secret ? m.replaceAll(secret, "[login]") : m), String(message));
-/** Claude's login is the box's seat; every other model goes by a route of its own (`modelRoute.mjs`), to Freestyle only. */
+/** Claude's login is the box's seat; every other model goes by a route of its own (`modelRoute.mjs`). */
 const isClaude = (model) => model.providerID === "anthropic";
 /** Where a login goes; "" for Claude's one address. */
 const addressOf = (login) => `${login.domain ?? ""}${login.path ?? ""}`;
@@ -331,13 +331,17 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     if (could.on !== "machine") return could;
     if (!slug) return { on: "box", why: "the folder is not a project" };
     const passed = views.filter((v) => v.state !== TAKES_NEW).map((v) => `${v.id}: ${v.reason ?? v.state}`);
-    // (a server whose update failed doesn't know routes yet: it would turn any model but Claude down)
-    const open = (v) => v.state === TAKES_NEW && (job.launch?.model?.providerID === "anthropic" || v.reason !== "update_failed");
-    for (const view of rankServers(views.filter(open).map((v) => ({ ...v, placing: placing.get(v.id)?.size ?? 0 })))) {
+    const route = !isClaude(job.launch.model);
+    for (const view of rankServers(views.filter((v) => v.state === TAKES_NEW).map((v) => ({ ...v, placing: placing.get(v.id)?.size ?? 0 })))) {
       const there = thereOf(view);
       const scored = `${view.id} (score ${view.score.toFixed(2)})`;
       try {
-        const [{ ready }, capacity] = await within(Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory, server: there }), link.capacity(slug, there)]), factsMs);
+        const [{ ready }, capacity] = await within(Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory, server: there }), link.capacity(slug, route ? { ...there, route } : there)]), factsMs);
+        // (nothing against the server: it takes Claude until it has updated itself)
+        if (route && !capacity.routes) {
+          passed.push(`${scored}: its release takes Claude only until it updates itself`);
+          continue;
+        }
         const placed = placeOnServer(job, { ...facts, snapshotReady: ready, room: roomFor(view, capacity, job.place?.key) });
         if (placed.on === "machine") {
           // (no await since the count: two launches can't both take the last place)
@@ -456,21 +460,22 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       const slug = await projectOf(job.parentDirectory);
       const model = job.launch?.model ?? { providerID: "anthropic" };
       const views = await seen();
-      const own = isClaude(model) ? await onServer(job, slug, true, views) : null;
-      if (own?.on === "machine") return "yes";
+      const own = await onServer(job, slug, true, views);
+      // a model no machine can reach would be taken out of its line, and refused, on every pass
+      const reachable = async () => isClaude(model) || currentLogin(job, model).then(() => true, () => false);
+      if (own?.on === "machine") return (await reachable()) ? "yes" : "no";
       // (a full or silent server holds up no line: the task runs on the box)
       if (own && s?.enabled !== true) return "no";
       const asTask = { ...job, launch: { model }, continues: null };
       const listed = placeRun(asTask, { settings: s, projectId: slug, snapshotReady: true, machines: 0, spentUsd: 0, baseExists: true });
       if (listed.on !== "machine") return "no";
-      // a model no machine can reach would be taken out of its line, and refused, on every pass
-      if (!isClaude(model) && !(await currentLogin(job, model).then(() => true, () => false))) return "no";
+      if (!(await reachable())) return "no";
       // a launch waits for this answer
       const asked = Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory }), link.capacity(slug)]);
       const [{ ready }, capacity] = await within(asked, factsMs);
       // "full" holds the whole line: not when only this project's machine is too large for what is left of the day
       if (!underLimits(capacity, s)) {
-        // (another provider's task can't use an own server: it must not stop the line before a Claude task that can)
+        // (an own server may turn only other providers' tasks down: such a task must not stop the line before a Claude task it takes)
         if (!isClaude(model) && views.length) return "no";
         return underLimits(await within(link.capacity(), factsMs), s) ? "no" : "full";
       }
@@ -483,7 +488,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
         const slug = await projectOf(directory);
         const options = { model, agent, permission, baseSha: baseCommit, text: prompt };
         const asTask = { ...job, launch: { ...job.launch, model } };
-        const own = isClaude(model) ? await onServer(asTask, slug, await commitHere(directory, baseCommit), await seen(), { claim: true }) : null;
+        const own = await onServer(asTask, slug, await commitHere(directory, baseCommit), await seen(), { claim: true });
         if (own?.on === "machine") return sentTo(job, own, toServer(job, own.server, submit(job, slug, options, late, longer, there, own.server)));
         if (own && settings()?.enabled !== true) return { accepted: false, why: own.why };
         const listed = recipeOf(settings(), slug);
@@ -511,16 +516,14 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
         const views = await seen();
         // the follow-up is judged by whoever holds the task's workspace
         const holder = views.length ? await link.holder(runOf(job.place.key).jobId) : null;
-        const claude = isClaude(job.launch.model);
         if (holder && holder !== "freestyle") {
-          if (!claude) return { accepted: false, why: "its model can't go to your own server" };
           const view = views.find((v) => v.id === holder);
           if (!view) return { accepted: false, why: "its server was removed" };
           const why = takesFollowUp(view) ? null : view.reason === "not_isolated" ? UNSAFE_SERVER : `its server takes no task now (${view.reason ?? view.state})`;
           return submit(job, slug, options, late, longer, there, { ...thereOf(view), ...(why ? { refuse: why } : {}) });
         }
         // nobody holds it any more: placed as a new task would be
-        const own = holder || !claude ? null : await onServer(job, slug, await commitHere(directory, tip), views, { claim: true });
+        const own = holder ? null : await onServer(job, slug, await commitHere(directory, tip), views, { claim: true });
         if (own?.on === "machine") return sentTo(job, own, toServer(job, own.server, submit(job, slug, options, late, longer, there, own.server)));
         if (!recipeOf(settings(), slug)) return { accepted: false, why: own?.why ?? "the project is not listed" };
         return submit(job, slug, options, late, longer, there);

@@ -841,15 +841,42 @@ test("a route is submitted as it is, and its config goes with the pack", async (
   assert.deepEqual(sent.packSources.config, ROUTE.config);
 });
 
-test("a route never reaches an own server: not the one holding the task, and not as a new place for it", async () => {
-  const servers = async () => [view("srv1")];
-  const open = { prepare: async () => ({ ready: true }), capacity: async () => ({ room: 1, machines: 0, spentUsd: 0 }) };
-  const held = setup({ ...open, holder: async () => "srv1" }, { loginFor: async () => ROUTE, servers });
-  assert.deepEqual(await held.remote.nextRound(followUp(), { text: "again" }), { accepted: false, why: "its model can't go to your own server" });
-  assert.equal(held.calls.some(([n]) => n === "submit"), false);
-  const free = setup({ ...open, holder: async () => null }, { loginFor: async () => ROUTE, servers });
-  assert.equal((await free.remote.nextRound(followUp(), { text: "again" })).accepted, true);
-  assert.equal("server" in free.calls.find(([n]) => n === "submit")[1], false);
+const other = { ...job, launch: { model: OTHER } };
+/** Servers that say whether their release knows routes; Claude's capacity is asked without the question. */
+const knowing = (knows) => ({ capacity: async (_slug, server) => ({ room: 1, machines: 0, spentUsd: 0, ...(server?.route ? { routes: knows(server.id) } : {}) }) });
+
+test("any provider's task goes to an own server, from the queue, at launch and in a follow-up, its route with it", async () => {
+  const w = withServers(() => [view("a")], { link: knowing(() => true), loginFor: async () => ROUTE });
+  assert.equal(await w.remote.room(other), "yes");
+  assert.equal((await w.remote.launch(other, { ...opts, model: OTHER })).accepted, true);
+  assert.deepEqual(w.sent, [{ id: "a", address: "https://box.example" }]);
+  for (const holder of ["a", null]) {
+    const calls = [];
+    const f = withServers(() => [view("a")], { holder, link: { ...knowing(() => true), submit: async (s) => (calls.push(s), { ok: true }) }, loginFor: async () => ROUTE });
+    assert.equal((await f.remote.nextRound(followUp(), { text: "again" })).accepted, true);
+    assert.deepEqual([calls[0].server.id, calls[0].login], ["a", ROUTE], String(holder));
+  }
+});
+
+test("a server on an older release is passed over for other providers, takes Claude, and nothing counts against it", async () => {
+  const w = withServers(() => [view("old"), view("new", { running: 5 })], { link: knowing((id) => id === "new"), loginFor: async () => ROUTE });
+  await w.remote.launch(other, { ...opts, model: OTHER });
+  await w.remote.launch(task, opts);
+  assert.deepEqual(w.sent.map((s) => s.id), ["new", "old"]);
+  assert.deepEqual(w.counted, [["new", true], ["old", true]]);
+  const alone = withServers(() => [view("old")], { link: knowing(() => false), loginFor: async () => ROUTE });
+  assert.equal(await alone.remote.room(other), "no");
+  assert.equal(await alone.remote.room(task), "yes", "the Claude task behind it");
+  assert.match((await alone.remote.launch(other, { ...opts, model: OTHER })).why, /takes Claude only until it updates itself/);
+  assert.deepEqual(alone.counted, []);
+});
+
+test("a model that can't leave the box is not taken out of the queue for an own server", async () => {
+  const stays = async () => Promise.reject(Object.assign(new Error("why it stays"), { stays: true }));
+  const w = withServers(() => [view("a")], { link: knowing(() => true), loginFor: stays });
+  assert.equal(await w.remote.room(other), "no");
+  assert.deepEqual(await w.remote.launch(other, { ...opts, model: OTHER }), { accepted: false, why: "why it stays" });
+  assert.deepEqual([w.sent, w.counted], [[], []]);
 });
 
 test("a running machine gets new header values, never a new address; the reason is logged once", async () => {

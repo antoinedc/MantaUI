@@ -171,7 +171,7 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
     "POST /prepare": ofPlugin("prepare", async (plugin, req) => plugin.prepare(await readJson(req))),
     "GET /capacity": ofPlugin("capacity", (plugin, req) => {
       const query = new URL(req.url, "http://x").searchParams;
-      const server = query.has("server") ? { id: query.get("server"), address: query.get("address") } : undefined;
+      const server = query.has("server") ? { id: query.get("server"), address: query.get("address"), ...(query.has("route") ? { route: true } : {}) } : undefined;
       return plugin.capacity(query.get("projectId") ?? undefined, server);
     }),
     "GET /holder": ofPlugin("holder", (plugin, req) => ({ holder: plugin.holder(new URL(req.url, "http://x").searchParams.get("jobId")) })),
