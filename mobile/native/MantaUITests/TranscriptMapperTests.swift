@@ -176,9 +176,14 @@ final class TranscriptMapperTests: XCTestCase {
 
     // MARK: - Side chats: the passed-on row, the steps and the links
 
+    private func call(_ messageID: String, _ tool: String, output: String = "ok") -> OpencodePart {
+        ToolActivity.makeToolPart(id: "\(messageID):call", messageID: messageID, callID: "\(messageID):call", tool: tool,
+                                  status: "completed", input: [:], output: output)
+    }
+
     func testThePassedOnRowEndsThePreviousRepliesStepsLine() {
-        let before = assistant("a1", parts: [tool("a1", id: "t1", "bash", input: ["command": .string("ls")])])
-        let after = assistant("a2", parts: [tool("a2", id: "t2", "bash", input: ["command": .string("pwd")])])
+        let before = assistant("a1", parts: [call("a1", "bash")])
+        let after = assistant("a2", parts: [call("a2", "bash")])
         let blocks = ReplySteps.collapse(map([user("u1", "go"), before, brief("u2"), after]), running: false,
                                          make: ReplyStepsCache().steps(for:))
         let kinds = blocks.compactMap { block -> String? in
@@ -194,8 +199,7 @@ final class TranscriptMapperTests: XCTestCase {
     func testStepRowsNeitherCollideNorChangeAcrossLoadingEarlierWhileAStepFinishes() {
         let all = (0..<200).map { i -> OpencodeMessage in
             if i == 20 || i == 150 {
-                return assistant("m\(i)", parts: [tool("m\(i)", id: "t\(i)", "delegate",
-                                                       input: [:], metadata: ["jobId": .string("job_\(i)")])])
+                return assistant("m\(i)", parts: [call("m\(i)", "delegate", output: "Started job job_\(i)")])
             }
             return i % 2 == 0 ? assistant("m\(i)", parts: [text("m\(i)", "Same words")]) : user("m\(i)", "Same words")
         }

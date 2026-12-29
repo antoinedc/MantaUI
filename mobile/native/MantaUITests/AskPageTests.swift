@@ -151,7 +151,7 @@ final class AskPageTests: XCTestCase {
 
     private func message(_ id: String, _ role: String, extra: String = "", job: String? = nil) throws -> OpencodeMessage {
         let part = job.map {
-            #"{"type":"tool","id":"\#(id)-t","messageID":"\#(id)","tool":"delegate","state":{"metadata":{"jobId":"\#($0)"}}}"#
+            #"{"type":"tool","id":"\#(id)-t","messageID":"\#(id)","tool":"delegate","state":{"output":"Started job \#($0)"}}"#
         } ?? #"{"type":"text","id":"\#(id)-p","messageID":"\#(id)","text":"Invented words"}"#
         let json = #"{"info":{"id":"\#(id)","sessionID":"s","role":"\#(role)"\#(extra)},"parts":[\#(part)]}"#
         return try JSONDecoder().decode(OpencodeMessage.self, from: Data(json.utf8))
