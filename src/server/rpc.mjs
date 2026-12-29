@@ -832,7 +832,8 @@ export function buildHandlers({
   // After the message was accepted: a save that fails is logged, since failing the call would have the client send it again.
   async function saveFilledModel(sessionId, model) {
     try {
-      await handlers["model-prefs:set"]({ sessionId, selection: model });
+      // seed, not set: a model the user picked while the message was being sent stays
+      await handlers["model-prefs:seed"]({ sessions: { [sessionId]: model } });
     } catch (e) {
       console.warn(`[default-model] couldn't save the model of ${sessionId}: ${e?.message ?? e}`);
     }

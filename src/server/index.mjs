@@ -108,7 +108,7 @@ import { createSyncState } from "./syncState.mjs";
 import { createTopologyPersister } from "./topology.mjs";
 import { createStreamInterpreter } from "./streamInterp.mjs";
 import { createContextModelResolver } from "./sessionContext.mjs";
-import { loadModelPrefs, getModelPrefs, setModelPrefs } from "./modelPrefs.mjs";
+import { loadModelPrefs, getModelPrefs, seedModelPrefs } from "./modelPrefs.mjs";
 import { createDefaultModelKeeper } from "./defaultModel.mjs";
 import { createModelChoice, MODELS_UNAVAILABLE } from "./modelChoice.mjs";
 import { createCommandCorrelator, createOriginStore } from "./commandOrigins.mjs";
@@ -752,6 +752,7 @@ reconcileSummaryModelAtBoot();
 
 // The default model is set as soon as one can be used, and never moved afterwards (defaultModel.mjs).
 const defaultModelKeeper = createDefaultModelKeeper({
+  whenListSettled: () => oc.whenModelListSettled(),
   listModels: () => oc.listModels({}, { strict: true }),
   configGet: () => local.configGet(),
   configUpdate: async (patch) => {
@@ -762,8 +763,8 @@ const defaultModelKeeper = createDefaultModelKeeper({
   },
   opencodeDefault: () => oc.getDefaultModel(),
   getModelPrefs: () => getModelPrefs(),
-  saveModel: async (sessionId, selection) => {
-    await setModelPrefs({ sessionId, selection }, { publish: (evt) => bus.publish(evt) });
+  seedModelPrefs: async (input) => {
+    await seedModelPrefs(input, { publish: (evt) => bus.publish(evt) });
     contextModels.invalidatePrefs();
   },
   listChatSessions: async () =>

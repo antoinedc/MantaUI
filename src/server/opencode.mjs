@@ -2724,6 +2724,8 @@ let providersGen = 0;
 let providersNow = () => Date.now();
 /** When opencode last restarted/reloaded (opens the PROVIDERS_RESTART_GRACE_MS window). */
 let providersRestartAt = -Infinity;
+/** When this process started: after an update or a reboot, opencode started with it. */
+let providersStartedAt = Date.now();
 /** Whether the current grace window has already logged a refused read. */
 let providersRestartWarned = false;
 /** The longest one catalogue read waits for opencode: every caller shares it, so a silent request would hold them all (#422). */
@@ -2751,9 +2753,24 @@ export function invalidateProvidersCache({ restarted = false, removed = false } 
   if (removed) providersRestartAt = -Infinity;
 }
 
-/** Test-only: drop the snapshot and any in-flight read; optionally inject the clock and the read limit. */
-/** @param {{ now?: () => number, readTimeoutMs?: number }} [opts] */
-export function _resetProvidersCacheForTests({ now, readTimeoutMs = PROVIDERS_READ_TIMEOUT_MS } = {}) {
+/**
+ * How long until the model list can be taken as complete, 0 when it can. A just-started opencode lists providers before their
+ * sign-ins and plugins have loaded, so a list read within the restart grace (of this server's start, or of an opencode
+ * restart or reload) may be partial. For a reader whose answer is SAVED for good.
+ */
+export function modelListSettlesInMs() {
+  return Math.max(0, Math.max(providersStartedAt, providersRestartAt) + PROVIDERS_RESTART_GRACE_MS - providersNow());
+}
+
+/** Resolves once the model list can be taken as complete (see `modelListSettlesInMs`). Await it before reading the list. */
+export async function whenModelListSettled({ sleep = (ms) => new Promise((r) => setTimeout(r, ms).unref()) } = {}) {
+  for (let ms = modelListSettlesInMs(); ms > 0; ms = modelListSettlesInMs()) await sleep(ms);
+}
+
+/** Test-only: drop the snapshot and any in-flight read; optionally inject the clock, the start time and the read limit. */
+/** @param {{ now?: () => number, startedAt?: number, readTimeoutMs?: number }} [opts] */
+export function _resetProvidersCacheForTests({ now, startedAt = -Infinity, readTimeoutMs = PROVIDERS_READ_TIMEOUT_MS } = {}) {
+  providersStartedAt = startedAt;
   providersReadTimeoutMs = readTimeoutMs;
   providersSnapshot = null;
   providersInFlight = null;

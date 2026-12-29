@@ -4,6 +4,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createDefaultModelKeeper, createSessionModelResolver } from "./defaultModel.mjs";
+import { seedModelPrefs } from "./modelPrefs.mjs";
 
 const opus = { providerID: "anthropic", id: "claude-opus", status: "active" };
 const sonnet = { providerID: "anthropic", id: "claude-sonnet", status: "active" };
@@ -12,14 +13,15 @@ const gptFast = { providerID: "openai", id: "gpt-fast", status: "active" };
 const MODELS = [opus, sonnet, gpt, gptFast];
 const ref = (m) => ({ providerID: m.providerID, modelID: m.id });
 
-function keeper({ config = {}, models = MODELS, recents = [], sessions = {}, chats = [], replies = {}, own = ref(opus) } = {}) {
+function keeper({ config = {}, models = MODELS, recents = [], sessions = {}, chats = [], replies = {}, own = ref(opus), whenListSettled = async () => {} } = {}) {
   const writes = [];
   const saved = [];
   const state = { config: { ...config } };
   const k = createDefaultModelKeeper({
+    whenListSettled,
     listModels: async () => {
       if (models instanceof Error) throw models;
-      return models;
+      return typeof models === "function" ? models() : models;
     },
     configGet: async () => state.config,
     configUpdate: async (patch) => {
@@ -28,8 +30,17 @@ function keeper({ config = {}, models = MODELS, recents = [], sessions = {}, cha
       return state.config;
     },
     opencodeDefault: async () => own,
-    getModelPrefs: async () => ({ sessions, recents }),
-    saveModel: async (id, selection) => void saved.push([id, selection]),
+    getModelPrefs: async () => ({ sessions: { ...sessions }, recents }),
+    seedModelPrefs: (input) =>
+      seedModelPrefs(input, {
+        load: () => ({ sessions, recents: [] }),
+        save: async (next) => {
+          for (const id of Object.keys(input.sessions)) {
+            const { providerID, modelID } = next.sessions[id];
+            saved.push([id, { providerID, modelID }]);
+          }
+        },
+      }),
     listChatSessions: async () => chats,
     lastReplyModel: async (id) => {
       if (replies[id] instanceof Error) throw replies[id];
@@ -77,10 +88,39 @@ describe("the default model is kept set", () => {
     assert.deepEqual(h.saved, []);
   });
 
-  test("no connected model: nothing is written", async () => {
+  test("an empty list writes nothing and rejects, so the caller asks again", async () => {
     const h = keeper({ models: [] });
-    await h.k.ensure();
+    await assert.rejects(h.k.ensure(), /no model is listed/);
     assert.deepEqual(h.writes, []);
+  });
+
+  test("nothing is read or written until the list has settled: a partial list never decides", async () => {
+    let settle;
+    const settled = new Promise((r) => (settle = r));
+    let list = [gpt];
+    const h = keeper({ models: () => list, recents: [ref(sonnet)], own: ref(gpt), whenListSettled: () => settled });
+    const run = h.k.ensure();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(h.writes, []);
+    list = MODELS;
+    settle();
+    await run;
+    assert.deepEqual(h.writes, [{ defaultModel: ref(sonnet) }]);
+  });
+
+  test("a model the user picked while the chats were being read is not overwritten", async () => {
+    const sessions = {};
+    const replies = {
+      get s1() {
+        sessions.s1 = ref(opus);
+        return ref(gpt);
+      },
+    };
+    const h = keeper({ chats: ["s1"], sessions, replies });
+    // the pick lands after the keeper read the saved choices
+    await h.k.ensure();
+    assert.deepEqual(sessions.s1, ref(opus));
+    assert.deepEqual(h.saved, []);
   });
 
   test("open chats keep the model they run on before the default appears; chosen ones are untouched", async () => {
