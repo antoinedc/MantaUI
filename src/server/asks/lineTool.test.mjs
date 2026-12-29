@@ -563,7 +563,7 @@ test("a line where nothing has started is named once, and the note says to finis
   w.clock += 3 * HOUR;
   assert.equal(
     await w.tool.noteFor("ses_main"),
-    `Lines where nothing has started (\`finish\` one that is already done; else start it, or do the work and keep it with now; or say why not with wait or needs):\n- ${ask}: Small thing`,
+    `Lines where nothing has started (\`finish\` one that is already done; else start it, or do the work and keep it with now; or say why not with wait or needs; a decision of theirs goes on a question card):\n- ${ask}: Small thing`,
   );
 });
 
@@ -586,10 +586,12 @@ test("a sentence that asks for a decision is told from an action outside the con
     "Approve the flyer layout", "approve it or send notes", "Say which colour you want", "Choose a delivery day", "Please decide on the price",
     "Pick a logo", "Answer the two points above", "Confirm the opening hours", "Look at the flyer and approve it", "Read the draft and say if it works",
     "Tell me the price, say whether to print", "Open the draft and choose a title",
+    "Give the go-ahead for the release", "Your go ahead to publish", "Tell me which logo to use", "Let me know whether to print",
+    "Let me know if the price is right", "Select a delivery day",
   ]) assert.equal(asksDecision(what), true, what);
   for (const what of [
     "Sign in to the card provider", "Plug in the phone", "Upload the approved logo", "Wake the laptop", "Pick up the new till at the counter",
-    "Send the signed form to the bank",
+    "Send the signed form to the bank", "Sign in on your phone", "Pick up the parcel",
   ]) assert.equal(asksDecision(what), false, what);
 });
 

@@ -17,7 +17,7 @@ const GIVE_UP_MS = 15 * 60 * 1000; // after the last try, for its reply to say s
 const PICKS_MAX = 2;
 const LEAD_APART_MS = 2 * 60 * 60 * 1000; // between two pick-up messages to one main conversation: a long one is costly to wake
 const READING_MS = 2 * 60 * 60 * 1000; // as in lineTool.mjs: a reading pending for longer is stuck
-const PICK_DO = "continue it; `finish` it if it is done the way its project delivers, as the project's own instructions say (merged, where merging is the delivery; live, where it must be live), even if the user may still want to try it; say what it waits for with ask_line `wait`; say the one thing only the user can do with `needs`; or `drop` it if it was cancelled.";
+const PICK_DO = "continue it; `finish` it if it is done the way its project delivers, as the project's own instructions say (merged, where merging is the delivery; live, where it must be live), even if the user may still want to try it; say what it waits for with ask_line `wait`; say the one thing only the user can do with `needs` (a decision of theirs goes on a question card); or `drop` it if it was cancelled.";
 // The synthetic that carries a pick-up into a main conversation: no transcript mapper draws it (opencodeV2.mjs).
 const PICK_UP = { source: "manta", manta: { kind: "pick-up" } };
 const UNTIL = /^(\d{4}-\d{2}-\d{2})(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/;
@@ -37,6 +37,9 @@ export function askOfSession(store, thread, sessionID) {
   }
   return null;
 }
+
+/** Where the checker keeps its last check of a line (checker/queue.mjs). `card`: it sent the line back for a missing question card. */
+export const checkKey = (askId) => `ask:check:${askId}`;
 
 const clearedKey = (sid) => `ask:cleared:${sid}`;
 
@@ -613,7 +616,10 @@ export function createAskWork({
   ].join("\n");
   const leadPicked = (session) => `ask:pickedLead:${session}`;
 
-  /** One message for all the lines given that `session`, a main conversation, leads; at most one every two hours, and only while idle. */
+  /**
+   * One message for all the lines given that `session`, a main conversation, leads; at most one every two hours, and only while idle.
+   * A line sent back for a missing card goes alone, so a card asked in the reply has one certain line (ties.mjs); the others wait.
+   */
   async function pickUpLead(session, lines, unread) {
     // A message of one of their projects is still being read: it may be about any of them.
     if (lines.some(({ line }) => unread.has(line.project_slug))) return;
@@ -623,12 +629,14 @@ export function createAskWork({
     if (state === "missing") return lines.forEach(({ line }) => giveUp(line));
     if (state !== "found") return;
     handle.tx(() => {
-      const due = lines.filter(({ line }) => unchanged(line));
+      let due = lines.filter(({ line }) => unchanged(line));
       if (!due.length) return;
+      const alone = due.find(({ line }) => value(checkKey(line.id))?.card);
+      if (alone) due = [alone];
       for (const { line } of due) store.picked(line.id);
       keep(leadPicked(session), now());
       const ids = due.map(({ line }) => line.id);
-      enqueue([prompt(ids[0], pickText(due.map((d) => asked(d.line, d.reason))), { kind: "lead", session, lines: ids, metadata: PICK_UP })]);
+      enqueue([prompt(ids[0], pickText(due.map((d) => asked(d.line, d.reason))), { kind: "lead", session, lines: ids, metadata: { ...PICK_UP, manta: { ...PICK_UP.manta, lines: ids } } })]);
     });
   }
 

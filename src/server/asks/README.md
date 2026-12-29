@@ -68,6 +68,8 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
 - Picking up a line that stands still (`work.mjs`). `pickUp([{line, reason}])` asks each line's conversation to get it moving: its own, or
   ONE message per main conversation with all its lines, at most one every two hours, only while it is idle and no message of the project is
   being read. That message is posted as a task's result is: no app shows it, and what its reply launches is tied to no line (`ties.mjs`).
+  A pick-up into a main conversation names its lines in its metadata, and a line the checker sent back for a missing card goes in a
+  message of its own, so a card asked in that reply has one certain line.
   It leaves out a line with work, a question card or a prompt on its way, counts each try in the transaction that queues it, and
   hands a line whose conversation is gone to the user. The sweep is its safety net: an open line with no `needs` and no wait still due, after
   two hours without movement, then two hours later; 15 minutes after the second try it shows under Needs you ("Manta couldn't get this
@@ -84,7 +86,8 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   working conversations of open lines.
 - `ties.mjs`: what a main conversation makes names no line. `tieLoose(session)` fills the rows that hold none, when an untied task is
   announced and at each turn end, from the user messages that reply answers (`message`) and the task results that started it (`result`),
-  counted together. A line backed by results alone (`result`) was itself inferred, so it carries only to the same work (`carries`): a task on
+  counted together. For a question card only, a pick-up that started the reply counts as the lines it names; for everything else it
+  leads to no line. A line backed by results alone (`result`) was itself inferred, so it carries only to the same work (`carries`): a task on
   the same item as a task already on that line, started from its branch (`branchedFrom`, asked for by name), or whose brief names its branch (not a single
   plain word), commit, job id or session id; an item only when its own tasks are on that line and no other. The brief is what Manta wrote
   (`taskBrief ?? prompt` on the job record; with the record gone only the same item counts), never the stored prompt, which holds recent chat.
