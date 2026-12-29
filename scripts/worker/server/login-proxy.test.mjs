@@ -101,3 +101,112 @@ test("started as the service starts it (through the `current` link, on the socke
   const res = await fetch(`${url}/x`, { method: "POST", signal: AbortSignal.timeout(10_000) });
   assert.equal(res.status, 404);
 });
+
+// ---- model routes: any provider, with its own path and headers ----
+
+const PUBLIC = [{ address: "93.184.216.34", family: 4 }];
+const KEY = "MARKER-KEY-1234567890";
+
+/** The proxy with its two ways out stood in: what it would send is recorded, and answered by a server on this machine. */
+async function routes(t, answer = (req, res) => res.end("ok"), { addresses = PUBLIC, real = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "manta-proxy-route-"));
+  const seen = [];
+  const sent = [];
+  const logs = [];
+  const upstream = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const c of req) body += c;
+    seen.push({ url: req.url, headers: req.headers, body });
+    await answer(req, res);
+  });
+  const up = new URL(await listen(upstream));
+  const send = (options, onAnswer) => {
+    sent.push(options);
+    return http.request({ ...options, protocol: "http:", hostname: "127.0.0.1", port: up.port, agent: undefined, lookup: undefined }, onAnswer);
+  };
+  const resolve = (host, options, done) => done(null, addresses);
+  const proxy = createLoginProxy({ dir, log: (l) => logs.push(l), resolve, ...(real ? {} : { send }) });
+  const url = await listen(proxy);
+  t.after(() => {
+    for (const s of [proxy, upstream]) (s.closeAllConnections(), s.close());
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const route = (name, entry) => writeFileSync(join(dir, `${name}.json`), JSON.stringify({ placeholder: `ph-${name}`, ...entry }));
+  route("a", { upstream: "https://models.example.com", path: "/api/v1/chat/completions", headers: { authorization: `Bearer ${KEY}`, "x-team": "MARKER-TEAM-42" } });
+  route("b", { upstream: "https://other.example.org", path: "/v1/responses", headers: { authorization: "Bearer MARKER-OTHER-KEY", "chatgpt-account-id": "MARKER-ACCOUNT" } });
+  route("c", { upstream: "https://claude.example.net", path: "/v1/messages", headers: { "x-api-key": "MARKER-ANTHROPIC-KEY" } });
+  const post = (path, headers, body = '{"a":1}') => fetch(`${url}${path}`, { method: "POST", headers, body, redirect: "manual" });
+  return { dir, seen, sent, logs, route, post };
+}
+
+const bearer = (name) => ({ authorization: `Bearer ph-${name}` });
+
+test("a route is passed to its own upstream and path, with the route's headers in place of the placeholder", async (t) => {
+  const w = await routes(t);
+  const res = await w.post("/api/v1/chat/completions?alt=sse", { ...bearer("a"), "x-team": "from the task", "x-api-key": "own", "anthropic-beta": "b1" });
+  assert.equal(await res.text(), "ok");
+  const [{ hostname, protocol, port, path }] = w.sent;
+  assert.deepEqual([protocol, hostname, port, path], ["https:", "models.example.com", 443, "/api/v1/chat/completions?alt=sse"]);
+  const { headers, body } = w.seen[0];
+  assert.deepEqual([headers.authorization, headers["x-team"], headers["x-api-key"], headers["anthropic-beta"], body], [`Bearer ${KEY}`, "MARKER-TEAM-42", undefined, "b1", '{"a":1}']);
+  // two headers, plain HTTP
+  await (await w.post("/v1/responses", bearer("b"))).text();
+  assert.deepEqual([w.seen[1].headers.authorization, w.seen[1].headers["chatgpt-account-id"]], ["Bearer MARKER-OTHER-KEY", "MARKER-ACCOUNT"]);
+  // a client that puts its key elsewhere
+  for (const header of ["x-api-key", "x-goog-api-key"]) await (await w.post("/v1/messages", { [header]: "ph-c" })).text();
+  assert.deepEqual(w.seen.slice(2).map((s) => [s.headers["x-api-key"], s.headers["x-goog-api-key"]]), [["MARKER-ANTHROPIC-KEY", undefined], ["MARKER-ANTHROPIC-KEY", undefined]]);
+});
+
+test("one workspace's placeholder opens no other workspace's route", async (t) => {
+  const w = await routes(t);
+  assert.equal((await w.post("/v1/responses", bearer("a"))).status, 404);
+  assert.equal((await w.post("/api/v1/chat/completions", bearer("b"))).status, 404);
+  assert.equal((await w.post("/api/v1/chat/completions/../../v1/responses", bearer("a"))).status, 404);
+  assert.equal((await w.post("/api/v1/chat/completions", bearer("none"))).status, 404);
+  assert.equal((await w.post("/v1/messages", bearer("none"))).status, 401);
+  assert.equal(w.seen.length, 0);
+});
+
+test("a name that answers with a private address is never connected to", async (t) => {
+  for (const [address, family] of [["127.0.0.1", 4], ["10.1.2.3", 4], ["169.254.169.254", 4], ["192.168.1.1", 4], ["::1", 6], ["fd00::1", 6], ["::ffff:10.0.0.1", 6], ["64:ff9b::a00:1", 6]]) {
+    // the real https request: its connection goes through the proxy's lookup
+    const w = await routes(t, undefined, { addresses: [...PUBLIC, { address, family }], real: true });
+    const res = await w.post("/api/v1/chat/completions", bearer("a"));
+    assert.equal(res.status, 502, address);
+    assert.deepEqual(w.logs, ["login-proxy: upstream NOT_PUBLIC"], address);
+    assert.doesNotMatch(await res.text(), /MARKER/);
+  }
+});
+
+test("an upstream that is not https to a public name gets nothing", async (t) => {
+  const w = await routes(t);
+  for (const upstream of ["http://models.example.com", "https://127.0.0.1", "https://[::1]", "https://localhost", "https://box.internal", "https://models.example.com:8443", "https://u:p@models.example.com", "https://models.example.com/base"]) {
+    w.route("a", { upstream, path: "/x", headers: { authorization: `Bearer ${KEY}` } });
+    assert.equal((await w.post("/x", bearer("a"))).status, 500, upstream);
+  }
+  assert.equal(w.sent.length, 0);
+  assert.doesNotMatch(w.logs.join("\n"), /MARKER/);
+});
+
+test("a redirect is not followed, nor passed on", async (t) => {
+  const w = await routes(t, (req, res) => res.writeHead(307, { location: "https://elsewhere.example.com/x" }).end());
+  const res = await w.post("/api/v1/chat/completions", bearer("a"));
+  assert.deepEqual([res.status, res.headers.get("location")], [502, null]);
+  assert.equal(w.seen.length, 1);
+});
+
+test("an error that quotes the key or a header's value reaches the task without it", async (t) => {
+  const w = await routes(t, (req, res) => res.writeHead(401, { "x-echo": req.headers["x-team"], "content-type": "application/json" }).end(`bad key ${KEY} in ${req.headers.authorization}`));
+  const res = await w.post("/api/v1/chat/completions", bearer("a"));
+  assert.equal(res.status, 401);
+  assert.equal(await res.text(), "bad key [login] in [login]");
+  assert.equal(res.headers.get("x-echo"), "[login]");
+});
+
+test("a header that can't be sent fails the call without quoting it", async (t) => {
+  const w = await routes(t);
+  w.route("a", { upstream: "https://models.example.com", path: "/x", headers: { authorization: "Bearer MARKER-BAD\r\nx: y" } });
+  const res = await w.post("/x", bearer("a"));
+  assert.equal(res.status, 500);
+  assert.doesNotMatch((await res.text()) + w.logs.join("\n"), /MARKER/);
+});
