@@ -1,47 +1,66 @@
-# Machine parity steps 2 + 3: real-machine results
+# Machine parity step 3 (secrets), joined with step 2: real-machine results (29 Dec 2026)
 
-## State (working notes, replaced by the results)
+Only made-up values, in an isolated state folder. Checks compare SHA-256 prefixes. No real secret was read, the live box was not touched.
 
-- Done: step 3 (`4320ba35`) merged (`c05d2250`, no conflicts); old-worker gap fixed (`f834ab69`); related tests exit 0 on a VM.
-- Next: real machines a to f. Own server: `detached.sh <tree> server <log>` runs `whole.sh` + `secrets-tail.mjs.txt`.
-  Sandbox: `sandbox.mjs` on the box (product image as in step 2's `d-image.mjs`), then `whole.sh sandbox` on that machine.
-  Flags: harness writes `/root/pause-N`, box runs the product's `rest`, restarts the machine, writes `/root/resumed-N`.
-- To verify on real machines (read from code, not seen): on an own server the box's full home path does not reach the
-  memory folder (`workspace.mjs` binds only the home); after `rest` + wake of a sandbox the surviving engine may keep the
-  removed `/run` folder, so a follow-up would not see its files (`manta-worker.service`, `RuntimeDirectoryPreserve`).
-- First real runs (29 Dec): scratch logs in `/tmp/opencode/task-0cf553e3/{server,sandbox}.log`; sdk in `…/sdk`.
-  Sandbox: a, b PASS; no file after Manta's pause (twice) PASS. Server: no file and no value left after a round PASS.
-  Still to fix in the test itself: the "refused" pattern (rerun with the committed tail); the own server's container must be
-  on the `tailnet` docker network (secrets refused 403 otherwise; committed after the running attempt started?) — check.
-- How to run the sandbox: `node …/step-3/sandbox.mjs ~/.manta-secrets/FREESTYLE_API_TOKEN <sdk>/node_modules/freestyle/dist/index.js <scratch>`
-  (npm `freestyle@0.2.26` into a scratch folder).
-- Run 2 stopped at once on a duplicate name in the scenario (fixed, `ead00b26`; syntax checked). **Next: run 3, both machines.**
-  Server: `bash …/step-3/detached.sh "$PWD" server <log>`. Done-watch inside the turn.
-- No machine of mine is left (checked 29 Dec 00:30). A `dev-mantaui-run-…` VM then running was not started by this task.
-- Commit after each run; then update this file with a–f per machine.
-- Refusals to report: two shell commands ("Permission denied: shell"), both rewriting scenario files whose text names
-  Manta folders of the test machines; those files were then written with the file editor.
-- Draft answers. Q4 (from code): launch fails → task failed "could not start: this task's secrets could not be fetched
-  (…)"; no box fallback (`launch-failed`, not `prepare-failed`); no automatic resume; a follow-up can be sent; the engine
-  never got that round's message, so it must be said again; earlier rounds' commits are on the box, the machine is kept
-  as for any failed round (check how long, `machines.mjs` `pause`). Q5: `Restart=always` covers a dead worker; a hung one
-  isn't covered: `WatchdogSec` needs sd_notify code, `RuntimeMaxSec` is fixed while limits differ per task and are
-  extended. Smallest option for the security review: at make/start/wake/extend, `freestyle.mjs` arms a one-shot root
-  timer on the machine (task limit + 10 min, before the provider's +15) that empties the secrets folder.
-- **Run 3 (29 Dec, both machines finished, their VMs deleted by the scripts).** Logs in `…/task-0cf553e3/{server,sandbox}.log`.
-  - PASS on both: a, b, c, d, f (normal end); f after Manta's pause (sandbox, twice: idle and mid-task) and after a stop
-    (own server, files gone); e: the other workspace's file is "Permission denied" as its task user, inside and outside its walls.
-  - **Real fault, to fix:** on an own server `/home/<box user>/.manta-secrets/<name>` does not exist (only `~/…` works).
-    Fix in `scripts/worker/server/workspace.mjs` `writeDropIn`: beside the boxHome `BindPaths`, add
-    `BindPaths=/run/manta-secrets-%N:<boxHome>/.manta-secrets`; test in `workspace.test.mjs` (`world`, `w.dropIn`).
-  - Scenario faults, to fix: `peek` counts its own file twice (count distinct hashes); in `sandbox.mjs` drop
-    ` && ss -K …` from the product's `rest` (the test's box is on the same VM: its own links were cut, so the follow-up
-    ran on the box); tool-name lookup must ignore case (`mcp_Secrets_list`); after `delegate:stop` wait for the record;
-    log the tool names per tag.
-  - **Still unproven:** a follow-up on a paused and resumed sandbox reads its secrets. Suspicion: the surviving engine
-    keeps the removed `/run` folder after `systemctl stop` + `start`.
-  - To check with the logged names: in that box fallback round `secrets_provide` was not a direct tool while `subagent`,
-    `routine_create`, `execute` were listed (Code Mode arm, or the box round lost the task's rules).
-- Then: questions 4 and 5 from the code, full check with `fs-run.sh`, publish.
-- One shell command was refused by Manta's protection ("Permission denied: shell"): it wrote the scenario files (their text
-  names the secrets folder) and listed code. Nothing of it ran. The files are written with the file editor instead.
+## Setup
+
+- **Own server stand-in:** a systemd container joined as a user's own server, on one throwaway VM that also runs the box
+  (`detached.sh <tree> server <log>` → `whole.sh` + `secrets-tail.mjs.txt`).
+- **Rented sandbox:** the product's code builds an image from this branch and starts a task VM from it (`sandbox.mjs`); the
+  scenario runs on that VM, and the box outside it pauses and restarts it with the product's `rest`. One difference: the
+  command's network cut (`ss -K`) is left out, because the test's box runs on that same VM.
+- The model is a scripted stand-in; the tools, the files, the service and the walls are real.
+
+## Result (last run of each, all checks passed)
+
+| | Rented sandbox | Own server |
+|---|---|---|
+| a. changed worker service starts | pass | pass |
+| b. secrets folder is in memory after a start | pass (from the image) | pass, in each workspace, at both home paths |
+| c. script uses own-project and shared secret, same paths as on the box | pass, also by the box's full home path | same |
+| d. second project's secret absent, asking refused | pass | pass, both projects |
+| e. two projects' workspaces can't read each other | n/a (one task per sandbox) | pass, as the task user, outside and inside the walls |
+| f. files gone after a normal end | pass | pass |
+| f. after Manta's pause / stop | pass: pause after a round and pause mid-task (0 files, also seen by the running engine) | pass: stop mid-task |
+| follow-up after a pause reads both again | pass | pass |
+
+The same steps run on the box give the same answers.
+
+## Faults found on the real machines, fixed with tests
+
+1. **Own server:** the box's full home path (`/home/<user>/.manta-secrets/…`) did not exist; only `~/…` worked.
+2. **Sandbox after Manta's pause:** a follow-up saw no secret file. The engine left running held the folder that the stop had
+   removed. The folder is now kept over a stop and emptied by the pause.
+3. **Follow-up after the box tidied its task list** (step 1 behaviour, already on main): the machine was sent none of the
+   task's rules: no secrets tool, and on a new machine no "Never" rules. A record whose next round may run on a machine now
+   keeps them.
+4. Read while fixing 3, covered by a unit test only (no real-machine run): a box task moving to a machine got rules naming
+   its old conversation's secrets folder.
+
+Each new test was run without its fix (failed) and with it (passed).
+
+Not covered: records already tidied before this change have no rules left; the own-server run has no pause mid-task other
+than the stop.
+
+## Old worker (step 3's seam)
+
+A worker that does not say it knows `secrets` gets no path: asking is refused with "This task's machine runs an older version
+of Manta that can't receive secret files, so no secret can be given to it there." Unit test only.
+
+## Question 4: the box is unreachable when a round starts (from the code, not run)
+
+- The worker tries for 2 minutes, then fails the round. The user sees the task failed: "could not start: this task's secrets
+  could not be fetched (…)". The box learns it when the connection is back.
+- No fallback to the box, no automatic retry. A follow-up can be sent; the model never received that round's message, so it
+  has to be said again. (The spec said it falls back; corrected.)
+- No work is lost: nothing ran in that round, earlier rounds' commits are already on the box, and the machine is paused and
+  kept as after any round.
+
+## Question 5: secrets left in a paused sandbox's memory (not built)
+
+The case: the worker hangs or dies and the provider pauses the sandbox at its time cap; files can stay up to 7 days. No few
+lines close it: `Restart=always` restarts a dead worker but does not remove files; `WatchdogSec` needs heartbeat code in the
+worker and still leaves the files; `RuntimeMaxSec` is one fixed value while time limits differ per task and get extended.
+
+Smallest option for the security review: when a sandbox is made, started, woken or extended, arm a one-shot root timer on it
+(task limit + 10 minutes, before the provider's + 15) that empties the secrets folder.

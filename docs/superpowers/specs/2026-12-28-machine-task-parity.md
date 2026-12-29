@@ -150,8 +150,8 @@ For a machine the server decides from the job record and the coordinator's recor
 | Round ends, fails or is stopped | The files are deleted **before** the result is sent and the machine is paused |
 | A follow-up on the same machine | Fetched again, judged again |
 | Worker or server restart mid-task | The files stay; the task goes on |
-| Connection lost at the start | Tried again within the launch limit, then the launch falls back as today. Never a silent start without them |
-| The machine reaches its own time limit mid-task | The worker's own time limit ends the round first and deletes the files, and Manta's pause stops the worker's service, which removes the folder. The provider's own time cap (the task's limit plus 15 minutes) can still pause a machine whose worker did neither: the files then stay in its saved memory until it is deleted (7 days at most, as today) |
+| Connection lost at the start | The worker tries for 2 minutes, then the round fails ("could not start: …"), with no fallback to the box; a follow-up can be sent. Never a silent start without them |
+| The machine reaches its own time limit mid-task | The worker's own time limit ends the round first and deletes the files, and Manta's pause stops the worker's service and empties the folder (the folder stays: the engine left running holds it). The provider's own time cap (the task's limit plus 15 minutes) can still pause a machine whose worker did neither: the files then stay in its saved memory until it is deleted (7 days at most, as today) |
 | Own server | The folder belongs to that workspace alone and is emptied at the end of the round and when its service stops, though the server stays |
 | A secret is changed or deleted during a task | The machine keeps the old value until the round ends or `secret_provide` is called. On the box it changes at once |
 
