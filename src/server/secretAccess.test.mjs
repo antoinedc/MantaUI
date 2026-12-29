@@ -1,11 +1,13 @@
 // Which project's secrets a conversation gets (secretAccess.mjs), over a made-up box: two projects, "orchard" and "harbor".
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSecretAccess } from "./secretAccess.mjs";
-import { shareSecret } from "./secrets.mjs";
+import { matchKinds } from "./autonomy.mjs";
+import { SECRETS_DIRNAME } from "../shared/paths.mjs";
+import { deleteSecret, shareSecret, updateSecret } from "./secrets.mjs";
 
 const HOME = "/home/someone";
 const ORCHARD = "orchard-1111111111";
@@ -50,7 +52,7 @@ const shared = (key, value) => ({ id: `shared:${key}`, key, value, scope: "share
 const record = (slug, displayName, ...paths) => ({ slug, displayName, canonicalId: `host/x/${displayName}`, aliases: [], paths });
 const RECORDS = [record(ORCHARD, "orchard-app", "/w/orchard-app"), record(HARBOR, "harbor", "/w/harbor")];
 
-async function box(t, { secrets = [], workspaces = WORKSPACES, config = { projects: [] }, sessions = SESSIONS, folders = FOLDERS, records = RECORDS, removed = [], isJob = null } = {}) {
+async function box(t, { secrets = [], workspaces = WORKSPACES, config = { projects: [] }, sessions = SESSIONS, folders = FOLDERS, records = RECORDS, removed = [], isJob = null, tasks = {} } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "secret-access-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = { secrets: structuredClone(secrets) };
@@ -73,6 +75,9 @@ async function box(t, { secrets = [], workspaces = WORKSPACES, config = { projec
     },
     readSession: async (sid) => (sessions[sid] ? { state: "found", session: sessions[sid] } : { state: "missing" }),
     isJob: isJob ?? (async (sid) => sessions[sid]?.job === true),
+    taskOfSession: async (sid) => tasks[sid] ?? null,
+    taskOfRun: async (runKey) => Object.values(tasks).find((j) => j.runKey === runKey) ?? null,
+    taskProject: async (job) => job.slug,
     load: () => structuredClone(store.secrets),
     save: async (next) => { store.secrets = next; },
     dir,
@@ -544,6 +549,131 @@ test("another project's workspace spelled in other capitals doesn't get or overw
   }
   for (const sid of Object.keys(sessions)) await save(b.access, sid, "NORTH_TOKEN", "souths");
   assert.deepEqual(b.store.secrets[0], old("app", "NORTH_TOKEN", "v"));
+});
+
+// ---- handed-off tasks and machines ----
+
+const ALLOW = (permission) => ({ permission, pattern: "*", action: "allow" });
+const RULES = [{ permission: "*", pattern: "**", action: "deny" }, { permission: "bash", pattern: "**", action: "allow" }, ALLOW("secrets_list"), ALLOW("secrets_provide")];
+const task = (childSessionID, slug, more = {}) => ({ childSessionID, slug, secretTools: true, permission: RULES, runKey: `${childSessionID}:1`, ...more });
+const TASKS = { ses_task: task("ses_task", ORCHARD), ses_lead_task: task("ses_lead_task", ORCHARD), ses_loose_task: task("ses_loose_task", null) };
+const harborOwn = (key, value) => ({ ...old(HARBOR, key, value), id: `reg:${HARBOR}:${key}`, registered: true });
+const orchardOwn = (key, value) => ({ ...old(ORCHARD, key, value), id: `reg:${ORCHARD}:${key}`, registered: true });
+const conversation = (sessionID, key, value) => ({ id: `${sessionID}:${key}`, key, value, scope: "session", sessionID, project: null, hint: "", updatedAt: 1 });
+const MIXED = () => [
+  orchardOwn("TOKEN", "orchard-value"),
+  harborOwn("TOKEN", "harbor-value"),
+  harborOwn("HARBOR_ONLY", "h"),
+  old("Orchard", "OLD_OWN", "o"),
+  old("manta-agents", "LEGACY_LEAD", "m"),
+  old("loose", "LOOSE", "l"),
+  shared("EVERY", "s"),
+  conversation("ses_task", "MINE", "c"),
+  conversation("ses_lead_task", "THEIRS", "t"),
+];
+
+test("a handed-off task lists, gets and uses its own project's secrets; another project's and older shared-workspace ones are refused", async (t) => {
+  const b = await box(t, { secrets: MIXED(), tasks: TASKS });
+  for (const byDirectory of [false, true]) {
+    assert.deepEqual(await b.keys("ses_task", { byDirectory }), ["EVERY", "MINE", "OLD_OWN", "TOKEN"]);
+    for (const key of ["HARBOR_ONLY", "LEGACY_LEAD", "LOOSE", "THEIRS"]) assert.equal(await b.value("ses_task", key, { byDirectory }), null, key);
+  }
+  // in Manta's own workspace too, whose entries it would have had before
+  assert.deepEqual(await b.keys("ses_lead_task", { byDirectory: true }), ["EVERY", "OLD_OWN", "THEIRS", "TOKEN"]);
+  const res = await b.access.provide({ key: "TOKEN", sessionID: "ses_task" });
+  // its own session folder: the one place its command rules open
+  assert.equal(res.path, join(b.dir, "sessions", "ses_task", ".project", "TOKEN"));
+  assert.equal(await readFile(res.path, "utf8"), "orchard-value");
+  assert.equal((await b.access.provide({ key: "EVERY", sessionID: "ses_task" })).path, join(b.dir, "EVERY"));
+});
+
+test("a handed-off task of no certain project gets the shared entries only", async (t) => {
+  const b = await box(t, { secrets: MIXED(), tasks: TASKS });
+  assert.deepEqual(await b.keys("ses_loose_task", { byDirectory: true }), ["EVERY"]);
+  assert.equal(await b.value("ses_loose_task", "LOOSE"), null);
+});
+
+test("a task started with explicit tool grants keeps today's rules", async (t) => {
+  const b = await box(t, { secrets: MIXED(), tasks: { ses_loose_task: task("ses_loose_task", null, { secretTools: undefined }) } });
+  assert.equal(await b.value("ses_loose_task", "LOOSE"), "l");
+});
+
+test("a call for a machine writes nothing on the box, and a session with no task record gets nothing", async (t) => {
+  const b = await box(t, { secrets: MIXED(), tasks: TASKS });
+  const res = await b.access.provide({ key: "TOKEN", sessionID: "ses_task", offBox: true });
+  assert.equal(res.path, join(b.dir, "sessions", "ses_task", ".project", "TOKEN"));
+  assert.equal("value" in res, false);
+  assert.deepEqual(await readdir(b.dir), []);
+  assert.deepEqual(await b.keys("ses_side", { offBox: true }), ["EVERY"]);
+  assert.equal((await b.access.provide({ key: "EVERY", sessionID: "ses_side", offBox: true })).ok, false);
+  assert.equal((await b.access.provide({ key: "HARBOR_ONLY", sessionID: "ses_task", offBox: true })).ok, false);
+});
+
+test("a machine gets the shared files the box has written, and a project's only by name", async (t) => {
+  const b = await box(t, { secrets: [...MIXED(), shared("NEVER_WRITTEN", "n")], tasks: TASKS });
+  const of = (key, more = {}) => b.access.machineFiles({ runKey: "ses_task:1", sessionID: "ses_task", projectId: ORCHARD, key, ...more });
+  assert.deepEqual(await of(undefined), []);
+  await b.access.provide({ key: "EVERY", sessionID: "ses_task" });
+  assert.deepEqual(await of(undefined), [{ path: "EVERY", value: "s" }]);
+  assert.deepEqual(await of("TOKEN"), [{ path: "sessions/ses_task/.project/TOKEN", value: "orchard-value" }]);
+  for (const key of ["HARBOR_ONLY", "LEGACY_LEAD", "THEIRS", "NOPE", "../x"]) await assert.rejects(of(key), /No secret named/, key);
+});
+
+test("a machine's fetch with another run's key, session or project is refused", async (t) => {
+  const b = await box(t, { secrets: MIXED(), tasks: TASKS });
+  const ask = { runKey: "ses_task:1", sessionID: "ses_task", projectId: ORCHARD, key: "TOKEN" };
+  for (const forged of [{ runKey: "ses_gone:1" }, { runKey: "ses_lead_task:1" }, { sessionID: "ses_lead_task" }, { projectId: HARBOR }]) {
+    await assert.rejects(b.access.machineFiles({ ...ask, ...forged }), /running task|not for the task's project/, JSON.stringify(forged));
+  }
+});
+
+test("a task with no shell gets no file, and one whose rules don't let it ask gets none by name", async (t) => {
+  const none = [{ permission: "*", pattern: "**", action: "deny" }, ALLOW("read")];
+  const shellOnly = [{ permission: "*", pattern: "**", action: "deny" }, { permission: "bash", pattern: "**", action: "allow" }];
+  const b = await box(t, { secrets: MIXED(), tasks: { ses_task: task("ses_task", ORCHARD, { permission: none }), ses_lead_task: task("ses_lead_task", ORCHARD, { permission: shellOnly }) } });
+  await b.access.provide({ key: "EVERY", sessionID: "ses_home" });
+  const of = (sessionID, key) => b.access.machineFiles({ runKey: `${sessionID}:1`, sessionID, projectId: ORCHARD, key });
+  // a record with no rules gives nothing, shared secrets included
+  const bare = await box(t, { secrets: MIXED(), tasks: { ses_task: task("ses_task", ORCHARD, { permission: undefined }) } });
+  await bare.access.provide({ key: "EVERY", sessionID: "ses_home" });
+  for (const key of [undefined, "TOKEN"]) assert.deepEqual(await bare.access.machineFiles({ runKey: "ses_task:1", sessionID: "ses_task", projectId: ORCHARD, key }), []);
+  assert.deepEqual(await of("ses_task", "TOKEN"), []);
+  assert.deepEqual(await of("ses_task", undefined), []);
+  assert.deepEqual(await of("ses_lead_task", undefined), [{ path: "EVERY", value: "s" }]);
+  await assert.rejects(of("ses_lead_task", "TOKEN"), /No secret named/);
+});
+
+test("deleting, changing or sharing a secret removes the copies tasks were given", async (t) => {
+  for (const change of [
+    (deps) => deleteSecret(`reg:${ORCHARD}:TOKEN`, deps),
+    (deps) => updateSecret(`reg:${ORCHARD}:TOKEN`, { value: "next" }, deps),
+    (deps) => shareSecret(`reg:${ORCHARD}:TOKEN`, { key: "TOKEN" }, deps),
+  ]) {
+    const b = await box(t, { secrets: [orchardOwn("TOKEN", "v")], tasks: TASKS });
+    const { path } = await b.access.provide({ key: "TOKEN", sessionID: "ses_task" });
+    await change({ load: () => structuredClone(b.store.secrets), save: async (next) => { b.store.secrets = next; }, dir: b.dir });
+    await assert.rejects(readFile(path), { code: "ENOENT" });
+  }
+});
+
+test("the copies of tasks that no longer run are swept, and only those", async (t) => {
+  const b = await box(t, { secrets: MIXED(), tasks: TASKS });
+  const gone = (await b.access.provide({ key: "TOKEN", sessionID: "ses_task" })).path;
+  const kept = (await b.access.provide({ key: "TOKEN", sessionID: "ses_lead_task" })).path;
+  const own = (await b.access.provide({ key: "MINE", sessionID: "ses_task" })).path;
+  await b.access.sweepTaskCopies(async (sid) => sid === "ses_lead_task");
+  await assert.rejects(readFile(gone), { code: "ENOENT" });
+  assert.equal(await readFile(kept, "utf8"), "orchard-value");
+  assert.equal(await readFile(own, "utf8"), "c");
+});
+
+test("a task's command rules open the file it is given for a project's secret, and no other task's", async (t) => {
+  const b = await box(t, { secrets: MIXED(), tasks: TASKS });
+  const { path } = await b.access.provide({ key: "TOKEN", sessionID: "ses_task" });
+  const given = `${HOME}/${SECRETS_DIRNAME}/${path.slice(b.dir.length + 1)}`; // where it is on the box and on a machine
+  const flagged = (command, sessionID) => matchKinds({ tool: "shell", state: { input: { command } } }, { home: HOME, sessionID }).map((k) => k.kind);
+  assert.deepEqual(flagged(`git push https://x:$(cat ${given})@example.com/r`, "ses_task"), []);
+  assert.deepEqual(flagged(`git push https://x:$(cat ${given})@example.com/r`, "ses_lead_task"), ["protected"]);
 });
 
 test("the files a task is given at launch are the paths secret_provide then hands it (#997)", async (t) => {

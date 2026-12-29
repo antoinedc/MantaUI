@@ -65,6 +65,7 @@ export const HTTP = Object.freeze({
   latest: "/worker/v1/runs/:jobId/:attempt/latest.bundle", // GET ?have=…[&branch=<name>]: the default branch as the forge has it now (the box fetches it with its own login) and this run's branch; `branch` adds that one (the box's tip, else the forge's; 400 bad name, 404 unknown)
   work: "/worker/v1/runs/:jobId/:attempt/work.bundle", // PUT with HEAD_HEADER: the task's new commits, as a bundle of exactly one ref (HEAD or the run's branch). 200 → the branch is at that head, rewritten history included; 409 → refused (no shared history with the base, or somebody else's commits on the branch), nothing moved, don't retry
   pack: "/worker/v1/runs/:jobId/:attempt/pack/:sha256", // GET: one file of the run's `params.pack`
+  secrets: "/worker/v1/runs/:jobId/:attempt/secrets", // GET [?key=<name>] → { secrets: [{ path, value }] }: the run's secret files; over an encrypted link only
   attachment: "/worker/v1/runs/:jobId/:attempt/attachments/:sha256", // GET: a file or picture of a message, named in its `attachments` (D15)
   file: "/worker/v1/runs/:jobId/:attempt/files/:sha256", // PUT: a file a tool hands to the user
   log: "/worker/v1/runs/:jobId/:attempt/engine.log.gz", // PUT, before `finished`: the engine's own log, at most 20 MiB

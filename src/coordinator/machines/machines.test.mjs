@@ -244,7 +244,8 @@ test("a paused machine stays paused: its worker and open connections are ended f
   const first = await w.acquire();
   await w.m.pause("job-1:1", { keep: true, git: LEFT });
   const order = () => w.f.calls.filter(([n]) => ["exec", "pauseVm", "startVm"].includes(n)).map(([n, , command]) => (n !== "exec" ? n : command.includes("api.anthropic.com") ? "login check" : command.split(" >")[0])).slice(2);
-  assert.deepEqual(order(), ["systemctl stop manta-worker && ss -K -tn state established", "pauseVm"]);
+  // the secret files go once the worker is stopped: the folder itself stays for the engine that is left running
+  assert.deepEqual(order(), ["systemctl stop manta-worker && if [ -d /run/manta-secrets-manta-worker ]; then find /run/manta-secrets-manta-worker -mindepth 1 -delete; fi && ss -K -tn state established", "pauseVm"]);
   w.f.hooks.startVm = () => void setImmediate(() => w.m.onWorker("online", first.workerId));
   await w.m.resume("job-1:1", { login: LOGIN, limitMs: HOUR });
   assert.deepEqual(order().slice(2), ["startVm", "login check", "systemctl start manta-worker"]);

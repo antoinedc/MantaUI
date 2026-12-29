@@ -2827,9 +2827,7 @@ export function createAgentsEngine({
       name: requestTitle(text, slug),
       agentName: agent.meta.name,
       request: text,
-      plainBrief: text,
-      // files attached to the request are only on this box: the task is not placed on a machine
-      ...(input.boxFiles ? { boxFiles: true } : {}),
+      ...(input.attachedFiles?.length ? { attachedFiles: input.attachedFiles } : {}),
       // the capability stamp (§4.2): only an Architect launched here carries one; a user's mention is never a build hand-off
       ...(architect ? { architect: { mode: "unknown" } } : {}),
       ...seatStamp(seated),
@@ -3773,6 +3771,14 @@ export function createAgentsEngine({
     } catch {
       return null;
     }
+  }
+
+  /** The project a task's record is for, as `projectScope` reads it for its session: its slug, or null when it has none or it can't be told. */
+  async function taskProject(job) {
+    const recorded = await storedProjectId(job);
+    if (!recorded) return null;
+    const scope = await recordedScope(recorded);
+    return scope.kind === "project" ? scope.project : null;
   }
 
   /** Is `project` the project this chat's own folder belongs to (so naming it changes nothing)? Never for a chat inside Manta's folders. */
@@ -10950,6 +10956,7 @@ export function createAgentsEngine({
     routineScopeRefusal,
     delegateScopeRefusal,
     projectScope,
+    taskProject,
     taskScope,
     forgeRulesScope,
     clearChat,

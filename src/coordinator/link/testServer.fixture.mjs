@@ -44,8 +44,8 @@ const server = createServer(async (req, res) => {
     if (!coordinator.authorizes(req)) return res.writeHead(401).end();
     const call = [];
     for await (const c of req) call.push(c);
-    // the same token must open nothing else
-    const elsewhere = [["GET", "/api/secrets"], ["GET", req.url], ["POST", "/rpc/config:set"]].map(([method, url]) => coordinator.authorizes({ method, url, headers: req.headers }));
+    // the same token must open nothing else (saving and deleting a secret stay the user's)
+    const elsewhere = [["POST", "/api/secrets"], ["DELETE", "/api/secrets"], ["GET", req.url], ["POST", "/rpc/config:set"]].map(([method, url]) => coordinator.authorizes({ method, url, headers: req.headers }));
     note({ type: "api", url: req.url, body: JSON.parse(Buffer.concat(call)), elsewhere });
     return res.end(JSON.stringify({ ok: true }));
   }

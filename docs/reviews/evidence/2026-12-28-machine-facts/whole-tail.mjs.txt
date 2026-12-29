@@ -1,0 +1,83 @@
+
+// ---- appended by whole.sh to the setup of own-servers-2026-12-26/pr3.mjs ----
+const b64 = (c) => `RUN64:${Buffer.from(c).toString("base64")}`;
+const lineOf = (card) => /Machine[^\n\\]{0,40}?: [^\n]*?(?=\\n|"\})/.exec(card)?.[0] ?? "";
+const recordOf = async (id) => (await records()).find((j) => j.id === id);
+const listLine = async (id) => (await (await fetch(`http://127.0.0.1:${PORT}/api/delegate?sessionID=${lead}`, { headers: { authorization: `Bearer ${token()}` } })).json()).jobs?.find((j) => j.id === id)?.machineLine;
+async function one(tag, command, during, wait = 300) {
+  const job = await startTask(tag, b64(command));
+  check(`${tag}: runs on the machine`, job.place?.on === "machine", job.place?.key ?? "on the box");
+  const extra = await during?.(job);
+  await until(async () => (await cards(tag)).length > 0, wait);
+  await sleep(3000);
+  const c = await cards(tag);
+  const rec = await recordOf(job.id);
+  const line = lineOf(c[0] ?? "");
+  say(`${tag} [${rec?.status}] ${c.length} message(s) | ${line}`);
+  say(`${tag} kept (${JSON.stringify(rec?.machine)?.length} bytes): ${JSON.stringify(rec?.machine)}`);
+  return { line, card: c[0] ?? "", rec, extra };
+}
+const daemons = [];
+try {
+  if (SANDBOX) {
+    writeFileSync("/root/model.mjs", MODEL);
+    spawn(process.execPath, ["/root/model.mjs"], { stdio: "ignore" }).unref();
+    const { startDaemon } = await import("/work/src/coordinator/sessions/daemon.fixture.mjs");
+    const slug = await server("slug", { directory: repo });
+    writeFileSync(state("freestyle-key"), "none");
+    writeFileSync(state("workers.json"), JSON.stringify({ enabled: true, agents: ["dev"], maxMachines: 8, dailyUsd: 30, keyFile: state("freestyle-key"), projects: { [slug]: { setup: "true" } } }));
+    let done = 0;
+    setInterval(() => {
+      const log = join(dir, "machines.log");
+      const lines = existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+      for (const l of lines.slice(done)) {
+        if (l.op !== "enrol") continue;
+        const at = join(dir, `machine-${l.vmId}`);
+        mkdirSync(at, { recursive: true });
+        Promise.all(daemons.splice(0).map((d) => d.stop())).then(() => daemons.push(startDaemon({ dir: at, binary, mockUrl: "http://127.0.0.1:9999", url: l.url, code: l.code, kind: "freestyle-task" })));
+      }
+      done = lines.length;
+    }, 100).unref();
+  } else {
+    await joined("add");
+    writeFileSync(join(dir, "model.mjs"), MODEL);
+    sh(`docker cp ${join(dir, "model.mjs")} srv:/root/model.mjs; docker cp $(node -p process.execPath) srv:/root/node`);
+    srv(`printf '[Service]\\nExecStart=/root/node /root/model.mjs\\nRestart=always\\n[Install]\\nWantedBy=multi-user.target\\n' > /etc/systemd/system/model.service
+systemctl daemon-reload && systemctl enable --quiet --now model.service`);
+  }
+  const stuck = setTimeout(async () => {
+    console.log("NOT PREPARED after 150 s\n" + serverLog.join("").split("\n").filter((l) => !l.startsWith("[latency]")).slice(-40).join("\n").slice(-6000));
+    console.log(JSON.stringify((await records()).map((j) => [j.title, j.status, j.launchState, j.place, j.error])).slice(0, 1500));
+    process.exit(1);
+  }, 150_000);
+  await prepared(process.env.KIND);
+  clearTimeout(stuck);
+  say("a task on the box says:", lineOf((await cards("TAG-warma"))[0] ?? ""));
+
+  // side by side with the hog (a sandbox holds one task, so only on a server)
+  const beside = SANDBOX ? null : one("TAG-beside", "sleep 60; echo fine");
+  if (beside) await sleep(10_000);
+  const hog = await one("TAG-hog", (SANDBOX ? "systemd-run -q --scope -p MemoryMax=1500M -p MemorySwapMax=0 " : "") + "node hog.js; sleep 20\necho MARKER-second-line >/dev/null", async (job) => (await sleep(18_000), listLine(job.id)));
+  say("the job list while it ran:", hog.extra);
+  check("the kill is counted and its command named", /1 process killed for lack of memory, while running: .*node hog\.js; sleep 20?…?/.test(hog.line));
+  check("nothing of the second line in the message or the record", !hog.card.includes("MARKER") && !JSON.stringify(hog.rec.machine).includes("MARKER"));
+  if (beside) check("the neighbour counts none", /No memory kills\./.test((await beside).line));
+  const plain = await one("TAG-plain", "sleep 300 & kill -9 $!; sleep 8; echo ended");
+  check("a plain kill -9 counts none", /No memory kills\./.test(plain.line));
+  const lost = await one("TAG-lost", "sleep 900", async (job) => {
+    await until(async () => (await recordOf(job.id))?.machine, 60);
+    await sleep(15_000);
+    if (SANDBOX) {
+      for (const d of daemons) await d.stop();
+      writeFileSync(join(dir, "control.json"), JSON.stringify({ gone: JSON.parse(readFileSync(join(dir, "account.json"), "utf8")).vms.map((v) => v.id) }));
+    } else sh("docker kill srv");
+    say("the machine is gone now");
+  }, SANDBOX ? 200 : 1100);
+  check("a lost machine leaves its last figures with their age", /last heard \d+ min before the end/.test(lost.line));
+  console.log("---- message\n" + lost.card.slice(0, 1200));
+} catch (e) {
+  failed++;
+  console.log("STOPPED", e?.stack ?? e);
+}
+for (const d of daemons) await d.stop();
+await finish();

@@ -108,7 +108,7 @@ function withoutFolders({ location, properties, ...evt }) {
  * publicUrl(), boxId(), api (this server's loopback address), releaseRoot, onEvent(raw) (the opencode event pump),
  * resync(sessionIds) (the re-read after a stream reconnect), hasForm(formID), onAccountRefused(why) (the Freestyle account said no).
  */
-export async function createWorkers({ oc, engine, records, git, copiesDir, registry, seats, onAccounts, publicUrl, boxId, api, releaseRoot, onEvent, resync, hasForm, askHolder = () => undefined, onAccountRefused = () => {}, ownServers = null, settingsFile = statePath("workers.json"), log = console.log, start = startCoordinator }) {
+export async function createWorkers({ oc, engine, records, git, copiesDir, registry, seats, onAccounts, publicUrl, boxId, api, releaseRoot, onEvent, resync, hasForm, askHolder = () => undefined, onAccountRefused = () => {}, ownServers = null, taskSecrets, settingsFile = statePath("workers.json"), log = console.log, start = startCoordinator }) {
   // Manta's own copy of the key (`ownFreestyleKey.mjs`), and beside it the one in use
   const keyCopy = join(serverOnlyRoot(), "freestyle-key");
   const read = createWorkerSettings({ file: settingsFile, absent: () => (existsSync(keyCopy) ? OWN_ACCOUNT : null), log });
@@ -286,7 +286,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
         ...(withMachines
           ? {
               plugin: testOverrides.plugin ?? (withOwn ? OWN_PLUGIN : PLUGIN),
-              machines: { url, box: boxId(), stateFile: statePath("coordinator-machines.json"), ...keys, releaseRoot, settings: limits(s), ...(withOwn ? { own: { servers: own.map(({ id, address }) => ({ id, address })), listed: listedIds() } } : {}), ...testOverrides.machines },
+              machines: { url, box: boxId(), home: homedir(), stateFile: statePath("coordinator-machines.json"), ...keys, releaseRoot, settings: limits(s), ...(withOwn ? { own: { servers: own.map(({ id, address }) => ({ id, address })), listed: listedIds() } } : {}), ...testOverrides.machines },
             }
           : {}),
         ...testOverrides.config,
@@ -294,6 +294,10 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
       handlers,
       fetchForge: forge,
       boxSession,
+      runSecrets: ({ runKey, sessionId, projectId, name }) => {
+        if (!taskSecrets) throw new Error("this server hands no secrets to machines");
+        return taskSecrets({ runKey, sessionID: sessionId, projectId, key: name });
+      },
       serverCommand: async ({ serverId, argv, stdin, file, timeoutMs }) => {
         if (!ownServers.reachable(serverId)) throw new Error("the server can't be reached");
         return ownServers.send(serverId, argv, stdin, { file, timeoutMs });

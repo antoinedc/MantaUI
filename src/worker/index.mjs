@@ -25,6 +25,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { describeBuild } from "../cli/manta.mjs";
 import { createJournal, createUlid, createWorkerCore, FRAME_TYPES, HTTP, jobKey, nodeFs, PROTOCOL } from "../shared/workerProtocol/index.mjs";
+import { KNOWS } from "../shared/workerProtocol/knows.mjs";
 import { createAttachments } from "./attachments.mjs";
 import { createToolFiles } from "./files.mjs";
 import { createGit, runPath } from "./git.mjs";
@@ -33,6 +34,7 @@ import { createLoopback } from "./loopback.mjs";
 import { createFolderGit } from "./folderGit.mjs";
 import { createHealthReader } from "./health.mjs";
 import { installPack } from "./pack.mjs";
+import { createSecretFiles } from "./secrets.mjs";
 
 const LOOPBACK_PORT = 8787; // the add-ons' default; fixed, because an engine that outlives the daemon keeps its address
 const ENROL_POLL_MS = 200;
@@ -55,6 +57,18 @@ async function readJson(path) {
     // never the parser's message: it quotes the file, and the file may be the credential's
     throw new Error(`${path} can't be read (${e.code ?? "not JSON"})`);
   }
+}
+
+/**
+ * The task's shell finds the user's own commands before the system's, as on the box. The daemon's own programs (git, tar) must not:
+ * a personal script named `git` would take their place. So the folders leave `env.PATH`, which every call of the daemon's reads.
+ * → the PATH the task's shell gets.
+ */
+export function ownPath(env, home) {
+  const task = env.PATH ?? "";
+  const personal = [".local/bin", "bin"].map((folder) => join(home, folder));
+  env.PATH = task.split(":").filter((dir) => !personal.includes(dir)).join(":");
+  return task;
 }
 
 /** The loopback listener's token: made once, then the same for as long as the profile folder lives. */
@@ -186,6 +200,9 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
     state.worker = { id: workerId, kind: cred.kind };
     const attached = cred.kind === "local"; // its engine already runs
     const colocated = cred.kind === "local"; // on the same server as Manta
+    // (beside Manta there is one PATH, the box's own)
+    const taskPath = colocated ? env.PATH : ownPath(env, home);
+    if (!colocated) env.MANTA_WORKER_TASK_PATH = taskPath;
 
     journal = createJournal({ fs: nodeFs(), dir: file(`journal-${workerId}`) });
     await journal.load();
@@ -201,6 +218,8 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
     const { fetchAttachment, sendLog } = createAttachments({ api, dir: file("attachments") });
 
     const toolFiles = createToolFiles({ api, folder: repo });
+    // (beside the server the files are the server's own)
+    const secrets = colocated ? null : createSecretFiles({ api, home });
     /** The run that works in a conversation now (a subagent's: its root's), or null: the box refuses an ended round. */
     const runOf = (convId) => {
       const root = convId.split("/")[0];
@@ -212,6 +231,7 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
     const toolServer = () => createLoopback({
       token,
       prepareFile: (convId, pathname, payload) => toolFiles.prepare(runOf(convId), pathname, payload),
+      ...(secrets ? { secretFile: (convId, name) => secrets.bring(runOf(convId), { name }) } : {}),
       core: { toolCall: (call) => core.toolCall(call) },
       ready: isReady,
       ulid,
@@ -242,7 +262,7 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
     // (an engine that already runs has its own environment)
     if (attached) engine = createAttached({ env: { ...env, HOME: home }, log: (m) => say("warn", m) });
     else {
-      const engineEnv = { ...env, HOME: home, ...(address ? { MANTA_SERVER_URL: address } : {}) };
+      const engineEnv = { ...env, PATH: taskPath, HOME: home, ...(address ? { MANTA_SERVER_URL: address } : {}) };
       delete engineEnv.MANTA_BOX_TOKEN;
       for (const name of ["LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"]) delete engineEnv[name];
       if (token) engineEnv.MANTA_BOX_TOKEN = token;
@@ -307,6 +327,7 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
         build: (await describeBuild()).version,
         workerId,
         kind: cred.kind,
+        knows: KNOWS,
         credMode: cred.kind === "local" ? "local" : "edge",
         os: process.platform,
         arch: process.arch,
@@ -332,7 +353,7 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
       clearTimer: (key) => clearTimeout(timers.get(key)),
       log: say,
     });
-    runner = createRunner({ core, engine, git, dir, now, fetchAttachment, sendLog, startEngine, ...(colocated ? {} : { readMachine: createHealthReader({ shared: cred.kind === "byo", home, now }) }) });
+    runner = createRunner({ core, engine, git, dir, now, fetchAttachment, sendLog, startEngine, secrets, ...(colocated ? {} : { readMachine: createHealthReader({ shared: cred.kind === "byo", home, now }) }) });
     await core.recover({ engine: survived ? "alive" : "lost" });
     subscribe();
     ready();

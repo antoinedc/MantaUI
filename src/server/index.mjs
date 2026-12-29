@@ -18,10 +18,10 @@ import { isInternalSession, internalSessionIds, noteInternalSessionDeleted, prun
 import { readFile, stat, mkdir, rm, statfs } from "node:fs/promises";
 import { createWriteStream, readFileSync, existsSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, join, extname, normalize, basename } from "node:path";
+import { dirname, join, extname, normalize, basename, relative } from "node:path";
 import { homedir } from "node:os";
 import { pipeline } from "node:stream/promises";
-import { uploadRoot, statePath, agentReposRoot } from "../shared/paths.mjs";
+import { uploadRoot, statePath, agentReposRoot, secretsRoot, SECRETS_DIRNAME } from "../shared/paths.mjs";
 import { WebSocketServer } from "ws";
 import { createCounterfactualStore, validateCounterfactualReport, isLegacyReport } from "./optimizer/counterfactual.mjs";
 import { createOptimizerSummary } from "./optimizer/summary.mjs";
@@ -64,6 +64,7 @@ import { createProjectsHandler } from "./projectsRoute.mjs";
 import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
 import { createAgentPublisher } from "./agentPublish.mjs";
 import { createWorkers } from "./workers.mjs";
+import { MACHINE_HOME } from "../coordinator/runs/remoteJobs.mjs";
 import { OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { createOwnFreestyleKey } from "./ownFreestyleKey.mjs";
 import { isPrivateServerUrl } from "../shared/transport.mjs";
@@ -212,7 +213,7 @@ import {
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
 import { maxRunningJobs } from "./jobLimit.mjs";
-import { cutOffEnd, logIdleAsks, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf, volumeInDoubt, readCutCommands, readJobCutCommands } from "./delegate.mjs";
+import { cutOffEnd, logIdleAsks, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf, volumeInDoubt, readCutCommands, readJobCutCommands, machineRunKey } from "./delegate.mjs";
 import { buildTitleInstruction, displayTitle as jobDisplayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
@@ -929,6 +930,7 @@ const workers = await createWorkers({
   askHolder: (kind, id) => pendingAsks.holderOf(kind, id),
   onAccountRefused: (why) => void ownFreestyleKey.refused(why),
   ownServers,
+  taskSecrets: (asked) => secretAccess.machineFiles(asked),
 });
 // Where sandbox time goes (sandboxTime/): nothing is read until the page asks. (`openedRegistry` is made below; it is read at a call.)
 const sandboxTime = createSandboxTime({
@@ -4219,7 +4221,17 @@ const secretAccess = createSecretAccess({
   isJob: async (sid) =>
     routinesEngine.isRunSession(sid) || ((await delegateEngine.loadRecordsStrict()) ?? []).some((j) => j.childSessionID === sid),
   publish: BUS_PUBLISH_DEPS.publish,
+  taskOfSession: async (sid) => ((await delegateEngine.loadRecordsStrict()) ?? []).findLast((j) => j.childSessionID === sid) ?? null,
+  taskOfRun: async (runKey) => ((await delegateEngine.loadRecordsStrict()) ?? []).findLast((j) => j.status === "running" && machineRunKey(j) === runKey) ?? null,
+  taskProject: (job) => agentsEngine.taskProject(job),
 });
+// A task's copies of its project's secrets go once it no longer runs.
+const sweepTaskSecrets = () =>
+  secretAccess
+    .sweepTaskCopies(async (sid) => ((await delegateEngine.loadRecordsStrict()) ?? []).some((j) => j.childSessionID === sid && j.status === "running"))
+    .catch((e) => console.warn(`[secrets] couldn't remove the secret files of ended tasks: ${e?.message ?? e}`));
+void sweepTaskSecrets();
+setInterval(sweepTaskSecrets, 3600_000).unref();
 // Secrets filed under Manta's shared workspace no longer reach projects: nor may the copies already written (secretAccess.mjs).
 secretAccess.removeSharedWorkspaceFiles().catch((e) => console.warn(`[secrets] couldn't remove the old shared-workspace files: ${e?.message ?? e}`));
 
@@ -7063,12 +7075,15 @@ const handleRequest = async (req, res) => {
     try {
       if (req.method === "POST") {
         const body = await readJsonBody(req);
-        const result = await secretAccess.provide({ key: body?.key, sessionID: body?.sessionID, byDirectory: true });
+        // for a task on a machine: nothing is written here, and the path named is the machine's
+        const offBox = workers.authorizes(req);
+        const result = await secretAccess.provide({ key: body?.key, sessionID: body?.sessionID, byDirectory: true, offBox });
         if (!result.ok) {
           respondJson(res, 400, { error: result.error });
           return;
         }
-        respondJson(res, 200, { path: result.path, key: result.key, hint: result.hint });
+        const path = offBox ? join(MACHINE_HOME, SECRETS_DIRNAME, relative(secretsRoot(), result.path)) : result.path;
+        respondJson(res, 200, { path, key: result.key, hint: result.hint });
         return;
       }
       respondJson(res, 405, { error: "method not allowed" });
@@ -7093,7 +7108,8 @@ const handleRequest = async (req, res) => {
       if (req.method === "GET") {
         const sessionID = url.searchParams.get("sessionID") || undefined;
         const all = url.searchParams.get("all") === "1";
-        const secrets = await secretAccess.list({ sessionID, all, byDirectory: true });
+        const offBox = workers.authorizes(req);
+        const secrets = await secretAccess.list({ sessionID, all: all && !offBox, byDirectory: true, offBox });
         respondJson(res, 200, { secrets });
         return;
       }

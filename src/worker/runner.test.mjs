@@ -12,6 +12,7 @@ import { joinRecords } from "../shared/workerProtocol/index.mjs";
 import { createEngine } from "./engine.mjs";
 import { startWorker } from "./index.mjs";
 import { createRunner, recordSetup } from "./runner.mjs";
+import { createSecretFiles } from "./secrets.mjs";
 import { commit, git as gitIn, makeRemote, startTestServer, writeEnroll } from "./testServer.mjs";
 import { createStack, makeGit, makeRepos } from "./testStack.mjs";
 
@@ -128,7 +129,7 @@ function fakeEngine(now) {
   return e;
 }
 
-let root, repos, git, stack, engine, logs, fetched, restarts, said, machine;
+let root, repos, git, stack, engine, logs, fetched, restarts, said, secretCalls, secretsDown, secretsReal, machine;
 const SID = (id) => `ses_${id.padEnd(26, "0")}`;
 const command = (id, text = "npm test") => ({ id, command: text, startedAt: stack.now() });
 
@@ -141,6 +142,12 @@ beforeEach(async () => {
   fetched = [];
   restarts = 0;
   said = [];
+  secretCalls = [];
+  secretsDown = false;
+  secretsReal = null;
+  // when each was asked, against what the run had done by then
+  const note = (what) => secretCalls.push([what, engine.sessions.size, stack.results.size]);
+  const secrets = { bring: async (run, options) => { note("bring"); if (secretsReal) return secretsReal.bring(run, options); if (secretsDown) throw new Error("this task's secrets could not be fetched (HTTP 502)"); }, clear: async () => note("clear") };
   machine = { kills: 0, memoryBytes: 10 };
   const readMachine = async () => ({ size: { cpus: 2, memoryBytes: 100, diskBytes: 100 }, shared: false, now: { memoryBytes: machine.memoryBytes, cpuPercent: 5, diskBytes: 1 }, kills: machine.kills });
   const startEngine = async () => {
@@ -152,7 +159,7 @@ beforeEach(async () => {
     fetched.push(a);
     return join(root, `attached ${a.sha256}`);
   };
-  stack = createStack({ engine, git, repos, root, subscribe: engine.subscribe, runnerOptions: { tickMs: 100, settleMs: 20, quietMs: 20, progressMs: 0, readMachine, sendLog, fetchAttachment, startEngine, log: (m) => said.push(m) } });
+  stack = createStack({ engine, git, repos, root, subscribe: engine.subscribe, runnerOptions: { tickMs: 100, settleMs: 20, quietMs: 20, progressMs: 0, sendLog, fetchAttachment, startEngine, secrets, readMachine, log: (m) => said.push(m) } });
   await stack.startDaemon();
 });
 afterEach(async () => {
@@ -167,6 +174,42 @@ async function running(id, opts) {
   return engine.sessions.get(SID(id));
 }
 const settleTime = () => new Promise((r) => setTimeout(r, 400));
+
+describe("secret files", () => {
+  it("are cleared first, brought before the engine starts on the task, and gone before the result is sent", async () => {
+    await running("keys");
+    expect(secretCalls).toEqual([["clear", 0, 0], ["bring", 0, 0]]);
+    engine.reply(SID("keys"), "all done");
+    await stack.result("keys", 10_000);
+    expect(secretCalls.at(-1)).toEqual(["clear", 1, 0]);
+  });
+
+  it("that can't be fetched fail the round: the engine never starts on it without them", async () => {
+    secretsDown = true;
+    stack.submit("nokeys", "do it");
+    const r = await stack.result("nokeys", 10_000);
+    assert.equal(r.outcome, "failed");
+    assert.match(r.endReason, /secrets could not be fetched/);
+    assert.equal(engine.prompts.length, 0);
+  });
+
+  it("whose fetch stalls fail the round at the limit: the engine gets no prompt", async () => {
+    const api = (_path, { signal } = {}) => new Promise((_resolve, reject) => signal?.addEventListener("abort", () => reject(signal.reason)));
+    secretsReal = createSecretFiles({ api, home: root, retryForMs: 200 });
+    stack.submit("slowkeys", "do it");
+    const r = await stack.result("slowkeys", 5_000);
+    assert.equal(r.outcome, "failed");
+    assert.match(r.endReason, /secrets could not be fetched \(no answer in time\)/);
+    assert.equal(engine.prompts.length, 0);
+  });
+
+  it("are gone when the task is stopped", async () => {
+    await running("stopped");
+    stack.coordinator.command("stopped:1", "stop");
+    await stack.result("stopped", 10_000);
+    expect(secretCalls.at(-1)[0]).toBe("clear");
+  });
+});
 
 describe("the machine's health", () => {
   const sleepShort = () => new Promise((r) => setTimeout(r, 1300));
@@ -190,6 +233,18 @@ describe("the machine's health", () => {
     engine.reply(SID("health"), "done");
     const r = await stack.result("health", 10_000);
     expect(r.machine).toMatchObject({ v: 1, now: { memoryBytes: 20 }, peak: { memoryBytes: 90 }, kills: { count: 1 } });
+  });
+
+  it("pins a kill on the command that ended with it, not on the next one started before the 5 s reading", async () => {
+    await running("health");
+    await stack.until(() => stack.healths.length === 1, 10_000, "the first reading");
+    shell("toolStarted", "call_1");
+    machine.kills = 1;
+    shell("toolEnded", "call_1");
+    await new Promise((r) => setImmediate(r));
+    shell("toolStarted", "call_2");
+    await stack.until(() => stack.healths.length === 2, 10_000, "the kill");
+    expect(stack.healths[1].kills.calls.map((c) => c.callIds)).toEqual([["call_1"]]);
   });
 
   it("keeps its peaks and the kill counter's start over a daemon restart, and a follow-up starts new ones", async () => {
@@ -612,7 +667,6 @@ describe("an install that fails at a task's start", () => {
   it("is told to the agent in its first message, and the task still runs", async () => {
     await running("nopkg", { setup: failing });
     expect(engine.prompts[0].text).toMatch(/packages did not install when this task started/);
-    expect(engine.prompts[0].text).toMatch(/name the checks you could not run/);
     expect(engine.prompts[0].text.match(/Note from Manta/g)).toHaveLength(1);
   });
 

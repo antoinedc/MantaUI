@@ -34,6 +34,7 @@ export const PATHS = Object.freeze({
   releases: "/opt/manta-releases",
   units: "/etc/systemd/system",
   run: "/run/manta-login",
+  runtime: "/run",
   rootHome: "/root",
 });
 
@@ -164,7 +165,11 @@ export function parsePrepare(text) {
   const branch = /^refs\/(?:heads|remotes\/[^/]+)\/([A-Za-z0-9][A-Za-z0-9._\/-]{0,200})$/.exec(j?.ref)?.[1];
   const ok = branch && /^[A-Za-z0-9._\/-]+$/.test(j.ref) && !j.ref.includes("..") && /^[A-Za-z0-9_-]{1,128}$/.test(j.download ?? "") && /^[0-9a-f]{64}$/.test(j.sha256 ?? "") && typeof j.install === "string" && j.install.length <= 2000;
   if (!ok) throw new Refused("the project's description can't be used");
-  return { ref: j.ref, branch, download: j.download, sha256: j.sha256, install: j.install };
+  // the box's home and project folder, so a task finds them by the same name. A box that runs as root has no home we can give
+  const home = /^\/home\/[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(j.home ?? "") && j.home !== HOME ? j.home : null;
+  const inHome = home && String(j.project ?? "").startsWith(`${home}/`) ? j.project.slice(home.length + 1) : "";
+  const project = /^[A-Za-z0-9_][A-Za-z0-9._\/-]*$/.test(inHome) && !inHome.split("/").includes("..") ? inHome : "";
+  return { ref: j.ref, branch, download: j.download, sha256: j.sha256, install: j.install, home, project, tar: j.tar === true };
 }
 
 /**
@@ -179,6 +184,9 @@ const PREPARE = [
   'git -C project checkout -q -B "$3" "refs/remotes/origin/$3"',
   "git -C project remote add origin manta-no-remote:",
   'mkdir -p "$HOME/.local/bin"',
+  // `$4`: the box's project folder under its home, leading to the checkout; a path that is there is left alone
+  'if [ -n "$4" ] && [ ! -e "$HOME/$4" ]; then mkdir -p "$(dirname "$HOME/$4")" && ln -s "$HOME/project" "$HOME/$4"; fi',
+  'if [ -s /tmp/commands.sh ]; then bash /tmp/commands.sh /tmp/commands; fi',
   '(npm install -g --no-audit --no-fund --prefix "$HOME/.local" corepack && "$HOME/.local/bin/corepack" enable --install-directory "$HOME/.local/bin") || echo "pnpm and yarn were not set up" >&2',
   "failed=0",
   `if [ -s /tmp/install.sh ]; then (cd project && ELECTRON_SKIP_BINARY_DOWNLOAD=1 timeout -k 10 ${INSTALL_SECONDS} bash -eo pipefail /tmp/install.sh) || failed=${INSTALL_FAILED}; fi`,
@@ -194,7 +202,7 @@ const PREPARE = [
  * (`MANTA_SETUP_FAILED`), so that it tells the agent; a kept workspace's older worker names none.
  * Debian's /etc/profile replaces PATH: the worker's is put back first.
  */
-const taskSetup = (install) => (install ? `export PATH="\${MANTA_WORKER_PATH:-$PATH}:$PATH"; { ${install}; } || { echo "the install failed; install what you need" >&2; : > "\${MANTA_SETUP_FAILED:-/dev/null}"; }` : "true");
+const taskSetup = (install) => (install ? `export PATH="\${MANTA_WORKER_PATH:-$PATH}:$PATH"; { ${install}; } || { echo "the install failed" >&2; : > "\${MANTA_SETUP_FAILED:-/dev/null}"; }` : "true");
 
 /** (memory − 1 GB) ÷ 3 GB, from 1 to 10: a test run or a typecheck takes up to about 3 GB. */
 export const capacity = (totalBytes) => Math.min(MAX_WORKSPACES, Math.max(1, Math.floor((totalBytes - GB) / (3 * GB))));
@@ -350,7 +358,11 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       "ExecStart=",
       `ExecStart=${rel}/node/bin/node ${rel}/app/src/cli/manta.mjs worker run`,
       // the server's own tools come first; ours only where it has none
-      `Environment=PATH=${HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin:${rel}/node/bin`,
+      `Environment=PATH=${HOME}/.local/bin:${HOME}/bin:/usr/local/bin:/usr/bin:/bin:${rel}/node/bin`,
+      // the box's home path leads here too (under /home, which the walls leave empty, so nothing is replaced)
+      ...(rec.boxHome ? [`BindPaths=${join(homes, rec.name)}:${rec.boxHome}`] : []),
+      // and the memory folder of the service over `.manta-secrets` there too: it is mounted on the worker's home only
+      ...(rec.boxHome ? [`BindPaths=/run/manta-secrets-%N:${rec.boxHome}/.manta-secrets`] : []),
       `Environment=MANTA_OPENCODE_BIN=${rel}/opencode/opencode`,
       `Environment=MANTA_WORKER_LOOPBACK_PORT=${rec.port}`,
       `Environment=MANTA_CLAUDE_LOGIN_PROXY=http://127.0.0.1:${config.proxyPort}`,
@@ -408,6 +420,15 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     throw new Error(`processes of workspace ${name} are still running`);
   }
 
+  /**
+   * The task's secret files, in the memory folder of its service. A stop keeps that folder (manta-worker.service), so a worker
+   * that goes on finds them; a workspace that rests or is removed is emptied here, once `halt` has left none of its processes.
+   */
+  async function emptySecrets(name) {
+    const folder = join(paths.runtime, `manta-secrets-${unit(name).replace(/\.service$/, "")}`);
+    for (const entry of existsSync(folder) ? readdirSync(folder) : []) await rm(join(folder, entry), { recursive: true, force: true });
+  }
+
   async function destroy(rec) {
     try {
       await save({ ...rec, state: "removing" });
@@ -415,6 +436,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       if (e.code !== "ENOSPC") throw e; // a full disk must not stop what frees it
     }
     await halt(rec.name);
+    await emptySecrets(rec.name);
     await rm(dropIn(rec.name), { recursive: true, force: true });
     await rm(socketDropIn(rec.name), { recursive: true, force: true });
     await systemctl("daemon-reload");
@@ -485,7 +507,11 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       await mkdir(temp, { recursive: true, mode: 0o700 });
       await chmod(temp, 0o1777);
       // written while no process of the workspace's user exists yet: nothing in this folder can be a link of theirs
-      await download(spec.download, join(temp, "project.bundle"), spec.sha256);
+      const sent = join(temp, spec.tar ? "prepare.tar" : "project.bundle");
+      await download(spec.download, sent, spec.sha256);
+      if (spec.tar) await exec("tar", ["-xf", sent, "-C", temp, "--no-same-owner"]);
+      await exec("chmod", ["-R", "a+rX", temp]);
+      await chmod(temp, 0o1777);
       await chmod(join(temp, "project.bundle"), 0o644);
       const setup = taskSetup(spec.install);
       await writeFile(join(temp, "install.sh"), spec.install, { mode: 0o644 });
@@ -495,7 +521,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       await rm(home, { recursive: true, force: true });
       await mkdir(home, { recursive: true, mode: 0o700 });
       await exec("chown", [`${user(name)}:${user(name)}`, home]);
-      await writeDropIn(rec, resolvers(), ["[Service]", "Type=oneshot", "Restart=no", `TimeoutStartSec=${INSTALL_SECONDS + 120}`, "ExecStart=", `ExecStart=/bin/bash /tmp/prepare.sh ${rec.release} ${spec.ref} ${spec.branch}`], { needsLogin: false });
+      await writeDropIn(rec, resolvers(), ["[Service]", "Type=oneshot", "Restart=no", `TimeoutStartSec=${INSTALL_SECONDS + 120}`, "ExecStart=", `ExecStart=/bin/bash /tmp/prepare.sh ${rec.release} ${spec.ref} ${spec.branch} ${spec.project}`], { needsLogin: false });
       let failed = false;
       try {
         await exec("systemctl", ["start", unit(name)], { timeout: (INSTALL_SECONDS + 180) * 1000 });
@@ -511,7 +537,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       await dropImage(image);
       await rename(home, target);
       await exec("chown", ["-R", "-h", "root:root", target]);
-      const made = { setup: failed ? "true" : setup, failed, usedAt: now() };
+      const made = { setup: failed ? "true" : setup, failed, usedAt: now(), ...(spec.home ? { home: spec.home } : {}) };
       await saveImage(image, made);
       return { image, setup: made.setup, failed };
     } finally {
@@ -535,6 +561,8 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     });
     await touchImage(image);
     const rel = rec.release;
+    const boxHome = (await imageRecord(image))?.home;
+    if (boxHome) rec.boxHome = boxHome;
 
     const home = join(homes, name);
     const half = `${home}.new`;
@@ -610,6 +638,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   async function rest({ name, forMs }) {
     const rec = await need(name);
     await halt(name);
+    await emptySecrets(name);
     await rm(loginFile(name), { force: true });
     Object.assign(rec, { state: "resting", expiresAt: now() + forMs });
     await save(rec);
@@ -814,7 +843,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       return { name, removed: true };
     },
     get,
-    list: async () => ({ workspaces: (await all()).map(view), images: await Promise.all(imageNames().map(async (name) => {
+    list: async () => ({ knows: ["commands"], workspaces: (await all()).map(view), images: await Promise.all(imageNames().map(async (name) => {
       const record = await imageRecord(name);
       return { name, setup: record?.setup, failed: record?.failed };
     })) }),
