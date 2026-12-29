@@ -225,10 +225,10 @@ export type ArtifactPage = {
   versions: Array<{ id: string; version: number; createdAt: number; changes?: string }>;
   /** What the agent said is different from the previous version, for this one: plain text. Absent on v1, and from a box that predates it. */
   changes?: string;
+  answers?: { n: number; text: string }[];
   feedback: Array<{ id: string; ask?: string }>;
   /** What the page declared its own controls show (spec 2026-12-28-visual-mockups.md §3). Absent on a page that declares nothing. */
   views?: PageViews;
-  answers?: { n: number; text: string }[];
 };
 
 export type PageViews = {
