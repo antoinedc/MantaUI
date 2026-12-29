@@ -37,6 +37,11 @@ export function textProblem(text, max) {
   return hit ? `it holds ${hit[0]}; say it in the user's everyday words` : null;
 }
 
+// (\bapprove\b leaves "the approved logo" alone, and "pick up" is an errand)
+const DECISION = /^\s*(?:please\s+)?(?:approve|say|choose|decide|pick(?!\s+up\b)|answer|confirm)\b|\bapprove\b|\bsay\s+(?:if|whether)\b|\band\s+choose\b/i;
+/** Does a sentence for "Needs you" ask for a decision? Those go on a question card: the sentence has no button to answer it with. */
+export const asksDecision = (text) => DECISION.test(text);
+
 const WAIT_CHECK_MS = 7 * 24 * 60 * 60 * 1000;
 /** Does the line still wait for what it said? Without a date it is looked at again after 7 days. */
 export const isWaiting = (a, now) => !!a.wait_text && now < (a.wait_until ?? a.wait_at + WAIT_CHECK_MS);

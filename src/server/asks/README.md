@@ -58,6 +58,9 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   Besides the operations above it has `{op:"wait", ask, what, until?}` (what the line waits for; `until` a date or date and time at least an
   hour ahead) and `{op:"needs", ask, what}` (the one action only the user can take). Same callers as `now`. Each replaces the other, and
   both are cleared when the line ends or reopens, gets a sub-line, or the user writes about it (added or written inside).
+  Every decision is asked with a question card, so `needs` is refused while the line has one open (or one held on its work item), and
+  when its sentence asks for a decision (`asksDecision`, text.mjs). The checker writes no such sentence either: it asks the line's
+  conversation through `pickUp`.
 - Only the line a subject belongs to answers it: a working conversation passes the rest on and says just where it went (`ASK_WORK_RULES`,
   `../agents.mjs`). The box does not enforce this.
 - `work.mjs`: the working conversations. One has no window: where no workspace holds its folder, its launches use the main conversation's. It works in the main conversation's folder; where that

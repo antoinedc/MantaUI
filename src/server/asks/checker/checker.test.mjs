@@ -266,7 +266,7 @@ test("8. five turns in a row make one call; the same event twice and a restart m
   await w.tick();
   const line = w.line();
   w.task(line);
-  w.answer = answer("needs", { action: "Choose a price" });
+  w.answer = answer("needs", { action: "Sign in to the price tool" });
   for (let i = 0; i < 5; i++) await w.turn();
   await w.tick(1000);
   assert.equal(w.asked().length, 0, "not while the line is still busy with events");
@@ -303,6 +303,28 @@ test("9. an open question or a live task: no call", async (t) => {
   await w.turn();
   await w.tick(3 * HOUR);
   assert.equal(w.asked().length, 0);
+});
+
+test("a decision the model would write under Needs you goes back to its conversation, which asks it with a card", async (t) => {
+  const w = checked(t);
+  const line = w.line();
+  w.task(line);
+  w.answer = answer("needs", { action: "Approve the gift card design" });
+  await w.tick();
+  assert.equal(w.row(line).needs_text, null);
+  assert.equal(w.pickUps().length, 1);
+  assert.match(w.pickUps()[0].text, /on no card: ask it with a question card/);
+});
+
+test("a line with an open card isn't picked up", async (t) => {
+  const w = checked(t);
+  const line = w.line();
+  w.cards.q1 = { state: "open", questions: [{ question: "Which sender?" }] };
+  w.tie("card", "q1", line);
+  w.ahead = 3 * HOUR;
+  await w.side.work.sweep();
+  await w.tick();
+  assert.deepEqual([w.asked().length, w.pickUps().length, w.row(line).picks ?? 0], [0, 0, 0]);
 });
 
 const waitFor = (w, line, { ref = null, until = null }) =>
@@ -387,7 +409,7 @@ test("a line is not called again within 10 minutes, except after a merge", async
   const w = checked(t);
   const line = w.line();
   w.task(line, { commit: SHA });
-  w.answer = answer("needs", { action: "Choose a price" });
+  w.answer = answer("needs", { action: "Sign in to the price tool" });
   await w.tick();
   w.task(line);
   await w.turn();

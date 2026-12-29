@@ -331,6 +331,42 @@ test("a question store that can't be read fails the asks list instead of looking
   await assert.rejects(w.side.asksRead.list(PROJECT));
 });
 
+const needs = (w, sid, ask) => w.call(sid, [{ op: "needs", ask, what: "Sign in to the print shop" }]);
+
+test("needs is refused while the line has an open card, its tasks' and merged lines' included, until it is answered or withdrawn", async (t) => {
+  const w = await box(t);
+  const { ask, work } = await w.line();
+  const card = await w.asked(work);
+  await assert.rejects(needs(w, work, ask), /open question card already asks the user/);
+  assert.equal(w.asks.ask(ask).needs_text, null);
+  await answered(w, w.questions.answer(card, [["Sell them in the shop"]]));
+  await needs(w, work, ask);
+  assert.equal(w.asks.ask(ask).needs_text, "Sign in to the print shop");
+
+  const job = { id: "job1", name: "shop", agentName: "dev", status: "running", parentSessionID: work, childSessionID: "ses_child", parentDirectory: "/repo" };
+  w.jobs = [job];
+  await w.engine.link({ kind: "run", ref: job.id, fromSession: work });
+  const { id } = await w.questions.capture(FORM("ses_child"), job);
+  await assert.rejects(needs(w, work, ask), /open question card/);
+  await w.questions.withdraw(id, "It stopped mattering");
+  await needs(w, work, ask);
+
+  const other = await w.line("Vouchers");
+  await w.asked(other.work, "frm_other");
+  w.asks.mark(other.ask, { merged_into: ask });
+  await assert.rejects(needs(w, work, ask), /open question card/);
+});
+
+test("a line with nothing but an open card isn't named as not started", async (t) => {
+  const w = await box(t);
+  const message = w.says("Gift cards");
+  const ask = w.asks.create({ project: PROJECT, title: "Gift cards", session: MAIN, openedMessage: message }).id;
+  w.asks.decide(message, ask, MAIN, "opened");
+  assert.match(await w.side.lineTool.noteFor(MAIN), /Gift cards/);
+  w.asks.putLink({ kind: "card", ref: await w.asked(MAIN), askId: ask, fromSession: MAIN, how: "asker", at: ++w.clock });
+  assert.equal(await w.side.lineTool.noteFor(MAIN), "");
+});
+
 // ---- a question the work tracker holds on an item of the line: no card of its own ----
 
 /** A filed item, tied to the line of `session` (null: to none), with a question for the user. */
@@ -354,6 +390,15 @@ const announced = async (w) => {
   await settle();
   return w.events.filter((e) => e.kind === "asks.changed").map((e) => e.payload.project);
 };
+
+test("needs is refused while a question is held on an item of the line", async (t) => {
+  const w = await box(t);
+  const { ask, work } = await w.line();
+  const { id } = await heldItem(w, work);
+  await assert.rejects(needs(w, work, ask), /open question card already asks the user/);
+  assert.equal((await answerItem(w, id)).ok, true);
+  await needs(w, work, ask);
+});
 
 test("a question held on an item of a line makes that line need the user, under the item's id, until it is answered", async (t) => {
   const w = await box(t);

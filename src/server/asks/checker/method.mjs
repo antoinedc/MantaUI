@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import Ajv from "ajv";
-import { NOW_MAX, textProblem } from "../text.mjs";
+import { NOW_MAX, asksDecision, textProblem } from "../text.mjs";
 import { renderPacket } from "./packet.mjs";
 
 const PROMPT = readFileSync(new URL("./prompt.md", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -30,6 +30,7 @@ const WHY = {
   other: "nothing is moving it",
 };
 export const LOOKS_FINISHED = "this looks finished: finish it or say what is left";
+export const NO_CARD = "the decision it needs from the user is on no card: ask it with a question card";
 
 const read = (text) => JSON.parse(String(text).slice(String(text).indexOf("{"), String(text).lastIndexOf("}") + 1));
 
@@ -115,7 +116,11 @@ function decide(text, packet, facts) {
     const named = packet.facts.filter((f) => f.closing && ids.has(f.id)).map((f) => f.text);
     return { do: "done", result: answer.result.trim(), facts: named, words: answer.rule.words.trim() };
   }
-  if (answer.state === "needs") return { do: "needs", action: answer.action.trim() };
+  if (answer.state === "needs") {
+    const action = answer.action.trim();
+    // (a line with an open card is never checked, so a decision here is on none)
+    return asksDecision(action) ? { do: "ask", reason: NO_CARD } : { do: "needs", action };
+  }
   if (answer.state === "waiting") {
     const w = answer.waits_for;
     const ref = ["task", "line", "merge"].includes(w.kind) ? `${w.kind}:${w.ref}` : null;
