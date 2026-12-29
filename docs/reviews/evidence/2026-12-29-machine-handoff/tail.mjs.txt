@@ -217,7 +217,8 @@ systemctl daemon-reload && systemctl enable --quiet --now model.service`);
   // the agent's own model (an @mention names none), and no approval cards
   const agentFile = join(home, ".manta", "agents", "dev", "agent.md");
   writeFileSync(agentFile, readFileSync(agentFile, "utf8").replace("---\n", `---\nmodel: ${MODEL_ID}\n`));
-  await rpc("config:set", { chatAutoAllow: true });
+  await rpc("config:update", { chatAutoAllow: true });
+  if (!(await rpc("config:get"))?.chatAutoAllow) throw new Error("trust mode isn't on");
   const opened = await rpc("agents:open-project-chat", { project: slugs.sample });
   chat = opened.sessionId;
   if (!chat) throw new Error(`no project chat: ${JSON.stringify(opened)}`);
@@ -232,7 +233,9 @@ systemctl daemon-reload && systemctl enable --quiet --now model.service`);
   const mention = await until(async () => (await records()).find((j) => !before.has(j.id)), 180);
   if (!mention) throw new Error(`no task from the mention: ${JSON.stringify(sent)}`);
   await until(async () => ["done", "failed", "stopped"].includes((await record(mention.id))?.status), 600);
-  const read = resultsFrom(since)[0] ?? "";
+  // (the chat's own model logs too: take the result that read the file, if any)
+  const got = stepLog().filter((l) => l.t >= since && l.results).flatMap((l) => l.results);
+  const read = got.find((r) => /orchard page opens faster/.test(r)) ?? got.join(" | ");
   say(`mention: ran ${(await record(mention.id))?.place?.on === "machine" ? "on a machine" : "on the box"}; read: ${flat(read.slice(0, 200))}`);
   check("the @mention task runs on a machine and reads the attached file", (await record(mention.id))?.place?.on === "machine" && /orchard page opens faster/.test(read));
   const misses = stepLog().filter((l) => l.missing);
