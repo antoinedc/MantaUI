@@ -164,14 +164,14 @@ test("only the sentence said reaches the voice service; later choices are told '
   assert.doesNotMatch(JSON.stringify(lookups), /Nora|invoices/);
 });
 
-test("the bar shows up to 700 characters, what is spoken stays within the 400 of an answer", async () => {
-  const lookup = async () => ({ say: "a ".repeat(250), detail: "b ".repeat(400), found: true, stats: {} });
+test("the bar shows up to 1,200 characters, what is spoken stays within the 400 of an answer", async () => {
+  const lookup = async () => ({ say: "a ".repeat(250), detail: "b ".repeat(600), found: true, stats: {} });
   const c = fakeCall({ choices: { q: question }, lookup, projects: PROJECTS });
   await start(c, screenOf(null));
   await say(c, "q");
   assert.ok(spoken(c)[0].length > 380 && spoken(c)[0].length <= 400);
   const shown = c.sent.find((m) => m.t === "said").text;
-  assert.ok(shown.length > 600 && shown.length <= 700, String(shown.length));
+  assert.ok(shown.length > 1100 && shown.length <= 1200, String(shown.length));
 });
 
 /** A lookup that answers only when told to; `signals` keeps what each was given. */
@@ -194,11 +194,13 @@ test("after 400 ms it says it is checking; after 15 s it gives up, and a late an
   await c.clock.advance(400);
   assert.deepEqual(spoken(c), ["Let me check."]);
   await c.clock.advance(15_000);
-  assert.deepEqual(spoken(c), ["Let me check.", "That's taking too long. Ask me again in a moment."]);
+  const fillers = ["Still looking.", "It's slow, I'm still on it."];
+  const lines = () => spoken(c).filter((x) => !fillers.includes(x));
+  assert.deepEqual(lines(), ["Let me check.", "That's taking too long. Ask me again in a moment."]);
   assert.equal(s.signals[0].aborted, true);
   s.answers[0]();
   await c.clock.advance(100);
-  assert.equal(spoken(c).length, 2);
+  assert.equal(lines().length, 2);
   assert.deepEqual(c.calls.log.filter((e) => e.event === "lookup").map((e) => [e.result, e.gatherMs]), [["too_slow", 900]]); // how far it got
 });
 

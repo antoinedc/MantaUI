@@ -48,7 +48,7 @@ export const HOME = { view: "home", project: null, page: null };
  * A call with everything faked. `choices`: what the chooser answers, per words (a choice, a function, or a promise). `autoDid`: the window
  * answers each `do` itself. `autoSay`: each sentence is played and finished at once. `rpcs`: channel → answer or function.
  */
-export function fakeCall({ choices = {}, rpcs = {}, autoDid = true, autoSay = true, autoPong = true, summaries = {}, commands = COMMANDS, projects = PROJECTS, openService, language, translate, lookup, redactor = async () => ({ redact: async (text) => ({ text, unavailable: false }) }), answers, classify } = {}) {
+export function fakeCall({ choices = {}, rpcs = {}, autoDid = true, autoSay = true, autoPong = true, summaries = {}, commands = COMMANDS, projects = PROJECTS, openService, language, translate, lookup, redactor = async () => ({ redact: async (text) => ({ text, unavailable: false }) }), answers, classify, records } = {}) {
   const clock = fakeClock();
   const sent = [];
   const audioOut = [];
@@ -93,6 +93,7 @@ export function fakeCall({ choices = {}, rpcs = {}, autoDid = true, autoSay = tr
     redactor,
     answers,
     classify,
+    records,
     openService: openService ?? (async (a) => {
       on = a.on;
       calls.names = a.names;
@@ -113,7 +114,7 @@ export function fakeCall({ choices = {}, rpcs = {}, autoDid = true, autoSay = tr
     },
     summaryOf: async (slug) => summaries[slug] ?? null,
     lookup,
-    projects: async () => projects,
+    projects: async () => (typeof projects === "function" ? projects() : projects),
     log: (entry) => calls.log.push(entry),
     clock,
     onEnd: () => calls.service.push("ended"),
@@ -145,3 +146,41 @@ export function fakeCall({ choices = {}, rpcs = {}, autoDid = true, autoSay = tr
 }
 
 export const command = (name, args = {}) => ({ kind: "command", name, args });
+
+/**
+ * Gives a call a voice that takes time: each sentence's audio starts `firstMs` after it is asked for and plays for `playMs`, and the
+ * window says `played` half a second after the last one. Returns what was heard, `{ text, from, to }` on the fake clock.
+ */
+export function timedVoice(c, { firstMs = 900, playMs = 1000 } = {}) {
+  const heard = [];
+  let quiet = null;
+  let timers = [];
+  let current = null;
+  c.service.say = (id, text) => {
+    current = id;
+    c.calls.service.push(`say:${text}`);
+    c.clock.clearTimeout(quiet);
+    timers = [c.clock.setTimeout(() => {
+      c.clock.clearTimeout(quiet);
+      const sound = { text, from: c.clock.now(), to: c.clock.now() + playMs };
+      heard.push(sound);
+      c.on().audio(Buffer.alloc(playMs * 48));
+      timers = [c.clock.setTimeout(() => {
+        current = null;
+        c.on().sayDone({ id, spoken: text, cut: false });
+        quiet = c.clock.setTimeout(() => c.window({ t: "played" }), 500);
+      }, playMs)];
+    }, firstMs)];
+  };
+  c.service.hush = () => {
+    c.calls.service.push("hush");
+    for (const t of timers) c.clock.clearTimeout(t);
+    c.clock.clearTimeout(quiet);
+    const last = heard.at(-1);
+    if (last) last.to = Math.min(last.to, c.clock.now());
+    const id = current;
+    current = null;
+    if (id) queueMicrotask(() => c.on().sayDone({ id, spoken: "", cut: true })); // as the service does once its reply is cancelled
+  };
+  return heard;
+}
