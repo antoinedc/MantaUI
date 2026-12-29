@@ -11,7 +11,7 @@ export function teamAgents(agents: ReadonlyArray<AgentInfo> | null | undefined):
 
 /**
  * The agent's own model setting ("provider/model") as the model a conversation with it starts on — it then behaves like any session:
- * with the agent's default effort, the picker shows it and the user may pick another for this conversation. null for Auto (the ordinary default applies).
+ * with the agent's default effort, the picker shows it and the user may pick another for this conversation. null when it has none (the default applies).
  */
 export function agentModelSelection(model: string | null | undefined, effort?: string | null): { providerID: string; modelID: string; variant?: string } | null {
   if (!model) return null;

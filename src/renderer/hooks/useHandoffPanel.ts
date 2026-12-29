@@ -66,7 +66,7 @@ export function useHandoffPanel(args: {
   cwd: string;
   enabled: boolean;
   interactive: boolean;
-  /** The live model picker choice, so Auto/variant carry exactly as shown. */
+  /** The model choice the successor takes over (with its variant). */
   sessionChoice: ModelChoice;
   setSendError: (v: string | null) => void;
   /** The box's own row (`thread:get`), shown on a box with `handoff-run-1`. */

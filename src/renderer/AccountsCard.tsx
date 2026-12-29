@@ -880,7 +880,7 @@ export function AccountsCard() {
       <div className="text-meta text-text-quiet pt-3 border-t border-border-subtle">
         One list: subscriptions and custom endpoints are both a way to reach a
         model that costs something and can run out. Supported rows show real
-        numbers; custom rows show none, and say what Auto still needs.
+        numbers; custom rows show none.
       </div>
     </div>
   );

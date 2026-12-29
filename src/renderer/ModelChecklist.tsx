@@ -29,8 +29,8 @@ import { ListRow } from "./ListRow";
  * BET-1537 (S5, §W9): optional per-model ENDPOINT health, keyed by model id
  * (the caller resolves `${providerID}/${modelId}` → modelId before handing it
  * over). Present → each row with a non-ok register state shows the human
- * state (and the rate-limit deadline) next to its name, from the SAME
- * register that gates Auto — the badge can never disagree with routing.
+ * state (and the rate-limit deadline) next to its name, from the box's
+ * health register.
  */
 export type ModelHealthStates = Record<string, { state: string; stateLine?: string }>;
 
