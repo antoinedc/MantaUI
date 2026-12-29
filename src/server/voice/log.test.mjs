@@ -89,3 +89,15 @@ test("times.mjs gives each command's times and counts, and no words", () => {
   ].join("\n"));
   rmSync(dir, { recursive: true, force: true });
 });
+
+test("times.mjs gives the two times of the mockup's second choice", () => {
+  const dir = mkdtempSync(join(tmpdir(), "voice-log-"));
+  const file = join(dir, "2026-12-29.jsonl");
+  const line = (turn, pickMs, more) => ({ event: "mockup", turn, pickMs, options: 5, verdict: null, ...more });
+  writeFileSync(file, [
+    line(1, 900, { windowMs: 100, picked: "value", verdict: "done" }), line(2, 1500, { picked: "unclear" }), line(3, 4000, { picked: "failed" }),
+  ].map((e) => JSON.stringify(e)).join("\n"));
+  const out = execFileSync(process.execPath, [fileURLToPath(new URL("../../../scripts/voice/times.mjs", import.meta.url)), file], { encoding: "utf8" });
+  assert.equal(out, "mockup second choice: count 3 | pickMs median 1500 max 4000 | windowMs median 100 max 100\n");
+  rmSync(dir, { recursive: true, force: true });
+});

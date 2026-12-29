@@ -343,7 +343,11 @@ test("a result that never stops moving is still scrolled to before the answer", 
 test("moving to a result scrolls the boxes a person can scroll, never one that only clips", async () => {
   const f = await hidden();
   const [box, frame] = [f.$("box"), f.$("frame")];
-  f.document.querySelector('[data-result="r-pulse"]').scrollIntoView = () => { box.scrollTop = 7; frame.scrollTop = 9; };
+  // As in a page with smooth scrolling: assigning a position only starts an animation, so the next look still sees the old one. jsdom has no `Element.scrollTo`.
+  let at = 0;
+  Object.defineProperty(frame, "scrollTop", { get: () => at, set: () => {} });
+  frame.scrollTo = ({ top, behavior }) => { if (behavior === "instant") at = top; };
+  f.document.querySelector('[data-result="r-pulse"]').scrollIntoView = () => { box.scrollTop = 7; at = 9; };
   await f.ask("pulse");
   assert.deepEqual([box.scrollTop, frame.scrollTop], [7, 0]);
 });

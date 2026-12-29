@@ -73,7 +73,7 @@ export function pressKit(window, document, parent, canvas, tools, kit) {
     return r.right < box.left || r.left > box.right || r.bottom < box.top || r.top > box.bottom;
   }
   function clips(overflow) { return overflow === "hidden" || overflow === "clip"; }
-  /** Scroll to `el` as far as a person could: a box that only clips is put back where it was. */
+  /** Scroll to `el` as far as a person could: a box that only clips is put back where it was, at once (a smooth one would still show the result at the next look). */
   function bring(el) {
     var root = document.documentElement;
     var held = [];
@@ -81,11 +81,16 @@ export function pressKit(window, document, parent, canvas, tools, kit) {
       var s = window.getComputedStyle(n);
       // the window takes the body's overflow when the root has none
       if (n === root && s.overflowX !== "hidden" && s.overflowX !== "clip" && s.overflowY !== "hidden" && s.overflowY !== "clip" && document.body) s = window.getComputedStyle(document.body);
-      if (clips(s.overflowX)) held.push([n, "scrollLeft", n.scrollLeft]);
-      if (clips(s.overflowY)) held.push([n, "scrollTop", n.scrollTop]);
+      if (clips(s.overflowX)) held.push([n, "scrollLeft", "left", n.scrollLeft]);
+      if (clips(s.overflowY)) held.push([n, "scrollTop", "top", n.scrollTop]);
     }
     el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
-    held.forEach(function (h) { if (h[0][h[1]] !== h[2]) h[0][h[1]] = h[2]; });
+    held.forEach(function (h) {
+      if (h[0][h[1]] === h[3]) return;
+      var to = { behavior: "instant" };
+      to[h[2]] = h[3];
+      h[0].scrollTo(to);
+    });
   }
   /** Move the view to the result: the boards fitted back first, then the page and its scrolling boxes. */
   function move(result) {
