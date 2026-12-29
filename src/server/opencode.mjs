@@ -2681,7 +2681,7 @@ async function readSoft(read, signal) {
  * nothing connected is cached for only `PROVIDERS_EMPTY_TTL_MS`. `unavailable: true` (with
  * `connected: []`) appears only when nothing good was ever read.
  *
- * @returns {Promise<{ connected: string[], all?: Array<{id:string, name?:string, models:Record<string,object>}>, default?: Record<string,string>, unavailable?: true }>}
+ * @returns {Promise<{ connected: string[], anonymous?: string[], all?: Array<{id:string, name?:string, models:Record<string,object>}>, default?: Record<string,string>, unavailable?: true }>}
  */
 export function getProviders() {
   if (providersSnapshot && providersSnapshot.gen === providersGen && providersNow() - providersSnapshot.at < providersSnapshot.ttl) {
@@ -2714,7 +2714,7 @@ export const PROVIDERS_EMPTY_TTL_MS = 30_000;
 /** After an opencode restart/reload, how long a read missing previously-connected providers is distrusted. */
 export const PROVIDERS_RESTART_GRACE_MS = 2 * 60_000;
 
-/** @typedef {{ connected: string[], all?: Array<{id:string, name?:string, models:Record<string,object>}>, default?: Record<string,string>, unavailable?: true }} ProvidersResult */
+/** @typedef {{ connected: string[], anonymous?: string[], all?: Array<{id:string, name?:string, models:Record<string,object>}>, default?: Record<string,string>, unavailable?: true }} ProvidersResult */
 
 /** @type {{ gen: number, promise: Promise<ProvidersResult> }|null} */
 let providersInFlight = null;
@@ -2842,19 +2842,35 @@ async function fetchProviders(previous) {
       modelsByProvider.set(m.providerID, bucket);
     }
     const connected = [];
+    const anonymous = [];
     const all = [];
     for (const p of prov.data) {
-      if (hasConnection.get(p.integrationID ?? p.id) || p.activation === "enabled") connected.push(p.id);
+      const linked = hasConnection.get(p.integrationID ?? p.id);
+      if (linked || p.activation === "enabled") connected.push(p.id);
+      // OpenCode's built-in provider serves its free models on the key "public" while nobody has a sign-in or key for it.
+      if (p.id === "opencode" && !linked && (!p.settings?.apiKey || p.settings.apiKey === "public")) anonymous.push(p.id);
       all.push({ id: p.id, name: p.name, models: modelsByProvider.get(p.id) ?? {} });
     }
     const d = def?.data;
     let defaults = d?.providerID && (d.modelID ?? d.id) ? { [d.providerID]: d.modelID ?? d.id } : undefined;
     // The default read failing (null) is not a failed refresh: keep the one we already had.
     if (!def && previous?.default) defaults = previous.default;
-    return { connected, all, ...(defaults ? { default: defaults } : {}) };
+    return { connected, all, ...(defaults ? { default: defaults } : {}), ...(anonymous.length ? { anonymous } : {}) };
   } catch {
     return null;
   }
+}
+
+/**
+ * The connected providers the user set up: every connected one but OpenCode's built-in provider while nobody has a sign-in
+ * or key for it (its free models answer anyone). For a choice that is SAVED or made on the user's behalf.
+ * Throws when the providers can't be read: that is not the same as nobody being signed in.
+ * @returns {Promise<string[]>}
+ */
+export async function getUserSetUpProviderIds() {
+  const { connected, anonymous = [], unavailable } = await getProviders();
+  if (unavailable) throw new Error("couldn't read the providers");
+  return connected.filter((id) => !anonymous.includes(id));
 }
 
 /**

@@ -13,12 +13,13 @@ const gptFast = { providerID: "openai", id: "gpt-fast", status: "active" };
 const MODELS = [opus, sonnet, gpt, gptFast];
 const ref = (m) => ({ providerID: m.providerID, modelID: m.id });
 
-function keeper({ config = {}, models = MODELS, recents = [], sessions = {}, chats = [], replies = {}, own = ref(opus), whenListSettled = async () => {} } = {}) {
+function keeper({ config = {}, models = MODELS, recents = [], sessions = {}, chats = [], replies = {}, own = ref(opus), whenListSettled = async () => {}, setUp = () => ["anthropic", "openai"] } = {}) {
   const writes = [];
   const saved = [];
   const state = { config: { ...config } };
   const k = createDefaultModelKeeper({
     whenListSettled,
+    userProviderIds: async () => setUp(),
     listModels: async () => {
       if (models instanceof Error) throw models;
       return typeof models === "function" ? models() : models;
@@ -86,6 +87,30 @@ describe("the default model is kept set", () => {
     await assert.rejects(h.k.ensure(), /unavailable/);
     assert.deepEqual(h.writes, []);
     assert.deepEqual(h.saved, []);
+  });
+
+  test("OpenCode's free models alone save nothing; once Claude appears, a Claude model is saved", async () => {
+    const free = { providerID: "opencode", id: "big-pickle", status: "active" };
+    let list = [free];
+    let mine = [];
+    const h = keeper({ models: () => list, setUp: () => mine, recents: [ref(free)], own: ref(free), chats: ["s1"], replies: { s1: ref(free) } });
+    await h.k.ensure();
+    assert.deepEqual(h.writes, []);
+    assert.deepEqual(h.saved, []);
+    list = [free, opus];
+    mine = ["anthropic"];
+    await h.k.ensure();
+    assert.deepEqual(h.writes, [{ defaultModel: ref(opus) }]);
+  });
+
+  test("providers that can't be read are not \"nobody signed in\": nothing is saved and it rejects", async () => {
+    const h = keeper({
+      setUp: () => {
+        throw new Error("couldn't read the providers");
+      },
+    });
+    await assert.rejects(h.k.ensure(), /providers/);
+    assert.deepEqual(h.writes, []);
   });
 
   test("an empty list writes nothing and rejects, so the caller asks again", async () => {

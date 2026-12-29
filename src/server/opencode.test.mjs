@@ -85,6 +85,7 @@ import {
   PROVIDERS_EMPTY_TTL_MS,
   PROVIDERS_RESTART_GRACE_MS,
   modelListSettlesInMs,
+  getUserSetUpProviderIds,
   whenModelListSettled,
   getDefaultModel,
   generateSessionTitle,
@@ -2369,6 +2370,36 @@ test("the model list is settled one grace after the server starts, and again aft
   invalidateProvidersCache({ restarted: true });
   assert.equal(modelListSettlesInMs(), PROVIDERS_RESTART_GRACE_MS);
   _resetProvidersCacheForTests();
+});
+
+// What OpenCode 2.6.7 reports for its built-in provider, measured: on the key "public" with no connection when nobody signed in.
+test("getUserSetUpProviderIds: leaves out only OpenCode's built-in provider while nobody has a sign-in or key for it", async () => {
+  const builtIn = { id: "opencode", integrationID: "opencode", activation: "enabled", settings: { apiKey: "public" } };
+  const custom = { id: "local", activation: "enabled", settings: {} };
+  const read = async (provider, connections = []) => {
+    const h = restartHarness();
+    h.routes["GET /api/provider"] = () => ({ data: [provider, custom] });
+    h.routes["GET /api/integration"] = () => ({ data: [{ id: "opencode", connections }] });
+    let ids;
+    await withV2(h.routes, async () => {
+      _resetProvidersCacheForTests();
+      ids = await getUserSetUpProviderIds();
+    });
+    return ids;
+  };
+  assert.deepEqual(await read(builtIn), ["local"]);
+  assert.deepEqual(await read({ ...builtIn, activation: "auto", settings: {} }, [{ type: "env", name: "OPENCODE_API_KEY" }]), ["opencode", "local"]);
+  assert.deepEqual(await read(builtIn, [{ type: "credential", id: "cred_1", label: "OpenCode" }]), ["opencode", "local"]);
+  assert.deepEqual(await read({ ...builtIn, settings: { apiKey: "sk-mine" } }), ["opencode", "local"]);
+});
+
+test("getUserSetUpProviderIds: providers that can't be read reject", async () => {
+  const h = restartHarness();
+  h.routes["GET /api/provider"] = () => undefined;
+  await warnSilently(() => withV2(h.routes, async () => {
+    _resetProvidersCacheForTests();
+    await assert.rejects(getUserSetUpProviderIds(), /providers/);
+  }));
 });
 
 test("getProviders: the restart grace is bounded — a provider genuinely gone across a restart drops out once it ends", async () => {
