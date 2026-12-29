@@ -75,7 +75,8 @@ test("tell_project sends once to the project's chat, spoken, with an id of the c
 });
 
 test("promise 1: what nothing here does is said, and nothing runs", async () => {
-  const c = fakeCall({ choices: { "Clear all the notes": { kind: "no_such_command", wanted: "clear notes" }, "Rename Harbor": { kind: "no_such_command", wanted: null } } });
+  // with no fallback command registered
+  const c = fakeCall({ commands: COMMANDS.filter((x) => !x.fallback), choices: { "Clear all the notes": { kind: "no_such_command", wanted: "clear notes" }, "Rename Harbor": { kind: "no_such_command", wanted: null } } });
   await c.hello();
   await c.say("Clear all the notes");
   await c.say("Rename Harbor");

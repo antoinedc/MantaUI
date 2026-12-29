@@ -436,7 +436,10 @@ test("words that are neither a clear yes nor another command drop the held answe
     await c.say(words);
     await c.clock.advance(10_000);
     assert.deepEqual(c.world.sent, [], words);
-    assert.deepEqual(c.done(), [{ t: "pending_done", id: "p1", outcome: "not_sent" }], words);
+    assert.deepEqual(c.done()[0], { t: "pending_done", id: "p1", outcome: "not_sent" }, words);
+    // what no command does gets a card of its own, for a message, which takes the answer's place
+    const cards = choice.kind === "no_such_command" ? ["answer", "message"] : ["answer"];
+    assert.deepEqual(c.pending().map((m) => m.kind ?? "answer"), cards, words);
   }
 });
 
