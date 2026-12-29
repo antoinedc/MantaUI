@@ -7509,7 +7509,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
     // A round on a machine is made from the record's rules: with none there, they are rebuilt before anything is written
     // or sent (a task that moves to a machine: `roundToMachine`).
     let rebuilt = null;
-    if (remoteRound && !hasRules(stub ?? peeked.job)) {
+    if (remoteRound && !hasRules(peeked.job)) {
       rebuilt = await rebuiltRoundRules(peeked.job, peeked.job, child, deps);
       if (!rebuilt.ok) return rebuilt;
     }

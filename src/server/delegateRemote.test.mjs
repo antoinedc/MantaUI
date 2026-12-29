@@ -3545,3 +3545,24 @@ test("a box task's follow-up a machine turned down, the box full by then, waits 
   await settled();
   assert.deepEqual([round().status, round().childSessionID, round().worktree, w.calls.send.length - sends, rounds(w, job).length], ["running", job.childSessionID, job.worktree, 1, 1]);
 });
+
+test("box full: a tracked machine task's follow-up holds nothing of its request while it waits, and is recorded once it runs", async () => {
+  const { w, job, next } = await deliveredWithBoxFull();
+  const held = new Set();
+  let n = 0;
+  w.deps.requestDelivery = {
+    afterJobEnded: async () => {},
+    reserveRound: () => (held.add(`op${++n}`), { requestTracking: { operationId: `op${n}`, request: {} }, inputHash: "h" }),
+    jobPrepared: async () => {},
+    releaseRound: (op) => held.delete(op),
+    queuedStarted: () => {},
+  };
+  Object.assign(w.job(job.id), { requestTracking: { operationId: "op", request: {} } });
+  w.engine = w.newEngine();
+  w.remote.refuse = "the machine limit";
+  await followQueued(w, job.id);
+  assert.deepEqual([next().status, next().requestTracking, n, held.size], ["queued", undefined, 1, 0]);
+  await freeSlot(w);
+  await settled();
+  assert.deepEqual([next().status, next().requestTracking?.operationId, [...held]], ["running", "op2", ["op2"]]);
+});
