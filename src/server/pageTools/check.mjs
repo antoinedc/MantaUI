@@ -1,0 +1,184 @@
+// What became of each sent change on the NEXT version (technical plan P1.6, spec §7.7). The app loads that version in a hidden frame and sends `{ mantaCheck }`; this sets each change's
+// screen through the page's declared choices, finds the element with the engine's `next`, measures it and answers `{ checked }` with facts. The verdict is the box's (`outcomeOf`).
+// A FALSE "BUILT" IS NEVER ACCEPTED: whatever can't be told is left out or null, which reads as "Not placed".
+//
+// It also gives the pins their finder for the markers of those changes on the version a person looks at (a mark's `find`).
+//
+// One self-contained factory (turned to text into the page): it touches nothing but its arguments. It never throws into the page: a failure sends no answer, and the app says so.
+
+/* eslint-disable */
+export function checkKit(window, document, parent, pins, kit, locate, parts) {
+  var BOARD = "data-manta-board";
+  var latest = 0;
+
+  function collapse(s) { return String(s == null ? "" : s).replace(/\s+/g, " ").trim(); }
+  function list(sel, root) { try { return Array.prototype.slice.call(root.querySelectorAll(sel)); } catch (x) { return []; } }
+
+  /** The engine's answer, only when a person can see what it found. */
+  function find(job) {
+    var hit = locate.next(job.target, job.edits, job.id);
+    return hit.el && locate.showing(hit.el) ? hit : { el: null, how: "none" };
+  }
+  pins.finder(find);
+
+  /** The size in the page's own pixels: the boards' zoom is not part of it. */
+  function sizeOf(el) {
+    if (typeof el.offsetWidth === "number") return { w: el.offsetWidth, h: el.offsetHeight };
+    var board = el.closest("[" + BOARD + "]");
+    var zoom = board && board.offsetWidth ? board.getBoundingClientRect().width / board.offsetWidth : 1;
+    var r = el.getBoundingClientRect();
+    return { w: r.width / zoom, h: r.height / zoom };
+  }
+  /** At most 1,000 characters; a longer text never reads as the asked one. */
+  function textOf(el) {
+    var t = collapse(el.textContent);
+    return t.length > 1000 ? t.slice(0, 999) + "…" : t;
+  }
+
+  // ---- a move: the asked neighbours among the parts both versions have
+
+  /** `true`, `false`, or null where the neighbours can't tell. `asked` and `now` are the other parts of a container, `at` and `nowAt` where ours stands among them. */
+  function neighbours(asked, at, now, nowAt, renamed) {
+    var ids = {};
+    asked.forEach(function (s) { if (s.id) ids[s.id] = now.some(function (n) { return n.id === s.id; }); });
+    function key(s) {
+      if (s.id && ids[s.id]) return "#" + s.id;
+      var words = s.tag + "\n" + collapse(s.text);
+      return renamed.has(words) ? renamed.get(words) : words;
+    }
+    var a = asked.map(key);
+    var b = now.map(key);
+    function among(keys, other) { return keys.filter(function (k) { return other.indexOf(k) >= 0; }); }
+    function count(keys, k) { return keys.filter(function (x) { return x === k; }).length; }
+    var sides = [
+      [among(a.slice(0, at), b).pop(), among(b.slice(0, nowAt), a).pop()],
+      [among(a.slice(at), b)[0], among(b.slice(nowAt), a)[0]],
+    ];
+    if (sides.some(function (s) { return s[0] !== s[1]; })) return false;
+    // an asked neighbour is missing while there is a part nobody asked about: it may be that neighbour, reworded
+    var missing = [a[at - 1], a[at]].some(function (k) { return k !== undefined && b.indexOf(k) < 0; });
+    if (missing && b.some(function (k) { return a.indexOf(k) < 0; })) return null;
+    // alike neighbours are told apart by how many of them stand on each side
+    var verdict = true;
+    sides.forEach(function (s) {
+      var k = s[0];
+      if (k === undefined || (count(a, k) === 1 && count(b, k) === 1) || verdict === null) return;
+      if (count(a, k) !== count(b, k)) verdict = null;
+      else if (count(a.slice(0, at), k) !== count(b.slice(0, nowAt), k)) verdict = false;
+    });
+    return verdict;
+  }
+  function placed(el, place, renamed) {
+    var now = parts.placeOf(el);
+    if (!now) return { ok: null, words: "somewhere else" };
+    var into = locate.findRef(place.to.in);
+    if (!into || !locate.showing(into)) return { ok: null, words: now.words };
+    function others(order, at) { return order.filter(function (s, i) { return i !== at; }); }
+    var asked = others(place.order, place.at);
+    var verdict = neighbours(asked, place.at, others(now.order, now.at), now.at, renamed);
+    if (locate.findRef(now.slot.in) === into) return { ok: verdict, words: now.words };
+    // among exactly the asked neighbours but not at the stored path: the path may stand for another box now
+    return { ok: asked.length && verdict === true ? null : false, words: now.words };
+  }
+
+  // ---- a delete
+
+  function shapeOf(el) {
+    var names = String(el.getAttribute("class") || "").split(/\s+/).filter(Boolean).sort();
+    return (el.localName + names.map(function (c) { return "." + c; }).join("")).slice(0, 160);
+  }
+  /**
+   * Whether the element that was not found is really gone, not reworded: its container is there, no part of its shape is left in its board, the container holds fewer
+   * of its tag than the stored path counted, and its words show nowhere in the board. The change says nothing of how many of its shape there were, so one of several
+   * alike is never told to be gone.
+   */
+  function fewer(target) {
+    var a = target.anchor;
+    var roots = target.board === null ? [document.body] : list("[" + BOARD + "]", document).filter(function (b) { return String(b.getAttribute(BOARD)).slice(0, 60) === target.board; });
+    var cut = a.path.lastIndexOf(" > ");
+    var at = /:nth-of-type\((\d+)\)$/.exec(a.path);
+    var boxes = cut < 0 ? roots : list(a.path.slice(0, cut), document);
+    if (!roots.length || boxes.length !== 1) return false;
+    var box = boxes[0];
+    if (!locate.showing(box) || !roots.some(function (r) { return r.contains(box); })) return false;
+    var left = [];
+    roots.forEach(function (r) { left = left.concat([r], list("*", r)); });
+    left = left.filter(locate.showing);
+    var same = left.some(function (el) { return shapeOf(el) === target.shape || (a.text && collapse(el.innerText != null ? el.innerText : el.textContent).slice(0, 120) === a.text); });
+    return !same && list(a.tag, box).filter(locate.showing).length < (at ? Number(at[1]) : 1);
+  }
+
+  function measure(job, renamed) {
+    var hit = find(job);
+    var out = { id: job.id, how: hit.how };
+    var edits = job.edits || {};
+    if (!hit.el) {
+      if (edits.gone) out.fewer = fewer(job.target);
+      return out;
+    }
+    if (edits.size) out.size = sizeOf(hit.el);
+    if (edits.text) out.text = textOf(hit.el);
+    if (edits.place) out.place = placed(hit.el, edits.place, renamed);
+    return out;
+  }
+
+  // ---- the app's message
+
+  function guard(fn) {
+    return function (arg) {
+      try {
+        fn(arg);
+      } catch (x) {
+        window.console.warn("manta: this page could not be checked");
+      }
+    };
+  }
+  function frames(fn) { window.requestAnimationFrame(function () { window.requestAnimationFrame(fn); }); }
+
+  function run(seq, views, jobs) {
+    var turn = ++latest;
+    function stale() { return turn !== latest; }
+    // the screen the page opened on: what a change says nothing about goes back to it after another change's screen
+    var opened = kit.screen(views);
+    var groups = new window.Map();
+    // a neighbour that was also reworded is the same part under either text
+    var renamed = new window.Map();
+    jobs.forEach(function (job) {
+      var wanted = Object.assign({}, opened, pins.screenOf(job.target.screen));
+      var key = JSON.stringify(Object.keys(wanted).sort().map(function (n) { return [n, wanted[n]]; }));
+      if (!groups.has(key)) groups.set(key, { wanted: wanted, jobs: [] });
+      groups.get(key).jobs.push(job);
+      var text = job.edits && job.edits.text;
+      var tag = job.target.anchor.tag + "\n";
+      if (text) renamed.set(tag + collapse(text.from).slice(0, 40).trim(), tag + collapse(text.to).slice(0, 40).trim());
+    });
+    var queue = Array.from(groups.values());
+    var results = [];
+    (function step() {
+      var group = queue.shift();
+      if (!group) return parent.postMessage({ checked: { seq: seq, results: results } }, "*");
+      kit.restore(group.wanted, views, guard(function (failed) {
+        frames(guard(function () {
+          if (stale()) return;
+          locate.forget();
+          group.jobs.forEach(function (job) {
+            // on another screen than its own nothing is measured: whatever is there is not what was asked about
+            results.push(failed.length ? { id: job.id, how: "none", screenFailed: failed } : measure(job, renamed));
+          });
+          step();
+        }));
+      }), stale);
+    })();
+  }
+
+  window.addEventListener("message", guard(function (e) {
+    if (e.source !== parent) return;
+    var m = e.data && typeof e.data === "object" ? e.data.mantaCheck : null;
+    if (!m || typeof m !== "object" || m.v !== 1 || typeof m.seq !== "number" || !Array.isArray(m.jobs) || m.jobs.length > 100) return;
+    var jobs = m.jobs.map(pins.jobOf).filter(Boolean);
+    var start = guard(function () { run(m.seq, pins.viewsOf(m.views), jobs); });
+    if (document.readyState === "complete") start();
+    else window.addEventListener("load", start, { once: true });
+  }));
+}
+/* eslint-enable */
