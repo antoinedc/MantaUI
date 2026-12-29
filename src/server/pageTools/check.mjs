@@ -148,7 +148,10 @@ export function checkKit(window, document, parent, pins, kit, locate, parts) {
     var groups = new window.Map();
     // a neighbour that was also reworded is the same part under either text
     var renamed = new window.Map();
+    var results = [];
     jobs.forEach(function (job) {
+      // a note on the whole page: there is no element to measure
+      if (job.target === null) return results.push({ id: job.id, how: "none" });
       var wanted = Object.assign({}, opened, pins.screenOf(job.target.screen));
       var key = JSON.stringify(Object.keys(wanted).sort().map(function (n) { return [n, wanted[n]]; }));
       if (!groups.has(key)) groups.set(key, { wanted: wanted, jobs: [] });
@@ -158,7 +161,6 @@ export function checkKit(window, document, parent, pins, kit, locate, parts) {
       if (text) renamed.set(tag + collapse(text.from).slice(0, 40).trim(), tag + collapse(text.to).slice(0, 40).trim());
     });
     var queue = Array.from(groups.values());
-    var results = [];
     (function step() {
       var group = queue.shift();
       if (!group) return parent.postMessage({ checked: { seq: seq, results: results } }, "*");
@@ -180,7 +182,7 @@ export function checkKit(window, document, parent, pins, kit, locate, parts) {
     if (e.source !== parent) return;
     var m = e.data && typeof e.data === "object" ? e.data.mantaCheck : null;
     if (!m || typeof m !== "object" || m.v !== 1 || typeof m.seq !== "number" || !Array.isArray(m.jobs) || m.jobs.length > 100) return;
-    var jobs = m.jobs.map(pins.jobOf).filter(Boolean);
+    var jobs = m.jobs.map(function (j) { return j && typeof j.id === "string" && j.target === null ? { id: j.id, target: null, edits: null } : pins.jobOf(j); }).filter(Boolean);
     var start = guard(function () { run(m.seq, pins.viewsOf(m.views), jobs); });
     if (document.readyState === "complete") start();
     else window.addEventListener("load", start, { once: true });

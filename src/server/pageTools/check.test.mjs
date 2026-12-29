@@ -245,6 +245,8 @@ test("only the app's own message in the expected form is answered, and a job in 
   assert.deepEqual(p.said, []);
   const results = await p.check([null, { id: 1 }, { ...j, edits: { text: {} } }, j]);
   assert.deepEqual(results.map((r) => r.id), [ID(1)]);
+  // a note on the whole page has no element: it is answered, with nothing measured
+  assert.deepEqual(await p.check([{ id: ID(2), target: null, edits: null }]), [{ id: ID(2), how: "none" }]);
 });
 
 // ---- the markers of those changes on the version a person looks at
