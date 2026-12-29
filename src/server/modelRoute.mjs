@@ -98,7 +98,8 @@ export async function resolveRoute(model, { models, apiKey, oauthToken, lookup =
   const settings = some({ baseURL: `${url.origin}${base}`, apiKey: PLACEHOLDER, transport: kind.http ? "http" : undefined });
   const config = { providers: { [providerID]: { package: found.package, settings, models: { [modelID]: definition } } } };
   // a secret copied into a setting or a body (short header values such as a client's name are in ordinary text too)
-  const text = JSON.stringify(definition);
+  // (the package is one of the table's, and its name is ordinary text: "@opencode/…")
+  const text = JSON.stringify({ ...definition, package: undefined });
   if (text.includes(key) && key.length >= 8) throw new Error("its model's definition holds the key");
   if (Object.values(configured).some((v) => String(v).length >= 8 && text.includes(String(v)))) throw new Error("its model's definition holds a header's value");
 

@@ -14,6 +14,15 @@ test("the key and every configured header go to the headers, never to the config
   assert.doesNotMatch(JSON.stringify(route.config), /config-key|tenant-secret|Custom old/);
 });
 
+test("a catalogue header whose value is part of the package's own name doesn't keep the task on the box", async () => {
+  const route = await of("acme", [record("acme", "openrouter", { headers: { "X-Title": "opencode" } })]);
+  assert.equal(route.headers["x-title"], "opencode");
+});
+
+test("a header's value copied into the model's definition keeps the task on the box", async () => {
+  await assert.rejects(of("acme", [record("acme", "openai-compatible", { headers: { "X-Tenant": "tenant-secret-1" }, body: { user: "tenant-secret-1" } })]), /header's value/);
+});
+
 test("two providers side by side never mix, and the account's key wins over the config's", async () => {
   const records = [record("acme", "openai-compatible"), record("other", "anthropic")];
   const apiKey = async (id) => (id === "other" ? "account-key-other" : "");
