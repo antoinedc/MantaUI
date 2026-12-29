@@ -210,9 +210,9 @@ const MIXED_NEXT_ROWS: NextRow[] = [
   { kind: "scheduled", title: "Weekly duplicate-merge review", agent: "dev", model: MODEL.sonnet, at: NOW + 7 * 24 * HOUR },
 ];
 
-/** The live Envie page: three long titles and lines, one run on a model Auto chose, a free-slot wait, the schedules (never an open item: the box stopped sending them). */
+/** The live Envie page: three long titles and lines, a free-slot wait, the schedules (never an open item: the box stopped sending them). */
 const LIVE_NOW_ROWS: NowRow[] = [
-  { itemId: "itm_236", number: 236, title: "Location checks: judge “same area” by geocoded distance, not town or street names (suburbs, neighbouring streets)", runs: 1, agent: "dev", agentName: "Dev", model: MODEL.sonnet, auto: true, startedAt: ago(117), line: "Now I have enough context. Let me look at how the location check compares names today and where the geocoder is called", step: null, jobId: "job_236", sessionId: "ses_demo_236" },
+  { itemId: "itm_236", number: 236, title: "Location checks: judge “same area” by geocoded distance, not town or street names (suburbs, neighbouring streets)", runs: 1, agent: "dev", agentName: "Dev", model: MODEL.sonnet, startedAt: ago(117), line: "Now I have enough context. Let me look at how the location check compares names today and where the geocoder is called", step: null, jobId: "job_236", sessionId: "ses_demo_236" },
   { itemId: "itm_241", number: 241, title: "Build D-76: share opens the restaurant page, filling in…", runs: 1, agent: "dev", agentName: "Dev", model: MODEL.sonnet, startedAt: ago(104), line: "Now the implementation.", step: null, jobId: "job_241", sessionId: "ses_demo_241" },
   { itemId: "itm_235", number: 235, title: "Menu recognition: fix the root causes behind every open menu miss (one combined task)", runs: 1, agent: "dev", agentName: "Dev", model: MODEL.opus, startedAt: ago(52), line: "todo: Pull in #221 option-2 area, then the parser tests, then run the live check on the failing menus", step: "Review", jobId: "job_235", sessionId: "ses_demo_235" },
 ];
@@ -266,7 +266,7 @@ const ITEMS: Record<number, { title: string; pill: WorkItem["header"]["pill"]; s
     { at: ago(125), kind: "run-ended", agent: "dev", agentName: "Dev", model: MODEL.sonnet, status: "done", text: "Build" },
   ] },
   236: { title: "Location checks: judge “same area” by geocoded distance, not town or street names (suburbs, neighbouring streets)", pill: "running", state: "active", priority: "high", startedFrom: true, history: [
-    { at: ago(117), kind: "run-started", agent: "dev", agentName: "Dev", model: MODEL.sonnet, auto: true, text: "Build and tests" },
+    { at: ago(117), kind: "run-started", agent: "dev", agentName: "Dev", model: MODEL.sonnet, text: "Build and tests" },
     { at: ago(122), kind: "run-ended", agent: "tech-lead", agentName: "Tech lead", model: MODEL.opus, status: "done", text: "Wrote the root-cause spec: compare geocoded distance, keep the town name only as a tiebreak when one place has no coordinates" },
     { at: ago(125), kind: "request", text: "the location check says two places are the same area when they only share a town name" },
   ] },
