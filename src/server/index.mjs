@@ -1736,6 +1736,8 @@ const delegateEngine = createDelegateEngine({
   requestDelivery: requestDeliveryBridge,
   autonomyPolicy,
   projectActions,
+  // (`secretAccess` is built further down: called at a launch, never at construction)
+  projectSecretFiles: (task) => secretAccess.taskFiles(task),
   // which ask each run belongs to (src/server/asks, built further down), and the trial's quiet-ask log
   linkAsk: (input) => asksRef?.link(input),
   sweepAsks: async () => { if (asksRef) await lookForQuietAsks(); },
@@ -4205,6 +4207,7 @@ for (const signal of ["SIGTERM", "SIGINT"]) process.prependListener(signal, () =
 // Which project's secrets a conversation gets (the card's RPC channels, the agent's /api/secrets tools and secret_share).
 const secretAccess = createSecretAccess({
   projectScope: (sid) => agentsEngine.projectScope(sid),
+  taskScope: (task) => agentsEngine.taskScope(task),
   listWorkspaces: () => tmux.listProjects(),
   configGet: () => local.configGet(),
   registry: {
