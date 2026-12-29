@@ -52,8 +52,8 @@ function mockup(v = {}) {
 </div></div><input id="grab" aria-label="grab" style="margin-top:8px"><script>document.getElementById("sw").addEventListener("click",function(e){var s=e.target.dataset.mantaValue;if(!s)return;document.querySelectorAll("[data-result]").forEach(function(r){r.hidden=r.dataset.result!==s});document.querySelectorAll("#sw button").forEach(function(b){b.setAttribute("aria-pressed",b.dataset.mantaValue===s)})});</script>${v.check ? `<script>${v.check}</script>` : ""}</body></html>`;
 }
 // the checking of v4 is slow (so it can be watched) and its page reaches for the keyboard; the checking of v6 never answers
-// held until the script lets it go (or 8 s), and reaching for the keys once told to
-const SLOW = `addEventListener("message",(e)=>{if(!(e.data&&e.data.mantaCheck))return;window.__held=1;const r=window.requestAnimationFrame.bind(window),t0=Date.now();window.requestAnimationFrame=(f)=>{const w=()=>window.__go||Date.now()-t0>8000?r(f):setTimeout(w,50);w()};setInterval(()=>{if(window.__grab){window.__grab=0;window.__grabs=(window.__grabs||0)+1;window.focus();document.getElementById("grab").focus()}},10)});`;
+// held until the script lets it go (or 7 s: 3 s under the app's limit), and reaching for the keys once told to
+const SLOW = `addEventListener("message",(e)=>{if(!(e.data&&e.data.mantaCheck))return;window.__held=1;const r=window.requestAnimationFrame.bind(window),t0=Date.now();window.requestAnimationFrame=(f)=>{const w=()=>window.__go||Date.now()-t0>7000?r(f):setTimeout(w,50);w()};setInterval(()=>{if(window.__grab){window.__grab=0;window.__grabs=(window.__grabs||0)+1;window.focus();document.getElementById("grab").focus()}},10)});`;
 const MUTE = `addEventListener("message",(e)=>{if(e.data&&e.data.mantaCheck)window.requestAnimationFrame=()=>0});`;
 const PLAIN = (title) => `<!doctype html><html><head>${HEAD}</head><body><h1>${title}</h1><p>Some words in a report.</p><p>More words.</p></body></html>`;
 
@@ -287,7 +287,7 @@ app.whenReady().then(async () => {
     const t0 = Date.now();
     await pick(b, "v4");
     await b.until(`!!document.querySelector('.wm-pcheck-frame')`, "the checking frame", 8000);
-    await sleep(900);
+    await sleep(400);
 
     // while it checks: the page on screen stays as it is, and the keyboard stays where the person types
     await b.tool("comment");
@@ -305,22 +305,24 @@ app.whenReady().then(async () => {
     const samples = [];
     let typed = "";
     let during = 0;
-    for (let i = 0; i < 12; i++) {
+    // eight keys and short waits: the whole check, this hold included, has to end well inside the app's 10 s
+    for (let i = 0; i < 8; i++) {
       if (!(await b.js(`!!document.querySelector('.wm-pcheck-frame')`))) break;
       const shot = (await b.wc.capturePage(rect)).toBitmap();
       for (const [l, t, r, btm] of await marksAt()) for (let y = Math.max(0, Math.floor(t)); y < Math.min(rect.height, btm); y++) shot.fill(0, (y * rect.width + Math.max(0, Math.floor(l))) * 4, (y * rect.width + Math.min(rect.width, Math.ceil(r))) * 4);
       samples.push(shot);
-      const ch = "typing here!"[i];
+      const ch = "typing!!"[i];
       await inChecking("(window.__grab = 1)");
-      await sleep(150);
+      await sleep(100);
       await b.cdp("Input.insertText", { text: ch });
       typed += ch;
       during += 1;
-      await sleep(90);
+      await sleep(40);
     }
     const grabs = await inChecking("window.__grabs");
     check("the checking page did reach for the keys", grabs >= 8, `${grabs} times`);
     await inChecking("(window.__go = 1)");
+    info(`held the check for ${Date.now() - t0} ms after opening v4 (the app waits 10,000 ms)`);
     const value = await b.js(`document.querySelector('${P} dialog.wm-pnote-pop textarea')?.value ?? ""`);
     check("while v4 is checked, what is typed in the app's box arrives there, whole", during >= 8 && value === typed, `${during} typed during the check: "${value}"`);
     const differ = samples.filter((s) => !s.equals(samples[0])).length;
