@@ -5525,3 +5525,21 @@ test("placing or moving an item into a project with no folder is refused; moving
   await w.engine.set({ ...you, project: null }, { item: id, project: P });
   assert.deepEqual([w.engine.item(id).project, w.engine.item(id).held], [P, null]);
 });
+
+test("a period's events are read by the events' own project, from item_event_feed, and may be narrowed to some kinds", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  await w.engine.set(you, { item: id, state: "done", reason: "shipped by hand" });
+  const h = w.store.trackerHandle();
+  const statements = [];
+  const spied = createTrackerEngine({ requestStore: { ...w.store, trackerHandle: () => ({ ...h, all: (q, ...args) => (statements.push([q, args]), h.all(q, ...args)) }) }, autoKick: false });
+  const period = { project: P, from: 0, to: w.now };
+  const every = spied.eventsBetween(you, period);
+  assert.deepEqual([...new Set(every.map((e) => e.kind))], ["created", "state-set"]);
+  assert.deepEqual(spied.eventsBetween(you, { ...period, kinds: ["state-set", "shipped"] }).map((e) => [e.kind, e.itemId, e.data.state]), [["state-set", id, "done"]]);
+  assert.equal(statements.length, 2);
+  for (const [query, args] of statements) {
+    const plan = h.all(`EXPLAIN QUERY PLAN ${query}`, ...args).map((r) => r.detail).join(" | ");
+    assert.match(plan, /SEARCH e USING INDEX item_event_feed \(project_slug=\? AND kind=\? AND at>\? AND at<\?\)/);
+  }
+});
