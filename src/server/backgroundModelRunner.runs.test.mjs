@@ -21,10 +21,11 @@ import {
   defaultResolveModel,
   resolveModelForClass,
   setDefaultResolveReaders,
-  readSnapshotsForRouting,
+  readSnapshots,
   EPHEMERAL_POLL_INTERVAL_MS,
   KNOWLEDGE_TITLE_PREFIX,
 } from "./backgroundModelRunner.mjs";
+import { accountsFromSnapshots } from "../shared/modelUsability.mjs";
 import { allow, fakeStore as fakeEngineState } from "./backgroundModelRunnerFixtures.mjs";
 
 // Test classes beside the real knowledge ones: two nano (cascading) classes, a mid one with a big budget, a mid one
@@ -413,27 +414,23 @@ test("BET-1535: with every candidate excluded the run FAILS with code no-healthy
   assert.equal(validated, 0, "no validation ran — a health verdict does not cascade tiers");
 });
 
-// BET-1535 (W0, review Block 2): the composition root registers `snapshots` as
-// the live READER FUNCTION, but buildRoutingServices consumes `deps.snapshots`
-// only through Array.isArray guards — a function reads as ABSENT. The
-// reader-shape contract is pinned here so the registration can never silently
-// regress to inert.
-test("readSnapshotsForRouting: a function-valued reader is called and yields the array the services build consumes", async () => {
+// BET-1535 (W0, review Block 2): the composition root registers `snapshots` as the live READER FUNCTION, and the
+// usability check reads arrays only, so a function passed on unread would read as ABSENT. The reader-shape contract
+// is pinned here so the registration can never silently regress to inert.
+test("readSnapshots: a function-valued reader is called and yields the array the usability check reads", async () => {
   const snap = { providerIDs: ["p"], kind: "subscription", windows: [{ pct: 100 }], exhausted: true };
   // The registered shape (index.mjs): a reader function → called, awaited.
-  assert.deepEqual(await readSnapshotsForRouting(() => [snap]), [snap]);
-  assert.deepEqual(await readSnapshotsForRouting(async () => [snap]), [snap]);
+  assert.deepEqual(await readSnapshots(() => [snap]), [snap]);
+  assert.deepEqual(await readSnapshots(async () => [snap]), [snap]);
   // Degradations: a rejecting reader, a non-array resolution, absent — all []
-  assert.deepEqual(await readSnapshotsForRouting(async () => { throw new Error("usage down"); }), []);
-  assert.deepEqual(await readSnapshotsForRouting(() => "not-an-array"), []);
-  assert.deepEqual(await readSnapshotsForRouting(null), []);
+  assert.deepEqual(await readSnapshots(async () => { throw new Error("usage down"); }), []);
+  assert.deepEqual(await readSnapshots(() => "not-an-array"), []);
+  assert.deepEqual(await readSnapshots(null), []);
   // Passthrough for an already-resolved array (never double-wrapped).
-  assert.deepEqual(await readSnapshotsForRouting([snap]), [snap]);
-  // THE consumer contract: the normalized array turns into account state; a
-  // raw function would silently read as absent (the Block-2 bug).
-  const { buildRoutingServices } = await import("./routingServices.mjs");
-  const services = await buildRoutingServices({}, { snapshots: await readSnapshotsForRouting(() => [snap]) });
-  assert.equal(services.accounts?.p?.exhausted, true, "function-valued reader must yield account state");
+  assert.deepEqual(await readSnapshots([snap]), [snap]);
+  // THE consumer contract: the normalized array turns into account state.
+  const accounts = accountsFromSnapshots(await readSnapshots(() => [snap]));
+  assert.equal(accounts.p?.exhausted, true, "function-valued reader must yield account state");
 });
 
 // ---------------------------------------------------------------------------

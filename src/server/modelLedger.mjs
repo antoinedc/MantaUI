@@ -601,6 +601,24 @@ export function latestRowsSync(db, sid, meta = {}, n = 50) {
   return out;
 }
 
+/** `promise`'s value if it settles within `ms`, else `fallback` (which a rejection also gives). */
+function awaitWithin(promise, ms, fallback) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms);
+    timer.unref?.();
+    promise.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(fallback);
+      },
+    );
+  });
+}
+
 const STORE_WAIT_MS = 3_000; // under half of the optimizer's 10 s build budget, the tightest caller
 
 /**

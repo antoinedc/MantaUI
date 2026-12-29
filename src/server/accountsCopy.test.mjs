@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   accountsErrorMessage, withErrorMessage, seatSignInFailureMessage, resignFailureMessage, formatAgeAt, quotaWindowLabel, planHoldText, providerAttentionMessage, formatEndpointStateLine,
-  worstEndpoint, providerLinesFor, formatNoHealthyEndpointCopy, moveNoticeText, moveLine, resentText, moveCopy, moveReasonText,
+  worstEndpoint, providerLinesFor, moveNoticeText, moveLine, resentText, moveCopy, moveReasonText,
 } from "./accountsCopy.mjs";
 
 test("K7: every code has a sentence; unknown codes degrade; a result gains `message`", () => {
@@ -52,15 +52,6 @@ test("K3: worst endpoint by badness (tie keeps the first) and providerLines", ()
   assert.deepEqual(lines.p, { key: "p/b", stateLine: "Dead" });
   assert.deepEqual(lines.r, { key: null, stateLine: "Unproven" });
   assert.equal(lines.s, undefined);
-});
-
-test("K3: no-healthy copy with and without excludedWhy", () => {
-  assert.match(formatNoHealthyEndpointCopy({ excluded: [] }), /^Auto couldn't pick a healthy model\. The turn was not sent/);
-  assert.match(formatNoHealthyEndpointCopy(undefined), /^Auto couldn't pick/);
-  assert.equal(
-    formatNoHealthyEndpointCopy({ excluded: ["a/m", "b/n"], excludedWhy: { "a/m": { endpoint: "dead", provider: "out-of-credit" } } }),
-    "Auto couldn't pick a healthy model — a/m (Dead, Out of credit), b/n excluded. The turn was not sent; switch off Auto, reset health below, or pick a model to send.",
-  );
 });
 
 test("K5: notice sentence per reason / trigger / cross-org", () => {

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { aggregate, createLedgerRowCache, endpointSummary, ledgerSummary, _resetEndpointSummaryCache } from "./modelLedger.mjs";
+import { aggregate, createLedgerRowCache, ledgerSummary } from "./modelLedger.mjs";
 import { getDb } from "./opencodeDb.mjs";
 import { closeDbWorkers, runDbTask } from "./dbOffload.mjs";
 import { TASKS } from "./dbTasks.mjs";
@@ -83,26 +83,9 @@ test("a store that appears later, then sends old messages late, then breaks: not
   });
 });
 
-test("the routing measurement includes tasks on machines, and keeps this box's figures when the store is broken", async () => {
-  const measure = async () => {
-    _resetEndpointSummaryCache();
-    return (await endpointSummary({ sinceMs: T - 1000 })).endpoints["anthropic/claude-x"].mix;
-  };
-  const both = await withFiles({ local: [mine, theirs] }, measure);
-  assert.equal(both.input, 200);
-  assert.deepEqual(await withFiles({ local: [mine], stored: stored(theirs) }, measure), both);
-  assert.deepEqual(await withFiles({ local: [mine, theirs], stored: stored(theirs) }, measure), both);
-  await withFiles({ local: [mine] }, async () => {
-    badStore();
-    assert.equal((await measure()).input, 100);
-  });
-});
-
 test("what was counted stays counted when its run is abandoned, and the server's follow-up round adds only its own", async () => {
   const measure = async () => {
-    _resetEndpointSummaryCache();
-    const rows = await ledger(newCache());
-    return { totals: aggregate(rows).totals, mix: (await endpointSummary({ sinceMs: T - 1000 })).endpoints["anthropic/claude-x"]?.mix };
+    return { totals: aggregate(await ledger(newCache())).totals };
   };
   const counted = await withFiles({ local: [mine], stored: stored(theirs) }, measure);
   assert.equal(counted.totals.input, 200);
@@ -114,7 +97,6 @@ test("what was counted stays counted when its run is abandoned, and the server's
   const after = await withFiles({ local: [mine, followUp], stored: abandoned }, measure);
   assert.equal(after.totals.turns, 3);
   assert.equal(after.totals.input, 207);
-  assert.equal(after.mix.input, 207);
 });
 
 test("the spend card counts tasks on machines once, and keeps this box's figures when the store is broken", async () => {

@@ -11,9 +11,7 @@ import { readFileSync } from "node:fs";
 import { buildHandlers } from "./rpc.mjs";
 import { upsertStopped } from "./stoppedStore.mjs";
 import { createUsageAlerts } from "./usageAlerts.mjs";
-import { createModelIndex } from "./modelCatalog.mjs";
 
-const FIXTURE = JSON.parse(readFileSync(new URL("./fixtures/modelCatalog.fixture.json", import.meta.url), "utf-8"));
 
 const MODELS = [
   { providerID: "anthropic", id: "claude-opus-4-7", name: "Opus 4.7", limit: { context: 1_000_000 } },
@@ -149,37 +147,10 @@ describe("WS09 channels (M-09-srv-1)", () => {
     assert.equal(modelsUpdated(published), 5, "a refused write publishes nothing");
   });
 
-  test("models:unidentified + both models:declare forms", async () => {
-    const { deps, published, applied } = setup();
-    const catalog = createModelIndex(FIXTURE);
-    // The real handlers read the box-singleton catalogue; the smoke test only needs the
-    // channels to resolve to their pinned shapes, so accept either an empty or a loaded one.
-    const h = buildHandlers(deps);
-    const list = await h["models:unidentified"]();
-    assert.ok(typeof list.supported === "boolean" && Array.isArray(list.rows) && typeof list.intro === "string" && typeof list.footer === "string");
-    assert.ok(catalog.size > 0);
-
-    const unknown = await h["models:declare"]({ key: "nope/x", catalogId: "a/b" });
-    assert.deepEqual([unknown.ok, unknown.code], [false, "unknown-model"]);
-
-    const identity = await h["models:declare"]({ key: "custom/zzz-unknown", catalogId: "qwen/qwen3.6-27b" });
-    assert.equal(identity.ok, true);
-    assert.ok(["resolved", "still-needs", "catalogue-unavailable"].includes(identity.outcome));
-    assert.deepEqual(applied.at(-1).modelRouting.declaredModels["custom/zzz-unknown"].catalogId, "qwen/qwen3.6-27b");
-
-    const form = await h["models:declare"]({
-      key: "custom/zzz-unknown",
-      form: { catalogId: "qwen/qwen3.6-27b", price: "free", costIn: "", costOut: "", caching: "none", reads: true, writes: true },
-    });
-    assert.equal(form.ok, true);
-    assert.ok(form.list && "rows" in form.list && typeof form.message === "string");
-    assert.equal(modelsUpdated(published), 2);
-
-    const missingPrice = await h["models:declare"]({
-      key: "custom/zzz-unknown",
-      form: { catalogId: "qwen/qwen3.6-27b", price: null, costIn: "", costOut: "", caching: "none", reads: true, writes: true },
-    });
-    assert.deepEqual([missingPrice.ok, missingPrice.field], [false, "price"]);
+  test("models:unidentified answers older apps with nothing to identify", async () => {
+    const { deps } = setup();
+    const list = await buildHandlers(deps)["models:unidentified"]();
+    assert.deepEqual(list, { supported: true, intro: "", footer: "", rows: [] });
   });
 
   test("models:set-price validates, writes through setModelCostDetailed, invalidates prices, returns the groups", async () => {
