@@ -49,7 +49,7 @@ test("the task list keeps status failed and says recovering, which the current i
 
 test("the other model offered is picked among what the box allows, also with automatic routing off", async () => {
   const listModels = async () => [{ providerID: "google", id: "gemini-large", name: "Gemini", capabilities: { toolcall: true } }];
-  const deps = { listModels, configGet: async () => ({}), routingServices: { priceOf: () => null } };
+  const deps = { listModels, configGet: async () => ({}) };
   const picked = await pickOtherModel({ subagentType: "general" }, () => true, deps);
   assert.ok(picked.length <= 1);
   assert.deepEqual(await pickOtherModel({ subagentType: "general" }, () => false, deps), []);
