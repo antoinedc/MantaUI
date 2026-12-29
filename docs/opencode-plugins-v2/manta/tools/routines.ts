@@ -38,6 +38,10 @@ const DIRECTORY_HELP =
 const ITEM_HELP =
   "Optional: the tracker item (its id or #number) of the routine's project that its runs are for. Without one, all runs of the routine share one item the box files for it.";
 
+const ON_BOX_HELP =
+  "true: every run happens on Manta's own box. Set it true when the routine needs files, logins, lists of what was already sent or databases that exist only on the box. " +
+  "false: a run that edits and runs as a named agent may be given another machine, with only a checkout of the project. No other run leaves the box.";
+
 const when = (ms: unknown): string =>
   typeof ms === "number" && Number.isFinite(ms) ? new Date(ms).toLocaleString() : "not scheduled";
 
@@ -83,8 +87,9 @@ export const tools: ToolDef[] = [
         model: str(MODEL_HELP + " Required unless `agent` is set (then the runs use that agent's model)."),
         directory: str(DIRECTORY_HELP),
         item: str(ITEM_HELP),
+        onBox: bool(ON_BOX_HELP + " Omitted: false for a routine with access edit and an agent, true otherwise."),
       },
-      ["access", "kind", "notify", "icon", "memory", "rollUp", "agent", "model", "directory", "item"],
+      ["access", "kind", "notify", "icon", "memory", "rollUp", "agent", "model", "directory", "item", "onBox"],
     ),
     async execute(args, context) {
       const result = await call("POST", "/api/routines", {
@@ -100,6 +105,7 @@ export const tools: ToolDef[] = [
         ...(typeof args.agent === "string" && args.agent ? { agent: args.agent } : {}),
         ...(args.model ? { model: args.model } : {}),
         ...(typeof args.item === "string" && args.item ? { item: args.item } : {}),
+        ...(typeof args.onBox === "boolean" ? { onBox: args.onBox } : {}),
         sessionID: context.sessionID,
         directory: typeof args.directory === "string" && args.directory.trim() ? args.directory : context.directory,
       });
@@ -146,8 +152,9 @@ export const tools: ToolDef[] = [
         model: { type: ["string", "null"], description: MODEL_HELP + " Omit to keep it. null clears it, only for a routine that has an agent." },
         directory: str("Move the routine to another folder: a project's folder on this box (for example /home/dev/projects/envie). Omit to keep it where it is."),
         item: str(ITEM_HELP + " Pass an empty string to clear it."),
+        onBox: bool(ON_BOX_HELP + " A routine made before this setting stays on the box until you set false."),
       },
-      ["name", "prompt", "cron", "access", "kind", "notify", "icon", "enabled", "rollUp", "agent", "model", "directory", "item"],
+      ["name", "prompt", "cron", "access", "kind", "notify", "icon", "enabled", "rollUp", "agent", "model", "directory", "item", "onBox"],
     ),
     async execute(args, context) {
       const { id, ...patch } = args;
@@ -208,11 +215,15 @@ export const tools: ToolDef[] = [
           "The separate problems found, at most 20.",
         ),
         escalate: oneOf(["threshold", "conclusion"], ESCALATE_HELP),
+        needsBox: str(
+          "ONLY when this run is on a separate machine and needs something that exists only on Manta's box: say what, at most 400 characters. " +
+            "Nothing else you send is shown or kept; the run is done again on the box, and so are later runs. Never report 'nothing' for what you couldn't check.",
+        ),
       },
-      ["body", "memory", "items", "escalate"],
+      ["body", "memory", "items", "escalate", "needsBox"],
     ),
     async execute(args, context) {
-      await call("POST", "/api/routines/report", {
+      const filed = await call("POST", "/api/routines/report", {
         sessionID: context.sessionID,
         outcome: args.outcome,
         title: args.title,
@@ -221,8 +232,9 @@ export const tools: ToolDef[] = [
         ...(typeof args.memory === "string" ? { memory: args.memory } : {}),
         ...(Array.isArray(args.items) ? { items: args.items } : {}),
         ...(args.escalate ? { escalate: args.escalate } : {}),
+        ...(args.needsBox ? { needsBox: args.needsBox } : {}),
       });
-      return "Report filed.";
+      return filed?.rerun ? "Noted: this run will be done again on Manta's box. Stop here." : "Report filed.";
     },
   },
 ];
