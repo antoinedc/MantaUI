@@ -8,7 +8,8 @@ export const UNSAFE_SERVER = "the server's safety check failed";
 /** What the task is, whoever has room: → why it can only run on the box, or null. Never decided by what its text says. */
 function unsuitable(job) {
   if (job.onBox) return "the lead kept it on the box";
-  if (job.isolation !== "worktree") return "the task has no worktree of its own";
+  // what these read is often only on the box, and a run elsewhere can't yet send itself back: a false "all clear" is the risk
+  if (job.routine && (job.isolation === "none" || !job.agent?.startsWith("agent-"))) return "a read-only routine, or one with no agent";
   if (job.launch?.model?.providerID !== "anthropic") return "not a Claude model";
   if (job.routine && !job.routine.mayLeave) return "a routine that was not cleared to leave the box";
   if (job.architect) return "the Architect";
@@ -39,7 +40,7 @@ export function placeRun(job, { settings, projectId, snapshotReady, machines, sp
   if (settings?.enabled !== true) return box("workers are off");
   if (!recipeOf(settings, projectId)) return box("the project is not listed");
   const agent = job.agent?.startsWith("agent-") ? job.agent.slice("agent-".length) : null;
-  if (!agent || (settings.agents !== "all" && !settings.agents?.includes(agent))) return box("the agent is not listed");
+  if (settings.agents !== "all" && !(agent && settings.agents?.includes(agent))) return box("the agent is not listed"); // ("all": generic jobs too)
   const why = unsuitable(job);
   if (why) return box(why);
   if (blocked) return box(`the account takes no task now (${blocked})`);
