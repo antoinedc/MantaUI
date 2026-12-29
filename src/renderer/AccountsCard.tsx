@@ -449,7 +449,7 @@ export function AccountsCard() {
   const rowStates = rowStatesRead.rows;
 
   // BET-1537 (§W9): this provider's endpoint-register entries, keyed by model
-  // id for the ModelChecklist badges. The key format is the router's own
+  // id for the ModelChecklist badges. The key format is the box's own
   // endpointKey ("providerID/modelID"), so a key that does not start with the
   // provider id (or a malformed one) is never this provider's.
   const endpointStatesFor = useCallback(
