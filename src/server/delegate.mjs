@@ -5068,6 +5068,7 @@ async function sendWake(job, wait, deps) {
         wake = wait.wake;
         await noteCommandWait(live, wait, deps);
       }
+      if (wake.sent) return; // (a pass that read the record before the send finished)
       if (wake.from === null) {
         const { owners } = await removeOwnCommands(live, deps);
         for (const sid of owners) await interruptUntilIdle(sid, deps);
