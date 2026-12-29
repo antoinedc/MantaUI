@@ -412,7 +412,8 @@ private struct ConversationCardSource: View {
             .onChange(of: transcript, initial: true) { _, value in cards.asks = value }
             .onChange(of: line.flatMap { shownLine($0) }?.state == .stopped, initial: true) { _, value in cards.stopped = value }
             .task { await asks.load() }
-            .task(id: ids) { await cards.show(ids, project: project) }
+            // Not tied to the task: new ids must not cancel the read that is running, which the next one waits for.
+            .task(id: ids) { await Task { await cards.show(ids, project: project) }.value }
             .modifier(WorkRefresh(eventStore: eventStore) { await cards.model?.load() })
     }
 }
@@ -521,6 +522,52 @@ struct AskStepRow: View {
         .frame(minHeight: 44)
         .contentShape(Rectangle())
         .accessibilityValue(run.state == "running" ? "Running" : "")
+    }
+}
+
+/// What closes a side chat's conversation while Manta isn't replying: the step that is going on, what it waits for,
+/// or when it was done.
+struct LineEnding: Equatable {
+    var words: String
+    /// nil: it is finished.
+    var mark: AskMark?
+    var state: AskState
+
+    static func of(_ line: AskLine) -> LineEnding? {
+        // Only a background step is working: nothing else on screen says so.
+        if line.state == .running { return LineEnding(words: line.line, mark: .run, state: .running) }
+        guard let words = AskWords.closingWords(line, now: Date().timeIntervalSince1970 * 1000) else { return nil }
+        let open = line.state == .waiting || line.state == .needs
+        return LineEnding(words: words, mark: open ? AskWords.mark(line.state) : nil, state: line.state)
+    }
+}
+
+struct LineEndingRow: View {
+    let ending: LineEnding
+    let tokens: Tokens
+
+    var body: some View {
+        HStack(spacing: Metrics.spacing.sp2) {
+            if let mark = ending.mark {
+                AskMarkLogo(mark: mark, tokens: tokens)
+            }
+            Text(ending.words)
+                .font(.manta(size: Metrics.type.small))
+                .foregroundColor(ending.state == .needs ? tokens.accentTx : tokens.tx3)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(ending.mark == nil
+                    ? ending.words : "\(AskWords.stateWords(ending.state, dropped: false)), \(ending.words)")
+            if ending.mark == nil {
+                Rectangle()
+                    .fill(tokens.borderSubtle)
+                    .frame(height: Metrics.spacing.spPx)
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, Metrics.spacing.sp3)
+        .accessibilityIdentifier("ask-ending")
     }
 }
 

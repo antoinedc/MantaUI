@@ -47,6 +47,8 @@ struct LineCaptureScene: View {
                 AskStepRow(run: AskRun(id: "job_demo_2", line: "Checked by a second pair of eyes", state: "done"),
                            tokens: tokens, onOpen: nil)
                 StoppedCard(state: stopped, send: { _ in "Demo" }, tokens: tokens)
+                LineEndingRow(ending: LineEnding(words: "Trying it on older phones", mark: .run, state: .running), tokens: tokens)
+                LineEndingRow(ending: LineEnding(words: "Done today 09:32", mark: nil, state: .done), tokens: tokens)
                 LineUnavailable(text: "Can’t reach your box.", retry: nil, tokens: tokens)
             }
             .padding(Metrics.spacing.sp4)

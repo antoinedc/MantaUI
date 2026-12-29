@@ -1297,6 +1297,7 @@ private struct ChatScreenContent: View {
             replyCards: replyCards,
             cards: lineCards.model,
             stopped: stoppedCard,
+            ending: store.running ? nil : lineCards.asks?.line.flatMap(LineEnding.of),
             header: { sessionHeaderBlock }
         )
         // Deliver the blocking-card actions to the transcript cells via the
@@ -2185,6 +2186,8 @@ struct TranscriptListView<Header: View>: View {
     var cards: HomeModel? = nil
     /// A stopped side chat's card, in the same place.
     var stopped: StoppedCard? = nil
+    /// What closes a side chat, in the same place.
+    var ending: LineEnding? = nil
     @ViewBuilder var header: () -> Header
 
     var body: some View {
@@ -2204,8 +2207,8 @@ struct TranscriptListView<Header: View>: View {
             LoadEarlierRow(loading: store.loadingEarlier, tokens: tokens) {}
         })
         // The list's one place after the last row: the working line, then the waiting questions.
-        .typingIndicator(.indicator(isVisible: store.running || cards?.hasNeeds == true || stopped != nil) {
-            if cards != nil || stopped != nil {
+        .typingIndicator(.indicator(isVisible: store.running || cards?.hasNeeds == true || stopped != nil || ending != nil) {
+            if cards != nil || stopped != nil || ending != nil {
                 VStack(spacing: Metrics.spacing.sp2) {
                     if store.running {
                         RunningIndicator(store: store, onOpenActivity: onOpenActivity)
@@ -2215,6 +2218,9 @@ struct TranscriptListView<Header: View>: View {
                     }
                     if let stopped {
                         stopped
+                    }
+                    if let ending {
+                        LineEndingRow(ending: ending, tokens: tokens)
                     }
                 }
             } else {
