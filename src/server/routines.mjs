@@ -18,10 +18,10 @@
 
 import { randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
-import { readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { Cron } from "croner";
 import { statePath, expandTilde } from "../shared/paths.mjs";
+import * as homeFs from "./homeFs.mjs";
 import { goneModel, modelOfKey } from "./modelGone.mjs";
 import { readJsonSync, writeJsonAtomic, createMutex, removeStaleTempFiles, createStoreBackup } from "./jsonStore.mjs";
 import { createFileSnapshotCache } from "./fileSnapshot.mjs";
@@ -969,8 +969,9 @@ export async function saveRoutinesStore(store, path = STORE_PATH) {
 const memoryPath = (id) => statePath("routines", id, "memory.md");
 export async function readMemoryFile(id) {
   try {
-    return await readFile(memoryPath(id), "utf8");
-  } catch {
+    return await homeFs.readFile(memoryPath(id), "utf8");
+  } catch (e) {
+    if (e?.name === "RefusedFileError") console.warn(`[routines] ${e.message}`);
     return "";
   }
 }
@@ -978,7 +979,7 @@ export async function writeMemoryFile(id, text) {
   await writeJsonAtomic(memoryPath(id), text);
 }
 export async function removeMemoryDir(id) {
-  await rm(statePath("routines", id), { recursive: true, force: true });
+  await homeFs.rm(statePath("routines", id), { recursive: true, force: true });
 }
 
 const newId = (bytes) => randomBytes(bytes).toString("hex");

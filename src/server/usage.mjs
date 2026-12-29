@@ -104,7 +104,7 @@ import { kimiAdapter } from "./usageAdapters/kimi.mjs";
 import { opencodeGoAdapter } from "./usageAdapters/opencodeGo.mjs";
 import { isUsageAtLimit } from "./usageStopper.mjs";
 import { loadAccountReaders } from "./accountReaders.mjs";
-import { loadAuthFile, DEFAULT_AUTH_PATH } from "./gatewayRegister.mjs";
+import { loadAuthFile } from "./gatewayRegister.mjs";
 import { statePath } from "../shared/paths.mjs";
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { appendObservation } from "./optimizer/forecast.mjs";
@@ -972,7 +972,7 @@ function localServerBaseUrl() {
  */
 export async function listLiveSnapshots({
   fetchImpl = fetch,
-  authPath = DEFAULT_AUTH_PATH,
+  authPath = statePath("auth.json"),
   baseUrl = localServerBaseUrl(),
 } = {}) {
   try {

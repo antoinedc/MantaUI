@@ -8,6 +8,7 @@
 //   4. the bytes come from the handle, in chunks, and the size cap is enforced WHILE reading (the size fstat gave is not trusted: the file can grow).
 // `hooks` exist for the tests that swap the path at exactly those moments.
 import { constants } from "node:fs";
+import { isSecretPlace } from "../sendableFile.mjs";
 import { open, readlink, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 
@@ -49,7 +50,7 @@ export async function readConfinedFile(folder, path, { maxBytes, hooks = {} }) {
   try {
     await hooks.afterOpen?.();
     const place = await placeOf(handle, lexical);
-    if (!inside(root, place)) throw new ConfinedFileError("outside", "A delivered file must be inside this conversation's folder");
+    if (!inside(root, place) || (await isSecretPlace(place))) throw new ConfinedFileError("outside", "A delivered file must be inside this conversation's folder");
     const info = await handle.stat();
     if (!info.isFile()) throw new ConfinedFileError("not-file", `"${path}" is not a file`);
     if (info.size > maxBytes) throw new ConfinedFileError("too-large", "too large");

@@ -2,11 +2,12 @@
 // capture/assign/complete; none of these methods is a model ingestion endpoint.
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
-import { open, rename, rm } from "node:fs/promises";
+import { open, rename, rm, readlink } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { statePath } from "../../shared/paths.mjs";
 import { createFilePath } from "../filePath.mjs";
+import { isSecretPlace } from "../sendableFile.mjs";
 import { refuse, requireString } from "./errors.mjs";
 
 export const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -123,6 +124,8 @@ export function createDeliverables({ root = statePath("requests", "deliverables"
       const opened = await files.openPath(filePath);
       if (!opened.ok) fileRefusal(opened.reason, filePath);
       try {
+        const place = await readlink(`/proc/self/fd/${opened.handle.fd}`).catch(() => opened.canonical);
+        if (await isSecretPlace(place)) refuse("invalid_input", "That is one of Manta's own secret files; it can't be sent or published", 403);
         if (r && r.fingerprint !== fingerprint(opened.stat)) deliveryRefuse("changed");
         if (!r) {
           const createdAt = now();
