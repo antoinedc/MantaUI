@@ -99,6 +99,41 @@ describe("the project page's windows", () => {
     expect(view().tab).toBe("overview");
   });
 
+  it("a card's row opens the conversation that has it; one with no conversation to open leads to the project's Overview", async () => {
+    h = mount(<Probe initial={{ page: "project", slug: "envie", tab: "conversation" }} />);
+    await h.flush();
+    await act(async () => hook.showCard("envie", {}));
+    expect(view()).toEqual({ page: "project", slug: "envie", tab: "overview" });
+    expect(activate).not.toHaveBeenCalled();
+    await act(async () => hook.showCard("envie", { sessionId: "ses_main" }));
+    expect(view()).toEqual({ page: "project", slug: "envie", tab: "conversation" });
+    await act(async () => hook.showCard("envie", { sessionId: "ses_reader" }));
+    expect(activate).toHaveBeenLastCalledWith("envie", 4);
+    expect(view()).toBeNull();
+  });
+
+  it("a card in a closed chat opens that chat again", async () => {
+    const reopen = vi.fn(() => Promise.resolve({ tmuxSession: "envie", windowIndex: 4 }));
+    installMockApi({ agentsOpenSessionChat: reopen });
+    h = mount(<Probe initial={{ page: "project", slug: "envie", tab: "conversation" }} />);
+    await h.flush();
+    await act(async () => hook.showCard("envie", { sessionId: "ses_closed" }));
+    expect(reopen).toHaveBeenCalledWith({ sessionId: "ses_closed" });
+    expect(activate).toHaveBeenLastCalledWith("envie", 4);
+    expect(view()).toBeNull();
+  });
+
+  it("a card whose conversation the box won't reopen leads to the project's Overview", async () => {
+    const refuse = vi.fn(() => Promise.reject(new Error("this is an agent's own conversation")));
+    installMockApi({ agentsOpenSessionChat: refuse });
+    h = mount(<Probe initial={{ page: "project", slug: "envie", tab: "conversation" }} />);
+    await h.flush();
+    await act(async () => hook.showCard("envie", { sessionId: "ses_agent" }));
+    expect(refuse).toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
+    expect(view()).toEqual({ page: "project", slug: "envie", tab: "overview" });
+  });
+
   it("leaving the project's page ends its visit (what the Overview holds for it); moving between its tabs does not", async () => {
     const { visitOf } = await import("../work/projectVisit");
     h = mount(<Probe initial={{ page: "project", slug: "envie", tab: "overview" }} />);

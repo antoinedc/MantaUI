@@ -99,6 +99,7 @@ test("index.mjs connects the pieces", () => {
     /lineOf: \(sid\) => sideChats\.work\.sideChatOf\(sid\)/,
     /noteCleared: sideChats\.work\.noteCleared/,
     /asksRead: sideChats\.asksRead/,
+    /openCards: \(\) => taskQuestions\.listOpen\(\{ strict: true \}\)/,
     /itemWaits: \(\) => trackerEngine\.fleetView\(\{ only: "waits" \}\)\.waits/,
     /sideChats\.toolScope\(await agentsEngine\.toolSet\(sid\), sid\)/,
     /if \(await sideChats\.lineRoute\(req, res, url\)\) return;/,
@@ -254,6 +255,20 @@ test("a turn, a task or a card of a line announces the list without Manta using 
   for (const event of [turn(true), task("running"), { ...answered, payload: { id: "que_1", state: "open" } }]) {
     assert.deepEqual((await after(event))[0], []);
   }
+});
+
+test("a card no line holds announces the list of its own project, when it is asked and when it is answered", async (t) => {
+  const w = box(t);
+  const announced = async (state) => {
+    await flush();
+    w.events.length = 0;
+    w.cards.que_2 = { id: "que_2", state, project: PROJECT };
+    w.bus.publish({ kind: "taskQuestion", payload: { id: "que_2", state } });
+    await flush();
+    return w.events.filter((e) => e.kind === "asks.changed").map((e) => e.payload.project);
+  };
+  assert.deepEqual(await announced("open"), [PROJECT]);
+  assert.deepEqual(await announced("answered"), [PROJECT]);
 });
 
 test("a line started from Manta's own chat works in the project's folder; with no folder, nothing is started", async (t) => {

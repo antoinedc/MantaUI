@@ -2449,6 +2449,18 @@ export type PendingMessageScroll = {
   messageId: string;
   query?: string;
 };
+/** A question card to bring into view, latched for a panel that isn't mounted yet and dispatched for one that is. */
+export type QuestionScrollWin = Window & {
+  __mantaScrollQuestionSession?: string | null;
+  __mantaScrollQuestionId?: string | null;
+};
+export function requestScrollToQuestion(sessionId: string, questionId: string): void {
+  const w = window as QuestionScrollWin;
+  w.__mantaScrollQuestionSession = sessionId;
+  w.__mantaScrollQuestionId = questionId;
+  window.dispatchEvent(new CustomEvent("manta-scroll-to-question", { detail: { sessionId, questionId } }));
+}
+
 export type PendingScrollWin = Window & {
   __mantaPendingMessageScroll?: PendingMessageScroll | null;
 };
