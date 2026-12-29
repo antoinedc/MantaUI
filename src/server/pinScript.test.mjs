@@ -403,3 +403,11 @@ test("the shipped script is one <script> element that can't end itself early", (
   assert.equal(PIN_SCRIPT.match(/<\/script>/g).length, 1);
   assert.equal(PIN_SCRIPT.includes("<!--"), false);
 });
+
+test("two notes on one spot from different screens: the screen that shows is drawn last, on top, and `placed` keeps the app's order", () => {
+  const f = boot(`<select data-manta-control="state"><option value="ready">Ready</option><option value="error">Error</option></select><p data-feedback="more">More</p>`);
+  const note = (key, state) => ({ key, n: 1, state: "draft", label: key, screen: { state }, anchor: { id: "more" } });
+  f.send({ mantaPins: { mode: false, show: true, marks: [note("here", "ready"), note("elsewhere", "error")], views: [{ name: "state", values: [["ready", ""], ["error", ""]] }] } });
+  assert.deepEqual(f.buttons().map((b) => b.dataset.key), ["elsewhere", "here"]);
+  assert.deepEqual(f.placed().map((r) => r.key), ["here", "elsewhere"]);
+});

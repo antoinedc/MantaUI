@@ -213,6 +213,7 @@ export function toolsKit(window, document, parent, canvas) {
       var el = it[0], b = el.getBoundingClientRect(), dx = it[1].left - b.left, dy = it[1].top - b.top;
       if (!el.isConnected || !el.animate || Math.abs(dx) + Math.abs(dy) <= 1 || moved.some(function (m) { return m.contains(el); })) return;
       moved.push(el);
+      window.setTimeout(guard(draw), 220); // the overlay goes where the element lands
       var k = deps.ink.zoomOf(el.closest("[data-manta-board]"));
       el.animate([{ translate: dx / k + "px " + dy / k + "px" }, { translate: "0 0" }], { duration: 160, easing: "ease-out" });
     });
@@ -551,17 +552,23 @@ export function toolsKit(window, document, parent, canvas) {
     if (!("focusGroup" in window.HTMLElement.prototype)) {
       [ui.bar, ui.kinds].forEach(function (bar) {
         var all = Array.prototype.slice.call(bar.querySelectorAll("button"));
-        if (all.length && !all.some(function (b) { return b.tabIndex === 0 && b === shadow.activeElement; })) {
-          var cur = all.filter(function (b) { return b.getAttribute("aria-pressed") === "true"; })[0] || all[0];
-          if (!bar.contains(shadow.activeElement)) all.forEach(function (b) { b.tabIndex = b === cur ? 0 : -1; });
-        }
+        // one tab stop: the pressed tool, until the arrows move it
+        if (bar.contains(shadow.activeElement)) return;
+        var cur = all.filter(function (b) { return b.getAttribute("aria-pressed") === "true"; })[0] || all[0];
+        all.forEach(function (b) { b.tabIndex = b === cur ? 0 : -1; });
       });
     }
+  }
+  /** A phone has no Hand and no Draw; a page whose boards can't be panned has no Hand. */
+  function offered(t) {
+    var i = info();
+    if (t === "hand") return !phone() && i.valid && !i.narrow;
+    return !phone() || KINDS.indexOf(t) < 0;
   }
   function ask(t) {
     if (t === "draw") t = lastKind;
     if (!mockup() && t !== "use" && t !== "comment") return;
-    if (mockup() && phone() && (t === "hand" || KINDS.indexOf(t) >= 0)) return;
+    if (mockup() && !offered(t)) return;
     if (!allowed(t)) return status(why());
     say({ tool: { ask: t } });
   }
@@ -683,10 +690,15 @@ export function toolsKit(window, document, parent, canvas) {
   function mine(e) { return !!host && path(e).indexOf(host) >= 0; }
   /** What of ours an event is on. The shadow root is closed, so it is asked. */
   function targetOf(e) {
-    if (/^(key|before|input)/.test(e.type) || (e.type === "click" && e.detail === 0)) return shadow.activeElement;
+    // (a touch event and its kind have no place of their own: the pointer events beside them do)
+    if (typeof e.clientX !== "number" || (e.type === "click" && e.detail === 0)) return shadow.activeElement;
     return (shadow.elementFromPoint && shadow.elementFromPoint(e.clientX, e.clientY)) || shadow.activeElement;
   }
   function stopIt(e) { e.stopImmediatePropagation(); }
+  function onCanvas(e) {
+    var i = info();
+    return path(e).some(function (n) { return n === i.cv || (n.nodeType === 1 && n.hasAttribute("data-manta-board")); });
+  }
   function within(r, x, y) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; }
 
   function cancel() {
@@ -949,6 +961,11 @@ export function toolsKit(window, document, parent, canvas) {
       if (e.type === "pointermove") { stopIt(e); e.preventDefault(); return dragged(e); }
       if (e.type === "pointerup" || e.type === "pointercancel") { stopIt(e); return release(e); }
     }
+    // nor does the page hear a real one on the canvas itself (a drag with Hand is let go there)
+    if (!mine(e) && e.isTrusted && effective() !== "use" && onCanvas(e)) {
+      if (e.type === "click" || e.key === "Enter" || e.key === " ") e.preventDefault();
+      return stopIt(e);
+    }
     if (!mine(e)) {
       // undo and redo also work when nothing has the focus
       if (e.type === "keydown" && (e.ctrlKey || e.metaKey) && e.target === document.body && effective() !== "use") keys(e, null);
@@ -1002,14 +1019,16 @@ export function toolsKit(window, document, parent, canvas) {
     if (edit && now !== was) endEdit(true);
     if (gesture && now !== was) cancel();
     if (KINDS.indexOf(now) >= 0) lastKind = now;
+    // a field of the mockup that has the focus must not go on taking keys once a tool is on
+    var focused = document.activeElement;
+    if (now !== "use" && was === "use" && focused && focused !== document.body && focused !== host && focused.blur && focused.closest("[data-manta-board]")) focused.blur();
     if (now !== was) { hovered = null; outside = false; }
     if (app.can === "none") close();
     else if (!host) build();
     apply();
     if (host) {
       host.toggleAttribute("data-dark", app.dark);
-      // a phone has no Hand and no Draw
-      if (mockup() && phone() && (now === "hand" || KINDS.indexOf(now) >= 0)) say({ tool: { ask: "move" } });
+      if (mockup() && now !== "use" && !offered(now)) say({ tool: { ask: "move" } });
     }
     if (selectNewDraw) {
       var fresh = changes.filter(function (c) { return c.draw && selectNewDraw.indexOf(c.key) < 0; })[0];
