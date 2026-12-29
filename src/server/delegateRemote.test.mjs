@@ -3234,3 +3234,74 @@ test("box full: a waiting read-only task starts on a machine only once its folde
   assert.equal(w.job(res.job.id).place?.on, "machine");
   nothingOnTheBox(w);
 });
+
+// ---- a generic job (no named agent): the box gives it no rules of its own, a machine never runs without any ----
+
+const generic = { isolation: undefined };
+const allows = (rules, permission) => rules.some((r) => r.permission === permission && r.action === "allow");
+function neverWorld() {
+  const w = handedOffWorld();
+  w.deps.projectActions.listed = async () => PAGE;
+  return w;
+}
+
+test("a generic job goes to a machine under the standard worktree rules and the user's Never list", async () => {
+  const w = neverWorld();
+  const job = await start(w, generic);
+  assert.equal(job.place?.on, "machine");
+  const [[, , { permission }]] = w.remote.named("launch");
+  assert.deepEqual(permission[0], { permission: "*", pattern: "**", action: "deny" });
+  for (const tool of ["bash", "edit", "read", "git_publish", "question"]) assert.ok(allows(permission, tool), tool);
+  assert.ok(refuses(permission, "scripts/deploy-web.sh"), "the deploy Never holds");
+  assert.deepEqual(job.permission, permission.slice(0, -1), "kept on the record, for its next rounds");
+});
+
+test("a generic job's own grants go to the machine as they are, never widened", async () => {
+  const w = world();
+  const grants = [{ permission: "*", pattern: "**", action: "deny" }, { permission: "read", pattern: "**", action: "allow" }];
+  const job = await start(w, { ...generic, permission: grants });
+  assert.equal(job.place?.on, "machine");
+  assert.deepEqual(w.remote.named("launch")[0][2].permission.slice(0, -1), grants);
+});
+
+test("a generic job a machine turns down runs on the box with the session rules it has today: none", async () => {
+  const w = world();
+  w.remote.refuse = "the agent is not listed";
+  const job = await start(w, generic);
+  assert.deepEqual([job.place, job.worktree, job.permission], [undefined, "/wt/fix-the-bug", null]);
+  assert.deepEqual(w.calls.create[0].permission.filter((r) => r.permission !== "question"), []);
+});
+
+/** A generic job that ran on the box (the machine turned it down), finished and clean. */
+async function genericOnBox(w) {
+  w.remote.refuse = "the machine limit";
+  w.deps.listModels = async () => MODELS;
+  w.engine = w.newEngine();
+  const job = await start(w, { ...generic, model: CLAUDE });
+  w.remote.refuse = null;
+  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]);
+  w.say(job.childSessionID, "Rewrote the tokenizer.");
+  w.finish(job.childSessionID, "succeeded");
+  await settleV2Job(w.job(job.id), w.deps);
+  await settled();
+  cleanWorktree(w, w.job(job.id));
+  return w.job(job.id);
+}
+
+test("a follow-up of a generic box job goes to a machine on its branch, under the standard rules", async () => {
+  const w = world();
+  const job = await genericOnBox(w);
+  const sent = sentRounds(w);
+  const round = await follow(w, job.id);
+  assert.equal(round.place?.on, "machine");
+  assert.ok(allows(sent[0].permission, "bash"));
+  assert.deepEqual(w.job(round.id).permission, sent[0].permission);
+});
+
+test("a generic job from before its rules could be told apart stays on the box, and its follow-up is not refused", async () => {
+  const w = world();
+  const job = await genericOnBox(w);
+  delete w.job(job.id).noOwnRules;
+  const round = await follow(w, job.id);
+  assert.deepEqual([round.place, round.status, w.remote.named("nextRound").length], [undefined, "running", 0]);
+});

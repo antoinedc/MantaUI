@@ -1142,7 +1142,7 @@ export function resolveForgeOwner(projects, parentDirectory) {
 // `projectPatterns` (the project's own block rules) and `selfReport` (only drives a line of the result text) stay on the box too.
 // `ending` / `continueAfter` / `gateFailed` are the ending gate's marks (spec 2026-11-26 §4.3): server-only.
 // (`noSlot` is sent: the app counts the box's places with it, `takesBoxSlot`.)
-function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, projectSecrets: _ps, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, neverRules: _never, queued: _queued, requeue: _rq, placeAttempt: _pa, reportedStarted: _rep, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, askRef: _ar, askPending: _ap, askNote: _an, taskBrief: _tbr, ...rest }) {
+function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, projectSecrets: _ps, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, neverRules: _never, queued: _queued, requeue: _rq, placeAttempt: _pa, reportedStarted: _rep, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, askRef: _ar, askPending: _ap, askNote: _an, taskBrief: _tbr, noOwnRules: _nor, ...rest }) {
   // `modelUsed`: the model the task ran on ("provider/model"), for the cards and Fleet's Details
   const modelUsed = jobModelOf(rest);
   // (a resume in flight keeps the paused record's own copies in `launch.restore`)
@@ -3355,7 +3355,7 @@ async function machineRoom(record, deps) {
   const input = record.queued?.input ?? {};
   // (a queued follow-up round belongs to a task on the box, and is judged by what `roundToMachine` reads off its record)
   const round = record.queued?.continuation;
-  const keptHere = round ? input.boxResume || input.stayOnBox || record.onBox : (input.isolation !== "worktree" && input.isolation !== "none") || input.onBox;
+  const keptHere = round ? input.boxResume || input.stayOnBox || record.onBox : input.onBox;
   const at = (deps.now ?? Date.now)();
   if (keptHere || (machineRefused.get(record.id) ?? 0) > at || notesHeld(record, at)) return "no";
   try {
@@ -4018,6 +4018,9 @@ async function handedOffRules(job, sessionID, policy, deps) {
 
 const NO_RULES = "This task's permission rules are no longer on record, so it can't be continued on a machine. Start a new task.";
 const hasRules = (job) => job.permission?.length > 0;
+/** A generic job's rules on a machine: the standard worktree ones, then what its record adds (its tools for Manta, the "Never" list). */
+const standardRules = (job, deps) =>
+  normalizeJobRuleset([...buildWorktreeAgentRuleset({ home: deps.home ?? homedir() }), ...(job.permission ?? [])], { allowQuestion: true });
 const canRebuildRules = (old) => old.specialist === true && Array.isArray(old.basePermission);
 
 /**
@@ -8697,8 +8700,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     // An agent with isolation "none" works read-only in the parent's own folder: no worktree is made at all.
     const readOnly = input?.isolation === "none";
     // With machines on, the record is written first and the machine asked (`placeTask`); the worktree is made only if the box keeps the task.
-    const offered = input?.isolation === "worktree" || (readOnly && !input?.architect); // (the Architect's own task stays on the box)
-    const placing = deps.remote && offered && input?.onBox !== true ? await machineBase({ input, parentDirectory, checkout: tracked?.checkout }, deps) : null;
+    // (the Architect's read-only task stays on the box)
+    const placing = deps.remote && !(readOnly && input?.architect) && input?.onBox !== true ? await machineBase({ input, parentDirectory, checkout: tracked?.checkout }, deps) : null;
     if (machineOnly && !placing) return { ok: false, error: CAP_ERROR, ...(queuedStub ? { stillQueued: true } : {}) };
     const wt = placing
       ? { worktree: null, branch: null, baseSha: placing.sha, branchedFrom: placing.from, cwd: parentDirectory }
@@ -8821,6 +8824,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       ...(trackerRefOf(input) ? { tracker: trackerRefOf(input) } : {}),
       sweepAllowanceMs: input?.sweepAllowanceMs ?? null,
       permission: jobPermission,
+      // a generic job (no agent, no grants): a machine gives it rules of its own (`standardRules`)
+      ...(!specialist && !architect && !readOnly && !baseChosen ? { noOwnRules: true } : {}),
       ...(secretTools ? { secretTools: true } : {}),
       ...(limits.rules.length > 0 ? { neverRules: limits.rules } : {}),
       ...(specialist
@@ -9202,7 +9207,8 @@ async function placeTask(job, deps, local = {}) {
     console.warn(`[delegate] ${job.id} runs on the box: ${e.message}`);
     return startOnBox(job, deps, local);
   }
-  if (!hasRules(job)) return startOnBox(job, deps, local); // never to a machine without rules
+  const standard = job.noOwnRules ? standardRules(job, deps) : null;
+  if (!standard && !hasRules(job)) return startOnBox(job, deps, local); // never to a machine without rules
   await deps.notesTrial?.roundStarted(asked);
   // (recorded only once a machine has it: on the box the task keeps naming none)
   const model = job.launch.model ?? (await unnamedTaskModel(job.parentDirectory, job.agent, deps));
@@ -9211,7 +9217,7 @@ async function placeTask(job, deps, local = {}) {
     agent: job.agent,
     prompt: job.launch.text,
     // (a task on a machine has no subagents)
-    permission: [...job.permission, { permission: "subagent", pattern: "*", action: "deny" }],
+    permission: [...(standard ?? job.permission), { permission: "subagent", pattern: "*", action: "deny" }],
     baseCommit: job.baseSha,
   });
   if (!res.accepted) {
@@ -9221,7 +9227,7 @@ async function placeTask(job, deps, local = {}) {
   const now = (deps.now ?? (() => Date.now()))();
   const next = await patchJob(
     job.id,
-    (j) => ({ place: placeFor(asked, res.sessionId), childSessionID: res.sessionId, launch: { ...j.launch, model }, launchState: "running", submittedAt: now, ...(job.noSlot ? { noSlot: undefined } : {}) }),
+    (j) => ({ place: placeFor(asked, res.sessionId), childSessionID: res.sessionId, launch: { ...j.launch, model }, launchState: "running", submittedAt: now, ...(standard ? { permission: standard, noOwnRules: undefined } : {}), ...(job.noSlot ? { noSlot: undefined } : {}) }),
     deps,
     { onlyIf: (j) => j.status === "running" && j.launchState === "placing" },
   );
@@ -9585,7 +9591,7 @@ async function tellFresh(job, deps) {
 }
 
 /** The commit a machine can go on from after a task's last round on the box: `branchForMachine`; a read-only task's is its folder's. */
-const machineTipOf = (old, deps) => old.isolation === "none" ? folderCommit(old.parentDirectory, deps) : branchForMachine(old, {
+const machineTipOf = (old, deps) => old.isolation === "none" ? folderCommit(old.parentDirectory, deps) : branchForMachine({ ...old, isolation: "worktree" }, { // (a generic job's record names none)
   git: async (args) => String((await deps.gitRun(args))?.stdout ?? ""),
   pathExists: (p) => pathExistsVia(deps, p),
   stillWorking: () => taskStillWorking(old, deps, { commandsOnly: true }),
@@ -9601,8 +9607,9 @@ const roundMachineModel = async (job, old, deps) =>
  */
 async function roundToMachine(job, old, input, deps) {
   if (!deps.remote || input?.boxResume === true || input?.stayOnBox === true || job.onBox) return null;
+  const standard = job.noOwnRules ? standardRules(job, deps) : null;
   // (rules tidied off the record with nothing to rebuild them from: it goes on here instead of being refused)
-  if (!hasRules(job) && !canRebuildRules(old)) return null;
+  if (!standard && !hasRules(job) && !canRebuildRules(old)) return null;
   const tip = await machineTipOf(old, deps);
   if (!tip) return null;
   const root = rootJobOf(job);
@@ -9620,7 +9627,7 @@ async function roundToMachine(job, old, input, deps) {
   try {
     model = await roundMachineModel(job, old, deps);
     if (!model || (await deps.remote.room({ ...job, launch: { ...job.launch, model } })) !== "yes") return null;
-    if (!hasRules(job)) {
+    if (!standard && !hasRules(job)) {
       rebuilt = await rebuiltRoundRules(old, job, sessionId, deps);
       if (!rebuilt.ok) {
         await rollbackContinuation(job, deps);
@@ -9641,7 +9648,7 @@ async function roundToMachine(job, old, input, deps) {
       place: placeFor({ ...j, place }, sessionId),
       childSessionID: sessionId,
       // (its rules about its own session's files name that session)
-      ...(rebuilt ? rebuilt.fields : { permission: j.permission.map((r) => ({ ...r, pattern: String(r.pattern).replaceAll(old.childSessionID, sessionId) })) }),
+      ...(standard ? { permission: standard, noOwnRules: undefined } : rebuilt ? rebuilt.fields : { permission: j.permission.map((r) => ({ ...r, pattern: String(r.pattern).replaceAll(old.childSessionID, sessionId) })) }),
       worktree: null,
       executionDirectory: j.requestTracking ? evidenceDirectory(root) : j.parentDirectory,
       endHead: tip,
