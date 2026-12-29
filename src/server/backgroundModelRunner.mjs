@@ -12,7 +12,6 @@ import { statePath } from "../shared/paths.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { createJsonStore, patchStore } from "./storeKit.mjs";
 import { listRoutableModels } from "./opencode.mjs";
-import { lookupModel, matchModel, allModels } from "./modelCatalog.mjs";
 import { chooseHiddenModel } from "./hiddenWorkModel.mjs";
 import { safeSummaryCode, runFailureClass, canFailover } from "./runOutcome.mjs";
 import { endpointKey } from "../shared/endpointKey.mjs";
@@ -211,7 +210,7 @@ async function activeRemove(sid, { activeStore }) {
  * @param {Function} [a.deps.onOperation]  async ({phase: "attempt"|"outcome", operation, taskClass, code, reason?}) => void —
  *   an observer of every model attempt and its outcome; failures of it never affect the run (default: none)
  * @param {Function} [a.deps.resolveModel]  async ({taskClass,tier,meta,configGet}) -> model|null
- * @param {Function} [a.deps.configGet]  async () -> AppConfig (for model routing)
+ * @param {Function} [a.deps.configGet]  async () -> AppConfig
  * @param {Function} [a.deps.validate]  async (result) => bool — structured-output check; triggers the cascade
  * @param {{take: Function, remainingMs: Function}} [a.deps.dispatchGate]  a caller's allowance for a batch of runs: `take()` → `{ok}|{ok:false, reason}` is asked right
  *   before EVERY model dispatch (the failover and the tier escalation included) and a refusal ends the run `{ok:false, code:"allowance", reason}` with no model

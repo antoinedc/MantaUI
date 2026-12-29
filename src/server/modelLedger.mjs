@@ -5,11 +5,9 @@
 // output,reasoning,cache:{read,write}}, time:{created,completed}, content:[…]};
 // sessions are `session_v2`. (V1's `message`/`part`/`session` tables are gone.)
 //
-// BET-1219: the measurement half of model routing. Nobody can see where model
-// spend actually goes; on this box ~90% of it is prompt cache, not output
-// tokens, and subagents silently run on the most expensive model available.
-// This module adds the MEASUREMENT only — no routing, no behaviour change.
-// Later routing decisions are tuned from these numbers, so this ships first.
+// BET-1219: nobody could see where model spend actually goes; on this box ~90%
+// of it is prompt cache, not output tokens. This module measures, and changes no
+// behaviour.
 //
 // Split strictly into pure (`aggregate`) and I/O (`ledgerSummary`):
 //   • aggregate — all arithmetic. Pure; no DB. Exported for tests.
@@ -23,16 +21,14 @@
 import { getDb, isSharedHandle } from "./opencodeDb.mjs";
 import { runDbTask } from "./dbOffload.mjs";
 import { storeFile } from "../coordinator/store/readers.mjs";
-import { aggregateReliability } from "../shared/toolReliability.mjs";
 import { dayKey, hourKey, recentBucketKeys } from "../shared/timeBuckets.mjs";
 
 // Turns longer than this are excluded from TIMING only (still counted for
 // cost) — the spec cap is 600s of wall-clock.
 const TIMING_MAX_MS = 600_000;
 
-// Reliability and telemetry describe how an endpoint behaves NOW. A rolling
-// window is what lets a provider that had a bad week recover on its own.
-export const ROUTING_LEDGER_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+// The rolling window the pacing controller's token totals are summed over.
+export const PACING_LEDGER_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 
 // Coerce an arbitrary JSON value to a finite number, else 0. Value-missing
 // or a NaN/Infinity anywhere in the ledger is a bug; every division must
@@ -281,10 +277,9 @@ export function tokensSent(row) {
  * instead of the full `data` blob (parsing it in JS was ~3 s on a cold 30-day read). Returns the role-filtered flat rows, mapped
  * into the exact same shape the old JS-parse path produced (same field names,
  * same typing) so `aggregate`, `aggregateBySession`, `aggregateDailySeries`,
- * `measureEffectiveTtl` and the routing fold consume them unchanged.
+ * `measureEffectiveTtl` consume them unchanged.
  *
- * Tool-call reliability needs the raw `data` blob, so it is NOT read here: see
- * `endpointSummary` (an off-thread windowed scan, dbTasks.mjs). Degradation matches the old path: a row whose `data`
+ * Degradation matches the old path: a row whose `data`
  * is malformed JSON or lacks `role === "assistant"` is skipped silently. The
  * `json_valid(m.data)` guard filters malformed rows out BEFORE `json_extract`
  * runs (json_extract throws on invalid JSON rather than returning NULL, so the
@@ -913,229 +908,6 @@ const defaultLedgerCache = createLedgerRowCache({ offload: true });
  */
 export async function latestLedgerRowsBySession(db, sessionIds) {
   return defaultLedgerCache.latestBySession(db, sessionIds);
-}
-
-/**
- * PURE. Fold raw assistant message `data` into the tool-call reliability,
- * speed, latency and mix figures, keyed per endpoint ("providerID/modelID").
- *
- * Each row may carry tool-call data: `toolCalls` (Array<{name, arguments}>)
- * and an optional `tools` list (Array of tool defs). A row with tool calls is
- * one request that ended in tool calls; per-endpoint reliability reuses the
- * same request-level aggregation as the rest of the app. Timing reuses the
- * existing percentile + timing-exclusion helpers — no second copy.
- *
- * Returns an object keyed by endpoint; the shape is what the routing issue
- * consumes. Never throws.
- */
-export function aggregateEndpointStats(rows) {
-  const list = Array.isArray(rows) ? rows : [];
-  const byEndpoint = new Map();
-  for (const r of list) {
-    const key = `${r.providerID ?? ""}/${r.modelID ?? ""}`;
-    let e = byEndpoint.get(key);
-    if (!e) {
-      e = {
-        key,
-        durations: [],
-        speeds: [],
-        toolRequests: [],
-        mix: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      };
-      byEndpoint.set(key, e);
-    }
-
-    e.mix.input += num(r.input);
-    e.mix.output += num(r.output);
-    e.mix.cacheRead += num(r.cacheRead);
-    e.mix.cacheWrite += num(r.cacheWrite);
-
-    const durMs = timedDurationMs(r.startedMs, r.completedMs);
-    if (durMs !== null) {
-      e.durations.push(durMs);
-      const out = num(r.output);
-      e.speeds.push(safeDiv(out, durMs / 1000));
-    }
-
-    const calls = Array.isArray(r.toolCalls) ? r.toolCalls : [];
-    if (calls.length > 0) {
-      e.toolRequests.push({ toolCalls: calls, tools: Array.isArray(r.tools) ? r.tools : [] });
-    }
-  }
-
-  const out = {};
-  for (const key of [...byEndpoint.keys()].sort()) {
-    const e = byEndpoint.get(key);
-    const durs = e.durations.sort((a, b) => a - b);
-    const speeds = e.speeds.sort((a, b) => a - b);
-    out[key] = {
-      reliability: aggregateReliability(e.toolRequests),
-      speed: {
-        p50TokensPerSec: speeds.length ? percentile(speeds, 0.5) : null,
-        p90TokensPerSec: speeds.length ? percentile(speeds, 0.9) : null,
-      },
-      latency: {
-        p50Ms: durs.length ? percentile(durs, 0.5) : null,
-        p90Ms: durs.length ? percentile(durs, 0.9) : null,
-      },
-      mix: { ...e.mix },
-    };
-  }
-  return out;
-}
-
-// Extract the tool calls from a single assistant message: V2 keeps them inline
-// in `content` (items of type "tool" carry the name and the parsed input).
-function extractToolCalls(data) {
-  const parts = Array.isArray(data.content) ? data.content : [];
-  const calls = [];
-  for (const p of parts) {
-    if (!p || typeof p !== "object" || p.type !== "tool") continue;
-    const name = p.name;
-    const args = p.state && p.state.input;
-    if (name == null) continue;
-    calls.push({ name, arguments: args });
-  }
-  return calls;
-}
-
-// Best-effort source of the request's tool definitions from the stored message
-// data. When absent (the common case — schemata aren't persisted), reliability
-// degrades to the conservative invalid-json-only signal, matching the "schema
-// absent ⇒ valid" rule in the classification. No new capture path is added.
-function extractTools(data) {
-  return Array.isArray(data.tools) ? data.tools : [];
-}
-
-/**
- * PURE. One stored assistant message (`session_message.data` JSON text) → the
- * flat row `aggregateEndpointStats` folds; null for malformed JSON / a
- * non-object. Runs inside the db worker (dbTasks.endpointStats).
- */
-export function extractEndpointRow(dataJson) {
-  let data;
-  try {
-    data = JSON.parse(dataJson);
-  } catch {
-    return null;
-  }
-  if (!data || typeof data !== "object") return null;
-  const tokens = data.tokens ?? {};
-  const cache = tokens.cache ?? {};
-  return {
-    providerID: data.model?.providerID ?? null,
-    modelID: data.model?.id ?? null,
-    input: tokens.input,
-    output: tokens.output,
-    cacheRead: cache.read,
-    cacheWrite: cache.write,
-    startedMs: data.time?.created,
-    completedMs: data.time?.completed,
-    toolCalls: extractToolCalls(data),
-    tools: extractTools(data),
-  };
-}
-
-/**
- * I/O. Per-endpoint measurement (reliability, speed, latency, mix) over a
- * rolling window of assistant rows. Degrades quietly:
- * returns { supported:false } — never throws — when there is no readable
- * opencode.db or the scan fails. Read-only.
- *
- * On success the flag is separated from the data: `{ supported: true,
- * endpoints: {…} }`. `endpoints` is 7a's map keyed by "providerID/modelID";
- * the flag being distinct is what lets a caller tell "no ledger"
- * ({supported:false}) from "a ledger with nothing measured" ({endpoints:{}}).
- * `partial:true` marks a scan that hit its time budget: the figures then cover
- * only the newest part of the window.
- *
- * WHERE IT RUNS (2026-10-19 wedge; V2 history ≈ 34 GB): the per-message JSON
- * walk can't be answered from an index, so it is a multi-minute scan. It runs in
- * a worker thread (dbOffload → dbTasks.endpointStats), window by window, newest
- * first, under a hard budget — the main thread only awaits a promise. Caller
- * contract: a fresh reading (< 60 s) is returned as-is; a stale one is returned
- * immediately while ONE background refresh runs (stale-while-revalidate, up to
- * 1 h old); with no reading at all a caller waits at most CALLER_WAIT_MS and
- * then gets { supported:false } while the scan keeps filling the cache. Degraded
- * values are never memoized.
- */
-const ENDPOINT_SUMMARY_TTL_MS = 60_000;
-const ENDPOINT_SUMMARY_STALE_MS = 60 * 60_000;
-const ENDPOINT_SUMMARY_BUCKET_MS = 15 * 60_000; // window lengths are told apart to this precision; `since` itself moves with every call
-export const ENDPOINT_SCAN_BUDGET_MS = 240_000; // a 14-day scan measured ~90 s on the real 34 GB history
-export const ENDPOINT_CALLER_WAIT_MS = 8_000;
-const endpointSummaryCache = new Map(); // window length (in buckets) → { t, ttl, summary }
-const endpointSummaryInFlight = new Map(); // window length (in buckets) → promise
-
-/** Test-only: forget memoized endpoint summaries. Not runtime API. */
-export function _resetEndpointSummaryCache() {
-  endpointSummaryCache.clear();
-}
-
-export async function endpointSummary({ sinceMs = 0, callerWaitMs = ENDPOINT_CALLER_WAIT_MS } = {}) {
-  const since = num(sinceMs);
-  const now = Date.now();
-  // Keyed on the window's LENGTH, never its start: a rolling window keeps one memo and one running scan as the clock moves.
-  const key = Math.round((now - since) / ENDPOINT_SUMMARY_BUCKET_MS);
-  const hit = endpointSummaryCache.get(key);
-  // A slow scan earns a longer freshness window: re-scanning every minute would keep a
-  // worker thread permanently busy.
-  if (hit && now - hit.t < hit.ttl) return hit.summary;
-  let run = endpointSummaryInFlight.get(key);
-  if (!run) {
-    const startedAt = Date.now();
-    run = endpointSummaryCompute({ sinceMs: since })
-      .then((summary) => {
-        if (summary && summary.supported === true) {
-          const took = Date.now() - startedAt;
-          endpointSummaryCache.set(key, { t: Date.now(), ttl: Math.min(ENDPOINT_SUMMARY_STALE_MS / 2, Math.max(ENDPOINT_SUMMARY_TTL_MS, 5 * took)), summary });
-          // Bound the cache: one entry per distinct window length, pruned on write.
-          if (endpointSummaryCache.size > 16) {
-            const t = Date.now();
-            for (const [k, v] of endpointSummaryCache) {
-              if (t - v.t >= ENDPOINT_SUMMARY_STALE_MS) endpointSummaryCache.delete(k);
-            }
-          }
-        }
-        return summary;
-      })
-      .finally(() => {
-        endpointSummaryInFlight.delete(key);
-      });
-    endpointSummaryInFlight.set(key, run);
-  }
-  if (hit && now - hit.t < ENDPOINT_SUMMARY_STALE_MS) return hit.summary; // revalidating in the background
-  return awaitWithin(run, callerWaitMs, { supported: false });
-}
-
-function awaitWithin(promise, ms, fallback) {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(fallback), ms);
-    timer.unref?.();
-    promise.then(
-      (v) => {
-        clearTimeout(timer);
-        resolve(v);
-      },
-      () => {
-        clearTimeout(timer);
-        resolve(fallback);
-      },
-    );
-  });
-}
-
-async function endpointSummaryCompute({ sinceMs = 0 } = {}) {
-  try {
-    const r = await runDbTask("endpointStats", { sinceMs, budgetMs: ENDPOINT_SCAN_BUDGET_MS, storePath: storeFile() });
-    return r.complete ? { supported: true, endpoints: r.endpoints } : { supported: true, endpoints: r.endpoints, partial: true, coveredFromMs: r.coveredFromMs };
-  } catch (e) {
-    // No database → quietly unsupported. Anything else: log once and degrade to
-    // { supported:false } — never an exception, never zeros (a card full of
-    // 0.00 would read as "perfect reliability", which is a lie).
-    if (e?.code !== "no_db") console.error("[modelLedger] endpoint query failed:", e?.message ?? e);
-    return { supported: false };
-  }
 }
 
 // The card is waiting on this one; a history too big to read in time answers with its newest part (`complete:false`).

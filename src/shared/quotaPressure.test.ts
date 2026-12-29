@@ -2,13 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   seedDeficit,
   advanceDeficit,
-  shadowPrice,
   ecoLevel,
-  protectionActive,
-  quantile,
-  OPTIMIZER_LYAPUNOV_V,
-  PROTECTION_QUANTILE,
-  PROTECTION_LAMBDA_MULTIPLIER,
   MIN_TOKENS_PER_PCT_SAMPLE,
   ECO_THRESHOLDS,
 } from "./quotaPressure.mjs";
@@ -101,19 +95,6 @@ describe("advanceDeficit — the accumulator step", () => {
   });
 });
 
-describe("shadowPrice", () => {
-  it("zero at and below pace (deficit <= 0)", () => {
-    expect(shadowPrice(0)).toBe(0);
-    expect(shadowPrice(-5)).toBe(0);
-  });
-
-  it("= deficit / V above pace", () => {
-    expect(shadowPrice(25)).toBeCloseTo(1, 6); // V=25 makes lambda 1 at 25 pct-points
-    expect(shadowPrice(12.5)).toBeCloseTo(0.5, 6);
-    expect(shadowPrice(50)).toBeCloseTo(2, 6);
-  });
-});
-
 describe("ecoLevel — boundaries and monotonicity", () => {
   it("boundaries at exactly 10, 25, 40", () => {
     expect(ecoLevel(9)).toBe(0);
@@ -135,42 +116,9 @@ describe("ecoLevel — boundaries and monotonicity", () => {
   });
 });
 
-describe("protectionActive — the newsvendor protection level", () => {
-  // 8+ rates gives the confidence the quantile needs.
-  const rates = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-
-  it("false with fewer than 8 rate samples", () => {
-    expect(protectionActive({ rates: rates.slice(0, 7), hoursUntilReset: 10, remainingPct: 5 })).toBe(false);
-    expect(protectionActive({ rates: [], hoursUntilReset: 10, remainingPct: 5 })).toBe(false);
-  });
-
-  it("true/false around the 0.65 quantile", () => {
-    // sorted rates [1..10]; q=0.65 → idx=floor(9*0.65)=floor(5.85)=5 → value 6.
-    // budget = 6 * hoursUntilReset. With hoursUntilReset=2, budget=12.
-    // remainingPct 12 → true (<=); remainingPct 13 → false.
-    const hours = 2;
-    expect(protectionActive({ rates, hoursUntilReset: hours, remainingPct: 12 })).toBe(true);
-    expect(protectionActive({ rates, hoursUntilReset: hours, remainingPct: 13 })).toBe(false);
-  });
-
-  it("true when there is essentially no budget left at all", () => {
-    expect(protectionActive({ rates, hoursUntilReset: 5, remainingPct: 0 })).toBe(true);
-  });
-});
-
 describe("exports sanity", () => {
-  it("PROTECTION_QUANTILE = 1 - v_low/v_high", () => {
-    expect(PROTECTION_QUANTILE).toBeCloseTo(0.65, 6);
-    expect(PROTECTION_LAMBDA_MULTIPLIER).toBe(3);
+  it("the thresholds the chips and the budget read", () => {
     expect(MIN_TOKENS_PER_PCT_SAMPLE).toBe(5);
-    expect(OPTIMIZER_LYAPUNOV_V).toBe(25);
     expect(ECO_THRESHOLDS).toEqual([10, 25, 40]);
-  });
-
-  it("quantile returns the element at the linear-approach index", () => {
-    expect(quantile([1, 2, 3, 4], 0)).toBe(1);
-    expect(quantile([1, 2, 3, 4], 1)).toBe(4);
-    expect(quantile([1, 2, 3, 4], 0.5)).toBe(Math.round((4 - 1) * 0.5) === 1 ? 2 : 2); // idx floor(3*.5)=1
-    expect(quantile([], 0.5)).toBe(null);
   });
 });

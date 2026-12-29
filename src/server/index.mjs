@@ -280,7 +280,7 @@ import { classifyLimitSignal } from "./usageStopper.mjs";
 import { createUsageResumeEngine } from "./usageResume.mjs";
 import { createProviderHealth, createProviderNotice } from "./providerHealth.mjs";
 import {
-  startModelCatalogPoller as startRoutingModelCatalog,
+  startModelCatalogPoller,
   onModelCatalogRefreshed,
   matchModel as catalogMatchModel,
   allModels as catalogAllModels,
@@ -294,7 +294,7 @@ import { createContainerCheck, projectChatCandidate, projectForFirstSend } from 
 import { createForgePulls } from "./topics/forgePulls.mjs";
 import { requestTitleOfChild as topicRequestTitleOfChild, requestTitleOfMessage as topicRequestTitleOfMessage, sourceMessageOfChild as topicSourceMessageOfChild } from "./topics/requestFacts.mjs";
 import { SUBSCRIPTION_PROVIDERS } from "./subscriptionProviders.mjs";
-import { endpointSummary as routingEndpointSummary, providerTokenTotals, ROUTING_LEDGER_WINDOW_MS, fetchLedgerRows, latestLedgerRowsBySession } from "./modelLedger.mjs";
+import { providerTokenTotals, PACING_LEDGER_WINDOW_MS, fetchLedgerRows, latestLedgerRowsBySession } from "./modelLedger.mjs";
 import * as appControl from "./appControl.mjs";
 import { createBoxRead } from "./boxRead.mjs";
 import { removeLegacyCtoData, removeLegacyCtoAgents } from "./legacyCleanup.mjs";
@@ -1199,7 +1199,7 @@ const { stop: stopDeferredMobilePoller } = push.startDeferredMobilePoller();
 // Optimizer P2.3 (BET-1345): the pacing state. Reads/writes
 // `optimizer-pacing.json` through the shared jsonStore atomic writer; observes
 // the usage poller's publish point to accumulate a deficit queue per quota
-// window, and serves the per-provider shadow price the router folds in.
+// window, which the dashboard's pressure chips and the background budget read.
 // `ledgerTokens` is the MEASURED token total per provider (modelLedger),
 // memoised behind a short TTL inside the pacing state — a null ledger read
 // means NO pacing pressure (fail-open, never a guess). Created BEFORE
@@ -1211,7 +1211,7 @@ const optimizerPacing = createPacingState({
   save: (s) => writeJsonAtomic(statePath("optimizer-pacing.json"), JSON.stringify(s, null, 2)),
   now: Date.now,
   ledgerTokens: async () =>
-    providerTokenTotals({ sinceMs: Date.now() - ROUTING_LEDGER_WINDOW_MS }),
+    providerTokenTotals({ sinceMs: Date.now() - PACING_LEDGER_WINDOW_MS }),
 });
 
 // Multi-account (spec §2/§6, phase 1): the seat store. Discovery adopts the
@@ -1620,19 +1620,14 @@ const stopProviderHealthFunds = bus.subscribe((evt) => {
 // as resumeEngine's warmup; a provider marked exhausted stays excluded).
 providerHealth.deliverSnapshots(listSnapshots());
 
-// BET-1535 (W0): the background model runner's default model resolver consumes the SAME live
-// routing readers the composition root wires into delegate's startJob and rpc's
-// routing:choose — one buildRoutingServices assembly, one set of readers. Without
-// this registration it would build its services with health/quota/telemetry all
-// null (the path that picked a dead endpoint 363 times).
+// BET-1535 (W0): the background model runner's model resolver reads the box's live health and usage. Without this
+// registration it would read health and quota as empty (the path that picked a dead endpoint 363 times).
 setDefaultResolveReaders({
   providerHealthState: (providerID) => providerHealth.state(providerID),
   endpointHealthSnapshot: () => providerHealth.engine.endpointSnapshot(),
   endpointHealth: providerHealth.engine,
   hiddenWorkInputs: () => providerOrder.inputs(),
   snapshots: listSnapshots,
-  endpointSummary: routingEndpointSummary,
-  pacing: optimizerPacing,
 });
 
 // The models something new may run on (modelChoice.mjs): what the `model_list` tool reads.
@@ -1695,14 +1690,9 @@ const namedModels = createNamedModelsMigration({
   },
 });
 
-// BET-1252: the box's model catalogue (provider-agnostic, for routing
-// identity/quality). Starts the page poller (immediate first tick, inFlight
-// guard, timer.unref()) and exposes its controller as the routing catalogue
-// index the production callers (delegate startJob + rpc routing:choose) build
-// their RoutingServices from. Degrades to an empty catalogue until the first
-// successful fetch — routing treats that as "models unidentifiable" and falls
-// back to the incumbent, never an error.
-const routingCatalogIndex = startRoutingModelCatalog({});
+// The box's model catalogue (provider-agnostic: what a model is, what it can do, what it costs). Starts the page
+// poller (immediate first tick, inFlight guard, timer.unref()); until the first successful fetch it is empty.
+startModelCatalogPoller({});
 
 // Capability-job sweeper: same shape as startSchedulePoller — fails out stale
 // `running` jobs (30 min) and expired `queued` jobs (24h), then prunes terminal
@@ -4431,22 +4421,6 @@ rpcHandlers = buildHandlers({
   onModelsChanged: () => ensureDefaultModel(),
   delegateView,
   sessionStatus,
-  // BET-1252: routing-services readers shared with delegate (the routing:choose
-  // channel). Same degradation contract:
-  // absent readers ⇒ absent services ⇒ the router returns the incumbent.
-  routingCatalogIndex,
-  routingProviderHealthState: (providerID) => providerHealth.state(providerID),
-  // W4/BET-1536: the endpoint register's resolved routing snapshot for the
-  // routing:choose channel — the renderer-facing preview MUST agree with the
-  // real routing paths (defaultResolveModel, delegate startJob), which already
-  // receive the same register. Absent → the register silently reads empty on
-  // this channel and the preview disagrees with production.
-  routingEndpointHealthSnapshot: () => providerHealth.engine.endpointSnapshot(),
-  routingEndpointSummary,
-  // Optimizer P2.3 (BET-1345): the pacing state for the routing:choose round
-  // trip — the router's cost stage reads services.pressure from it when the
-  // optimizer switch is on. Absent → pressure absent → route exactly as today.
-  routingPacing: optimizerPacing,
   // BET-1244: the provider-health engine itself, for the Accounts "Try again"
   // action (accounts:retry delegates to providerHealth.retry).
   providerHealth,
