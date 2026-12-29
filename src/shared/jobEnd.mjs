@@ -7,7 +7,13 @@
 //   hold    not over; look again (30 s, or at the next event)
 //   nudge   the commands are gone and the task was never woken: send ONE message naming `commands`, under an id made of task and `idleSince`
 //           ("already there" counts as sent)
+//   wake    the hour is over: once, stop `commands`, then send `wakeText(commands)` so the task can commit. Before the stop `waiting.wake.from`
+//           is null: stop them, keep the engine's idle time read after the stop in `from`, send under an id made of the task, set `sent`
 //   stop    the wait is over: end normally, stop `commands` and name them (`checked: false`: the list couldn't be read, say so)
+//
+// After a wake (`waiting.wake`, kept until the task ends) there is no second hour: the next turn end settles (`stop`, naming what the hour
+// stopped and what runs now). A wake that can't be delivered or gets no turn within GONE_GRACE_MS ends the task as if there had been none:
+// `wakeUnanswered` says so, and the last turn end then counts as a good one.
 //
 // Rule 4 (stop, time limit while working, stalled) is the caller's: those end a task whatever this says, and stop its commands with it.
 // A running turn or one that hasn't ended yet is therefore always `hold`, also past the ceiling.
@@ -22,8 +28,18 @@ export const GONE_GRACE_MS = 300_000;
 
 /**
  * @typedef {{ id: string|null, command: string, startedAt: number|null }} Command
- * @typedef {{ idleSince: number, commands: Command[]|null, goneAt: number|null, nudged: boolean }} Waiting
+ * @typedef {{ commands: Command[], since: number, from: number|null, sent: boolean }} Wake
+ * @typedef {{ idleSince: number, commands: Command[]|null, goneAt: number|null, nudged: boolean, wake?: Wake }} Waiting
  */
+
+/** A wake was decided and no turn has ended since it was sent: the last turn end is still the one before it, or the stop's own. */
+export function wakeUnanswered(waiting, idleSince) {
+  const wake = waiting?.wake;
+  return !!wake && !(wake.sent && idleSince !== wake.from);
+}
+
+export const wakeText = (commands) =>
+  `The commands you started in the background were stopped after an hour of waiting for them:\n${commands.map((c) => `- ${c.command}`).join("\n")}\n\nCommit your work now, say what is unverified, and don't start another long wait. Your last message is your result.`;
 
 /**
  * @param {object} a
@@ -37,12 +53,25 @@ export const GONE_GRACE_MS = 300_000;
  * @param {boolean} a.readable the command list (and subagent state) could be read
  * @param {Waiting|null} [a.waiting] from the previous answer
  * @param {number} [a.waitMs] how long a task waits (`limits.waitMs`); an hour
- * @returns {{ action: "settle"|"hold"|"nudge"|"stop", reason: string, waiting: Waiting|null, commands?: Command[], checked?: boolean }}
+ * @param {boolean} [a.mayWake] false: a stop or pause is on its way
+ * @returns {{ action: "settle"|"hold"|"nudge"|"wake"|"stop", reason: string, waiting: Waiting|null, commands?: Command[], checked?: boolean }}
  */
-export function decideEnd({ turnEnd, active, commands, inbox, idleSince, now, ceilingAt, readable, waiting = null, waitMs = WAIT_MS }) {
+export function decideEnd({ turnEnd, active, commands, inbox, idleSince, now, ceilingAt, readable, waiting = null, waitMs = WAIT_MS, mayWake = true }) {
   const answer = (action, reason, keep = null, more = {}) => ({ action, reason, waiting: keep, ...more });
   // (what was waited for is kept: a subagent's turn leaves the task's own last turn where it is, and the task itself was still not woken)
   if (active) return answer("hold", "working", waiting && { ...waiting, goneAt: null });
+  const wake = waiting?.wake;
+  if (wake) {
+    const stop = (reason) => {
+      const all = [...new Map([...wake.commands, ...(readable ? commands : [])].map((c) => [c.id, c])).values()];
+      return answer("stop", reason, waiting, { commands: all, checked: readable });
+    };
+    if (wakeUnanswered(waiting, idleSince)) {
+      if (now >= ceilingAt || now - wake.since >= GONE_GRACE_MS || (!wake.sent && !mayWake)) return stop("no-answer");
+      return wake.sent ? answer("hold", "woken", waiting) : answer("wake", "wait-over", waiting, { commands: wake.commands });
+    }
+    return turnEnd === "succeeded" ? stop("woken-turn-ended") : answer("settle", `turn-${turnEnd}`, waiting);
+  }
   if (!turnEnd) return answer("hold", "no-turn");
   if (turnEnd !== "succeeded") return answer("settle", `turn-${turnEnd}`); // rule 5
 
@@ -57,6 +86,10 @@ export function decideEnd({ turnEnd, active, commands, inbox, idleSince, now, ce
   const waitEnds = goneAt !== null ? Math.max(hour, goneAt + GONE_GRACE_MS) : hour;
   const limit = now >= ceilingAt ? "time-limit" : idleSince !== null && now >= waitEnds ? "wait-over" : null;
   const seen = running.length ? running : (same?.commands ?? null);
+  if (limit === "wait-over" && mayWake && readable && seen?.length) {
+    const next = { idleSince: /** @type {number} */ (idleSince), commands: [], goneAt: null, nudged: same?.nudged ?? false, wake: { commands: seen, since: now, from: null, sent: false } };
+    return answer("wake", "wait-over", next, { commands: seen });
+  }
   if (limit) return answer("stop", limit, null, { commands: seen ?? [], checked: readable }); // rule 3
 
   const keep = { idleSince: /** @type {number} */ (idleSince), commands: seen, goneAt, nudged: same?.nudged ?? false };

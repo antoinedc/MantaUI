@@ -10,7 +10,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { TOOL_SILENCE_MS, TOOL_TIMEOUT_GRACE_MS } from "../server/jobLiveness.mjs";
-import { decideEnd, stoppedLine, WAIT_MS } from "../shared/jobEnd.mjs";
+import { decideEnd, stoppedLine, WAIT_MS, wakeText, wakeUnanswered } from "../shared/jobEnd.mjs";
 import { COULDNT_CHECK_COMMANDS, firstLine, redactCommandSecrets } from "../shared/jobEndFacts.mjs";
 import { UNREACHABLE_GRACE_MS } from "../shared/workerProtocol/constants.mjs";
 import { BadInput } from "../shared/workerProtocol/frames.mjs";
@@ -508,7 +508,8 @@ export function createRunner({
       log(`task ${t.key}: its commands can't be read: ${clean(e)}`);
     }
     const { turnEnd, active, inbox, idleSince } = state;
-    const end = decideEnd({ turnEnd, active, commands, inbox, idleSince, now: now(), ceilingAt: ceilingAt(t), readable, waiting: t.waiting, waitMs: limitsOf(t).waitMs ?? WAIT_MS });
+    const mayWake = jobOf(t.key)?.status === "running"; // (a pause on its way ends the task as it did)
+    const end = decideEnd({ turnEnd, active, commands, inbox, idleSince, now: now(), ceilingAt: ceilingAt(t), readable, waiting: t.waiting, waitMs: limitsOf(t).waitMs ?? WAIT_MS, mayWake });
     if (JSON.stringify(end.waiting) !== JSON.stringify(t.waiting)) {
       t.waiting = end.waiting;
       save(t);
@@ -519,11 +520,28 @@ export function createRunner({
   const nudge = (t, commands) =>
     engine.prompt(t.sessionId, { id: `msg_nudge${sha(`${t.key} ${t.waiting.idleSince}`).slice(0, 24)}`, parts: [{ type: "text", text: nudgeText(commands) }] });
 
+  /**
+   * The hour is over: the commands are stopped, then the task is told once, so it can commit. Every step is kept, so a daemon started again
+   * goes on where this one was: stopped once (`from`), sent under one id (the engine takes it once).
+   */
+  async function wake(t) {
+    const w = t.waiting.wake;
+    if (w.from === null) {
+      await stopEverything(t);
+      w.from = (await engine.state(t.sessionId)).idleSince;
+      save(t);
+    }
+    liveOf(t.key).lastProgressAt = now(); // its time without progress starts now
+    await engine.prompt(t.sessionId, { id: `msg_wake${sha(t.key).slice(0, 24)}`, parts: [{ type: "text", text: wakeText(w.commands) }] });
+    w.sent = true;
+    save(t);
+  }
+
   /** The task is over: say how it ended. false: a message came in while we looked, so it isn't. */
   async function conclude(t, { state, commands, end }, version) {
     await flushTask(t); // the last steps: their spend counts against the limit, and their text is the result
     if (!["running", "pausing"].includes(jobOf(t.key)?.status)) return true;
-    const ok = state.turnEnd === "succeeded";
+    const ok = state.turnEnd === "succeeded" || wakeUnanswered(t.waiting, state.idleSince); // (that end is the stop's own)
     let resultText = t.lastText;
     if (end.action === "stop") {
       const lines = [end.checked ? null : COULDNT_CHECK_COMMANDS, stoppedLine(end.commands, { afterWait: true, endedAt: now() })].filter(Boolean);
@@ -566,6 +584,7 @@ export function createRunner({
       return;
     }
     if (end.action === "nudge") return void (await nudge(t, end.commands));
+    if (end.action === "wake") return void (await wake(t));
     if (!(await conclude(t, read, version))) later(settleMs, () => judge(key));
   }
   const judge = (key) => track(queued(`judge ${key}`, () => judgeNow(key)), `judging ${key}`);
@@ -735,6 +754,7 @@ export function createRunner({
           const { end } = read;
           if (end.reason === "no-turn") break;
           if (end.action === "nudge") await nudge(t, end.commands);
+          else if (end.action === "wake") await wake(t);
           else if (end.action !== "hold" && (await conclude(t, read, version))) return;
         } catch (e) {
           log(`task ${t.key}: waiting for a tool boundary: ${clean(e)}`);

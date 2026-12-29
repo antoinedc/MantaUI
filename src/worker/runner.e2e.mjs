@@ -145,6 +145,27 @@ const cases = {
     stack.advance(-(HOUR + 60_000));
   },
 
+  async "woken after the hour, the task commits, and that is delivered with its result"() {
+    const TOLD = "Commit your work now";
+    scripts.set("late", (turn, text) =>
+      !text.includes(TOLD)
+        ? steps(bg("exec -a manta-e2e-late sleep 4000"), "waiting for the check")(turn)
+        : text.includes("LATE-COMMITTED-42")
+          ? "committed; the check is unverified"
+          : sh("echo fix > fix.txt && git add fix.txt && git commit -qm fix && echo LATE-COMMITTED-$((40+2))"));
+    stack.submit("late", "SCRIPT[late] fix and check");
+    await stack.until(async () => seen.some((s) => s.script === "late" && s.turn === 1), 60_000);
+    await sleep(3000);
+    stack.advance(HOUR + 60_000);
+    const r = await stack.result("late", 120_000);
+    stack.advance(-(HOUR + 60_000));
+    assert.equal(r.outcome, "done");
+    assert.match(r.resultText, /^committed; the check is unverified\n\nStopped after waiting for it: `exec -a manta-e2e-late sleep 4000`/);
+    assert.equal(r.git.commits, 1);
+    assert.equal(r.git.delivered, true);
+    assert.equal(seen.filter((s) => s.script === "late" && s.text.includes(TOLD) && !s.text.includes("LATE-COMMITTED")).length, 1, "told once");
+  },
+
   async "the task's subagent started the command"() {
     scripts.set("parent", (turn, text) =>
       turn === 0 ? { tool: "subagent", input: { agent: "general", description: "review", prompt: "SCRIPT[child] start the check" } } : text.includes(REPORTED) ? "the child's check is over" : "the subagent started it");

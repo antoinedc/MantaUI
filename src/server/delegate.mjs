@@ -115,7 +115,7 @@ import { maxRunningJobs, trackerMaxRunning } from "./jobLimit.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
 import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS, keptRecord } from "./jobRetention.mjs";
 import { END_LINE_PREFIX, BEFORE_RUNNING_AGAIN, commandsLines, firstLine, endLineOf, cutShellCallsOf, redactCommandSecrets, runningCommandsOf } from "../shared/jobEndFacts.mjs";
-import { decideEnd, ownCommands, WAIT_MS } from "../shared/jobEnd.mjs";
+import { decideEnd, ownCommands, WAIT_MS, wakeText, wakeUnanswered } from "../shared/jobEnd.mjs";
 import { waitingWords } from "../shared/jobQueue.mjs";
 import { resultLineOf, RESULT_LINE_MAX } from "./work/runItem.mjs";
 import { shellCapMetadataOf, shellCapStampOf } from "./shellCapTrial.mjs";
@@ -5046,6 +5046,48 @@ async function sendNoWake(job, wait, deps) {
   });
 }
 
+// (one per round: a second send is the same message)
+const wakeId = (job) => `msg_${createHash("sha256").update(`${job.id}:wake`).digest("hex").slice(0, 32)}`;
+
+/**
+ * The hour is over: the task's commands are stopped, then it is told once, so it can commit. Each step is kept on the record, so a box
+ * started again goes on where this one was: stopped once (`wake.from`), sent under one id, and `sent` once OpenCode has it.
+ */
+async function sendWake(job, wait, deps) {
+  if (typeof deps.sendChildPrompt !== "function") return;
+  await withSessionResources(job.childSessionID, async () => {
+    const current = async () => ((await peekJobs(deps)) ?? []).find((j) => j.id === job.id);
+    const live = await current();
+    if (live?.status !== "running" || live.childSessionID !== job.childSessionID || live.stopRequested || deps.deferSettlement?.(live.childSessionID)) return;
+    try {
+      let wake = live.commandWait?.wake;
+      if (!wake) {
+        // (a message accepted during this look runs now: it is not cut, and the next end waits as usual)
+        const { sessions } = await taskSessions(live, deps);
+        if ((await deps.listActiveIds()).some((sid) => sessions.has(sid))) return;
+        wake = wait.wake;
+        await noteCommandWait(live, wait, deps);
+      }
+      if (wake.from === null) {
+        const { owners } = await removeOwnCommands(live, deps);
+        for (const sid of owners) await interruptUntilIdle(sid, deps);
+        wake = { ...wake, from: (await deps.readSession(live.childSessionID)).session?.time?.idle ?? null };
+        await noteCommandWait(await current(), { ...wait, wake }, deps);
+      }
+      deps.liveness?.progressed(live.id); // its 15 minutes without progress start now
+      try {
+        await deps.sendChildPrompt({ sessionId: live.childSessionID, text: wakeText(wake.commands), messageID: wakeId(live), delivery: "steer" });
+      } catch (e) {
+        if (e?.status !== 409) throw e; // (409: opencode already holds a message under this id)
+      }
+      const now = await current();
+      if (now) await noteCommandWait(now, { ...wait, wake: { ...wake, sent: true } }, deps);
+    } catch (e) {
+      console.warn(`[delegate] couldn't stop the commands of ${job.id} and tell it; the next pass tries again:`, e?.message ?? e);
+    }
+  });
+}
+
 /** A subagent is working: what the task waits for is kept, as the rule answers for a turn that is running. */
 async function keepWaiting(job, deps) {
   if (job.commandWait) await noteCommandWait(job, decideEnd({ active: true, waiting: job.commandWait }).waiting, deps);
@@ -5098,15 +5140,20 @@ async function holdForCommands(job, idleSince, deps) {
   const end = decideEnd({
     turnEnd: "succeeded",
     active: false,
-    commands: await ownedCommands(shells ?? [], sessions, deps, { known: waiting?.commands ?? [] }),
+    commands: await ownedCommands(shells ?? [], sessions, deps, { known: waiting?.wake?.commands ?? waiting?.commands ?? [] }),
     inbox: still === SESSION_BUSY ? 1 : 0, // (a notice on its way, or a turn that has just started)
     idleSince,
     now: clockOf(deps),
     ceilingAt: job.startedAt != null ? job.startedAt + withLivenessDefaults(job).ceilingMs : Infinity,
     readable: shells !== null || still !== COMMANDS_RUNNING,
     waiting,
+    mayWake: !job.stopRequested && !job.pauseRequested,
   });
   if (end.action === "settle") return { hold: false, owed: null };
+  if (end.action === "wake") {
+    await sendWake(job, end.waiting, deps);
+    return { hold: true };
+  }
   if (end.action === "stop") return { hold: false, atHour: true, owed: !end.checked || end.commands.length > 0 ? { why: "wait", commands: end.commands } : null };
   // its commands are gone: a turn no look saw means the task was woken, and that turn cut. Its history shows it by the turn's reply, or (a killed
   // OpenCode doesn't save that) by the notice the turn took up: an inbox item enters the history only when a turn takes it.
@@ -5148,6 +5195,18 @@ async function interruptUntilIdle(sid, deps) {
   throw new Error(`the session ${sid} keeps running`);
 }
 
+/** Remove the running commands of the task and its subagents. `owners`: the sessions a removal wakes, for the caller to interrupt. */
+async function removeOwnCommands(job, deps, { startedBefore } = {}) {
+  const { sessions } = await taskSessions(job, deps);
+  const inFolder = async (dir) => (await deps.listRunningShells(dir)).map((x) => ({ ...x, directory: dir }));
+  const listed = (await listJobShells(job, { ...deps, listRunningShells: inFolder }, sessions)) ?? [];
+  const named = await ownedCommands(listed.filter((x) => x.id), sessions, deps, { startedBefore });
+  const ids = new Set(named.map((c) => c.id));
+  const own = [...new Map(listed.filter((x) => ids.has(x.id)).map((x) => [x.id, x])).values()];
+  for (const x of own) await deps.removeShell({ id: x.id, directory: x.directory, sessionId: x.sessionID });
+  return { named, owners: [...new Set([...own.map((x) => x.sessionID), ...(own.length ? [job.childSessionID] : [])])] };
+}
+
 /**
  * Stop what an ended task's sessions still run: only commands OpenCode lists under their ids that were started before the task ended. Then
  * interrupt each session that owned one (the removal wakes it). `commandsAtEnd` says what was stopped and why. Throws when not done.
@@ -5156,15 +5215,9 @@ async function stopTaskCommands(job, deps) {
   const { why } = job.stopOwed;
   // a child ended for stalling or running out of time may still be working, and could start another command
   if ((job.endReason === "stalled" || job.endReason === "time-limit") && typeof deps.abortSession === "function") await deps.abortSession(job.childSessionID);
-  const { sessions } = await taskSessions(job, deps);
-  const inFolder = async (dir) => (await deps.listRunningShells(dir)).map((x) => ({ ...x, directory: dir }));
-  const listed = (await listJobShells(job, { ...deps, listRunningShells: inFolder }, sessions)) ?? [];
-  const named = await ownedCommands(listed.filter((x) => x.id), sessions, deps, { startedBefore: job.finishedAt });
-  const ids = new Set(named.map((c) => c.id));
-  const own = [...new Map(listed.filter((x) => ids.has(x.id)).map((x) => [x.id, x])).values()];
+  const { named, owners } = await removeOwnCommands(job, deps, { startedBefore: job.finishedAt });
   const commands = mergeById(job.stopOwed.commands ?? [], named);
-  for (const x of own) await deps.removeShell({ id: x.id, directory: x.directory, sessionId: x.sessionID });
-  const interrupt = [...new Set([...(job.stopOwed.sessions ?? []), ...own.map((x) => x.sessionID), ...(own.length ? [job.childSessionID] : [])])];
+  const interrupt = [...new Set([...(job.stopOwed.sessions ?? []), ...owners])];
   const commandsAtEnd = commands.length
     ? { checked: true, stopped: why, running: commands.map(({ command, startedAt }) => ({ command, startedAt })) }
     : job.commandsAtEnd?.stopped
@@ -6428,8 +6481,10 @@ async function settleV2JobInner(job, deps, { hint, settledBy = null, detachTail 
   if (manta && job.submittedAt == null) return { settled: false, reason: "unsent" };
 
   const session = rs.session ?? {};
-  const outcome = session.outcome ?? hint?.outcome ?? null;
+  let outcome = session.outcome ?? hint?.outcome ?? null;
   const idleAt = session.time?.idle ?? hint?.at ?? null;
+  // (our stop before the wake interrupts the turn it starts: with no turn since, the task's last good end still stands)
+  if (manta && !job.stopRequested && !job.pauseRequested && wakeUnanswered(job.commandWait, idleAt)) outcome = "succeeded";
   // Which run does this outcome belong to? A Manta job: one at/after its submission. A session
   // opencode runs: one at/after the moment THIS run was first seen — a resumed session's
   // previous outcome must not finish its new record.
@@ -6451,7 +6506,7 @@ async function settleV2JobInner(job, deps, { hint, settledBy = null, detachTail 
   if (active.has(job.childSessionID)) {
     lostRuns.delete(job.id);
     await clearResultUnread(job, deps);
-    if (job.commandWait) {
+    if (job.commandWait && !job.commandWait.wake) { // (the box's own wake is kept: there is no second one)
       deps.liveness?.progressed(job.id); // woken: its 15 minutes without progress start now
       await noteMovedOn(job, job.commandWait.idleSince, deps);
     }

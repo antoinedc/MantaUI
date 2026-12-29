@@ -1,7 +1,7 @@
 // One table per rule of docs/reviews/2026-12-23-fix-design-task-waits-for-its-commands.md (rules 1–8).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { decideEnd, GONE_GRACE_MS, ownCommands, stoppedLine, WAIT_MS, WAKE_CHECK_MS } from "./jobEnd.mjs";
+import { decideEnd, GONE_GRACE_MS, ownCommands, stoppedLine, WAIT_MS, WAKE_CHECK_MS, wakeUnanswered } from "./jobEnd.mjs";
 
 const T = 1_000_000_000; // the last turn ended
 const cmd = (id, command = "npm test", startedAt = T - 60_000) => ({ id, command, startedAt });
@@ -27,15 +27,16 @@ describe("rule 1: a good turn is not the end while something is still coming", (
 describe("rule 2: the hour runs from the end of the last turn", () => {
   table([
     ["59:59 after the turn: hold", { commands: [cmd("a")], now: T + WAIT_MS - 1000 }, "hold"],
-    ["an hour after it: stop", { commands: [cmd("a")], now: T + WAIT_MS }, "stop"],
-    ["a task with its own wait limit stops at that", { commands: [cmd("a")], waitMs: 60_000, now: T + 60_000 }, "stop"],
+    ["an hour after it: the task is woken", { commands: [cmd("a")], now: T + WAIT_MS }, "wake"],
+    ["a task with its own wait limit stops at that", { commands: [cmd("a")], waitMs: 60_000, now: T + 60_000 }, "wake"],
     ["a later turn starts a new wait, however old the command", { commands: [cmd("a", "serve", T - 5 * WAIT_MS)], idleSince: T + WAIT_MS, now: T + WAIT_MS + 1000 }, "hold"],
   ]);
 });
 
 describe("rule 3: at the hour or the time limit it ends, naming what still runs", () => {
   table([
-    ["the hour", { commands: [cmd("a")], now: T + WAIT_MS }, "stop", { reason: "wait-over", commands: [cmd("a")], checked: true }],
+    ["the hour wakes it, naming them", { commands: [cmd("a")], now: T + WAIT_MS }, "wake", { reason: "wait-over", commands: [cmd("a")] }],
+    ["no wake while a stop or pause is on its way", { commands: [cmd("a")], now: T + WAIT_MS, mayWake: false }, "stop", { reason: "wait-over", checked: true }],
     ["the time limit comes first", { commands: [cmd("a")], now: T + 5000, ceilingAt: T + 4000 }, "stop", { reason: "time-limit" }],
     ["the list is still unreadable at the hour", { readable: false, now: T + WAIT_MS }, "stop", { checked: false }],
     ["done just past the time limit with nothing running is a plain end", { now: T + 5000, ceilingAt: T + 4000 }, "settle"],
@@ -96,7 +97,7 @@ describe("rule 6: the wake never comes", () => {
     const told = decide({ waiting: atHour.waiting, now: gone + WAKE_CHECK_MS });
     assert.equal(told.action, "nudge");
     assert.equal(decide({ waiting: told.waiting, now: gone + GONE_GRACE_MS - 1 }).action, "hold");
-    like(decide({ waiting: told.waiting, now: gone + GONE_GRACE_MS }), { action: "stop", reason: "wait-over", commands: [cmd("a")] });
+    like(decide({ waiting: told.waiting, now: gone + GONE_GRACE_MS }), { action: "wake", reason: "wait-over", commands: [cmd("a")] });
   });
 
   it("one unreadable look does not forget that they went", () => {
@@ -114,12 +115,53 @@ describe("rule 6: the wake never comes", () => {
     assert.equal(decide({ waiting: told.waiting, now: T + 1_200_000 }).action, "hold");
   });
 
-  it("gone only at the hour it is not sent: the task ends and the commands are named", () => {
-    like(decide({ waiting: held(), now: T + WAIT_MS }), { action: "stop", commands: [cmd("a")] });
+  it("gone only at the hour: no rule-6 message, the hour's wake names them", () => {
+    like(decide({ waiting: held(), now: T + WAIT_MS }), { action: "wake", commands: [cmd("a")] });
   });
 
   it("the time limit gives no such extra time", () => {
     like(decide({ waiting: held(), now: T + 5000, ceilingAt: T + 4000 }), { action: "stop", reason: "time-limit" });
+  });
+});
+
+describe("the wake at the hour: once, then the next end settles", () => {
+  const H = T + WAIT_MS;
+  const woken = () => decide({ commands: [cmd("a")], now: H }).waiting;
+  // the commands stopped, the engine's idle time read (`from`), the message taken
+  const sent = (from = H + 10) => ({ ...woken(), wake: { ...woken().wake, from, sent: true } });
+  const after = (over) => decide({ waiting: sent(), idleSince: H + 10, now: H + 1000, ...over });
+
+  it("until it is sent it is asked for again, whatever the stop's own turn ended as", () => {
+    like(decide({ waiting: woken(), turnEnd: "interrupted", idleSince: H + 10, now: H + 1000 }), { action: "wake", commands: [cmd("a")] });
+  });
+
+  it("sent, with no turn yet: held, then ended as before once the grace is over", () => {
+    assert.equal(after({ turnEnd: "interrupted" }).action, "hold");
+    like(after({ turnEnd: "interrupted", now: H + GONE_GRACE_MS }), { action: "stop", reason: "no-answer", commands: [cmd("a")] });
+    assert.equal(wakeUnanswered(sent(), H + 10), true);
+  });
+
+  it("never delivered: ended once the grace is over", () => {
+    like(decide({ waiting: woken(), now: H + GONE_GRACE_MS }), { action: "stop", reason: "no-answer" });
+  });
+
+  it("the next turn end settles, also with a new command running, which is named with the stopped one", () => {
+    const got = after({ idleSince: H + 5000, commands: [cmd("b", "sleep 1")], inbox: 1, now: H + 6000 });
+    like(got, { action: "stop", commands: [cmd("a"), cmd("b", "sleep 1")] });
+    assert.ok(got.waiting.wake, "kept: no second wake if the end is judged again");
+    assert.equal(wakeUnanswered(sent(), H + 5000), false);
+  });
+
+  it("with nothing running it still names what the hour stopped", () => {
+    like(after({ idleSince: H + 5000, now: H + 10 * WAIT_MS }), { action: "stop", commands: [cmd("a")] });
+  });
+
+  it("a woken turn that fails ends the task as a failed turn", () => {
+    like(after({ idleSince: H + 5000, turnEnd: "failed" }), { action: "settle", reason: "turn-failed" });
+  });
+
+  it("a turn that runs is held, past the grace too", () => {
+    assert.equal(after({ active: true, now: H + 3 * GONE_GRACE_MS }).action, "hold");
   });
 });
 
