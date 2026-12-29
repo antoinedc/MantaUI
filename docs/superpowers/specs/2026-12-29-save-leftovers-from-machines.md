@@ -1,6 +1,6 @@
 # Save what an ended task leaves on a machine (2026-12-29)
 
-Reviewed at 517fbad5 by reading; nothing was built or run. **Choice: yes, the box saves it**, on the reference `keptWork.mjs` already uses.
+Reviewed at 517fbad5 by reading; the only thing run was the reference's shape (below). **Choice: yes, the box saves it**, on the reference `keptWork.mjs` already uses.
 Display approval and the own-server warning are still with the user. The new wording can ship alone.
 
 ## The six points
@@ -15,7 +15,7 @@ Display approval and the own-server warning are still with the user. The new wor
 
 ## Contract
 - **State:** made by `keptWork.save`: tree = folder, parent 1 = HEAD, parent 2 = index commit. Commits on other branches, and the task's branch if
-  its upload failed, become extra parents of the *index* commit, so one reference carries all and `git stash apply` should still read it (test this).
+  its upload failed, become extra parents of the *index* commit, so one reference carries all. Tried in a scratch repository: `git stash apply` still restores it.
 - **Route:** `PUT /worker/v1/runs/:jobId/:attempt/kept.bundle` with `x-manta-head`. Exactly one ref. The box derives `refs/manta/kept/<jobId>` from the
   run; the machine never names a destination. An earlier different state moves to `<ref>.<sha12>`, as today.
 - **Checks:** those of `bundles.receive`: live holder, quarantine, `fsckObjects`, 200 MB upload, 1 GB unpacked, history shared with the base, holder
@@ -33,7 +33,8 @@ Display approval and the own-server warning are still with the user. The new wor
 ## Security
 - Ignored files are not saved, and the chat is told so. Manta's secret files are removed before the save. A secret the agent wrote to a file git doesn't
   ignore *is* saved, on the box only: same exposure as a task run on the box.
-- Never public: publishing must push one named branch, and `latest.bundle` already refuses names under `refs/`. Add a test for both. A person's own
+- Never public: every push in the server names one commit and one branch (read: `agentPublish`, `shipPush`, `repoWriter`, `local.mjs`), and
+  `latest.bundle` refuses names under `refs/`. Add a test that a saved reference stays off the remote after a publish. A person's own
   `git push --mirror` would send these references; that is already true today.
 - Paths: git refuses unsafe trees on arrival (`fsckObjects`); files are only written out in a task's checkout, never in the project's folder.
 
@@ -50,7 +51,7 @@ Upkeep: one route, two optional fields. Cost: at most 200 MB per task in the rep
 ## Question 3: "done" while a test run was still going
 **It still happens.** Main has had a rule since 000b4d68 (#2171): a task with running background commands stays open up to one hour. After that the
 commands are stopped and the task ends as **done**, with a line at the end of its result (`jobEnd.mjs` rule 3; `runner.mjs` `conclude`). The agent
-gets no turn to commit. Chats of 28 and 29 Dec report at least four tasks that ended while waiting for a check, after that merge.
+gets no turn to commit. Chats of 28 and 29 Dec report at least four tasks that ended while waiting for a check, after that merge (23 Dec).
 HYPOTHESIS: the hour explains them. Rival: a command detached from OpenCode's list, which the rule can't see. The records
 (`~/.manta/coordinator.sqlite`) are not on the machine this was written on.
 **Separate fix:** at the hour, stop the commands, then wake the task once: "these were stopped; commit your work and say what is unverified". The
@@ -67,17 +68,17 @@ Brief A can start now. Brief B starts after #1104 merges. #1104 must keep `round
 ## Briefs for @dev
 All: no new control. Targeted tests while iterating; builds and the full check on Freestyle VMs, the latter once at the end. On return: @tech-lead.
 
-**A. Save (M).** `keptWork.mjs`, `src/worker/{git,runner}.mjs`, `bundles.mjs`, `gateway.mjs`, `constants.mjs`, `frames.mjs`, `runReducer.mjs`, protocol README.
+**A. Save (M).** `keptWork.mjs`, `src/worker/{git,runner}.mjs`, `bundles.mjs`, `gateway.mjs`, `constants.mjs`, `frames.mjs`, protocol README.
 1. Move the parts of `keptWork.mjs` the worker needs out of its `local.mjs` import; no behaviour change, own commit.
-2. Save, route, confirmed sha, `workLeftOn`. `folderGit` (box folder) saves nothing. Add a conformance scenario and a planted defect.
-3. Check that `expire` also runs for a project whose tasks never ran on the box.
+2. Save, route, confirmed sha. `workLeftOn` is not changed here. `folderGit` (box folder) saves nothing. Add a conformance scenario and a planted defect.
+3. `expire` runs about weekly, in the repositories of the job records: check a project whose tasks only ran on machines is among them.
 Must save: edited, deleted, staged, new and binary files; a refused branch; commits on another branch and a detached HEAD.
 Must stay unsaved: over 200 MB, half a merge, nested repository, cut upload, old box. Must refuse: second ref, foreign run, unrelated history.
-Until B lands, a saved machine **keeps its 7 days**: shorten it only in B, or a follow-up would lose the files.
+A alone changes nothing a user sees: machines **keep their 7 days** and stay listed until B, or a follow-up would lose the files.
 
-**B. Restore, shorter keep, chat line (M, after A and #1104).** `remoteJobs.mjs`, `delegate.mjs`, `recovery.mjs`, `machines.mjs`, worker checkout.
+**B. Restore, shorter keep, chat line (M, after A and #1104).** `remoteJobs.mjs`, `delegate.mjs`, `recovery.mjs`, `runReducer.mjs` (`workLeftOn`), `machines.mjs`, worker checkout.
 Must show: follow-up on a new sandbox, an own server and the box each start with the files; same machine applies nothing; moved branch is told;
-a second follow-up works; a clean end retires the state. Then the 4 h rule and `keptNote`.
+a second follow-up works; a clean end retires the state. Then `workLeftOn` (so the 4 h rule, and the page's list) and `keptNote`.
 **Live check:** a cloud task ends with one uncommitted file; the page stays silent, the chat names it; after the sandbox is gone a follow-up has it.
 
 **C. Page (S, only once the user approves the display).** `sandboxes.mjs`, `serversView.ts`, `SandboxParts.tsx`, `workers.mjs` `taskOf`: words of
