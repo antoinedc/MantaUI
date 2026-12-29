@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act } from "react";
 import type { DelegateJob, TaskQuestion } from "../shared/types";
 import { ChatPanel } from "./ChatPanel";
+import { requestScrollToQuestion } from "./chatUtils";
 import { resetPackageAgentsForTest } from "./packageAgents";
 import { installMockApi, mount, resetStore, type Harness, type MockApi, type MockEventBus } from "./testHarness";
 
@@ -128,6 +129,28 @@ describe("ChatPanel — task questions", () => {
     expect(h!.text()).toContain("Which pages first?");
     expect(byText("Submit")).toBeTruthy();
     expect(byText("Dismiss")).toBeTruthy();
+  });
+
+  it("a press on the card's row brings the card into view when the conversation is already open and scrolled up", async () => {
+    await open();
+    const scroller = h!.container.querySelector<HTMLElement>('[data-question-id="tq_1"]')!.closest<HTMLElement>("[data-virtuoso-scroller]")!;
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => 2000 });
+    scroller.scrollTop = 100;
+    await act(async () => requestScrollToQuestion(SID, "tq_1"));
+    expect(scroller.scrollTop).toBe(2000);
+  });
+
+  it("the request waits for a card that isn't loaded yet", async () => {
+    list = [];
+    requestScrollToQuestion(SID, "tq_1");
+    await open();
+    const scroller = h!.container.querySelector<HTMLElement>("[data-virtuoso-scroller]")!;
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => 2000 });
+    scroller.scrollTop = 100;
+    list = [tq("tq_1")];
+    await act(async () => hint!({ id: "tq_1", parentSessionID: SID, rootJobId: "job1", state: "open" }));
+    await h!.flush();
+    expect(scroller.scrollTop).toBe(2000);
   });
 
   it("Submit answers through the agents channel (never the session's own question channel), awaited", async () => {

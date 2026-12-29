@@ -15,6 +15,8 @@ import { useWorkRead } from "../work/useWorkRead";
 import { endVisit } from "../work/projectVisit";
 import type { SessionsActions } from "../work/SessionsTab";
 import { requestShowWhere } from "../work/showWhere";
+import { openNeedAction } from "../work/openNeed";
+import { findConversationOwner } from "../threadOwner";
 import { openFailure, openProject, openSessionWindow, projectWindowIsActive } from "./openProject";
 import { forgetTabsExcept, rememberedTab, rememberTab } from "./projectTabMemory";
 import { tabNeedsWindow, type ProjectTab, type SessionTarget, type WmView } from "./wmView";
@@ -157,6 +159,28 @@ export function useWmProject({ wmView, setWmView, activeChatSessionId }: {
     [setWmView],
   );
 
+  // The list's row for a question card no line shows: the conversation that has the card, opened again in a window when it was closed.
+  const showCard = useCallback(
+    async (project: string, { sessionId }: { sessionId?: string }) => {
+      // no conversation can be opened on it: the project's Overview has the card
+      const overview = () => setWmView({ page: "project", slug: project, tab: "overview" });
+      if (!sessionId) return overview();
+      try {
+        await useStore.getState().refresh();
+        if (!(await findConversationOwner(sessionId))) {
+          await openNeedAction({ kind: "session", sessionId }, () => {});
+          return setWmView(null);
+        }
+        const { own } = await openSessionWindow(project, sessionId);
+        setWmView(own ? { page: "project", slug: project, tab: "conversation" } : null);
+      } catch (e) {
+        console.warn("[asks] couldn't open the conversation of a card:", e);
+        overview();
+      }
+    },
+    [setWmView],
+  );
+
   // Sessions (P5): what the tab's rows open.
   const sessions = useMemo<SessionsActions | null>(() => {
     if (!slug) return null;
@@ -176,5 +200,5 @@ export function useWmProject({ wmView, setWmView, activeChatSessionId }: {
     };
   }, [slug, name, selectTab, pushAppToast, setWmView]);
 
-  return { view, name, open, selectTab, busy, showWhere, sessions };
+  return { view, name, open, selectTab, busy, showWhere, showCard, sessions };
 }

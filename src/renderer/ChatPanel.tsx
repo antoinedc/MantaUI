@@ -53,6 +53,7 @@ import {
   type StaleCacheResult,
   type ContextBreakdown,
   type PendingScrollWin,
+  type QuestionScrollWin,
   scrollElementToTail,
   MANTA_BUILTIN_NAMES,
   offeredBuiltinCommands,
@@ -539,7 +540,6 @@ export function ChatPanel({
     childMessagesRef,
     isActiveRef,
     refetchOwedWhileInactive,
-    wantQuestionScroll,
     applyStreamFlush,
     scheduleRefetch,
     catchUpStatus,
@@ -1445,37 +1445,6 @@ export function ChatPanel({
     return () => window.removeEventListener("keydown", handler);
   }, []);
 
-  // Notification deep-link → scroll to the pending QuestionCard. iOS web push
-  // can't render inline action buttons, so a question notification opens the
-  // app; this brings the card into view so it's a single tap to answer. The
-  // signal comes two ways: a window global latch (set by MobileApp before this
-  // panel mounts on a cold start from a notification) and a live CustomEvent
-  // (warm — app already open on this session). Either arms wantQuestionScroll;
-  // the effect below performs the scroll once the questions have rendered.
-  useEffect(() => {
-    type ScrollWin = Window & { __mantaScrollQuestionSession?: string | null };
-    const w = window as ScrollWin;
-    if (w.__mantaScrollQuestionSession && w.__mantaScrollQuestionSession === sessionId) {
-      wantQuestionScroll.current = true;
-      w.__mantaScrollQuestionSession = null;
-    }
-    const onEvt = (e: Event) => {
-      const detail = (e as CustomEvent).detail as { sessionId?: string } | undefined;
-      if (detail?.sessionId === sessionId) {
-        wantQuestionScroll.current = true;
-        if (questions.length > 0) {
-          // The question cards live in the transcript's footer; scroll the last
-          // row into view so the footer (with the cards) is revealed.
-          scrollToTail();
-          wantQuestionScroll.current = false;
-        }
-      }
-    };
-    window.addEventListener("manta-scroll-to-question", onEvt);
-    return () => window.removeEventListener("manta-scroll-to-question", onEvt);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId]);
-
   // Scroll the transcript to a message row and flash it (BET-660 treatment).
   // Returns false when the message isn't in the loaded transcript yet so
   // callers can retry later (e.g. the ⌘F cross-conversation jump, where the
@@ -1625,15 +1594,6 @@ export function ChatPanel({
 
   // (manta-open-schedules / -secrets / -webhooks mobile bridges moved to
   // useSessionResources.)
-
-  // Perform the deferred scroll once the question cards actually exist (cold
-  // start: questions arrive via the async fetch after this panel mounts).
-  useEffect(() => {
-    if (wantQuestionScroll.current && questions.length > 0) {
-      scrollToTail();
-      wantQuestionScroll.current = false;
-    }
-  }, [questions, scrollToTail]);
 
   // Textarea auto-resize up to a 6-line cap. After resizing, if the transcript
   // is following the tail we re-scroll so the input growing pushes the chat
@@ -2481,6 +2441,52 @@ export function ChatPanel({
   const { questions: taskQuestions, refresh: refreshTaskQuestions, drop: dropTaskQuestion } = useTaskQuestions(sessionId);
   const taskQuestionRequests = useMemo(() => taskQuestions.map(taskQuestionRequest), [taskQuestions]);
   const openQuestionsByJob = useMemo(() => openQuestionCounts(taskQuestions), [taskQuestions]);
+
+  // Bring a question card into view: asked by a notification or by the list's row, for the session's own questions and for stored
+  // cards. The request waits until this panel is on screen and the card is loaded.
+  const [soughtQuestion, setSoughtQuestion] = useState<{ id?: string } | null>(null);
+  useEffect(() => {
+    const w = window as QuestionScrollWin;
+    const take = () => {
+      if (!inConversation(w.__mantaScrollQuestionSession)) return;
+      setSoughtQuestion({ id: w.__mantaScrollQuestionId ?? undefined });
+      w.__mantaScrollQuestionSession = w.__mantaScrollQuestionId = null;
+    };
+    take();
+    const onEvt = (e: Event) => {
+      const detail = (e as CustomEvent).detail as { sessionId?: string; questionId?: string } | undefined;
+      if (inConversation(detail?.sessionId)) {
+        setSoughtQuestion({ id: detail?.questionId });
+        w.__mantaScrollQuestionSession = w.__mantaScrollQuestionId = null;
+      }
+    };
+    window.addEventListener("manta-scroll-to-question", onEvt);
+    return () => window.removeEventListener("manta-scroll-to-question", onEvt);
+  }, [sessionId, inConversation]);
+  useEffect(() => {
+    if (!soughtQuestion || !isActive || !messagesReady) return;
+    const cards = [...questions, ...taskQuestionRequests];
+    const { id } = soughtQuestion;
+    if (id ? !cards.some((q) => q.id === id) : cards.length === 0) return;
+    setSoughtQuestion(null);
+    // The cards live in the transcript's footer: go to the tail, then, once that has been laid out, up to a card that sits above it.
+    scrollToTail();
+    const showWhole = () => {
+      const el = scrollerElRef.current;
+      const card = id && el ? [...el.querySelectorAll<HTMLElement>("[data-question-id]")].find((c) => c.dataset.questionId === id) : null;
+      const above = el && card ? card.getBoundingClientRect().top - el.getBoundingClientRect().top : 0;
+      if (above < 0) {
+        setFollowing(false);
+        el!.scrollTop += above;
+      }
+    };
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      scrollElementToTail(scrollerElRef.current);
+      showWhole();
+      // a transcript that has just been mounted is still measuring its rows, which moves the tail again
+      setTimeout(showWhole, 400);
+    }));
+  }, [soughtQuestion, isActive, messagesReady, questions, taskQuestionRequests, scrollToTail, setFollowing]);
 
   const answerAnyQuestion = useCallback(
     async (q: QuestionRequest, answers: string[][]) => {

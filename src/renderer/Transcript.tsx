@@ -455,9 +455,11 @@ export function TranscriptTail({ context }: { context: TranscriptContext }) {
             // A malformed question payload must not kill the app — each card
             // gets its own boundary so a bad card degrades to an inline error
             // while its siblings still render.
-            <ErrorBoundary key={q.id}>
-              <PendingQuestionCard q={q} onReply={context.onReplyQuestion} onReject={context.onRejectQuestion} />
-            </ErrorBoundary>
+            <div key={q.id} data-question-id={q.id}>
+              <ErrorBoundary>
+                <PendingQuestionCard q={q} onReply={context.onReplyQuestion} onReject={context.onRejectQuestion} />
+              </ErrorBoundary>
+            </div>
           ))}
         </div>
       )}

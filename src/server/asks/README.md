@@ -99,6 +99,8 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   A question the tracker holds on an item tied to the line (`heldByAsk`) is no card and is never copied into one: the line's own
   conversation draws the tracker's card from the Needs-you read (`AskLine.held`), the line counts as needing the user, `lines` lists it
   without a card id, and `answer` refuses it. A line with no conversation of its own shows and counts none (it is on Home only).
+- An open card no listed line shows (none holds it, or only a dropped one) is in the list's `cards`, by the project stored on the card; the
+  app lists it under Needs you and opens the conversation that shows it. `changes.mjs` publishes for it too.
 - `changes.mjs`: a turn of a working conversation, a task's new status or a card of a line publishes `asks.changed`; it watches the bus. The
   app also reads the list again after a reconnect. It also asks `ties.mjs` to tie.
 - `notes.mjs`: what the user writes in a line's conversation is noted in the main one (`askNote`, no turn). The note is for its agent only:

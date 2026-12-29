@@ -43,6 +43,8 @@ function deliveredName(id) {
  * @param {(id: string) => Promise<object|null>} deps.card  one stored question card
  * @param {(id: string, messageID: string) => Promise<{ok: boolean, error?: string, question?: object}>} deps.answerRecommended
  * @param {() => object[]} deps.itemWaits  the tracker's questions that wait for the user
+ * @param {() => Promise<object[]>} deps.openCards  every card that waits for the user; throws when they can't be read
+ * @param {(sessionID: string) => boolean} deps.hidden  a conversation no user can open (the tracker's)
  * @param {() => Iterable<string>} deps.runningSessions
  * @param {(event: {kind: string, payload: object}) => void} deps.publish
  * @param {(listener: (event: object) => void) => void} deps.subscribe  the bus publish goes to
@@ -51,7 +53,7 @@ function deliveredName(id) {
  * @param {(project: string) => Promise<string>} deps.rules  the project's written rules (projectRules.mjs), for the line checker
  */
 export function createSideChats({
-  handle, asks, oc, handoff, delegate, agents, promptOrigins, correlator, card, answerRecommended, itemWaits, runningSessions, publish, subscribe, readJsonBody, respondJson,
+  handle, asks, oc, handoff, delegate, agents, promptOrigins, correlator, card, answerRecommended, itemWaits, openCards, hidden, runningSessions, publish, subscribe, readJsonBody, respondJson,
   conversationWork, landed, rules, checkerOn = CHECKER_ON, checkLimitMs, deliveryOf = deliveredName, now, warn = console.warn,
 }) {
   const { lineEnabled, lineProjects } = asks;
@@ -106,7 +108,7 @@ export function createSideChats({
   });
 
   const asksRead = createAsksRead({
-    store: createAskStore({ handle }), lineEnabled, publish, runs, card,
+    store: createAskStore({ handle }), lineEnabled, publish, runs, card, openCards, hidden,
     liveSession: (sid) => handoff.resolveAdmissionTarget(sid).target, askOfSession: work.askOfSession, readSession: (sid) => oc.readSession(sid),
     runningSessions, finishes: (project) => work.finishes(project), held,
     inBackground: (sid) => conversationWork.background(sid), completedSince: (sid, at) => conversationWork.completedSince(sid, at),
@@ -134,7 +136,7 @@ export function createSideChats({
     isRunning: async (sid) => (await oc.getSessionStatus(sid)) !== "idle", listInbox: (sid) => oc.listInbox(sid),
   });
   let commanding = null; // the conversation whose command the event being read starts or ends
-  const listChanged = createListChanges({ store: createAskStore({ handle }), askOfSession: work.askOfSession, lineProjects, lineEnabled, publish, tieLoose, checker, commandOf: () => commanding, held });
+  const listChanged = createListChanges({ store: createAskStore({ handle }), askOfSession: work.askOfSession, lineProjects, lineEnabled, publish, tieLoose, checker, commandOf: () => commanding, held, card });
   subscribe((evt) => {
     commanding = conversationWork.observe(evt); // (before the list is told, so its next read is a fresh one)
     void listChanged(evt).catch((e) => warn("[asks] couldn't tell whether the list changed:", e?.message ?? e));

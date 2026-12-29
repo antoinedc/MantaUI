@@ -38,6 +38,8 @@ const endedAt = (job) => job.finishedAt ?? job.createdAt ?? 0;
  * @param {(event: {kind: string, payload: object}) => void} deps.publish
  * @param {() => Promise<object[]>} deps.runs  the run records; throws when they can't be read
  * @param {(id: string) => Promise<object|null>} deps.card  one stored question card
+ * @param {() => Promise<object[]>} [deps.openCards]  every card that waits for the user (taskQuestions `listOpen`); throws when they can't be read
+ * @param {(sessionID: string) => boolean} [deps.hidden]  a conversation no user can open (the tracker's)
  * @param {(sessionID: string) => string} deps.liveSession  where a conversation is now, after handoffs
  * @param {(sessionID: string) => object|null} deps.askOfSession  the ask a conversation is the working one of, through handoffs and merges
  * @param {(sessionID: string) => Promise<{state: string, session?: {directory?: string}}>} deps.readSession
@@ -49,17 +51,19 @@ const endedAt = (job) => job.finishedAt ?? job.createdAt ?? 0;
  */
 export function createAsksRead({
   store, lineEnabled, publish, runs, card, liveSession, askOfSession, readSession, runningSessions = () => [], inBackground = async () => false, completedSince = async () => false, finishes = () => [],
-  held = () => new Map(), now = Date.now,
+  held = () => new Map(), openCards = async () => [], hidden = () => false, now = Date.now,
 }) {
-  const folders = new Map(); // session -> {cwd, at}; the app reads the list on every change
+  const sessionsKept = new Map(); // session -> {cwd, title, at}; the app reads the list on every change
 
-  async function folderOf(sessionID) {
-    const kept = folders.get(sessionID);
-    if (kept && now() - kept.at < FOLDER_KEPT_MS) return kept.cwd;
-    const cwd = (await readSession(sessionID)).session?.directory || null;
-    if (cwd) folders.set(sessionID, { cwd, at: now() });
-    return cwd;
+  async function sessionOf(sessionID) {
+    const kept = sessionsKept.get(sessionID);
+    if (kept && now() - kept.at < FOLDER_KEPT_MS) return kept;
+    const { session } = await readSession(sessionID);
+    const read = { cwd: session?.directory || null, title: session?.title || null, at: now() };
+    if (read.cwd) sessionsKept.set(sessionID, read);
+    return read;
   }
+  const folderOf = async (sessionID) => (await sessionOf(sessionID)).cwd;
 
   const withMerged = (a) => [a, ...store.mergedInto(a.id).flatMap(withMerged)];
 
@@ -162,6 +166,29 @@ export function createAsksRead({
     };
   }
 
+  /**
+   * The project's open cards that none of the listed lines shows (a dropped line shows none), so that each waits under Needs you once.
+   * A card's project is the one stored on it.
+   */
+  async function looseCards(project, gathered) {
+    const lines = gathered.filter((g) => g.ask.state !== "dropped");
+    const shown = new Set(lines.flatMap((g) => g.cards.map((l) => l.ref)));
+    const open = (await openCards()).filter((q) => q.project === project && !shown.has(q.id));
+    return Promise.all(open.sort((a, b) => b.askedAt - a.askedAt).map(async (q) => {
+      const sessionId = q.parentSessionID;
+      // a line's own conversation has no window: it is opened as the line
+      const ask = askOfSession(sessionId);
+      const line = ask?.work_session && liveSession(ask.work_session) === sessionId && gathered.some((g) => g.ask.id === ask.id) ? ask.id : null;
+      return {
+        id: q.id,
+        title: (q.rootJobId ? q.taskName : (await sessionOf(sessionId)).title || q.taskName) || q.agentName,
+        line: plainText(q.questions?.[0]?.question, []) ?? "Waiting for your answer",
+        movedAt: q.askedAt,
+        open: hidden(sessionId) ? {} : { sessionId, ...(line ? { ask: line } : {}) },
+      };
+    }));
+  }
+
   /** Runs of the project's conversations that no ask holds. A run record names no project, so it is told from who started it. */
   function untiedRuns(project, gathered, records) {
     if (!gathered.length) return 0;
@@ -215,6 +242,7 @@ export function createAsksRead({
       return {
         enabled: true,
         asks: views.sort((a, b) => b.movedAt - a.movedAt),
+        cards: await looseCards(project, gathered),
         untied: untiedRuns(project, gathered, records),
         filed: store.filed(project, FILED_MAX),
         finishes: await finishes(project),

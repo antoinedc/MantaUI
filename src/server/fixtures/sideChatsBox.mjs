@@ -65,7 +65,7 @@ export function box(t, { lines = [PROJECT], trial = [], wiring = () => ({}) } = 
   });
   w.deps = () => ({
     handle: store.trackerHandle(), asks: w.engine, oc, handoff, delegate: { loadRecordsStrict: async () => w.jobs, repointSessions: async () => 0 },
-    agents: { classifySession, projectScope, registeredFoldersOf: async () => w.folders }, promptOrigins: origins, correlator, card, runningSessions: () => w.running, publish, subscribe: (fn) => w.bus.subscribe(fn),
+    agents: { classifySession, projectScope, registeredFoldersOf: async () => w.folders }, promptOrigins: origins, correlator, card, openCards: async () => [], hidden: () => false, runningSessions: () => w.running, publish, subscribe: (fn) => w.bus.subscribe(fn),
     conversationWork: createConversationWork({
       listRunningShells: async () => w.shells, readSession: oc.readSession, readLastTurnEnd: async () => null, chainOf: (sid) => [sid], subagentRunning: () => false,
     }),
