@@ -14,14 +14,14 @@ export function PageToolsHead({ canvas, onFull }: { canvas: FrameCanvas | null; 
 }
 
 /** Undo and Redo, there once there is something to undo. */
-export function HistoryButtons({ canUndo, canRedo, onUndo, onRedo }: { canUndo: boolean; canRedo: boolean; onUndo: () => void; onRedo: () => void }) {
+export function HistoryButtons({ canUndo, canRedo, onUndo, onRedo }: { canUndo: boolean; canRedo: boolean; /** `byPointer`: pressed with a mouse or a finger, not from the keyboard */ onUndo: (byPointer: boolean) => void; onRedo: (byPointer: boolean) => void }) {
   if (!canUndo && !canRedo) return null;
   return (
     <>
-      <button type="button" className="wm-btn" title="Undo" aria-label="Undo" disabled={!canUndo} onClick={onUndo}>
+      <button type="button" className="wm-btn" title="Undo" aria-label="Undo" disabled={!canUndo} data-history="" onClick={(e) => onUndo(e.detail > 0)}>
         <Undo2 size={14} aria-hidden="true" />
       </button>
-      <button type="button" className="wm-btn" title="Redo" aria-label="Redo" disabled={!canRedo} onClick={onRedo}>
+      <button type="button" className="wm-btn" title="Redo" aria-label="Redo" disabled={!canRedo} data-history="" onClick={(e) => onRedo(e.detail > 0)}>
         <Redo2 size={14} aria-hidden="true" />
       </button>
     </>

@@ -8,6 +8,85 @@ import type { PageNote } from "./pageNotesStore";
 
 /** A spot the agent marked (`data-feedback`, `data-feedback-ask`), read when the page was stored. */
 export type Spot = { id: string; ask?: string };
+// ---- what became of a sent change on a newer version (spec 2026-12-28-visual-mockups.md §7.7) -----------------------------------------------------------------------
+export type Verdict = { tone: "built" | "open" | "gone" | "unchecked" | "pending"; lines: string[]; /** not looked at yet on the latest version (never, or only on an earlier one) */ due?: boolean; /** the agent's answer about it */ answer?: string };
+
+const DRAWING = "Not checked: a drawing is a pointer, so only you can judge the answer.";
+const WORDS = "Not checked: a note in words is yours to judge.";
+
+/** The box's facts in the approved words. */
+function outcomeLines(note: PageNote, o: NonNullable<PageNote["outcome"]>): string[] {
+  const v = `v${o.version}`;
+  const name = note.target?.name || "the element";
+  const edits = note.edits!;
+  const found = o.found;
+  const screen = note.screenNames ? screenWords(note.screenNames) : "the screen you changed it on";
+  const lost = found?.screenFailed?.length ? `${v} couldn’t be switched to ${screen}` : null;
+  if (lost && o.result === "gone") return [`Not placed: ${lost}, so nothing could be checked.`];
+  if ((!found || found.how === "none") && !edits.gone) return [`Not placed: ${name} is not in ${v}, so nothing could be checked.`];
+  const lines: string[] = [];
+  const { met } = o;
+  if (edits.gone)
+    lines.push(met.gone === true ? `Deleted in ${v}: ${name} is no longer found.` : met.gone === false ? `Still open: you asked to delete ${name}, and it is still in ${v}.` : `Not placed: ${v} doesn’t show whether ${name} was deleted, so nothing could be checked.`);
+  if (edits.size) {
+    const axes = (Object.keys(edits.size.to) as Array<"w" | "h">).sort().reverse();
+    const words = (size: { w?: number; h?: number }) => axes.map((a) => `${Math.round(size[a]!)} px ${a === "w" ? "wide" : "tall"}`).join(", ");
+    lines.push(
+      met.size === true ? `Size built in ${v}: measured ${words(found!.size!)}.` : met.size === false ? `Still open: you asked for ${words(edits.size.to)}, ${v} measures ${words(found!.size!)}.` : `Not placed: the size couldn’t be measured in ${v}.`,
+    );
+  }
+  if (edits.place)
+    lines.push(met.place === true ? `Moved in ${v}: found ${found!.place!.words}.` : met.place === false ? `Still open: you asked for it ${edits.place.words}; in ${v} it is ${found!.place!.words}.` : `Not placed: where you moved it couldn’t be checked in ${v}.`);
+  if (edits.text)
+    lines.push(met.text === true ? `Text built in ${v}: it reads “${found!.text!.trim()}”.` : met.text === false ? `Still open: you asked for “${edits.text.to.trim()}”, ${v} reads “${found!.text!.trim()}”.` : `Not placed: the text couldn’t be read in ${v}.`);
+  if (lost) lines.push(`Also, ${lost}.`);
+  return lines;
+}
+
+/**
+ * By note number: what each sent change became, once a version newer than the one it was sent about exists. A change is a note made with the mockup's tools (it has a `target`), or any note on a mockup.
+ * A plain note on a page with no board has no verdict (it keeps the older rule, `noteState`).
+ */
+export function verdictsFor({ notes, latest, latestId, shownId, mockup, answers }: { notes: readonly PageNote[]; latest: number; latestId: string; shownId: string; mockup: boolean; answers?: ReadonlyArray<{ n: number; text: string }> }): Map<number, Verdict> {
+  const out = new Map<number, Verdict>();
+  for (const note of notes) {
+    if (!note.sent || !(note.target || mockup)) continue;
+    if (note.sent.on ? note.sent.on === latestId : note.sent.version >= latest) continue;
+    const answer = shownId === latestId ? answers?.find((a) => a.n === note.n)?.text : undefined;
+    const verdict: Verdict = note.draw
+      ? { tone: "unchecked", lines: [DRAWING] }
+      : !note.edits
+        ? { tone: "unchecked", lines: [WORDS] }
+        : !note.outcome
+          ? { tone: "pending", lines: [], due: true }
+          : {
+              tone: note.outcome.result,
+              lines: note.outcome.result === "unchecked" ? [WORDS] : outcomeLines(note, note.outcome),
+              ...((note.outcome.result === "open" || note.outcome.result === "gone") && note.outcome.on !== latestId ? { due: true } : {}),
+            };
+    out.set(note.n, answer ? { ...verdict, answer } : verdict);
+  }
+  return out;
+}
+
+/** The four counts, never added up as success; nothing while a change is still waiting to be checked. */
+export function countsLine(verdicts: ReadonlyMap<number, Verdict>): string | null {
+  const all = [...verdicts.values()];
+  if (!all.length || all.some((v) => v.due)) return null;
+  const parts = (
+    [
+      ["built", "built as asked"],
+      ["open", "not met"],
+      ["gone", "not placed"],
+      ["unchecked", "not checked"],
+    ] as const
+  ).flatMap(([tone, words]) => {
+    const n = all.filter((v) => v.tone === tone).length;
+    return n ? [`${n} ${words}`] : [];
+  });
+  return `Checked as built, without your previews: ${parts.join(", ")}.`;
+}
+
 export type NoteState = "draft" | "sent" | "resolved";
 export const noteKey = (n: number): string => `note:${n}`;
 export const askKey = (id: string): string => `ask:${id}`;
@@ -100,10 +179,12 @@ export type Groups = {
 };
 
 /** `placement`: where the frame found each note on the version on screen (by `noteKey`); a note it has not answered for yet counts as placed. */
-export function noteGroups({ notes, spots, shown, latest, placement, retired }: { notes: readonly PageNote[]; spots: Spot[]; shown: number; latest: number; placement: Record<string, Placement>; retired?: readonly number[] }): Groups {
+export function noteGroups({ notes, spots, shown, latest, placement, retired, verdicts }: { notes: readonly PageNote[]; spots: Spot[]; shown: number; latest: number; placement: Record<string, Placement>; retired?: readonly number[]; verdicts?: ReadonlyMap<number, Verdict> }): Groups {
   const groups: Groups = { yours: [], asks: [], notPlaced: [], earlier: [] };
   for (const note of notes) {
-    if (note.anchor && !laterThan(note, shown) && placement[noteKey(note.n)] === "none") groups.notPlaced.push(note);
+    // (a change with a verdict says itself what became of it: a deleted element is not a note to attach somewhere else)
+    if (verdicts?.has(note.n)) groups.earlier.push(note);
+    else if (note.anchor && !laterThan(note, shown) && placement[noteKey(note.n)] === "none") groups.notPlaced.push(note);
     else if (note.sent && note.sent.version < latest) groups.earlier.push(note);
     else groups.yours.push(note);
   }
@@ -114,7 +195,10 @@ export function noteGroups({ notes, spots, shown, latest, placement, retired }: 
 }
 
 /** What the frame is told to find and draw on the version on screen: the spots still waiting, then every note that belongs on this version or an older one. */
-export function marksFor({ notes, spots, shown, retired }: { notes: readonly PageNote[]; spots: Spot[]; shown: number; retired?: readonly number[] }): FrameMark[] {
+const MARK_WORDS = { built: "built in", open: ", still open", gone: ", not placed", unchecked: ", sent, not checked", pending: ", sent, not checked" } as const;
+
+/** `findOn`: the artifact id on screen, when changes made on older versions are to be found on it (the editing tools are on). */
+export function marksFor({ notes, spots, shown, retired, verdicts, findOn }: { notes: readonly PageNote[]; spots: Spot[]; shown: number; retired?: readonly number[]; verdicts?: ReadonlyMap<number, Verdict>; findOn?: string }): FrameMark[] {
   const nums = askNumbers(spots, notes, retired);
   const marks: FrameMark[] = [];
   for (const s of askedSpots(spots)) {
@@ -124,14 +208,23 @@ export function marksFor({ notes, spots, shown, retired }: { notes: readonly Pag
   }
   for (const note of notes) {
     if (!note.anchor || laterThan(note, shown)) continue;
-    const state = noteState(note, shown);
+    const verdict = verdicts?.get(note.n);
+    // only `built` reads as resolved
+    const state = !verdict ? noteState(note, shown) : verdict.tone === "built" ? "resolved" : "sent";
+    const said = verdict
+      ? verdict.tone === "built"
+        ? `, ${MARK_WORDS.built} v${note.outcome!.version}`
+        : MARK_WORDS[verdict.tone]
+      : state === "draft" ? "" : state === "sent" ? ", sent" : ", resolved";
+    const older = findOn !== undefined && (note.on ? note.on !== findOn : note.version < shown);
     marks.push({
       key: noteKey(note.n),
       n: note.n,
       state,
       fresh: note.version === shown,
-      label: `Note ${note.n}${state === "draft" ? "" : state === "sent" ? ", sent" : ", resolved"}`,
+      label: `Note ${note.n}${said}`,
       ...(note.screen ? { screen: note.screen } : {}),
+      ...(older && note.id && note.target ? { find: { id: note.id, target: { ...note.target, anchor: note.anchor, screen: note.screen ?? null }, edits: note.edits ?? null } } : {}),
       anchor: { id: note.anchor.id ?? "", path: note.anchor.path, ox: note.anchor.ox, oy: note.anchor.oy, quote: note.anchor.quote },
     });
   }
