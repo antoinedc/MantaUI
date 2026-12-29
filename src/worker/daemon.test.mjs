@@ -52,10 +52,10 @@ async function world(t) {
       logs,
       engine,
       repo: join(home, "manta-work", "repo"),
-      start({ env, ...opts } = {}) {
+      start({ env, onRunner, ...opts } = {}) {
         const create = fakeEngine(engine);
         const made = [];
-        const worker = startWorker({ dir, home, ...(env ? { env: { ...process.env, ...env } } : {}), loopbackPort: 0, pollMs: 100, log: (l) => logs.push(l), createEngine: (o) => (made.push(o), create(o)), createRunner: fakeRunner(opts) });
+        const worker = startWorker({ dir, home, ...(env ? { env: { ...process.env, ...env } } : {}), loopbackPort: 0, pollMs: 100, log: (l) => logs.push(l), createEngine: (o) => (made.push(o), create(o)), createRunner: (o) => (onRunner?.(o), fakeRunner(opts)(o)) });
         running.push(() => worker.stop());
         return Object.assign(worker, { loopback: () => made[0]?.env.MANTA_SERVER_URL, engineEnv: () => made[0].env });
       },
@@ -145,6 +145,20 @@ test("a worker on a server of the user's own asks its add-ons for a token it kee
   const second = m.start();
   await until("the link again", () => server.online());
   assert.equal(readFileSync(join(m.dir, "loopback-token"), "utf8"), token);
+});
+
+test("a task machine's runner is given the reader of its machine", async (t) => {
+  const { server, machine, result } = await world(t);
+  const m = machine();
+  let read;
+  m.start({ onRunner: (o) => (read = o.readMachine) });
+  writeEnroll(m.dir, server);
+  await until("the link", () => server.online());
+  server.submit();
+  await result();
+  const reading = await read();
+  assert.equal(reading.shared, false);
+  assert.ok(reading.size.cpus > 0);
 });
 
 test("the daemon listens on the socket systemd holds for it", async (t) => {

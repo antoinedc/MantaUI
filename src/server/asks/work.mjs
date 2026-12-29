@@ -38,6 +38,28 @@ export function askOfSession(store, thread, sessionID) {
   return null;
 }
 
+const clearedKey = (sid) => `ask:cleared:${sid}`;
+
+/**
+ * The line whose side chat this conversation is, or null: its working conversation, or a chat made by clearing that one (again, or
+ * handed off since). A cleared chat doesn't run the line (`askOfSession`); it is only never a project's chat.
+ */
+export function sideChatOf(store, thread, sessionID) {
+  const line = askOfSession(store, thread, sessionID);
+  if (line) return line;
+  for (const { sessionId } of thread(sessionID).parts.toReversed()) {
+    const id = store.saved(clearedKey(sessionId))?.value;
+    if (id) return store.survivor(id);
+  }
+  return null;
+}
+
+/** `/clear` replaced `from` with `to`, which nothing else links: a side chat's replacement is remembered as one. */
+export function noteCleared(store, thread, from, to) {
+  const line = sideChatOf(store, thread, from);
+  if (line) store.save(clearedKey(to), "", line.id);
+}
+
 /** Where a message's reading stands, shaped like the reader's `settled`: `state` `none` when there is no reading. */
 export function readingOf(store, messageId) {
   const row = store.reading(messageId);
@@ -86,7 +108,7 @@ const quoted = (text) => text.split("\n").map((l) => `> ${l}`).join("\n");
 
 export function createAskWork({
   handle, lineEnabled, lineProjects, thread, userStarted, commandOf, readMessage, readMessageStrict, listInbox, readSession, createSession,
-  send, postSynthetic, noteBody, isRunning, runs, repointSessions, card, publish, inProject, projectFolder, now = Date.now, warn = console.warn,
+  send, postSynthetic, noteBody, isRunning, inBackground = async () => false, runs, repointSessions, card, publish, inProject, projectFolder, now = Date.now, warn = console.warn,
 }) {
   const store = createAskStore({ handle, now });
   const changed = (project) => publish({ kind: "asks.changed", payload: { project } });
@@ -563,7 +585,10 @@ export function createAskWork({
     const mine = links.filter((l) => l.kind === "run").map((l) => jobs.get(l.ref)).filter((j) => j && !j.supersededBy);
     if (mine.some((j) => RUN_LIVE.has(j.status) || j.status === "paused")) return true;
     for (const l of links) if (l.kind === "card" && (await card(l.ref))?.state === "open") return true;
-    return !!a.work_session && (await isRunning(live(a.work_session)));
+    if (!a.work_session) return false;
+    const work = live(a.work_session);
+    // (between turns it may wait for a command of its own; what couldn't be read is left to the next sweep)
+    return (await isRunning(work)) || (await inBackground(work)) !== false;
   }
 
   /** Is the line still as `a` was read? Asked inside the writing transaction: reading cards and conversations took a while. */
@@ -690,5 +715,6 @@ export function createAskWork({
   // notes.mjs keeps its notes in this outbox. No transaction of its own here: the caller's, or the one statement.
   const outboxOf = { list: outbox, add: enqueue, patch: write, newId: mintPromptId };
 
-  return { outbox: outboxOf, start, tell, finish, merge, split, plans, pump, sent, named, mainOf, pickUp, sweep, finishes, workSessions, family, askOfSession: (sid) => askOfSession(store, thread, sid) };
+  return { outbox: outboxOf, start, tell, finish, merge, split, plans, pump, sent, named, mainOf, pickUp, sweep, finishes, workSessions, family, askOfSession: (sid) => askOfSession(store, thread, sid),
+    sideChatOf: (sid) => sideChatOf(store, thread, sid), noteCleared: (from, to) => noteCleared(store, thread, from, to) };
 }

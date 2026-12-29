@@ -787,6 +787,23 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     return look(row, jobs, deadline);
   }
 
+  /**
+   * The conversation that started the task has its result and is at work (it may well be doing the task's work): nothing is repeated or
+   * asked until it is quiet, also past the row's deadline. Also true when that can't be read, for this pass.
+   */
+  async function waitsForChat(row, jobs) {
+    const job = jobOf(row, jobs);
+    if (row.routine_id || !job?.parentSessionID || job.completionDelivery !== "delivered" || get(SQL.launchedBy, row.latest_job_id)) return false;
+    const another = !!row.item_id && jobs.some((j) => j.status === "running" && j.parentSessionID === job.parentSessionID && get(SQL.workOfRun, j.id)?.item_id === row.item_id);
+    const atWork = another || (await facts.conversationAtWork(job.parentSessionID));
+    if (atWork === false) return false;
+    if (atWork === true) {
+      run(SQL.deadline, now() + RECOVERY_WINDOW_MS, row.id); // recovery gets its whole time once the chat is quiet
+      if (row.step === "retry-at") setStep(row, null); // no time is promised while it waits
+    }
+    return true;
+  }
+
   async function step(row, jobs) {
     const item = itemOf(row);
     // closed meanwhile, or held: a question about the item already waits for the person
@@ -815,6 +832,7 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
       if (asked.waits && (await causeGone(asked.cause, row.subject))) return void tx(() => run("UPDATE recovery SET state='recovering', step=NULL, step_at=NULL, question_id=NULL, claimed_by=NULL WHERE id=?", row.id));
       return;
     }
+    if (await waitsForChat(row, jobs)) return;
     // the fix the person chose didn't hold (the same cause again at once): ask again, without it. One that held for a while is forgotten
     const failedAt = jobOf(row, jobs)?.finishedAt;
     if (row.answered_at != null && failedAt >= row.answered_at) {

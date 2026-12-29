@@ -18,7 +18,7 @@ const HOUR = 60 * 60 * 1000;
 function box(t, { lines = [PROJECT] } = {}) {
   const { store } = askStores(t, "asks-work-");
   const w = {
-    lines, clock: 1_000_000, sessions: {}, links: {}, jobs: [], cards: {}, events: [], warnings: [], running: new Set(), calls: [], reply: [],
+    lines, clock: 1_000_000, sessions: {}, links: {}, jobs: [], cards: {}, events: [], warnings: [], running: new Set(), background: {}, calls: [], reply: [],
     down: new Set(), // the operations whose next answer is lost after they were done
     refused: new Set(), // the operations that fail before doing anything
   };
@@ -65,6 +65,7 @@ function box(t, { lines = [PROJECT] } = {}) {
       s.records.push({ ...body, type: "synthetic", time: { created: ++w.clock } });
     }),
     isRunning: async (sid) => w.running.has(sid),
+    inBackground: async (sid) => (sid in w.background ? w.background[sid] : false),
     runs: async () => w.jobs,
     inProject: async () => true, // every conversation here is in the project (wiring.test.mjs has the other case)
     projectFolder: async () => null,
@@ -626,4 +627,17 @@ test("a file removed while its message waits is asked for again, and what waits 
   assert.equal(first.text, "the calendar looks like this\n\n[Not copied, ask the user for it again: old.png]");
   assert.deepEqual(first.files.map((f) => f.source.uri), [`file://${kept.path}`]);
   assert.equal(next.text, "and on tablets too");
+});
+
+test("a line whose conversation waits for a command of its own, or can't be told, is not picked up", async (t) => {
+  const w = box(t);
+  const own = await started(w);
+  for (const background of [true, null]) {
+    w.background[own.sid] = background;
+    await w.later(3 * HOUR);
+    assert.equal(prompts(w, own.sid).length, 0, `${background}`);
+  }
+  w.background[own.sid] = false;
+  await w.later(3 * HOUR);
+  assert.equal(prompts(w, own.sid).length, 1);
 });

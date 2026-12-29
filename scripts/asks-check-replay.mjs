@@ -101,7 +101,7 @@ export function landedAt(at) {
     }
     return true;
   };
-  landed.defaultBranch = check.defaultBranch;
+  Object.assign(landed, { defaultBranch: check.defaultBranch, holds: check.holds, onlyDocuments: check.onlyDocuments });
   return landed;
 }
 

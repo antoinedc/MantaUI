@@ -8,6 +8,7 @@ import { JSDOM } from "jsdom";
 import { PAGE_END_SCRIPT } from "./pageEndScript.mjs";
 import { PIN_SCRIPT } from "./pinScript.mjs";
 import { FRAME_SCRIPTS, LINK_SCRIPT, withEarlyScript, withPageScripts } from "./framedHtml.mjs";
+import { PAGE_TOOLS_SCRIPT } from "./pageTools/index.mjs";
 
 const SOURCE = PIN_SCRIPT.replace(/^<script>/, "").replace(/<\/script>$/, "");
 
@@ -393,7 +394,7 @@ test("the served page: the pin script is first in <head> (else first after <html
   assert.equal(withEarlyScript("<!-- <head> --><script>var s = '<head>'</script><html><head></head>", S), "<!-- <head> --><script>var s = '<head>'</script><html><head><!--S--></head>");
   assert.equal(withEarlyScript("<header>x</header>", S), "<!--S--><header>x</header>", "<header> is not <head>");
   const out = withPageScripts("<html><head></head><body><p>x</p></body></html>");
-  assert.equal(out, `<html><head>${PIN_SCRIPT}</head><body><p>x</p>${FRAME_SCRIPTS}${PAGE_END_SCRIPT}</body></html>`);
+  assert.equal(out, `<html><head>${PAGE_TOOLS_SCRIPT}</head><body><p>x</p>${FRAME_SCRIPTS}${PAGE_END_SCRIPT}</body></html>`);
   assert.equal(FRAME_SCRIPTS.includes("data-manta-pins"), false, "a widget's scripts carry no pin script");
 });
 
