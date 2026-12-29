@@ -8,7 +8,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { act, useRef, useState } from "react";
 import { ChatPanel } from "../ChatPanel";
-import { sessionAutoKey } from "../modelPrefs";
+import { refreshModelCatalog } from "../modelCatalog";
+import { useStore } from "../store";
 import { useSseBus, TURN_SETTLE_MS, type SseBus } from "./useSseBus";
 import type { OpencodeMessage } from "../../shared/types";
 import {
@@ -684,12 +685,10 @@ describe("useSseBus plan-mode mirror (BET-973)", () => {
   });
 });
 
-describe("BET-1248 main-conversation routing at boundaries (ChatPanel submit)", () => {
+describe("the model a message is sent with (ChatPanel submit)", () => {
   let api: MockApi;
   let bus: MockEventBus;
   let h: Harness | null = null;
-  const ROUTED = { providerID: "anthropic", modelID: "claude-routed" };
-  type RouterModel = { providerID: string; modelID: string; variant?: string } | null;
 
   function typeInto(el: HTMLTextAreaElement, value: string) {
     const setter = Object.getOwnPropertyDescriptor(
@@ -706,21 +705,9 @@ describe("BET-1248 main-conversation routing at boundaries (ChatPanel submit)", 
       typeInto(textarea, text);
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
-    // The async submit() body awaits routingChoose + opencodePrompt; settle
+    // The async submit() body awaits opencodePrompt; settle
     // the whole chain (two macrotask hops) before asserting.
     await h!.flush();
-    await h!.flush();
-  }
-
-  // Flip the box's running→idle so the NEXT submit sends (instead of queuing).
-  // Mirrors the drain tests' turnComplete + TURN_SETTLE_MS settle window.
-  async function settleIdle() {
-    await emitStreamAndFlush(bus, h!, {
-      sub: "turnComplete",
-      sessionId: "ses_test",
-      payload: { complete: true, running: false },
-    });
-    await new Promise((r) => setTimeout(r, TURN_SETTLE_MS + 50));
     await h!.flush();
   }
 
@@ -732,9 +719,13 @@ describe("BET-1248 main-conversation routing at boundaries (ChatPanel submit)", 
     return hit ? hit[2] : undefined;
   }
 
-  function decision(model: RouterModel, alternatives: RouterModel[] = []) {
-    return Promise.resolve({ model, reason: "cost", alternatives, changed: true });
-  }
+  const DEFAULT = { providerID: "anthropic", modelID: "claude-default" };
+  const LAST = { providerID: "anthropic", modelID: "claude-last" };
+  const catalog = [DEFAULT, LAST].map((m) => ({ id: m.modelID, providerID: m.providerID, name: m.modelID, capabilities: {} }));
+  const answered = [
+    { info: { id: "msg_1", role: "user", sessionID: "ses_test", time: { created: 1 } }, parts: [] },
+    { info: { id: "msg_2", role: "assistant", sessionID: "ses_test", ...LAST, time: { created: 2, completed: 3 } }, parts: [] },
+  ];
 
   afterEach(() => {
     h?.unmount();
@@ -742,97 +733,80 @@ describe("BET-1248 main-conversation routing at boundaries (ChatPanel submit)", 
     localStorage.clear();
   });
 
-  async function mountAuto(overrides: Record<string, unknown> = {}) {
-    localStorage.setItem(sessionAutoKey("ses_test"), "1");
+  async function mount_(overrides: Record<string, unknown> = {}, defaultModel: typeof DEFAULT | null = DEFAULT) {
     ({ api, bus } = installMockApi({
-      routingChoose: () => decision(ROUTED),
+      opencodeModels: () => Promise.resolve(catalog),
       opencodePrompt: () => Promise.resolve({ ok: true }),
       ...overrides,
     }));
+    refreshModelCatalog();
     resetStore();
+    useStore.setState({ defaultModel });
     h = mount(<ChatPanel {...PROPS} />);
+    await h.flush();
     await h.flush();
   }
 
-  it("first turn with Auto on → routingChoose is called once and the turn is sent on the returned model", async () => {
-    await mountAuto();
+  const chip = () => h!.container.querySelector(".manta-model-picker-btn")?.textContent ?? "";
+
+  it("a chat with no saved choice shows and sends the model that last answered, not the default", async () => {
+    await mount_({ opencodeMessages: () => Promise.resolve(answered) });
+    expect(chip()).toContain("claude-last");
     await submitAsUser("hello");
-    expect((api.calls.routingChoose ?? []).length).toBe(1);
-    expect(promptModelFor("hello")).toEqual(ROUTED);
-  });
-
-  it("a follow-up with no boundary → routingChoose is NOT called; the same model is reused", async () => {
-    await mountAuto();
-    await submitAsUser("first");
-    await settleIdle();
-    await submitAsUser("second");
-    expect((api.calls.routingChoose ?? []).length).toBe(1);
-    expect(promptModelFor("first")).toEqual(ROUTED);
-    expect(promptModelFor("second")).toEqual(ROUTED);
-  });
-
-  it("after a compaction → routingChoose is called, but with the incumbent in contention the model does NOT change", async () => {
-    await mountAuto();
-    await submitAsUser("first");
-    await settleIdle();
-    // Compaction completes (cache is gone) — the next turn crosses a boundary.
-    await emitAndFlush(bus, h!, {
-      type: "session.next.compaction.started",
-      properties: { sessionID: "ses_test", reason: "context", text: "" },
-    });
-    await emitAndFlush(bus, h!, {
-      type: "session.next.compaction.ended",
-      properties: { sessionID: "ses_test" },
-    });
-    // The router returns the incumbent → it stays in the contention window.
-    await submitAsUser("after compact");
-    expect((api.calls.routingChoose ?? []).length).toBe(2);
-    expect(promptModelFor("after compact")).toEqual(ROUTED);
-  });
-
-  it("routingChoose rejecting → the turn still sends, on the previous model, and the error banner says so (BET-1274 test 4)", async () => {
-    localStorage.setItem(sessionAutoKey("ses_test"), "1");
-    ({ api, bus } = installMockApi({
-      routingChoose: () => Promise.reject(new Error("router down")),
-      opencodePrompt: () => Promise.resolve({ ok: true }),
-    }));
-    resetStore();
-    h = mount(<ChatPanel {...PROPS} />);
-    await h.flush();
-    await submitAsUser("hi");
-    // A turn was still sent. First turn with no incumbent → server default.
-    expect((api.calls.opencodePrompt ?? []).length).toBeGreaterThan(0);
-    expect(promptModelFor("hi")).toBeUndefined();
-    // …and it is not silent: the banner tells the user the router was
-    // unreachable rather than letting the chip pretend Auto picked a model.
-    expect(h?.container.textContent ?? "").toContain("Couldn't pick a model");
-  });
-
-  it("Auto off → routingChoose is never called", async () => {
-    localStorage.clear(); // server-default choice
-    ({ api, bus } = installMockApi({
-      routingChoose: () => decision(ROUTED),
-      opencodePrompt: () => Promise.resolve({ ok: true }),
-    }));
-    resetStore();
-    h = mount(<ChatPanel {...PROPS} />);
-    await h.flush();
-    await submitAsUser("hi");
+    expect(promptModelFor("hello")).toEqual(LAST);
     expect(api.calls.routingChoose ?? []).toHaveLength(0);
-    expect(promptModelFor("hi")).toBeUndefined();
+  });
+
+  it("a chat with no reply yet sends the default", async () => {
+    await mount_();
+    await submitAsUser("hello");
+    expect(promptModelFor("hello")).toEqual(DEFAULT);
+  });
+
+  it("sends none while the transcript isn't loaded, so the box fills it", async () => {
+    ({ api, bus } = installMockApi({
+      opencodeMessages: () => new Promise(() => {}),
+      opencodePrompt: () => Promise.resolve({ ok: true }),
+    }));
+    resetStore();
+    useStore.setState({ defaultModel: DEFAULT });
+    h = mount(<ChatPanel {...PROPS} autoSubmit={{ text: "hello", plan: false, attachments: [] }} />);
+    await h.flush();
+    await new Promise((r) => setTimeout(r, 10));
+    await h.flush();
+    expect((api.calls.opencodePrompt ?? []).length).toBe(1);
+    expect(promptModelFor("hello")).toBeUndefined();
+  });
+
+  it("the Server default row saves the default by name and sends it", async () => {
+    await mount_({ opencodeMessages: () => Promise.resolve(answered) });
+    await act(async () => {
+      h!.container.querySelector<HTMLElement>(".manta-model-picker-btn")!.click();
+    });
+    const row = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.textContent?.includes("Server default"))!;
+    await act(async () => {
+      row.click();
+    });
+    expect(api.calls.modelPrefsSet).toEqual([[{ sessionId: "ses_test", selection: DEFAULT }]]);
+    await submitAsUser("hello");
+    expect(promptModelFor("hello")).toEqual(DEFAULT);
+  });
+
+  it("a saved model the box no longer lists keeps its name, and the box's refusal shows with the draft kept", async () => {
+    const gone = { providerID: "openai", modelID: "gpt-gone" };
+    await mount_({
+      modelPrefsGet: () => Promise.resolve({ sessions: { ses_test: { ...gone, updatedAt: 1 } }, recents: [] }),
+      opencodePrompt: () => Promise.reject(new Error("gpt-gone isn't available any more. Pick another model for this chat.")),
+    });
+    expect(chip()).toContain("gpt-gone · unavailable");
+    await submitAsUser("keep me");
+    expect(promptModelFor("keep me")).toEqual(gone);
+    expect(h!.text()).toContain("gpt-gone isn't available any more.");
+    expect(h!.container.querySelector("textarea")!.value).toBe("keep me");
+    expect(api.calls.modelPrefsSet).toBeUndefined();
   });
 });
 
-// ===== Stale "Aborted" banner clears when the next turn begins =====
-//
-// The box aborts a conversation asleep in a seat-limit retry and then resumes it
-// with "Keep going". The abort surfaces as a MessageAbortedError banner that
-// nothing used to clear, so it sat on screen while work continued.
-//
-// OpenCode V2 slice A2: the abort reaches the desktop as the box's `aborted`
-// frame (the interpreter drops it as an ERROR so iOS shows no banner, but
-// announces it separately). Raw V1 events below are replayed through the real
-// interpreter, so the whole path is exercised.
 describe("useSseBus aborted-error banner clears on the next turn", () => {
   let bus: ReturnType<typeof installMockApi>["bus"];
   let h: ReturnType<typeof mount> | null = null;
