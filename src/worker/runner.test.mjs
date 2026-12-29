@@ -223,6 +223,18 @@ describe("the machine's health", () => {
     expect(r.machine).toMatchObject({ v: 1, now: { memoryBytes: 20 }, peak: { memoryBytes: 90 }, kills: { count: 1 } });
   });
 
+  it("pins a kill on the command that ended with it, not on the next one started before the 5 s reading", async () => {
+    await running("health");
+    await stack.until(() => stack.healths.length === 1, 10_000, "the first reading");
+    shell("toolStarted", "call_1");
+    machine.kills = 1;
+    shell("toolEnded", "call_1");
+    await new Promise((r) => setImmediate(r));
+    shell("toolStarted", "call_2");
+    await stack.until(() => stack.healths.length === 2, 10_000, "the kill");
+    expect(stack.healths[1].kills.calls.map((c) => c.callIds)).toEqual([["call_1"]]);
+  });
+
   it("keeps its peaks and the kill counter's start over a daemon restart, and a follow-up starts new ones", async () => {
     machine.kills = 4;
     machine.memoryBytes = 70;

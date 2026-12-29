@@ -165,7 +165,9 @@ async function run(side, onBox) {
   check(`${side}: exactly one result message, and the task ended by itself`, all.length === 1 && rec?.status === "done", `${all.length} ${rec?.status}`);
   check(`${side}: the script, by its full path, got both secrets`, (out[2] ?? "").includes(`API_KEY ${h16(values.sample)}`) && (out[2] ?? "").includes(`SHARED_KEY ${h16(values.shared)}`) && /exit=0/.test(out[2] ?? ""), flat(out[2] ?? ""));
   check(`${side}: the attached file is read at the brief's path`, /orchard page opens faster/.test(out[3] ?? ""), flat((out[3] ?? "").slice(0, 200)));
-  const branches = git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n").filter((b) => b.endsWith(res.job.id));
+  const heads = git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n");
+  const branches = heads.filter((b) => b === rec?.branch || b.endsWith(res.job.id));
+  if (branches.length !== 1) say(`${side}: the record's branch ${rec?.branch}; the repository has ${heads.join(" ")}`);
   const commit = branches.length === 1 ? git(repo, "log", "-1", "--format=%s tree %T", branches[0]) : `branches: ${branches.length}`;
   say(`${side}: commit ${commit}`);
   if (branches.length === 1) say(`${side}: result.txt: ${flat(git(repo, "show", `${branches[0]}:result.txt`))}`);

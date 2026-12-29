@@ -241,7 +241,7 @@ After the merge, on a real box: check 1 to 3 once on each kind of machine in use
 
 The lead chat that started a task sees what its machine had and used. Facts only: no advice, no waking, no action, no screen, no new tool.
 
-**Reading.** The worker reads every 5 seconds while a round runs. It reuses the parsers of `resourceSnapshot.mjs`, which the box's own page uses too.
+**Reading.** The worker reads every 5 seconds while a round runs. It also reads when a shell command ends, so a kill is pinned on that command and not on the one started just after. It reuses the parsers of `resourceSnapshot.mjs`, which the box's own page uses too.
 
 | Figure | Sandbox (one task on the machine) | Own server (one workspace) |
 |---|---|---|

@@ -935,8 +935,11 @@ export function createRunner({
         const tool = l.tools.get(e.callId);
         if (tool) tool.lastOutputAt = now();
       } else if (e.kind === "toolEnded") {
-        if (l.tools.get(e.callId)?.shell) (l.ran ??= []).push(e.callId); // a kill is seen at the next reading, after the command ended
+        const ran = l.tools.get(e.callId)?.shell;
+        if (ran) (l.ran ??= []).push(e.callId); // a kill is seen at the next reading, after the command ended
         l.tools.delete(e.callId);
+        // read now, before the next command starts: a kill is then pinned on this one
+        if (ran) void track(health(t), `task ${t.key}: reading the machine`);
         l.boundary?.();
         void track(checkpoint(t), `task ${t.key}: delivering`);
       }
@@ -972,14 +975,20 @@ export function createRunner({
 
   const HEALTH_EVERY_MS = 60_000;
   /** Reads the machine for a task; sends at the first reading, every minute, and at once after a memory kill. → the health, or null. */
-  async function health(t) {
-    if (!readMachine) return null;
+  function health(t) {
+    if (!readMachine) return Promise.resolve(null);
+    const l = liveOf(t.key);
+    // one at a time, in order: an older kill counter taken in late would read as one that started over
+    return (l.reading = (l.reading ?? Promise.resolve()).then(() => readHealth(t, l)));
+  }
+
+  async function readHealth(t, l) {
     // a reading is never worth the task's result: what fails is logged, and the server says the machine's last known figures
     try {
-      const reading = await readMachine();
-      const l = liveOf(t.key);
+      // (the commands of this moment, not of when the reading comes back)
       const callIds = [...new Set([...(l.ran ?? []), ...[...l.tools].filter(([, tool]) => tool.shell).map(([id]) => id)])];
-      l.ran = [];
+      const reading = await readMachine();
+      l.ran = (l.ran ?? []).filter((id) => !callIds.includes(id));
       const r = addReading(t.health ?? null, reading, callIds, now());
       t.health = r.kept;
       save(t);
