@@ -20,8 +20,14 @@ import { pathToFileURL } from "node:url";
 const UPSTREAM = "https://api.anthropic.com";
 const HOP = ["connection", "keep-alive", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"];
 const digest = (s) => createHash("sha256").update(s).digest();
-/** Where a client's own login may be: the placeholder is read from here, and none of them is passed on. */
-const CREDENTIALS = ["authorization", "x-api-key", "x-goog-api-key"];
+/**
+ * All a task's call may bring to a route, beside the route's own headers. Never more by default: some gateways take their
+ * destination from a header, and the key would go there with the call. What OpenCode 2.6.7 sends besides these (traceparent, b3,
+ * x-session-*, x-opencode-*, OpenRouter's http-referer and x-title) only traces or names the caller.
+ */
+const PASSED = ["accept", "content-type", "content-length", "user-agent", "anthropic-version", "anthropic-beta"];
+/** An answer's headers that say how to read it: left as they are, also when a route's header has the same value. */
+const FRAMING = ["content-type", "content-length"];
 /** An error answer larger than this is not passed on: it can't be searched for the key. */
 const MAX_ERROR_BYTES = 1048576;
 
@@ -124,7 +130,7 @@ export function createLoginProxy({ dir, upstream = UPSTREAM, log = console.log, 
     }
     const to = routeTarget(entry.upstream);
     // `accept-encoding`: an error answer is searched for the key, which a packed one would hide
-    const headers = { ...passedOn(req.headers, [...CREDENTIALS, "host", "cookie", "accept-encoding"]), ...entry.headers, "accept-encoding": "identity" };
+    const headers = { ...Object.fromEntries(Object.entries(req.headers).filter(([k]) => PASSED.includes(k))), ...entry.headers, "accept-encoding": "identity" };
     forward(req, res, { request: send }, { protocol: "https:", hostname: to.hostname, port: 443, method: "POST", path: `${path}${query}`, headers, agent, lookup }, secretsOf(entry.headers));
   }
 
@@ -143,7 +149,9 @@ export function createLoginProxy({ dir, upstream = UPSTREAM, log = console.log, 
       refuse(req, res, 502, "api_error", "the model service could not be reached");
     };
     const out = via.request(options, (answer) => {
-      const headers = passedOn(answer.headers, secrets ? ["set-cookie"] : []);
+      let headers = passedOn(answer.headers, secrets ? ["set-cookie"] : []);
+      const scrub = (text) => secrets.reduce((t, secret) => t.replaceAll(secret, "[login]"), String(text));
+      if (secrets) headers = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, FRAMING.includes(k) ? v : scrub(v)]));
       answer.on("error", () => res.destroy()); // a cut answer must not look whole
       if (secrets && answer.statusCode >= 300 && answer.statusCode < 400) {
         answer.resume();
@@ -165,9 +173,8 @@ export function createLoginProxy({ dir, upstream = UPSTREAM, log = console.log, 
         refuse(req, res, 502, "api_error", "the model service's error was too large to pass on");
       });
       answer.on("end", () => {
-        const scrub = (text) => secrets.reduce((t, secret) => t.replaceAll(secret, "[login]"), String(text));
         const body = Buffer.from(scrub(Buffer.concat(chunks).toString("utf8")));
-        res.writeHead(answer.statusCode, { ...Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, scrub(v)])), "content-length": body.length });
+        res.writeHead(answer.statusCode, { ...headers, "content-length": body.length });
         res.end(body);
       });
     });

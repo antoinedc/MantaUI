@@ -12,6 +12,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { parseLogin } from "../../../scripts/worker/server/workspace.mjs";
 import { hardenGitArgs } from "../../server/gitHardening.mjs";
 
 const run = promisify(execFile);
@@ -25,21 +26,30 @@ const KEEP_MS = 7 * 86_400_000;
 const TIMEOUT_MS = { prepare: 15 * 60_000, make: 10 * 60_000, wake: 5 * 60_000, rest: 5 * 60_000, remove: 5 * 60_000, start: 60_000, login: 60_000, room: 5000, readings: 5000 };
 
 const hash = (s) => createHash("sha256").update(s).digest("hex");
+/** What `manta-workspace` takes on its standard input. */
+const MAX_LOGIN_BYTES = 16384;
 
-/** → what `manta-workspace login` reads on its standard input. Its error names no value. */
+/**
+ * → what `manta-workspace login` reads on its standard input. A route passes the server's own check here, before a workspace is
+ * made for it. Its error names no value.
+ */
 function loginInput(login) {
-  const unusable = () => new Error("no usable model login for this task");
   if (/^[\x21-\x7e]{1,4096}$/.test(login?.token ?? "")) return `${login.token}\n`;
-  const [provider, block] = Object.entries(login?.config?.providers ?? {})[0] ?? [];
-  const headers = Object.values(login?.headers ?? {});
-  if (login?.token || !login?.domain || !login.path || !provider || !headers.length || !headers.every((v) => /^[\x20-\x7e]+$/.test(v))) throw unusable();
-  let base;
+  const unusable = () => new Error("no usable model login for this task");
+  if (login?.token || !login?.config) throw unusable();
+  // a route the server would refuse says nothing against the server: it is not a start that failed there
+  const refused = () => Object.assign(unusable(), { routeRefused: true });
+  let input;
   try {
-    base = new URL(block.settings.baseURL).pathname.replace(/\/+$/, "");
+    const [provider, block] = Object.entries(login.config.providers)[0];
+    const base = new URL(block.settings.baseURL).pathname.replace(/\/+$/, "");
+    input = JSON.stringify({ domain: login.domain, path: login.path, headers: login.headers, provider, base });
+    parseLogin(input);
   } catch {
-    throw unusable();
+    throw refused();
   }
-  return JSON.stringify({ domain: login.domain, path: login.path, headers: login.headers, provider, base });
+  if (Buffer.byteLength(input) > MAX_LOGIN_BYTES) throw refused();
+  return input;
 }
 
 /** `dir/project.bundle` with the commands beside it → one tar. */
@@ -93,7 +103,8 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
     refusal(error) {
       if (/there is no such server|the server was removed/.test(error?.message)) return "refused";
       // a server's room comes back by itself: not the full account `machines.mjs` frees a resting machine for and pauses over
-      return /has no room/.test(error?.message) ? "busy" : null;
+      // ("busy" turns the run down without counting against the server, as a full one does)
+      return error?.routeRefused || /has no room/.test(error?.message) ? "busy" : null;
     },
     checkLogin,
     knowsRoutes,

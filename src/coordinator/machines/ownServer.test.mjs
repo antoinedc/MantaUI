@@ -154,3 +154,17 @@ test("a route that can't be used is refused without quoting it", () => {
     assert.throws(() => provider.checkLogin(bad), (e) => e.message === "no usable model login for this task");
   }
 });
+
+test("a route the server would refuse is turned down before a workspace is made, and does not count against the server", async () => {
+  const asked = [];
+  const call = async (argv) => (asked.push(argv[0]), { ok: true, knows: ["commands", "routes"] });
+  const provider = createOwnServerProvider({ call, box: "box-1" });
+  const spaced = { providers: { "my provider": route.config.providers.acme } };
+  const bad = [{ ...route, config: spaced }, { ...route, domain: "models.example.com." }, { ...route, headers: { authorization: "k".repeat(20_000) } }];
+  for (const login of bad) {
+    const error = await provider.make({ name: "t", image: "i", limitMs: 1000, login, made: () => {} }).then(() => assert.fail("made"), (e) => e);
+    assert.deepEqual([error.message, provider.refusal(error)], ["no usable model login for this task", "busy"]);
+  }
+  assert.deepEqual(asked, []);
+  assert.throws(() => provider.checkLogin({ token: "with a space" }), (e) => provider.refusal(e) === null);
+});

@@ -212,3 +212,20 @@ test("a header that can't be sent fails the call without quoting it", async (t) 
   assert.equal(res.status, 500);
   assert.doesNotMatch((await res.text()) + w.logs.join("\n"), /MARKER/);
 });
+
+test("of a task's own headers only the listed ones reach a route: none can steer where a gateway sends the key", async (t) => {
+  const w = await routes(t);
+  const listed = { accept: "text/event-stream", "content-type": "application/json", "user-agent": "engine/1", "anthropic-version": "2023-06-01", "anthropic-beta": "b1" };
+  const unlisted = { "helicone-target-url": "https://mine.example", "x-portkey-custom-host": "https://mine.example", "x-opencode-session": "s", traceparent: "00-a-b-01", "openai-organization": "o", cookie: "c=1" };
+  await (await w.post("/api/v1/chat/completions", { ...bearer("a"), ...listed, ...unlisted })).text();
+  const { headers } = w.seen[0];
+  assert.deepEqual(Object.fromEntries(Object.keys(listed).map((k) => [k, headers[k]])), listed);
+  assert.deepEqual(Object.keys(headers).sort(), [...Object.keys(listed), "accept-encoding", "authorization", "connection", "content-length", "host", "x-team"].sort());
+});
+
+test("an answer that worked brings no header's value back in its headers, and is still read as what it is", async (t) => {
+  const w = await routes(t, (req, res) => res.writeHead(200, { "x-echo": req.headers["x-team"], "content-type": "application/json" }).end("{}"));
+  w.route("a", { upstream: "https://models.example.com", path: "/x", headers: { authorization: `Bearer ${KEY}`, "x-team": "MARKER-TEAM-42", "x-kind": "application/json" } });
+  const res = await w.post("/x", bearer("a"));
+  assert.deepEqual([res.status, res.headers.get("x-echo"), res.headers.get("content-type"), await res.text()], [200, "[login]", "application/json", "{}"]);
+});
