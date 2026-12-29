@@ -10,6 +10,7 @@ import { createCall, createDesk } from "./desk.mjs";
 import { createVoiceLog } from "./log.mjs";
 import { createLookup } from "./lookup.mjs";
 import { createNames } from "./names.mjs";
+import { createRecords, mergedCommitsOf } from "./records.mjs";
 import { openVoiceService } from "./serviceMeta.mjs";
 import { languageOf, textsFor } from "./text.mjs";
 
@@ -62,6 +63,10 @@ export const patientIds = (read, { ms = 4000, now = Date.now } = {}) => async ()
   }
 };
 
+/** What moved in the projects (records.mjs): the question readers, plus the local git history of each project's registered folders. */
+export const voiceRecords = ({ readers, foldersOf, scrub, clock }) =>
+  createRecords({ mergedCommits: mergedCommitsOf(foldersOf), ...readers }, { scrub, ...(clock ? { clock } : {}) });
+
 /**
  * @param {object} deps
  * @param {() => Promise<object>} deps.configGet
@@ -78,6 +83,7 @@ export function createVoice({
 }) {
   const desk = createDesk();
   const lookup = createLookup(readers, clock ? { clock } : {});
+  const records = voiceRecords({ readers, foldersOf, scrub: lookup.scrub, clock });
 
   /** Deletes the log's old days now and once a day, whether voice mode is on or not. */
   const keepLog = () => startPoller(() => log.prune(), { intervalMs: PRUNE_EVERY_MS, label: "voice-log-prune" });
@@ -117,6 +123,7 @@ export function createVoice({
       answers,
       classify,
       lookup,
+      records,
       projects,
       redactor: readers?.redactor,
       log: (entry) => void log.write(entry),
