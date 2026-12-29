@@ -2473,7 +2473,7 @@ export function ChatPanel({
     scrollToTail();
     const showWhole = () => {
       const el = scrollerElRef.current;
-      const card = id ? el?.querySelector(`[data-question-id="${CSS.escape(id)}"]`) : null;
+      const card = id && el ? [...el.querySelectorAll<HTMLElement>("[data-question-id]")].find((c) => c.dataset.questionId === id) : null;
       const above = el && card ? card.getBoundingClientRect().top - el.getBoundingClientRect().top : 0;
       if (above < 0) {
         setFollowing(false);
