@@ -544,9 +544,11 @@ for (const late of [false, true]) {
   });
 
   test(`"and" counts as a separator of a list but is never where it is cut (${late ? "late" : "in time"})`, async () => {
-    const list = `Still to pick: the colour of the ${"very ".repeat(20)}old tiles, a date for the visit of the supplier between the first Monday of spring and the last Friday of summer.`;
+    // the "and" is well within the room, the whole sentence is not
+    const list = `Still to pick: the colour of the old tiles, a date between Monday and Friday for the ${"very ".repeat(30)}long visit of the supplier.`;
     const { said } = await answered(list, "", { language: "en", late });
-    assert.equal(said, `Still to pick: the colour of the ${"very ".repeat(20)}old tiles, and more on screen.`);
+    // one comma and one "and" make it a list; "between Monday" alone would say something else
+    assert.equal(said, "Still to pick: the colour of the old tiles, and more on screen.");
   });
 }
 
