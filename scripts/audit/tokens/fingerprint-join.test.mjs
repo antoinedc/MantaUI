@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { attribute, causeOf, defaultFingerprintPaths, loadFingerprints, sectionOf, withEarlier } from "./fingerprint-join.mjs";
+import { CAUSES, attribute, causeOf, defaultFingerprintPaths, loadFingerprints, sectionOf, withEarlier } from "./fingerprint-join.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "manta-fpjoin-"));
@@ -113,6 +113,11 @@ describe("causeOf: the cause label of a loss", () => {
     assert.equal(causeOf(line("s", 1, "model")), "model or effort change");
     assert.equal(causeOf(line("s", 1, "effort")), "model or effort change");
     assert.equal(causeOf(null), "no fingerprint");
+  });
+
+  test("too-large: the request was not compared, so it is its own cause and not 'none-explained'", () => {
+    assert.equal(causeOf(line("s", 1, "too-large")), "request too large to compare");
+    assert.ok(CAUSES.includes("request too large to compare"));
   });
 
   test("start: a restart or reload when the session had a line from another process or setup, else just the first request seen", () => {

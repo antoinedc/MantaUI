@@ -34,6 +34,10 @@
 // OpenCode built it (`incoming`: that is where the blocks Manta adds are still separate system blocks; the claude plugin later moves
 // them into the first user message), minus every cache_control (a breakpoint moving with the end of the history is not a change).
 //
+// TOO LARGE TO ANALYSE: a body over MAX_ANALYSED_CHARS (that size is page images) is not parsed or hashed a second time: `record` drops
+// both body strings and the line says only who sent how much (sid, prov, model, seat, kind, agent, bytes, diff "too-large", out). The
+// session's previous request is forgotten, so its next one says `start`.
+//
 // OFF THE REQUEST'S PATH: `record` only captures what it is handed (the two body strings are immutable, the time is read) and queues it;
 // parsing, hashing and the file append run from `setImmediate`, after the hook has returned (hashing a 4 MB body cost ~64 ms inline on the
 // one thread every session shares). The queue is FIFO and drained one request per turn, so the comparison with the session's previous
@@ -49,6 +53,8 @@ import { join } from "node:path";
 
 export const FINGERPRINT_FILE = "request-fingerprints.jsonl";
 export const FINGERPRINT_MAX_BYTES = 20 * 1024 * 1024;
+/** A longer incoming body is not analysed: about a million tokens of text, so what is over it is images. */
+export const MAX_ANALYSED_CHARS = 4_000_000;
 const MAX_SESSIONS = 256;
 const RESTAT_EVERY = 64; // another opencode instance may write the same file: re-read the size now and then
 
@@ -224,7 +230,7 @@ export interface FingerprinterOptions {
   proc?: number;
 }
 
-/** More queued requests than this (each holds its body strings) are worked off inline instead of growing the queue. */
+/** More queued requests than this (each may hold its body strings) are worked off inline instead of growing the queue. */
 const MAX_PENDING = 64;
 
 /**
@@ -268,7 +274,9 @@ export function createFingerprinter(opts: FingerprinterOptions = {}) {
   const state = processState();
   const gen = ++state.generations;
   flushAll(); // another fingerprinter in this process: what the previous one still holds is written now
-  const pending: { r: FingerprintInput; t: number; id: string }[] = [];
+  /** `bytes` is set for a body too large to analyse: such a job holds no body. */
+  type Job = { r: FingerprintInput; t: number; id: string; bytes?: number };
+  const pending: Job[] = [];
   let scheduled = false;
   const previous = new Map<string, Snapshot>();
   /** Lines built and waiting for their response's cache result, oldest first. */
@@ -335,56 +343,79 @@ export function createFingerprinter(opts: FingerprinterOptions = {}) {
     }
   }
 
-  /** Compare one captured request with the session's previous one and append (or hold for its result) its line. Never throws. */
-  function processOne(r: FingerprintInput, t: number, id: string): void {
+  const keyOf = (r: FingerprintInput): string => `${r.sessionID}\u0000${r.kind ?? ""}`;
+
+  /** The compaction requests to put on this request's line (a primary one), counting this one if it is a compaction. */
+  function compactionsBefore(r: FingerprintInput): number {
+    let cmp = 0;
+    if (r.kind === "compaction") compactions.set(r.sessionID, (compactions.get(r.sessionID) ?? 0) + 1);
+    else if (r.kind === "primary") {
+      cmp = compactions.get(r.sessionID) ?? 0;
+      compactions.delete(r.sessionID);
+    }
+    if (compactions.size > maxSessions) compactions.delete(compactions.keys().next().value as string);
+    return cmp;
+  }
+
+  const providerName = (r: FingerprintInput): string => (r.provider === "claude" ? "anthropic" : "openai");
+
+  /** Compare one captured request with the session's previous one and return its line. */
+  function comparedLine(r: FingerprintInput, t: number): Line {
+    const a = analyse(r.incoming, r.outgoing);
+    // a continuation without a system prompt did not send one: that is not an empty one
+    const cur: Snapshot = { model: r.model, seat: r.seat, ...a, system: a.incremental && !a.system.length ? null : a.system };
+    const key = keyOf(r);
+    const prev = previous.get(key);
+    previous.delete(key);
+    // the last known system prompt is carried over a continuation, so the next full frame is compared with the last full one
+    previous.set(key, { ...cur, system: cur.system ?? prev?.system ?? null });
+    if (previous.size > maxSessions) previous.delete(previous.keys().next().value as string);
+    const { diff, at, tool } = firstDifference(prev, cur);
+    // requests of this session and kind still waiting for their response (before this one joins them): they share its cache prefix
+    let par = 0;
+    for (const w of awaiting.values()) if (w.line.sid === r.sessionID && w.line.kind === (r.kind ?? null)) par++;
+    const cmp = compactionsBefore(r);
+    const agent = clip(r.agent, 40);
+    const eff = a.effort ?? clip(r.variant, 24);
+    const mv = prev && prev.seat !== cur.seat ? clip(r.moveReason, 24) : null;
+    return {
+      t,
+      sid: r.sessionID,
+      prov: providerName(r),
+      model: r.model,
+      seat: r.seat,
+      kind: r.kind ?? null,
+      tools: a.tools,
+      sys: a.system,
+      billing: a.billing,
+      msgs: a.msgs.length,
+      ttl: ttlsOf(r.outgoing),
+      diff,
+      ...(at === undefined ? {} : { at }),
+      ...(tool === undefined ? {} : { tool }),
+      ...(eff ? { eff } : {}),
+      ...(agent ? { agent } : {}),
+      proc,
+      gen,
+      ...(cmp > 0 ? { cmp } : {}),
+      ...(par > 0 ? { par } : {}),
+      ...(prev && prev.seat !== cur.seat ? { from: prev.seat, ...(mv ? { mv } : {}) } : {}),
+      ...(a.incremental ? { inc: 1 } : {}),
+    };
+  }
+
+  /** The line of a body too large to analyse. There is nothing to compare the session's next request with, so that says `start`. */
+  function tooLargeLine(r: FingerprintInput, t: number, bytes: number): Line {
+    previous.delete(keyOf(r));
+    compactionsBefore(r); // still counted: a later line must not inherit compactions from before this request
+    const agent = clip(r.agent, 40);
+    return { t, sid: r.sessionID, prov: providerName(r), model: r.model, seat: r.seat, kind: r.kind ?? null, ...(agent ? { agent } : {}), bytes, diff: "too-large", proc, gen };
+  }
+
+  /** Build one captured request's line and append it (or hold it for its result). Never throws. */
+  function processOne({ r, t, id, bytes }: Job): void {
     try {
-      const a = analyse(r.incoming, r.outgoing);
-      // a continuation without a system prompt did not send one: that is not an empty one
-      const cur: Snapshot = { model: r.model, seat: r.seat, ...a, system: a.incremental && !a.system.length ? null : a.system };
-      const key = `${r.sessionID}\u0000${r.kind ?? ""}`;
-      const prev = previous.get(key);
-      previous.delete(key);
-      // the last known system prompt is carried over a continuation, so the next full frame is compared with the last full one
-      previous.set(key, { ...cur, system: cur.system ?? prev?.system ?? null });
-      if (previous.size > maxSessions) previous.delete(previous.keys().next().value as string);
-      const { diff, at, tool } = firstDifference(prev, cur);
-      // requests of this session and kind still waiting for their response (before this one joins them): they share its cache prefix
-      let par = 0;
-      for (const w of awaiting.values()) if (w.line.sid === r.sessionID && w.line.kind === (r.kind ?? null)) par++;
-      let cmp = 0;
-      if (r.kind === "compaction") compactions.set(r.sessionID, (compactions.get(r.sessionID) ?? 0) + 1);
-      else if (r.kind === "primary") {
-        cmp = compactions.get(r.sessionID) ?? 0;
-        compactions.delete(r.sessionID);
-      }
-      if (compactions.size > maxSessions) compactions.delete(compactions.keys().next().value as string);
-      const agent = clip(r.agent, 40);
-      const eff = a.effort ?? clip(r.variant, 24);
-      const mv = prev && prev.seat !== cur.seat ? clip(r.moveReason, 24) : null;
-      const line: Line = {
-        t,
-        sid: r.sessionID,
-        prov: r.provider === "claude" ? "anthropic" : "openai",
-        model: r.model,
-        seat: r.seat,
-        kind: r.kind ?? null,
-        tools: a.tools,
-        sys: a.system,
-        billing: a.billing,
-        msgs: a.msgs.length,
-        ttl: ttlsOf(r.outgoing),
-        diff,
-        ...(at === undefined ? {} : { at }),
-        ...(tool === undefined ? {} : { tool }),
-        ...(eff ? { eff } : {}),
-        ...(agent ? { agent } : {}),
-        proc,
-        gen,
-        ...(cmp > 0 ? { cmp } : {}),
-        ...(par > 0 ? { par } : {}),
-        ...(prev && prev.seat !== cur.seat ? { from: prev.seat, ...(mv ? { mv } : {}) } : {}),
-        ...(a.incremental ? { inc: 1 } : {}),
-      };
+      const line = bytes === undefined ? comparedLine(r, t) : tooLargeLine(r, t, bytes);
       const res = early.get(id);
       early.delete(id);
       if (res) {
@@ -403,7 +434,7 @@ export function createFingerprinter(opts: FingerprinterOptions = {}) {
   function drainOne(): void {
     scheduled = false;
     const job = pending.shift();
-    if (job) processOne(job.r, job.t, job.id);
+    if (job) processOne(job);
     if (pending.length && !scheduled) {
       scheduled = true;
       schedule(drainOne);
@@ -417,11 +448,13 @@ export function createFingerprinter(opts: FingerprinterOptions = {}) {
   function record(r: FingerprintInput): string | null {
     try {
       const id = `${proc}.${gen}.${seq++}`;
-      pending.push({ r, t: now(), id });
-      while (pending.length > MAX_PENDING) {
-        const old = pending.shift()!;
-        processOne(old.r, old.t, old.id);
-      }
+      const chars = r.incoming?.length ?? 0;
+      pending.push(
+        chars > MAX_ANALYSED_CHARS
+          ? { r: { ...r, incoming: null, outgoing: null }, t: now(), id, bytes: Buffer.byteLength(r.incoming!) }
+          : { r, t: now(), id },
+      );
+      while (pending.length > MAX_PENDING) processOne(pending.shift()!);
       if (!scheduled) {
         scheduled = true;
         schedule(drainOne);
@@ -453,10 +486,7 @@ export function createFingerprinter(opts: FingerprinterOptions = {}) {
 
   /** Work off everything queued now, in order, and write the lines still waiting for a response (without a result). */
   function flushSync(): void {
-    while (pending.length) {
-      const job = pending.shift()!;
-      processOne(job.r, job.t, job.id);
-    }
+    while (pending.length) processOne(pending.shift()!);
     purge(true);
   }
 
