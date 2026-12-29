@@ -30,6 +30,7 @@ import {
   collectOldModelPrefs,
   resolveSessionChoice,
   sessionSelectionFromRecord,
+  migrateModelPrefs,
 } from "./modelPrefs";
 import type { OpencodeModel } from "../shared/types";
 
@@ -530,5 +531,18 @@ describe("resolveAgentMentions", () => {
 
   it("returns an empty array when nothing is tracked", () => {
     expect(resolveAgentMentions("no mentions here", [])).toEqual([]);
+  });
+});
+
+describe("removeRetiredAutoFlags (run by migrateModelPrefs)", () => {
+  it("deletes every manta:model-auto:* key, also after the old prefs were migrated, and nothing else", () => {
+    localStorage.clear();
+    localStorage.setItem("manta:model-prefs:migrated", "1");
+    localStorage.setItem("manta:model-auto:s1", "1");
+    localStorage.setItem("manta:model-auto:s2", "1");
+    localStorage.setItem("manta:other", "keep");
+    migrateModelPrefs();
+    expect(Object.keys(localStorage).sort()).toEqual(["manta:model-prefs:migrated", "manta:other"]);
+    localStorage.clear();
   });
 });
