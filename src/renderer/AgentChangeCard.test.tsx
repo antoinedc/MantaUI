@@ -51,6 +51,13 @@ const part = (status = "completed", output?: string): OpencodePart =>
   }) as unknown as OpencodePart;
 
 const buttons = (h: Harness) => Array.from(h.container.querySelectorAll("button"));
+/** Presses Apply: the box is asked once, and its record reaches `onChange`. */
+async function applyAndExpect(h: Harness, api: MockApi, seen: AgentChange[], applied: AgentChange) {
+  await h.flush();
+  await press(h, byText(h, "Apply"));
+  expect(api.calls.agentsChangeApply).toEqual([["ach_0123456789abcdef"]]);
+  expect(seen).toEqual([applied]);
+}
 const byText = (h: Harness, text: string) =>
   buttons(h).find((b) => (b.textContent ?? "").trim() === text) as HTMLButtonElement | undefined;
 const q = (h: Harness, id: string) => h.container.querySelector(`[data-testid="${id}"]`);
@@ -570,10 +577,7 @@ describe("AgentChangeView", () => {
   it("its buttons behave as the tool-part card's: Apply awaits the box and hands the new record to onChange", async () => {
     const applied = proposal({ state: "applied", decidedBy: "click" });
     const { api, seen } = mountView(proposal({ state: "pending", needsClick: true, reason: "plan" }), { agentsChangeApply: () => Promise.resolve(applied) });
-    await h!.flush();
-    await press(h!, byText(h!, "Apply"));
-    expect(api.calls.agentsChangeApply).toEqual([["ach_0123456789abcdef"]]);
-    expect(seen).toEqual([applied]);
+    await applyAndExpect(h!, api, seen, applied);
     expect(q(h!, "agent-change-notice")).toBeNull();
   });
 
@@ -700,10 +704,7 @@ describe("AgentChangeView", () => {
       const applied = pending({ state: "applied", decidedAt: 2, decidedBy: "click" });
       const seen: AgentChange[] = [];
       mountCollapsed(pending(), (n) => seen.push(n), { agentsChangeApply: () => Promise.resolve(applied) });
-      await h!.flush();
-      await press(h!, byText(h!, "Apply"));
-      expect(api.calls.agentsChangeApply).toEqual([["ach_0123456789abcdef"]]);
-      expect(seen).toEqual([applied]);
+      await applyAndExpect(h!, api, seen, applied);
       h!.unmount();
       mountCollapsed(applied);
       await h!.flush();

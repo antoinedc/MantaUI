@@ -844,25 +844,14 @@ describe("useSseBus aborted-error banner clears on the next turn", () => {
     expect(t.h.text()).toContain(ABORTED);
   });
 
-  it("MessageAbortedError shows the banner; a following busy clears it", async () => {
+  it.each(["busy", "retry"])("MessageAbortedError shows the banner; a following %s clears it", async (next) => {
     t.h = mount(<ChatPanel {...PROPS} />);
     await t.h.flush();
 
     await emitStreamAndFlush(t.bus, t.h, abortFrame);
     expect(t.h.text()).toContain(ABORTED);
 
-    await emitAndFlush(t.bus, t.h, statusEv("busy"));
-    expect(t.h.text()).not.toContain(ABORTED);
-  });
-
-  it("a following retry also clears it", async () => {
-    t.h = mount(<ChatPanel {...PROPS} />);
-    await t.h.flush();
-
-    await emitStreamAndFlush(t.bus, t.h, abortFrame);
-    expect(t.h.text()).toContain(ABORTED);
-
-    await emitAndFlush(t.bus, t.h, statusEv("retry"));
+    await emitAndFlush(t.bus, t.h, statusEv(next));
     expect(t.h.text()).not.toContain(ABORTED);
   });
 
