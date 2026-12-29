@@ -18,7 +18,7 @@
 //     foreign schema version) and the file is RETAINED — this module never
 //     unlinks or rewrites it; recovery is a deliberate later step.
 //   • BOUNDED CYCLIC REFRESH (eventual, not a snapshot). NO watermark CDC:
-//     each `sync()` re-reads one bounded batch per stream (sessions,
+//     each `sync()` with history re-reads one bounded batch per stream (sessions,
 //     messages, parts) at a cycling position persisted in the index, so
 //     EVERY source row — including content edited without moving
 //     `time_updated` and late rows with old timestamps — is re-read every
@@ -76,6 +76,9 @@
 //     long before the whole history is read. A separate head pass reads, in order
 //     and without gaps, whatever is newer than the newest row already seen, so new
 //     activity is indexed on the next sync rather than a whole cycle later.
+//   • PACED HISTORY. New rows are read on every `sync()`; the cycle batch (the re-read of history) only with
+//     `history` (the default). A reply still being written is passed by the new-row read before its final text
+//     exists, so such replies are listed in `index_meta` and re-read by id until complete, or 24 h old.
 //   • BOUNDED SIZE. The index is capped (default 1 GiB, `maxBytes`). Over the
 //     cap, `sync()` evicts the OLDEST sessions down to ~90 % of it in one round
 //     and records an eviction floor: the sweep never re-reads anything at or
@@ -99,7 +102,7 @@ import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { statePath } from "../../shared/paths.mjs";
-import { getDb, getDbOpenFailure, resolveDbPath, PART_SQL, MESSAGE_SQL, partExists } from "../opencodeDb.mjs";
+import { getDb, getDbOpenFailure, resolveDbPath, PART_SQL, MESSAGE_SQL, CONTENT_MESSAGE_TYPES, partExists } from "../opencodeDb.mjs";
 import { runOnHandle } from "../dbOffload.mjs";
 import { mapProjects, openStoreReader, storeFile } from "../../coordinator/store/readers.mjs";
 
@@ -131,7 +134,7 @@ export const TRANSCRIPT_SEARCH_INDEX_LIMITS = Object.freeze({
   partEvidenceMaxBytes: 16 * 1024,
   sessionTitleMaxBytes: 512,
   // Bounded deletion reconciliation per sync call.
-  deleteReconcileMax: 64,
+  deleteReconcileMax: 160,
   sessionVerifyMax: 16,
   // FTS5 snippet bounds (tokens) — per-hit text bounded by construction.
   snippetTokens: 24,
@@ -142,6 +145,9 @@ export const TRANSCRIPT_SEARCH_INDEX_LIMITS = Object.freeze({
   searchDirectoriesMax: 20_000,
   // Rows mapped per sync call by the one-time evidence_rows backfill of an older index file.
   evidenceRowsBackfillBatch: 50_000,
+  // Replies still being written: how many are re-read by id (the oldest are dropped), and for how long.
+  unfinishedMax: 500,
+  unfinishedMaxAgeMs: 24 * 60 * 60_000,
 });
 
 const SCHEMA_VERSION = "2";
@@ -181,6 +187,19 @@ const DDL = `
 // index_meta key of the one-time evidence_rows backfill: "done", or {"cursor": <last FTS rowid mapped>}.
 // Absent on an index file written before evidence_rows existed (= pending); set to "done" at creation.
 const BACKFILL_KEY = "evidence_rows_backfill";
+// index_meta key: the streams whose walk has reached the end of history at least once.
+const CYCLED_KEY = "cycled_streams";
+
+// One message by id (by its session too: the store's message table has no index on the id alone).
+const REPLY_STATE_SQL = `SELECT id, session_id, type, time_updated,
+    CASE WHEN type = 'assistant' AND json_valid(data) THEN json_extract(data, '$.time.completed') END AS completed
+  FROM session_message WHERE session_id = ? AND id = ?`;
+const REPLY_PARTS_SQL = `SELECT id, session_id, message_id, time_created AS t, time_updated, data
+  FROM ${PART_SQL} p WHERE p.session_id = ? AND p.message_id = ?`;
+// The store's rows are stamped with their machine's time, so one that arrives late can be older than the newest already read.
+// What was written since the last pass (`time_updated`, this box's clock) is read by id too.
+const STORE_WRITTEN_SQL = `SELECT id, session_id, time_created AS t, time_updated AS u
+  FROM session_message WHERE time_created > ? AND time_updated >= ? ORDER BY time_updated ASC LIMIT ?`;
 
 const SNIPPET_SQL = `snippet(indexed_evidence, 0, '', '', '…', ${TRANSCRIPT_SEARCH_INDEX_LIMITS.snippetTokens}) AS snip`;
 
@@ -247,6 +266,7 @@ export const _searchSql = () => ({ rank: rankSql(["indexed_evidence MATCH ?"], t
 // The two evidence deletes, as SQL the tests EXPLAIN: both must resolve to FTS rowid lookups.
 const DELETE_PART_EVIDENCE_SQL = "DELETE FROM indexed_evidence WHERE rowid IN (SELECT rid FROM evidence_rows WHERE part_id = ?)";
 const DELETE_EVICTED_EVIDENCE_SQL = "DELETE FROM indexed_evidence WHERE rowid IN (SELECT rid FROM evidence_rows WHERE part_id IN (SELECT part_id FROM temp.evict_parts))";
+export const _replySql = Object.freeze({ state: REPLY_STATE_SQL, parts: REPLY_PARTS_SQL });
 export const _evidenceDeleteSql = Object.freeze({ part: DELETE_PART_EVIDENCE_SQL, evicted: DELETE_EVICTED_EVIDENCE_SQL });
 
 function defaultIndexPath() {
@@ -669,14 +689,21 @@ export function createTranscriptSearchIndex(deps = {}) {
 
   // One stream's two reads: the head pass (rows after the head, oldest first) and the
   // newest-first cycle batch (below the cycle position, above the eviction floor).
-  async function readStream(src, name, pos, floor, batch, budgetMs = SYNC_READ_BUDGET_MS) {
+  async function readStream(src, name, pos, floor, batch, history, budgetMs = SYNC_READ_BUDGET_MS) {
     const stream = STREAMS[name];
     const cycle = pos.cycle[name];
     const head = pos.head[name];
-    const out = { head: [], cycle: [], cycleAtEnd: false };
+    // `more`: the new-row read did not get to the newest row. A stream with no head yet has only the walk to find new rows with.
+    const out = { head: [], cycle: [], cycleAtEnd: false, more: false };
+    const walk = history || !head;
     if (stream.windowed) {
       const scan = (args) => runOnHandle(src, "windowedRows", { col: "p.time_created", limit: batch, windowMessages: 200, budgetMs, ...args });
-      if (head) out.head = (await scan({ sql: stream.headSql, params: [head.t, head.t, head.i], dir: "asc", from: Math.max(0, head.t) })).rows;
+      if (head) {
+        const h = await scan({ sql: stream.headSql, params: [head.t, head.t, head.i], dir: "asc", from: Math.max(0, head.t) });
+        out.head = h.rows;
+        out.more = !h.complete;
+      }
+      if (!walk) return out;
       // `atEnd`: the walk reached the floor — the cycle is complete. A scan that hit its
       // budget (neither complete nor full) just resumes from the last row next batch.
       const r = await scan({ sql: stream.cycleSql, params: [cycle.t, cycle.t, cycle.i], dir: "desc", from: cycle.t, ...(floor > 0 ? { to: floor + 1 } : {}) });
@@ -684,6 +711,8 @@ export function createTranscriptSearchIndex(deps = {}) {
       out.cycleAtEnd = r.complete;
     } else {
       if (head) out.head = src.prepare(stream.headSql).all(head.t, head.t, head.i, batch);
+      out.more = out.head.length >= batch;
+      if (!walk) return out;
       out.cycle = src.prepare(stream.cycleSql).all(cycle.t, cycle.t, cycle.i, floor, batch);
       out.cycleAtEnd = out.cycle.length < batch;
     }
@@ -831,6 +860,44 @@ export function createTranscriptSearchIndex(deps = {}) {
     return { changed: true, omitted, truncated, indexed: true };
   }
 
+  function metaJson(db, key, fallback) {
+    const value = db.prepare("SELECT value FROM index_meta WHERE key = ?").get(key)?.value;
+    if (value == null) return fallback;
+    try {
+      return JSON.parse(value);
+    } catch (e) {
+      console.warn(`[transcriptSearchIndex] index_meta ${key} is unreadable, starting it again:`, e?.message ?? e);
+      return fallback;
+    }
+  }
+
+  // The replies of one source to read by id: those listed as unfinished, and every message this pass's reads (or, for the store,
+  // its writes since the last pass) brought that is young enough to be one. Each one's state is read BEFORE its parts, so a reply
+  // that completes in between stays listed. `open`: [message id, session id, created], oldest first.
+  function readReplies(src, key, read, floor, written = []) {
+    const since = now() - TRANSCRIPT_SEARCH_INDEX_LIMITS.unfinishedMaxAgeMs;
+    const wanted = new Map();
+    const want = (id, session, t) => {
+      if (t >= since && t > floor) wanted.set(id, [id, session, t]);
+    };
+    for (const [id, session, t] of metaJson(db, key, [])) want(id, session, t);
+    for (const row of [...read.message.cycle, ...read.message.head]) want(row.id, row.session_id, row.t);
+    for (const row of [...read.part.cycle, ...read.part.head]) want(row.message_id, row.session_id, row.t);
+    for (const row of written) want(row.id, row.session_id, row.t);
+    const state = src.prepare(REPLY_STATE_SQL);
+    const parts = src.prepare(REPLY_PARTS_SQL);
+    const out = { messages: [], parts: [], open: [] };
+    for (const [id, session, t] of wanted.values()) {
+      const m = state.get(session, id);
+      if (!m || !CONTENT_MESSAGE_TYPES.includes(m.type)) continue; // gone, or not conversation content
+      out.messages.push({ ...m, role: m.type === "user" ? "user" : "assistant" });
+      out.parts.push(...parts.all(session, id));
+      if (m.type === "assistant" && m.completed == null) out.open.push([id, session, t]);
+    }
+    out.open = out.open.sort((a, b) => a[2] - b[2]).slice(-TRANSCRIPT_SEARCH_INDEX_LIMITS.unfinishedMax);
+    return out;
+  }
+
   // Bounded deletion reconcile with a ROTATING per-table keyset cursor
   // (rowid): every indexed row — not just the first N — is existence-checked
   // once per cycle (batch wraps to the start when the table tail is reached),
@@ -852,7 +919,7 @@ export function createTranscriptSearchIndex(deps = {}) {
    * Tasks on machines: the coordinator's store, its streams read from their own positions, each on a quarter of a read's budget (in all
    * under half of what OpenCode's reads may take). null: no store. `failed`: there is one that can't be read; its positions stay and nothing is taken for deleted.
    */
-  async function readMachines(engine, batch) {
+  async function readMachines(engine, batch, history) {
     const path = storeFile();
     if (!path) return null;
     let src;
@@ -862,8 +929,11 @@ export function createTranscriptSearchIndex(deps = {}) {
       const sweep = sweepPosition(db, "sweep_store");
       const floor = evictionFloor(db);
       const read = {};
-      for (const name of Object.keys(STREAMS)) read[name] = await readStream(src, name, sweep, floor, batch, SYNC_READ_BUDGET_MS / 4);
-      return { src, sweep, read };
+      for (const name of Object.keys(STREAMS)) read[name] = await readStream(src, name, sweep, floor, batch, history, SYNC_READ_BUDGET_MS / 4);
+      const from = metaJson(db, "store_written", 0);
+      const written = src.prepare(STORE_WRITTEN_SQL).all(now() - TRANSCRIPT_SEARCH_INDEX_LIMITS.unfinishedMaxAgeMs, from, batch);
+      const replies = readReplies(src, "unfinished_store", read, floor, written);
+      return { src, sweep, read, replies, written: written.at(-1)?.u ?? from, more: written.length >= batch };
     } catch (e) {
       src?.close();
       console.warn("[transcriptSearchIndex] tasks on machines can't be read:", e?.message ?? e);
@@ -1033,11 +1103,12 @@ export function createTranscriptSearchIndex(deps = {}) {
     },
 
     /**
-     * One bounded refresh batch: re-read up to `limit` rows per stream at the
-     * cycling sweep position (changes re-indexed; parts hash-gated), then
+     * One bounded refresh batch: read the new rows and, with `history`, re-read
+     * up to `limit` rows per stream at the cycling sweep position (changes
+     * re-indexed; parts hash-gated), then
      * boundedly reconcile deletions. ONE transaction — nothing partial.
      */
-    async sync({ limit, provenanceFilter: provenanceOverride } = {}) {
+    async sync({ limit, provenanceFilter: provenanceOverride, history = true } = {}) {
       if (closed) return closedEnvelope("sync");
       const base = baseEnvelope();
       if (readOnly) return { ...failEnvelope("invalid_input", "this index instance is read-only; sync on the writer"), scanned: zeroCounts(), sweep: null };
@@ -1083,11 +1154,20 @@ export function createTranscriptSearchIndex(deps = {}) {
         const sweep = sweepPosition(indexDb);
         const floor = evictionFloor(indexDb);
         const read = {};
-        for (const name of Object.keys(STREAMS)) read[name] = await readStream(src, name, sweep, floor, batch);
-        machines = await readMachines(src, batch);
+        for (const name of Object.keys(STREAMS)) read[name] = await readStream(src, name, sweep, floor, batch, history);
+        const replies = readReplies(src, "unfinished", read, floor);
+        machines = await readMachines(src, batch, history);
         indexDb.exec("BEGIN IMMEDIATE");
         // One source's rows into the index; → where its sweep goes on.
-        const apply = (sweep, read) => {
+        const indexPart = (row) => {
+          if (_syncFault) _syncFault({ stream: "part", row });
+          const r = upsertPart(row);
+          counts.parts.indexed += r.indexed ? 1 : 0;
+          counts.parts.unchanged += r.changed ? 0 : 1;
+          counts.parts.extractionOmitted += r.omitted;
+          counts.parts.byteTruncated += r.truncated ? 1 : 0;
+        };
+        const apply = (sweep, read, replies) => {
           const next = { v: 2, cycle: {}, head: {} };
           for (const name of Object.keys(STREAMS)) {
             const countsKey = name === "session" ? "sessions" : name === "message" ? "messages" : "parts";
@@ -1097,26 +1177,30 @@ export function createTranscriptSearchIndex(deps = {}) {
             for (const row of rows) {
               if (name === "session") upsertSession(row, excluded);
               else if (name === "message") upsertMessage(row);
-              else {
-                if (_syncFault) _syncFault({ stream: name, row });
-                const r = upsertPart(row);
-                counts.parts.indexed += r.indexed ? 1 : 0;
-                counts.parts.unchanged += r.changed ? 0 : 1;
-                counts.parts.extractionOmitted += r.omitted;
-                counts.parts.byteTruncated += r.truncated ? 1 : 0;
-              }
+              else indexPart(row);
             }
             counts[countsKey].scanned += rows.length;
             if (name !== "part") counts[countsKey].upserted += rows.length;
             next.cycle[name] = advanceOrCycle(sweep.cycle[name], cycle, cycleAtEnd);
             next.head[name] = advanceHead(sweep, name, read[name]);
           }
+          // read after the streams, so applied after them: the newest state wins
+          for (const row of replies.messages) upsertMessage(row);
+          for (const row of replies.parts) indexPart(row);
           return next;
         };
         // the store first: a conversation both hold ends up as OpenCode has it
-        const nextStore = machines?.read ? apply(machines.sweep, machines.read) : null;
-        const next = apply(sweep, read);
-        if (nextStore) setMeta(indexDb, "sweep_store", JSON.stringify(nextStore));
+        const nextStore = machines?.read ? apply(machines.sweep, machines.read, machines.replies) : null;
+        const next = apply(sweep, read, replies);
+        if (nextStore) {
+          setMeta(indexDb, "sweep_store", JSON.stringify(nextStore));
+          setMeta(indexDb, "unfinished_store", JSON.stringify(machines.replies.open));
+          setMeta(indexDb, "store_written", JSON.stringify(machines.written));
+        }
+        setMeta(indexDb, "unfinished", JSON.stringify(replies.open));
+        const cycled = new Set(metaJson(indexDb, CYCLED_KEY, []));
+        for (const name of Object.keys(STREAMS)) if (read[name].cycleAtEnd) cycled.add(name);
+        setMeta(indexDb, CYCLED_KEY, JSON.stringify([...cycled]));
         const rec = reconcileDeletions(src, machines?.src, machines?.failed === true);
         counts.parts.removed = rec.removed;
         counts.verifiedParts = rec.verified;
@@ -1134,6 +1218,9 @@ export function createTranscriptSearchIndex(deps = {}) {
           sweep: next,
           scanned: counts,
           size: { liveBytes: liveBytes(indexDb), maxBytes, evictionFloor: evictionFloor(indexDb), evicted },
+          // all of history has been read once (or only what fits under the size cap is kept)
+          caughtUp: evictionFloor(indexDb) > 0 || Object.keys(STREAMS).every((name) => cycled.has(name)),
+          newFull: machines?.more === true || [read, machines?.read].some((r) => r != null && Object.values(r).some((s) => s.more)),
         };
       } catch (e) {
         try {
