@@ -2466,6 +2466,11 @@
   {"id": "a19", "words": "Celle avec deux colonnes", "expect": {"not": "answer_question"}, "question": "plain", "language": "fr"},
   {"id": "a20", "words": "Dans deux semaines", "expect": {"not": "answer_question"}, "question": "plain", "language": "fr"},
   {"id": "a21", "words": "La deuxième, attends", "expect": {"not": "answer_question"}, "question": "plain", "language": "fr"},
-  {"id": "a22", "words": "The second one, wait", "expect": {"not": "answer_question"}, "question": "plain"}
+  {"id": "a22", "words": "The second one, wait", "expect": {"not": "answer_question"}, "question": "plain"},
+  {"id": "a23", "words": "Que recommandes-tu", "expect": {"not": "answer_question"}, "question": "rec", "language": "fr"},
+  {"id": "a24", "words": "Tu recommandes", "expect": {"not": "answer_question"}, "question": "rec", "language": "fr"},
+  {"id": "a25", "words": "Tu me recommandes laquelle", "expect": {"not": "answer_question"}, "question": "rec", "language": "fr"},
+  {"id": "a26", "words": "You recommend that", "expect": {"not": "answer_question"}, "question": "rec"},
+  {"id": "a27", "words": "What do you recommend", "expect": {"not": "answer_question"}, "question": "rec"}
  ]
 }

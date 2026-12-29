@@ -412,6 +412,9 @@ const PLAIN_CHOICE = new Set([
 ]);
 // these say "the recommended one": plain only when that is the option
 const PLAIN_RECOMMENDED = new Set("you your que tu ta ton votre vous".split(" "));
+// "que recommandes-tu", "tu recommandes", "you recommend that" ask for the recommendation, also when written without a question mark; "celle que
+// tu recommandes" and "the one you recommend" choose it
+const ASKS_ADVICE = /\b(?:recomm[ae]nd|suggest|sugger|conseil|preconis)\w* (?:tu|vous|you)\b|(?<!\b(?:que|one|option|choice|that) )\b(?:tu|vous|you) (?:recomm[ae]nd|suggest|sugger|conseil|preconis)/;
 // "one second" holds a number and means "wait"
 const A_MOMENT = /\b(?:one|a|une) (?:sec|second|seconde)\b/;
 const asChoice = (words) => words.join(" ")
@@ -444,6 +447,7 @@ function checkAnswer(choice, { latest, shown, t }) {
   if (option === "recommended") {
     const found = shown.options.some((o) => o.recommended || /\(recommended\)/i.test(o.label));
     if (!found) return ask(t.noRecommended(shown.options.map((o) => o.label)));
+    if (ASKS_ADVICE.test(newest.join(" "))) return ask(t.whichOne);
     return newest.some((w) => RECOMMEND.test(w)) && !said.named.length && !said.counts.length ? choice : ask(t.whichOne);
   }
   const count = shown.options.length;
