@@ -34,6 +34,9 @@ export const CHANGE_CAPS = Object.freeze({
   number: 1_000_000,
 });
 
+/** The longest one message of feedback may be: the box refuses more, and the app says by how much before sending. */
+export const FEEDBACK_MAX_CHARS = 60_000;
+
 const C = CHANGE_CAPS;
 const COORD_MAX = 1_000_000;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;

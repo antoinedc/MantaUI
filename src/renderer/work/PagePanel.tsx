@@ -9,7 +9,7 @@
 //
 // There is no address field and no "sandboxed" label (the lock is enforced, not labelled).
 
-import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, Share2 } from "lucide-react";
 import type { ArtifactGet, ArtifactRow } from "../../shared/workTypes";
@@ -18,8 +18,11 @@ import { nowMs } from "../clock";
 import { useNarrow } from "../shell/WmNarrow";
 import { closeArtifactPage, usePageRow } from "./pagePanelStore";
 import { PageComposer } from "./PageComposer";
-import { PageToolsHead } from "./PageToolsHead";
-import { usePageCanvas } from "./usePageCanvas";
+import { HistoryButtons, PageToolsHead } from "./PageToolsHead";
+import { clearSendError, endSend, getSend, subscribeDrafts } from "./pageDraftStore";
+import { pageToolsOn, type ToolMessage } from "./pageTools";
+import { sendPageNotes } from "./sendPageNotes";
+import { usePageTools } from "./usePageTools";
 import { PageFrame, type PageFrameHandle } from "./PageFrame";
 import type { FrameMessage } from "./pagePins";
 import { hasPopover, NoteEditor, NotesButton, popoverOpen } from "./PageNotes";
@@ -177,11 +180,12 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
 
   const inCall = useInCall();
   const frameRef = useRef<PageFrameHandle>(null);
-  const pins = usePagePins({ page, frameRef, loaded });
   const [float, setFloat] = useState<HTMLDivElement | null>(null);
   const room = usePageEndSpace({ frameRef, float, loaded, src });
   // the composer covers none of the frame when the panel had to keep the frame above it
-  const boards = usePageCanvas({ frameRef, loaded, src, latest: page?.versions[0]?.version ?? page?.version ?? null, foot: room.noRoom ? 0 : room.height });
+  const boards = usePageTools({ frameRef, loaded, src, page, shownId: data?.row.id ?? shownId, foot: room.noRoom ? 0 : room.height });
+  const { toolbar, mockup } = boards;
+  const pins = usePagePins({ page, frameRef, loaded, shownId: data?.row.id ?? shownId, tools: boards });
   const { trigger: notesTrigger, pop: notesPop } = usePopoverUnder<HTMLDialogElement>();
   const focusAdd = useRef(false);
   const showList = useCallback(() => {
@@ -202,7 +206,24 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
     stopAdding();
     showList();
   }, [stopAdding, showList]);
-  usePageVoice(pins, { row: data?.row, page, ready: Boolean(page && src && hasPopover()), audioBase: originOf(page?.url), onSent: openNotes });
+  usePageVoice(pins, { row: data?.row, page, ready: Boolean(page && src && hasPopover()), audioBase: originOf(page?.url), onSent: openNotes, mockup });
+  // the head's Send, on a mockup (it has no message box): every unsent change, one message
+  const sending = useSyncExternalStore(subscribeDrafts, () => getSend(page?.lineage ?? ""));
+  const sendChanges = async () => {
+    if (!page || !data) return;
+    const newest = { id: page.latestId, version: page.versions[0]?.version ?? page.version };
+    const lineage = page.lineage;
+    clearSendError(lineage);
+    let target;
+    try {
+      target = await window.api.artifactsFeedbackTarget({ id: newest.id });
+    } catch (e) {
+      endSend(lineage, `Couldn't send — ${errText(e)}`);
+      return;
+    }
+    const out = await sendPageNotes({ row: data.row, shown: page.version, latest: newest, lineage, target, spots: pins.spots, audioBase: originOf(page.url), mockup: true }, pins.drafts, "");
+    if (out?.ok) openNotes();
+  };
   // a note the person closed: back to the list it came from, else to the bar's button
   useEffect(() => {
     if (!back) return;
@@ -242,6 +263,8 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
     return () => document.removeEventListener("keydown", onKey);
   }, [notesUi]);
   const fromFrame = (m: FrameMessage) => (m.kind === "esc" ? goBackRef.current() : pins.onFrame(m));
+  const fromTools = (m: ToolMessage) => (m.kind === "note" ? pins.onComment(m) : boards.onTool(m));
+  const refused = pins.notes.filter((n) => n.refused);
 
   const frameSays = (() => {
     if (read.error != null || data == null) return null;
@@ -260,8 +283,11 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
         createPortal(
           <div className="wm-pbar">
             {page && <VersionMenu page={page} shownId={shownId} onPick={onPick} />}
+            {pinned && mockup && <HistoryButtons canUndo={boards.canUndo} canRedo={boards.canRedo} onUndo={boards.undo} onRedo={boards.redo} />}
             {pinned && (
               <NotesButton
+                mode={mockup ? "changes" : toolbar || (boards.tool === "use" && !boards.oldBox && pageToolsOn()) ? "list" : "today"}
+                sending={sending.pending}
                 trigger={notesTrigger}
                 popRef={notesPop}
                 adding={adding}
@@ -272,6 +298,11 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
                 onDone={stopAdding}
                 props={{ groups: pins.groups, hasSpots: pins.spots.length > 0, shown: pins.shown, latest: pins.latest, sentLine: pins.sentLine, onJumpNote: pins.jumpToNote, onJumpAsk: pins.jumpToAsk, onAttach: pins.attach, onRemove: pins.remove }}
               />
+            )}
+            {pinned && mockup && pins.drafts.length > 0 && (
+              <button type="button" className="wm-btn wm-btn-p" disabled={sending.pending} onClick={() => void sendChanges()}>
+                Send
+              </button>
             )}
             <PageToolsHead canvas={boards.canvas} onFull={boards.toggleFull} />
             {page && hasPopover() && <ShareLink rowId={shownId} version={page.version} />}
@@ -304,7 +335,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
         ) : (
           src && (
             <>
-              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? fromFrame : undefined} onEndSpace={room.onApplied} onCanvas={boards.onCanvas} linksOff={adding} />
+              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? fromFrame : undefined} onEndSpace={room.onApplied} onCanvas={boards.onCanvas} onTool={pinned ? fromTools : undefined} linksOff={adding || boards.tool !== "use"} />
               {!loaded && (
                 <div className="wm-pload">
                   <DelayedLoader pending label="Opening the page" />
@@ -328,12 +359,42 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
                 ) : null}
               </div>
             )}
+            {boards.save.loadFailed && (
+              <p className="wm-phint" role="alert">
+                Couldn’t load your saved notes. Trying again.
+              </p>
+            )}
+            {boards.save.saveFailed && (
+              <p className="wm-phint" role="alert">
+                Not saved on the box yet. Trying again.
+              </p>
+            )}
+            {refused.length > 0 && (
+              <p className="wm-phint" role="alert">
+                Note {refused.map((n) => n.n).join(", ")} wasn’t saved and won’t be sent. {refused[0].refused}
+              </p>
+            )}
+            {boards.refusal && (
+              <p className="wm-phint" role="alert">
+                {boards.refusal}
+              </p>
+            )}
+            {mockup && boards.fault && (
+              <p className="wm-phint" role="status">
+                This mockup redraws itself, so your changes are kept but can’t be shown.
+              </p>
+            )}
+            {mockup && sending.error && (
+              <p className="wm-phint" role="alert">
+                {sending.error}
+              </p>
+            )}
             {boards.unanswered && (
               <p className="wm-phint" role="alert">
                 The page didn’t answer, so full size didn’t change.
               </p>
             )}
-            <div className="wm-pcard" hidden={inCall}>
+            {!mockup && <div className="wm-pcard" hidden={inCall}>
               <div className="wm-pblur" aria-hidden="true" />
               <PageComposer
                 row={data.row}
@@ -342,7 +403,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
                 lineage={page.lineage}
                 pins={{ drafts: pins.drafts, spots: pins.spots, audioBase: originOf(page.url), onSent: openNotes }}
               />
-            </div>
+            </div>}
           </div>
         )}
       </div>
@@ -360,6 +421,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
           onClose={pins.closeEdit}
           onDismiss={pins.dismissEdit}
           onRemove={pins.remove}
+          comment={edit.comment}
         />
       )}
     </div>

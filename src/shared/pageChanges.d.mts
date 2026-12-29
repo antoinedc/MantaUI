@@ -75,3 +75,4 @@ export function checkDraw(value: unknown): Checked<Draw>;
 export function checkChange(value: unknown): Checked<Omit<PageChange, "state" | "sent" | "outcome" | "rev">>;
 export function checkFound(value: unknown): Checked<Found>;
 export function outcomeOf(change: Pick<PageChange, "edits" | "draw">, found: Found | null): Verdict;
+export const FEEDBACK_MAX_CHARS: number;

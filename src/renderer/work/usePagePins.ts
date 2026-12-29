@@ -17,7 +17,10 @@ import { voiceText } from "../voiceCall/availability";
 import { notePageNotes, screenNotes, setPageHost, type DidResult, type PageHost } from "../voiceCall/windowCommands";
 import { getSend } from "./pageDraftStore";
 import type { PageFrameHandle } from "./PageFrame";
-import { getPageNotes, getRetiredNumbers, getSentLine, patchNote, putNote, removeNote, subscribeNotes, type NoteVoice, type PageNote } from "./pageNotesStore";
+import { getPageNotes, getRetiredNumbers, getSentLine, newChangeId, patchNote, putNote, removeNote, subscribeNotes, type NoteVoice, type PageNote } from "./pageNotesStore";
+import type { Target } from "../../shared/pageChanges.mjs";
+import type { Tool } from "./pageTools";
+import { draftFor, noteOn, withUndo } from "./usePageTools";
 import { askedSpots, askKey, frameViews, marksFor, nextNumber, noteGroups, noteKey, sameScreen, screenOfPin, screenWords, valueLabel, type Groups, type Spot } from "./pageNotesView";
 import type { FrameMessage, PinAnchor, Placement, Screen } from "./pagePins";
 import { sendPageNotes } from "./sendPageNotes";
@@ -30,8 +33,14 @@ const made = (e: Omit<Edit, "seq">): Edit => ({ ...e, seq: ++editSeq });
 /** How long a page that has loaded may stay silent before the panel says it can't take pins. */
 export const SILENCE_MS = 1500;
 
+/** What the editing tools say to the notes (`usePageTools.ts`); with them off, `toolbar` is false and nothing changes. */
+export type PinTools = { toolbar: boolean; mockup: boolean; tool: Tool; choose: (tool: Tool) => void };
+
 /** The note being written (or, read-only, read) in the popover at a spot. */
 export type Edit = {
+  /** A mockup's comment: the element it is on, and its change. */
+  target?: Target | null;
+  comment?: true;
   /** Which opening of the popover this is: a new pin while one is open is another editor, with its own box. */
   seq: number;
   /** The note already made (a draft to change, or one that was sent: read-only); null for a new one. */
@@ -59,7 +68,8 @@ function tellMainCommentMode(on: boolean): void {
   preload.setPageCommentMode(on).catch((e: unknown) => useStore.getState().pushAppToast({ tone: "error", message: `Couldn’t turn the page’s links ${on ? "off" : "back on"} — ${errText(e)}` }));
 }
 
-export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | undefined; frameRef: RefObject<PageFrameHandle>; /** the page's document has loaded (the frame can be talked to) */ loaded: boolean }) {
+export function usePagePins({ page, frameRef, loaded, shownId, tools }: { page: ArtifactPage | undefined; frameRef: RefObject<PageFrameHandle>; /** the page's document has loaded (the frame can be talked to) */ loaded: boolean; shownId: string; tools: PinTools }) {
+  const { toolbar, mockup, tool } = tools;
   const lineage = page?.lineage ?? "";
   const shown = page?.version ?? 0;
   const latest = page?.versions[0]?.version ?? shown;
@@ -68,7 +78,9 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
   const sentLine = useSyncExternalStore(subscribeNotes, () => getSentLine(lineage));
   const retired = useSyncExternalStore(subscribeNotes, () => getRetiredNumbers(lineage));
 
-  const [adding, setAdding] = useState(false);
+  const [picking, setAdding] = useState(false);
+  // with the toolbar, Comment is the way in and out; on a mockup the tools stop the clicks themselves
+  const adding = toolbar ? !mockup && tool === "comment" : picking;
   const [listOpen, setListOpen] = useState(false);
   const [back, setBack] = useState<Back | null>(null);
   const [placement, setPlacement] = useState<Record<string, Placement>>({});
@@ -116,7 +128,7 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
   const viewsJson = JSON.stringify(frameViews(page?.views));
   const viewsRef = useRef(frameViews(page?.views));
   viewsRef.current = frameViews(page?.views);
-  const show = adding || listOpen || edit !== null;
+  const show = mockup || adding || listOpen || edit !== null;
   // the frame is told the mode, whether to draw and the marks whenever any changes, and once the page has loaded
   useEffect(() => {
     if (!loaded) return;
@@ -178,12 +190,39 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
     [open],
   );
 
+  const toolsRef = useRef(tools);
+  toolsRef.current = tools;
+  /** Comment on a mockup: today's popover at the place the frame says, on the element's change (or a new one), or on the whole mockup. */
+  const onComment = useCallback(
+    (m: { key?: string; target: Target | null; x: number; y: number }) => {
+      const now = live.current;
+      const t = toolsRef.current;
+      if (!t.mockup || t.tool === "use" || !page) return;
+      if (now.attaching !== null && m.target) {
+        const seen = screenOfPin(m.target.screen ?? undefined, page.views);
+        patchNote(now.lineage, now.attaching, { anchor: m.target.anchor, target: m.target, on: shownId, version: now.shown, screen: seen.screen, screenNames: seen.screenNames });
+        setAttaching(null);
+        return;
+      }
+      const stored = getPageNotes(now.lineage);
+      const keyed = m.key ? stored.find((n) => n.id === m.key) : undefined;
+      if (m.key && !keyed) return;
+      const had = keyed ?? (m.target ? draftFor(stored, shownId, m.target) : stored.find((n) => !n.sent && !n.anchor && n.on === shownId));
+      const fresh = had ? null : noteOn(now.lineage, page, shownId, m.target);
+      const { screen, screenNames } = had ?? fresh!;
+      setEdit(made({ note: had ?? null, anchor: had ? had.anchor : fresh!.anchor, target: m.target, comment: true, screen, screenNames, x: m.x, y: m.y, fromList: false }));
+    },
+    [page, shownId],
+  );
+
   const startAdding = useCallback(() => {
+    if (toolsRef.current.toolbar) toolsRef.current.choose("comment");
     setAdding(true);
     setAttaching(null);
     setEdit(null);
   }, []);
   const stopAdding = useCallback(() => {
+    if (toolsRef.current.toolbar && toolsRef.current.tool === "comment") toolsRef.current.choose("use");
     setAdding(false);
     setAttaching(null);
   }, []);
@@ -202,6 +241,7 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
   );
   const jumpToAsk = useCallback((id: string) => jump(askKey(id)), [jump]);
   const attach = useCallback((n: number) => {
+    if (toolsRef.current.toolbar) toolsRef.current.choose("comment");
     setAdding(true);
     setEdit(null);
     setAttaching(n);
@@ -224,19 +264,32 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
   const saveEdit = useCallback(
     (text: string, voices: NoteVoice[]) => {
       if (!edit) return;
-      const current = edit.note ? live.current.notes.find((n) => n.n === edit.note!.n) : undefined;
+      const current = edit.note ? live.current.notes.find((n) => (edit.note!.id ? n.id === edit.note!.id : n.n === edit.note!.n)) : undefined;
       const draft = current && !current.sent ? current : undefined;
       const n = draft?.n ?? nextNumber(live.current.spots, live.current.notes, edit.anchor?.id, live.current.retired);
       const { screen, screenNames } = draft ?? edit;
-      putNote(live.current.lineage, { n, version: draft?.version ?? live.current.shown, anchor: edit.anchor, ...(screen ? { screen, screenNames } : {}), text, voices, sent: null });
+      const line = live.current.lineage;
+      const id = draft?.id ?? newChangeId();
+      const target = draft?.target ?? edit.target ?? undefined;
+      const next: PageNote = {
+        id, n, on: draft?.on ?? shownId, version: draft?.version ?? live.current.shown, anchor: draft ? draft.anchor : edit.anchor,
+        ...(target ? { target } : {}), ...(draft?.edits ? { edits: draft.edits } : {}), ...(draft?.draw ? { draw: draft.draw } : {}),
+        ...(screen ? { screen, screenNames } : {}), text, voices, sent: null,
+      };
+      withUndo(line, id, () => {
+        // a comment left empty is not kept (its edits are)
+        if (text || voices.length || next.edits || next.draw) putNote(line, next);
+        else if (draft) removeNote(line, draft.n);
+      });
       closeEdit();
     },
-    [edit, closeEdit],
+    [edit, closeEdit, shownId],
   );
 
   /** Take a note off the page and the list: its marker, its row and the counts follow from the store. */
   const remove = useCallback((n: number) => {
-    removeNote(live.current.lineage, n);
+    const note = live.current.notes.find((x) => x.n === n);
+    if (note?.id) withUndo(live.current.lineage, note.id, () => removeNote(live.current.lineage, n));
     if (live.current.edit?.note?.n === n) closeEdit();
     setAttaching((a) => (a === n ? null : a));
   }, [closeEdit]);
@@ -282,17 +335,22 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
     return n;
   }, []);
 
-  const groups: Groups = useMemo(() => noteGroups({ notes, spots, shown, latest, placement, retired }), [notes, spots, shown, latest, placement, retired]);
-  const drafts = useMemo(() => notes.filter((n) => !n.sent), [notes]);
+  const groups: Groups = useMemo(() => {
+    const all = noteGroups({ notes, spots, shown, latest, placement, retired });
+    if (!mockup) return all;
+    const older = (n: PageNote) => !n.sent && n.version < shown;
+    return { ...all, yours: all.yours.filter((n) => !older(n)), notPlaced: all.notPlaced.filter((n) => !older(n)), madeOn: [...all.yours, ...all.notPlaced].filter(older).sort((a, b) => a.n - b.n) };
+  }, [notes, spots, shown, latest, placement, retired, mockup]);
+  const drafts = useMemo(() => notes.filter((n) => !n.sent && !n.refused), [notes]);
 
-  return { lineage, shown, latest, spots, notes, retired, remove, adding, startAdding, stopAdding, listOpen, setListOpen, groups, drafts, sentLine, edit, dismissEdit, closeEdit, back, wentBack, saveEdit, onFrame, jumpToNote, jumpToAsk, attach, attaching, silent: silent && !answered, unsaved, openNote, leaveNote };
+  return { lineage, shown, latest, spots, notes, retired, remove, adding, startAdding, stopAdding, listOpen, setListOpen, groups, drafts, sentLine, edit, dismissEdit, closeEdit, back, wentBack, saveEdit, onFrame, jumpToNote, jumpToAsk, attach, attaching, silent: silent && !answered, unsaved, openNote, leaveNote, onComment };
 }
 
 /**
  * The page's notes for a voice call: registers what the box's note commands do (`windowCommands.ts`) and tells it the notes on screen.
  * `ready`: the page is on screen and can hold notes. `onSent`: what the composer's Send does after a send.
  */
-export function usePageVoice(pins: ReturnType<typeof usePagePins>, o: { row: ArtifactRow | undefined; page: ArtifactPage | undefined; ready: boolean; audioBase: string | null; onSent: () => void }) {
+export function usePageVoice(pins: ReturnType<typeof usePagePins>, o: { row: ArtifactRow | undefined; page: ArtifactPage | undefined; ready: boolean; audioBase: string | null; onSent: () => void; mockup?: boolean }) {
   const latest = useRef({ pins, ...o });
   latest.current = { pins, ...o };
 
@@ -345,7 +403,7 @@ export function usePageVoice(pins: ReturnType<typeof usePagePins>, o: { row: Art
         // a new note being written has no number yet, so "this note" can't have meant any other
         if (pins.unsaved.current && (!pins.edit?.note || chosen.some((x) => x.n === pins.edit?.note?.n))) return fail("ambiguous", voiceText().noteUnsaved);
         if (getSend(pins.lineage).pending) return fail("failed", voiceText().sendBusy);
-        const out = await sendPageNotes({ row, shown: page.version, latest: newest, lineage: pins.lineage, target, spots: pins.spots, audioBase }, chosen, "");
+        const out = await sendPageNotes({ row, shown: page.version, latest: newest, lineage: pins.lineage, target, spots: pins.spots, audioBase, mockup: latest.current.mockup }, chosen, "");
         if (!out) return fail("failed", voiceText().sendBusy);
         if (!out.ok) return fail("failed", voiceText().sendFailed(out.message));
         latest.current.onSent();

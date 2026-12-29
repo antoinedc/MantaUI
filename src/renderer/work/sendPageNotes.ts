@@ -2,13 +2,15 @@
 // another caller). It keeps what protects a send: one at a time per page, the same message id for the same words sent again, and only the revisions that went are marked sent.
 
 import type { ArtifactFeedbackSent, ArtifactFeedbackTarget, ArtifactRow } from "../../shared/workTypes";
+import { FEEDBACK_MAX_CHARS } from "../../shared/pageChanges.mjs";
 import { errText } from "../agents/agentsView";
 import { mintMessageId } from "../sendRetry";
 import { sendFailure, tellProject, tellSession } from "./instruct";
 import { clearIfUnchanged, endSend, getSend, messageIdFor, startSend } from "./pageDraftStore";
-import { markOffered, markSent, setSentLine, type PageNote } from "./pageNotesStore";
-import { notesBlock, type Spot } from "./pageNotesView";
+import { flushNotes, markOffered, markSent, savedRevs, setSentLine, type PageNote } from "./pageNotesStore";
+import { notesBlock, wholeWords, type Spot } from "./pageNotesView";
 import { feedbackMessage, sentLine } from "./pageView";
+import { endHistory } from "./usePageTools";
 
 export type SendPage = {
   /** The version on screen, and its number. */
@@ -21,20 +23,32 @@ export type SendPage = {
   spots: Spot[];
   /** The box's address: where a voice note's audio is read from. */
   audioBase: string | null;
+  /** A mockup with the tools: a note on the whole page goes as the message's own words, not as an entry. */
+  mockup?: boolean;
 };
 
 export type SendOutcome = { ok: true; line: string } | { ok: false; message: string };
 
 /** Sends `notes` and `text`. Null when a send of this page is already going out: nothing was done. */
-export async function sendPageNotes(page: SendPage, notes: readonly PageNote[], text: string): Promise<SendOutcome | null> {
+export async function sendPageNotes(page: SendPage, bundled: readonly PageNote[], text: string): Promise<SendOutcome | null> {
   const { row, shown, latest, lineage, target } = page;
   if (getSend(lineage).pending) return null;
   startSend(lineage);
+  // a note the box would not keep is not sent: it stays on screen with its reason
+  const notes = bundled.filter((n) => !n.refused);
   markOffered(lineage, notes);
   let failure: string | null = null;
   try {
-    const block = notes.length ? notesBlock(notes, { shown, spots: page.spots, audioUrl: (id) => `${page.audioBase ?? ""}/api/voice/${id}` }) : undefined;
-    const message = feedbackMessage({ title: row.title, shown, latest: latest.version, artifactId: row.id, text, notes: block });
+    // the box's revision of each, taken before the message goes: one changed after this stays a draft
+    if (notes.length && !(await flushNotes(lineage))) throw new Error("Your changes aren’t saved on the box yet.");
+    const revs = savedRevs(lineage);
+    const audioUrl = (id: string) => `${page.audioBase ?? ""}/api/voice/${id}`;
+    const whole = page.mockup ? notes.filter((n) => !n.anchor) : [];
+    const entries = notes.filter((n) => !whole.includes(n));
+    const block = entries.length ? notesBlock(entries, { shown, spots: page.spots, audioUrl }) : undefined;
+    const words = [text.trim(), wholeWords(whole, audioUrl)].filter(Boolean).join("\n");
+    const message = feedbackMessage({ title: row.title, shown, latest: latest.version, artifactId: row.id, text: words, notes: block });
+    if (message.length > FEEDBACK_MAX_CHARS) throw new Error(`Too long by ${message.length - FEEDBACK_MAX_CHARS} characters.`);
     // one message id per text: the same words sent again after a failure are the same message
     const messageId = messageIdFor(lineage, message, mintMessageId);
     let sent: ArtifactFeedbackSent | null = null;
@@ -45,8 +59,9 @@ export async function sendPageNotes(page: SendPage, notes: readonly PageNote[], 
     clearIfUnchanged(lineage, text);
     const line = sentLine(target, row.projectName, sent, notes.length);
     if (notes.length) {
-      markSent(lineage, notes, latest.version);
+      markSent(lineage, notes, latest.version, revs);
       setSentLine(lineage, { text: line, version: latest.version });
+      endHistory(lineage);
     }
     return { ok: true, line };
   } catch (e) {
