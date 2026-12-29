@@ -34,6 +34,7 @@ export const PATHS = Object.freeze({
   releases: "/opt/manta-releases",
   units: "/etc/systemd/system",
   run: "/run/manta-login",
+  runtime: "/run",
   rootHome: "/root",
 });
 
@@ -419,6 +420,15 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     throw new Error(`processes of workspace ${name} are still running`);
   }
 
+  /**
+   * The task's secret files, in the memory folder of its service. A stop keeps that folder (manta-worker.service), so a worker
+   * that goes on finds them; a workspace that rests or is removed is emptied here, once `halt` has left none of its processes.
+   */
+  async function emptySecrets(name) {
+    const folder = join(paths.runtime, `manta-secrets-${unit(name).replace(/\.service$/, "")}`);
+    for (const entry of existsSync(folder) ? readdirSync(folder) : []) await rm(join(folder, entry), { recursive: true, force: true });
+  }
+
   async function destroy(rec) {
     try {
       await save({ ...rec, state: "removing" });
@@ -426,6 +436,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       if (e.code !== "ENOSPC") throw e; // a full disk must not stop what frees it
     }
     await halt(rec.name);
+    await emptySecrets(rec.name);
     await rm(dropIn(rec.name), { recursive: true, force: true });
     await rm(socketDropIn(rec.name), { recursive: true, force: true });
     await systemctl("daemon-reload");
@@ -627,6 +638,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   async function rest({ name, forMs }) {
     const rec = await need(name);
     await halt(name);
+    await emptySecrets(name);
     await rm(loginFile(name), { force: true });
     Object.assign(rec, { state: "resting", expiresAt: now() + forMs });
     await save(rec);
