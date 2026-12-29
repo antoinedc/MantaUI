@@ -6882,6 +6882,7 @@ test("wait: the woken turn starting another command gets no second hour: it ends
   t.at(5 + 60 * MINUTE);
   await t.pass();
   t.w.shells.push(shell({ id: "sh_2", sessionID: t.child, startedAt: T0 + 61 * MINUTE, command: "sleep 9000" }));
+  await t.pass(); // (its turn is seen running: the wake is not forgotten)
   await lastTurn(t, "Committed.", 62 * MINUTE);
   assert.equal(t.job().status, "done");
   assert.deepEqual(t.w.removed, ["sh_1", "sh_2"]);
@@ -6892,6 +6893,10 @@ test("wait: the woken turn starting another command gets no second hour: it ends
 test("wait: a wake nothing answers ends the task done with its last message, as before, after five minutes", async () => {
   const t = await waitingWorld();
   await t.pass();
+  // as OpenCode: the turn the removal woke is cut, and `interrupted` is then the session's last turn end
+  t.w.deps.abortSession = async (sid) => {
+    if (t.w.active.delete(sid)) t.w.finish(sid, "interrupted", t.w.state.now);
+  };
   t.at(5 + 60 * MINUTE);
   await t.pass();
   t.w.active.delete(t.child); // the message is taken, but no turn starts

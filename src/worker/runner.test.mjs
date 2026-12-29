@@ -381,6 +381,12 @@ describe("the wake at the hour", () => {
     const s = await running("mute");
     s.commands = [command("sh_1")];
     engine.reply(SID("mute"), "waiting for tests");
+    // as the real engine: removing a command wakes its session, and that turn is then interrupted
+    const stopCommand = engine.stopCommand;
+    engine.stopCommand = async (id) => {
+      s.active = true;
+      return stopCommand(id);
+    };
     const prompt = engine.prompt;
     engine.prompt = async (sid, message) => void engine.prompts.push({ sid, id: message.id }); // taken, but no turn starts
     await settleTime();
