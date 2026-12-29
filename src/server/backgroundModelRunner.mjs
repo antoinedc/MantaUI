@@ -741,7 +741,7 @@ export function startEphemeralReaper(deps) {
 // of these can take a turn right now?" from the registered live readers.
 // ---------------------------------------------------------------------------
 
-async function liveUsability(configGet) {
+async function liveUsability(configGet, listModels) {
   let cfg = {};
   if (typeof configGet === "function") {
     try {
@@ -752,7 +752,7 @@ async function liveUsability(configGet) {
   }
   let catalog = [];
   try {
-    catalog = (await listRoutableModels("sub", cfg)) ?? [];
+    catalog = (await listRoutableModels("sub", cfg, listModels)) ?? [];
   } catch {
     catalog = [];
   }
@@ -779,10 +779,11 @@ export function parseModelRef(ref) {
 /**
  * Usability of each candidate right now. `candidates` = "provider/model"
  * strings or {providerID, modelID}; omitted → the whole routable catalogue.
+ * `listModels` replaces the live model list (tests).
  * Each row: { model, usable, reason, resetsAt } (resetsAt epoch ms or null).
  */
-export async function usableModelsNow({ candidates, configGet, nowMs = Date.now(), live } = {}) {
-  const { catalog, services } = live ?? (await liveUsability(configGet));
+export async function usableModelsNow({ candidates, configGet, nowMs = Date.now(), live, listModels } = {}) {
+  const { catalog, services } = live ?? (await liveUsability(configGet, listModels));
   const list = Array.isArray(candidates) && candidates.length > 0
     ? candidates.map(parseModelRef).filter(Boolean).map((c) =>
       catalog.find((m) => m?.providerID === c.providerID && m?.id === c.id) ?? c)

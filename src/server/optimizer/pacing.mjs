@@ -28,8 +28,6 @@ import {
 // A window reset boundary, matching forecast.mjs (RESET_DELTA).
 const RESET_DELTA = -10;
 const SAVE_DEBOUNCE_MS = 30_000;
-// Bounded retained per-hour rate samples per window — enough for the ≥8
-// confidence gate plus slack, without unbounded growth over a 28-day history.
 const TOKEN_TTL_MS = 60_000;
 
 const isNum = (v) => typeof v === "number" && Number.isFinite(v);

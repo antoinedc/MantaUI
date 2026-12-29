@@ -2638,8 +2638,8 @@ const optimizerActivity = createActivityLog({
 
 // The metered (pay-per-token) endpoints for the dashboard's slim row: the
 // user's OWN endpoints (opencode's live per-provider view) that are NOT covered
-// by a plan's usage window (credit accounts are listed, marked), with their blended $/Mtok from the SHARED
-// blendedPrice (never a guess — a model with no price is skipped). A metered
+// by a plan's usage window (credit accounts are listed, marked), with their blended $/Mtok
+// (optimizer/metered.mjs; never a guess — a model with no price is skipped). A metered
 // endpoint has no window and never resets, so there is nothing to fill — the
 // row is deliberately role+price, no gauge.
 // [] when the provider list or pricing is unavailable (the section is then

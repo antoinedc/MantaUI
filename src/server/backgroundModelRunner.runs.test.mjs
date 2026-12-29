@@ -21,6 +21,7 @@ import {
   defaultResolveModel,
   resolveModelForClass,
   setDefaultResolveReaders,
+  usableModelsNow,
   readSnapshots,
   EPHEMERAL_POLL_INTERVAL_MS,
   KNOWLEDGE_TITLE_PREFIX,
@@ -345,11 +346,10 @@ test("createEphemeralReaper requires listSessions + deleteSession", () => {
 });
 
 // ---------------------------------------------------------------------------
-// BET-1535 (S3) — fail closed: the router's typed health verdict must reach
+// BET-1535 (S3) — fail closed: the resolver's typed health verdict must reach
 // the run and fail it, instead of dispatching on the box default. The
-// resolver below is built EXACTLY like defaultResolveModel's wiring (real
-// chooseSubagentModel + services bearing the provider-health state) but with
-// an injected catalogue, so no live opencode is touched.
+// resolver below is defaultResolveModel itself over injected candidates, so no
+// live opencode is touched.
 // ---------------------------------------------------------------------------
 
 const candidate = (key, over = {}) => {
@@ -412,6 +412,27 @@ test("BET-1535: with every candidate excluded the run FAILS with code no-healthy
   assert.equal(out.code, "no-healthy-endpoint", "the typed verdict is the failure reason");
   assert.equal(prompted, 0, "no session was ever created on the dead default");
   assert.equal(validated, 0, "no validation ran — a health verdict does not cascade tiers");
+});
+
+test("usableModelsNow reads the box's own usage and health: a full plan, a signed-out provider and a dead endpoint can't run", async () => {
+  const resetsAt = Date.now() + 3_600_000;
+  const models = ["full/a", "signedout/b", "ok/dead", "ok/c"].map((key) => ({ providerID: key.split("/")[0], id: key.split("/")[1], status: "active" }));
+  setDefaultResolveReaders({
+    snapshots: async () => [{ provider: "full", providerIDs: ["full"], kind: "subscription", windows: [{ pct: 100, resetsAt }] }],
+    providerHealthState: (id) => (id === "signedout" ? "unauthorized" : "ok"),
+    endpointHealthSnapshot: () => ({ "ok/dead": "dead" }),
+  });
+  try {
+    const rows = await usableModelsNow({ configGet: async () => ({}), listModels: async () => models });
+    assert.deepEqual(rows, [
+      { model: "full/a", usable: false, reason: "plan usage limit reached", resetsAt },
+      { model: "signedout/b", usable: false, reason: "account unauthorized", resetsAt: null },
+      { model: "ok/dead", usable: false, reason: "endpoint dead", resetsAt: null },
+      { model: "ok/c", usable: true, reason: null, resetsAt: null },
+    ]);
+  } finally {
+    setDefaultResolveReaders({ snapshots: null, providerHealthState: null, endpointHealthSnapshot: null });
+  }
 });
 
 // BET-1535 (W0, review Block 2): the composition root registers `snapshots` as the live READER FUNCTION, and the
