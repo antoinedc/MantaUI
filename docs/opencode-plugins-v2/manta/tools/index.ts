@@ -15,6 +15,7 @@ import { tools as handoff } from "./handoff.ts";
 import { tools as knowledge } from "./knowledge.ts";
 import { tools as mantaApp } from "./manta-app.ts";
 import { tools as media } from "./media.ts";
+import { tools as modelList } from "./model-list.ts";
 import { tools as notify } from "./notify.ts";
 import { tools as peers } from "./peers.ts";
 import { tools as planRender } from "./plan-render.ts";
@@ -50,6 +51,7 @@ export const allTools: ToolDef[] = [
   ...knowledge,
   ...mantaApp,
   ...media,
+  ...modelList,
   ...notify,
   ...peers,
   ...planRender,

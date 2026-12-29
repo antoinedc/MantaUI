@@ -17,7 +17,7 @@ import { lookupModel, matchModel, allModels } from "./modelCatalog.mjs";
 import { chooseSubagentModel } from "./delegate.mjs";
 import { safeSummaryCode, runFailureClass, canFailover } from "./runOutcome.mjs";
 import { endpointKey } from "../shared/endpointKey.mjs";
-import { modelUsability } from "../shared/modelRouter.mjs";
+import { modelUsability } from "../shared/modelUsability.mjs";
 import { tierRank } from "../shared/modelGuide.mjs";
 import { tierForScore } from "../shared/modelQuality.mjs";
 

@@ -6,11 +6,11 @@ const sel = { providerID: "anthropic", modelID: "opus" };
 const def = { providerID: "openai", modelID: "gpt" };
 const last = { providerID: "x", modelID: "y" };
 
-test("resolution order: selected → default → last-used → null", () => {
+test("resolution order: selected → last-used → default → null", () => {
   const prefs = { sessions: { s1: sel } };
   assert.deepEqual(contextModelFor({ sessionId: "s1", prefs, config: { defaultModel: def }, lastUsed: last }), { ...sel, basis: "selected" });
-  assert.deepEqual(contextModelFor({ sessionId: "s2", prefs, config: { defaultModel: def }, lastUsed: last }), { ...def, basis: "default" });
-  assert.deepEqual(contextModelFor({ sessionId: "s2", prefs, config: {}, lastUsed: last }), { ...last, basis: "last-used" });
+  assert.deepEqual(contextModelFor({ sessionId: "s2", prefs, config: { defaultModel: def }, lastUsed: last }), { ...last, basis: "last-used" });
+  assert.deepEqual(contextModelFor({ sessionId: "s2", prefs, config: { defaultModel: def }, lastUsed: null }), { ...def, basis: "default" });
   assert.equal(contextModelFor({ sessionId: "s2", prefs, config: {}, lastUsed: null }), null);
   assert.equal(contextModelFor({ sessionId: "s2", prefs: { sessions: { s2: { providerID: "", modelID: "z" } } }, config: {}, lastUsed: null }), null);
 });

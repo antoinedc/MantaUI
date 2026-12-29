@@ -108,7 +108,9 @@ import { createSyncState } from "./syncState.mjs";
 import { createTopologyPersister } from "./topology.mjs";
 import { createStreamInterpreter } from "./streamInterp.mjs";
 import { createContextModelResolver } from "./sessionContext.mjs";
-import { loadModelPrefs } from "./modelPrefs.mjs";
+import { loadModelPrefs, getModelPrefs, seedModelPrefs } from "./modelPrefs.mjs";
+import { createDefaultModelKeeper } from "./defaultModel.mjs";
+import { createModelChoice, MODELS_UNAVAILABLE } from "./modelChoice.mjs";
 import { createCommandCorrelator, createOriginStore } from "./commandOrigins.mjs";
 import { createLifecycleAdapter, isQuestionForm } from "../shared/opencodeV2.mjs";
 import { handlePermissionAsk, createAutoAnswerLedger } from "./permissionAskPump.mjs";
@@ -747,8 +749,45 @@ function reconcileSummaryModelAtBoot(attempt = 0) {
     .catch((e) => console.warn("[summary-model] boot reconcile failed:", e?.message ?? e));
 }
 reconcileSummaryModelAtBoot();
-onProviderOauthLanded(() => summaryModel.reconcile());
-onModelCatalogRefreshed(() => void summaryModel.reconcile());
+
+// The default model is set as soon as one can be used, and never moved afterwards (defaultModel.mjs).
+const defaultModelKeeper = createDefaultModelKeeper({
+  whenListSettled: () => oc.whenModelListSettled(),
+  userProviderIds: () => oc.getUserSetUpProviderIds(),
+  listModels: () => oc.listModels({}, { strict: true }),
+  configGet: () => local.configGet(),
+  configUpdate: async (patch) => {
+    const next = await local.configUpdate(patch);
+    syncState.applyConfig(next);
+    if (contextModels.setDefaultModel(next?.defaultModel)) streamInterp.reemitAllContext();
+    return next;
+  },
+  opencodeDefault: () => oc.getDefaultModel(),
+  getModelPrefs: () => getModelPrefs(),
+  seedModelPrefs: async (input) => {
+    await seedModelPrefs(input, { publish: (evt) => bus.publish(evt) });
+    contextModels.invalidatePrefs();
+  },
+  listChatSessions: async () =>
+    (await tmux.listProjects()).flatMap((p) => (p.windows ?? []).map((w) => w.opencodeSessionId).filter(Boolean)),
+  lastReplyModel: (sid) => oc.lastUsedModelStrict(sid),
+});
+// Boot retries while opencode isn't answering yet.
+function ensureDefaultModel(attempt = 0) {
+  defaultModelKeeper.ensure().catch((e) => {
+    console.warn("[default-model] not set yet:", e?.message ?? e);
+    if (attempt < 5) setTimeout(() => ensureDefaultModel(attempt + 1), 30_000).unref();
+  });
+}
+ensureDefaultModel();
+onProviderOauthLanded(() => {
+  ensureDefaultModel();
+  return summaryModel.reconcile();
+});
+onModelCatalogRefreshed(() => {
+  ensureDefaultModel();
+  void summaryModel.reconcile();
+});
 
 // Shared prompt-delivery engine (BET-375). ONE instance, shared by every
 // sender that injects a prompt into an opencode session: the scheduled-prompt
@@ -1551,6 +1590,24 @@ setDefaultResolveReaders({
   snapshots: listSnapshots,
   endpointSummary: routingEndpointSummary,
   pacing: optimizerPacing,
+});
+
+// The models something new may run on (modelChoice.mjs): what the `model_list` tool reads.
+const modelChoice = createModelChoice({
+  listModels: (overrides) => oc.listModels(overrides, { strict: true }),
+  configGet: () => local.configGet(),
+  listSnapshots,
+  providerHealthState: (providerID) => providerHealth.state(providerID),
+  endpointHealthSnapshot: () => providerHealth.engine.endpointSnapshot(),
+  // list prices, not opencode's live cost, which is $0 on a subscription
+  priceReader: async () => {
+    const config = await readOpencodeConfig().catch((e) => {
+      console.warn("[model-choice] opencode config unreadable, prices come from the catalogue:", e?.message ?? e);
+      return null;
+    });
+    const catalog = readJsonSync(PRICES_PATH, null);
+    return (m) => resolveListPrice({ providerID: m.providerID, modelID: m.id, config, catalog });
+  },
 });
 
 // BET-1252: the box's model catalogue (provider-agnostic, for routing
@@ -4289,6 +4346,7 @@ rpcHandlers = buildHandlers({
   delegate: { ...delegateEngine, stopJob: (id) => taskQuestions.userStop(id, () => delegateEngine.stopJob(id)) },
   handoff: handoffEngine,
   summaryModel,
+  onModelsChanged: () => ensureDefaultModel(),
   delegateView,
   sessionStatus,
   // BET-1252: routing-services readers shared with delegate (the routing:choose
@@ -4879,6 +4937,8 @@ const stopOpencodePump = oc.subscribeEvents((onOpencodeEvent = (raw) => runAsOcS
   // the archive's own comings and goings are not a conversation being deleted or created
   if (historyArchive.swallows(raw)) return;
   pendingAsks.observe(raw);
+  // any sign-in ends here once opencode lists the new models, including one made outside Manta
+  if (raw?.type === "model.updated") ensureDefaultModel();
   locationUnloader.noteEvent(raw);
   abortedQuestions.observe(raw);
   requestsEngine.observeRaw(raw).catch((e) => console.warn("[requests] event bookkeeping failed:", e?.code ?? "unavailable"));
@@ -7122,6 +7182,18 @@ const handleRequest = async (req, res) => {
     } catch (e) {
       // class-2 (BET-1460): secrets opencode tool — relays the message to the model.
       respondJson(res, 500, { error: String(e?.message ?? e) });
+    }
+    return;
+  }
+
+  // GET /api/model-list — the `model_list` tool's text (modelChoice.mjs).
+  if (req.method === "GET" && path === "/api/model-list") {
+    try {
+      respondJson(res, 200, { text: await modelChoice.describeChoices() });
+    } catch (e) {
+      console.warn("[model-choice] couldn't read the model list:", e?.message ?? e);
+      // class-2 (BET-1460): model_list opencode tool — the sentence goes to the model.
+      respondJson(res, 500, { error: MODELS_UNAVAILABLE });
     }
     return;
   }
