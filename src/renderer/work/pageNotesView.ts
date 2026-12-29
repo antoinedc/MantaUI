@@ -3,6 +3,7 @@
 
 import type { PageViews } from "../../shared/workTypes";
 import type { FrameMark, FrameViews, Placement, Screen } from "./pagePins";
+import type { FrameAction } from "./pageTools";
 import { PIN_TEXT_MAX } from "./pagePins";
 import type { PageNote } from "./pageNotesStore";
 
@@ -123,6 +124,11 @@ export const valueLabel = (views: PageViews | undefined, name: string, value: st
 export function frameViews(views: PageViews | undefined): FrameViews | undefined {
   if (!views?.choices.length) return undefined;
   return views.choices.map((c) => ({ name: c.name, values: c.values.map((v): [string, string] => [v.value, v.shows ?? ""]) }));
+}
+
+/** The page's declared actions as the frame's script presses them: the result each names ("" for none) and what it needs first. */
+export function frameActions(views: PageViews | undefined): FrameAction[] {
+  return (views?.actions ?? []).map((a) => ({ name: a.name, shows: a.shows ?? "", when: Object.entries(a.when ?? {}) }));
 }
 
 /** The state of a note on the version on screen: a draft, sent (nothing newer yet), or resolved (a version newer than the one it was sent about is on screen). */
