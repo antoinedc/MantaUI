@@ -41,3 +41,7 @@ b166587d75d20c523fc9f931cfc46d5658df3d28:tests/app-contract/fixture/build.mjs:ge
 # Made-up curl credentials in the machine line's redaction test (branch machine-facts-three-fixes, scanned because CI checks out all refs), audited 2026-12-28.
 d6051d8ada2ceb1a3a6e0b46c17bcb49ffe909c9:src/server/delegateRemote.test.mjs:curl-auth-header:2527
 d6051d8ada2ceb1a3a6e0b46c17bcb49ffe909c9:src/server/delegateRemote.test.mjs:curl-auth-user:2527
+
+# The same made-up curl credentials, as squashed into main by #2527, audited 2026-12-29.
+1dfd09a76d0deea1add7b257119cc0a0950d2c19:src/server/delegateRemote.test.mjs:curl-auth-header:2529
+1dfd09a76d0deea1add7b257119cc0a0950d2c19:src/server/delegateRemote.test.mjs:curl-auth-user:2529
