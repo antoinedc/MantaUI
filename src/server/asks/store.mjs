@@ -41,6 +41,8 @@ export const ASK_SQL = Object.freeze({
   runProject: "SELECT project_slug FROM item_run WHERE job_id=?",
   runsOfCommit: "SELECT job_id FROM item_run WHERE code_version=? AND project_slug=?",
   runsOfBranch: "SELECT job_id FROM item_run WHERE project_slug=? AND branch=?",
+  runsOfItem: "SELECT job_id FROM item_run WHERE item_id=?",
+  runWork: "SELECT job_id,item_id,branch,code_version,session_id FROM item_run WHERE job_id=?",
   recentCards: "SELECT ref,ask_id FROM ask_link WHERE kind='card' ORDER BY at DESC LIMIT 50",
   saved: "SELECT input_hash,result FROM request_mutation WHERE id=?",
   save: "INSERT INTO request_mutation(id,input_hash,result) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET input_hash=excluded.input_hash,result=excluded.result",
@@ -182,6 +184,10 @@ export function createAskStore({ handle, now = Date.now }) {
     /** The tasks of a project that left this commit, or worked on this branch. */
     runsOfCommit: (sha, project) => all(ASK_SQL.runsOfCommit, sha, project).map((r) => r.job_id),
     runsOfBranch: (project, branch) => all(ASK_SQL.runsOfBranch, project, branch).map((r) => r.job_id),
+    /** The tasks on a tracker item. */
+    runsOfItem: (itemId) => all(ASK_SQL.runsOfItem, itemId).map((r) => r.job_id),
+    /** What says which work a task was: its item, branch, commit and session. Null when the box has no row for it. */
+    runWork: (jobId) => get(ASK_SQL.runWork, jobId) ?? null,
     saved,
     save: (key, hash, value) => run(ASK_SQL.save, key, hash, JSON.stringify(value)),
   };

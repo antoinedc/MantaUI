@@ -13,6 +13,27 @@ const quiet = ({ metadata: m }) => !!(m?.askNote || m?.askDone || m?.manta?.kind
 
 const endsReply = (r) => r.type === "idle" || (r.type === "assistant" && r.finish && r.finish !== "tool-calls");
 
+const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Does `text` hold `word` with no letter, digit, `_` or `-` right before or after it? */
+const holds = (text, word) => new RegExp(`(?<![\\p{L}\\p{N}_-])${literal(word)}(?![\\p{L}\\p{N}_-])`, "u").test(text);
+
+/**
+ * Is a new task the same work as `earlier` (its `item_run` row), whose result started the reply that launched it? `next`: its row, if the
+ * box has one. `job`: its job record, if still kept. Only the brief Manta wrote is read: the box adds recent chat to the stored prompt.
+ */
+function sameWork(earlier, next, job) {
+  if (next?.item_id && next.item_id === earlier.item_id) return true;
+  if (!job) return false;
+  const { branch, code_version: commit, session_id: session } = earlier;
+  const base = job.branchedFrom;
+  if (branch && base?.source === "explicit" && (base.ref === branch || base.ref === `origin/${branch}`)) return true;
+  const brief = job.taskBrief ?? job.prompt ?? "";
+  // a branch that is one plain word is also just a word of the brief
+  if (branch && /[-/_\d]/.test(branch) && holds(brief, branch)) return true;
+  if (commit && (brief.match(/\b[0-9a-f]{7,40}\b/g) ?? []).some((hex) => commit.startsWith(hex))) return true;
+  return holds(brief, earlier.job_id) || (!!session && holds(brief, session));
+}
+
 /**
  * The reply that was being made at `at`: the user messages it answers and the posted messages that started it. Null: none was, or its
  * start can't be seen, so what it answers isn't all here.
@@ -39,8 +60,9 @@ function replyAt(records, at) {
  * @param {(sessionID: string, opts: object) => Promise<object[]>} deps.timeline  the newest raw records, oldest first
  * @param {(event: {kind: string, payload: object}) => void} deps.publish
  * @param {(sessionID: string) => object|null} deps.askOfSession  the line a conversation is the working one of
+ * @param {() => Promise<object[]>} deps.runs  the job records, unstripped
  */
-export function createTies({ store, lineProjects, timeline, publish, askOfSession }) {
+export function createTies({ store, lineProjects, timeline, publish, askOfSession, runs }) {
   /** The lines among these ask ids, each once, in the projects with side chats on. */
   const lines = (ids, on) => [...new Set(ids.map((id) => (id ? store.survivor(id) : null)).filter((a) => a && on.includes(a.project_slug)).map((a) => a.id))];
   const ofRuns = (jobIds, on) => lines(jobIds.map((id) => store.link("run", id)?.ask_id), on);
@@ -76,15 +98,35 @@ export function createTies({ store, lineProjects, timeline, publish, askOfSessio
 
   /**
    * The lines of the messages a reply answers and of the task results that started it, counted together. Every post that started it must
-   * lead to a line: what one without a known line set off may be about any.
+   * lead to a line: what one without a known line set off may be about any. `startedBy`: the tasks of those results.
    */
   function byReply(reply, on) {
     const ids = reply.inputs.map((m) => m.id);
     if (ids.some(unsettled)) return { found: [] };
     const answered = lines(ids.flatMap((id) => store.tiedTo(id)), on);
-    const started = reply.started.map((r) => ofRuns([r.metadata?.manta?.jobId].filter(Boolean), on));
+    const startedBy = reply.started.map((r) => r.metadata?.manta?.jobId);
+    const started = startedBy.map((id) => ofRuns([id].filter(Boolean), on));
     if (started.some((found) => !found.length)) return { found: [] };
-    return { found: [...new Set([...answered, ...started.flat()])], how: answered.length ? "message" : "result" };
+    return { found: [...new Set([...answered, ...started.flat()])], how: answered.length ? "message" : "result", startedBy };
+  }
+
+  /**
+   * A line that only task results back was itself inferred, and a main conversation often reads one result and starts other work. So it
+   * carries only to the same work: a task recognisably the same as a starting one; an item whose own tasks are on that line, and no
+   * other. A card, delivery or merge starts no task, so a wrong one stays one record.
+   */
+  function carries(row, hit, on, jobs) {
+    if (row.kind === "run") {
+      const next = store.runWork(row.ref);
+      const job = jobs.find((j) => j.id === row.ref);
+      return hit.startedBy.some((id) => {
+        const earlier = store.runWork(id);
+        return !!earlier && sameWork(earlier, next, job);
+      });
+    }
+    if (row.kind !== "item") return true;
+    const own = ofRuns(store.runsOfItem(row.ref), on);
+    return own.length === 1 && own[0] === hit.found[0];
   }
 
   /** May this row take this line? Only of its own project; and a run or item never takes an ask that has ended. */
@@ -104,10 +146,13 @@ export function createTies({ store, lineProjects, timeline, publish, askOfSessio
     const on = await lineProjects();
     if (!on.length) return [];
     const records = await timeline(sessionID, { maxPages: TIMELINE_PAGES, limit: PAGE });
+    // (read outside the transaction, and only when a task's result may have started the reply that launched a task)
+    const jobs = loose().some((row) => row.kind === "run" && replyAt(records, row.at)?.started.length) ? await runs() : [];
     const tied = [];
+    const rank = { run: 0, item: 1, merge: 3 };
     store.tx(() => {
-      // tasks first: a merge is tied through them
-      for (const row of loose().sort((x, y) => (x.kind === "merge") - (y.kind === "merge") || x.at - y.at)) {
+      // tasks first: an item and a merge are tied through them
+      for (const row of loose().sort((x, y) => (rank[x.kind] ?? 2) - (rank[y.kind] ?? 2) || x.at - y.at)) {
         // a merge of a known task goes by that task or not at all
         let hit = row.kind === "merge" ? (byMergedWork(row, on) ?? byWork(row, on)) : null;
         if (!hit) {
@@ -115,6 +160,7 @@ export function createTies({ store, lineProjects, timeline, publish, askOfSessio
           if (reply) hit = byReply(reply, on);
         }
         if (hit?.found.length !== 1 || !takes(row, hit.found[0])) continue;
+        if (hit.how === "result" && !carries(row, hit, on, jobs)) continue;
         store.fill(row.kind, row.ref, hit.found[0], hit.how);
         tied.push({ kind: row.kind, ref: row.ref, ask: hit.found[0], how: hit.how });
       }

@@ -28,7 +28,7 @@
 ### 2.1 Ties for lines led by a main conversation
 A new function `tieLoose(session)` fills `ask_link` rows that hold no line. It runs when an untied task is announced and at each turn end, so a reading that finishes late is still used. A missing tie is better than a wrong one. The lines of these are counted together, and only exactly one ties:
 1. **`message`**: the user messages the reply that made the record answers (`replyInputs`).
-2. **`result`**: the tasks whose results started that reply (the posted message carries `metadata.manta.jobId`).
+2. **`result`**: the tasks whose results started that reply (the posted message carries `metadata.manta.jobId`). When no message backs the tie, a task takes the line only if it is recognisably the same work as one of them (same item, started from its branch, or its brief as written names that task's branch, commit, job or session), and an item only the line of its own tasks (#1059, `docs/reviews/2026-12-29-fix-design-side-chat-ties.md`).
 
 No tie either while one of those messages is being read, has neither a successful reading nor a filing, or has a part other than a plain remark that the reader left unfiled and nobody has taken or closed; when a posted message that started the reply doesn't lead to a line (posts that never start a reply don't count: a note from a line, a line's finish, a topic's outcome, a spoken-message note; an unknown kind of post counts); when the start of the reply isn't in the records read; to a line of another project than the task's, item's or merge's; or from a task or item to an ended line. An existing tie is never changed. The launch refusal stays. The same function ties older rows of the open lines at the first pass.
 
@@ -152,7 +152,7 @@ The trial's files are private: the script reads them in place, read only, and no
 
 ## 7. Acceptance, as tests (invented data)
 1. A main conversation's task, launched while answering a message of one line, is tied; with two lines it isn't.
-2. A follow-up task launched from that task's result is tied to the same line.
+2. A follow-up task launched from that task's result, whose brief names that task's branch, is tied to the same line; an unrelated one is not.
 3. A merge through Manta closes a fully covered line without anyone writing.
 4. Same merge, but the line asked for two things: not closed, the leading conversation is asked.
 5. Rule "live", no rule, or `rule.words` not in the rules: not closed.

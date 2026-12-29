@@ -6048,6 +6048,21 @@ test("dedupe: a duplicate on a FULL box is still 'already running', not 'no slot
   assert.deepEqual(other, { ok: false, error: CAP_ERROR }, "other work on a full box is refused for the slot");
 });
 
+test("the brief as written is kept beside a wrapped prompt, on the box only, and a further round doesn't inherit it", async () => {
+  const w = world();
+  const first = await startJob(input(dev({ agent: undefined, taskBrief: "Send the status.", prompt: "Send the status.\n\nRecent chat: …" })), w.deps);
+  assert.equal(w.job(first.job.id).taskBrief, "Send the status.");
+  assert.equal(first.job.taskBrief, undefined, "not sent to clients");
+  const plain = await startJob(input({ name: "other", title: "Other", prompt: "Other work", taskBrief: "Other work" }), w.deps);
+  assert.equal("taskBrief" in w.job(plain.job.id), false, "the same text is not stored twice");
+  const engine = createDelegateEngine(w.deps);
+  w.finish(first.job.childSessionID, "succeeded", T0 + 5);
+  await engine.observeRaw(raw("session.execution.succeeded", first.job.childSessionID));
+  const next = await continueJob(first.job.id, { prompt: "next round", sessionID: PARENT }, w.deps);
+  assert.equal(next.ok, true, JSON.stringify(next));
+  assert.equal("taskBrief" in w.job(next.job.id), false);
+});
+
 test("dedupe: with the approval card in play a duplicate is refused BEFORE any card is raised", async () => {
   const w = world();
   const engine = createDelegateEngine(w.deps);

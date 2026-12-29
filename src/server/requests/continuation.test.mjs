@@ -286,6 +286,16 @@ for (const [name, reason, prepare, mend, args] of [
   });
 }
 
+test("a call that starts new work from a finished task doesn't carry that task's brief", async (t) => {
+  const w = await world(t);
+  w.rw.jobs[0] = { ...w.rw.jobs[0], taskBrief: "The first round's brief" };
+  const res = await w.goOn(w.rw.jobs[0], { args: { inputEvidenceIds: [codeVersion(w)] } });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const fresh = w.rw.jobs.find((j) => j.id !== w.old.id);
+  assert.notEqual(fresh.childSessionID, w.old.childSessionID, "new work, in a new session");
+  assert.equal("taskBrief" in fresh, false);
+});
+
 const fillSlots = (w) => w.rw.jobs.push(...Array.from({ length: 10 }, (_, i) => failedTask({ id: `busy${i}`, childSessionID: `ses_busy${i}`, status: "running", worktree: null, branch: null })));
 const freeSlots = (w) => { for (let i = w.rw.jobs.length - 1; i >= 0; i--) if (w.rw.jobs[i].id.startsWith("busy")) w.rw.jobs.splice(i, 1); };
 
