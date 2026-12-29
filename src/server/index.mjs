@@ -7181,7 +7181,6 @@ const handleRequest = async (req, res) => {
     return;
   }
 
-  // ---------- Resource snapshot (read-only headroom view) ----------
   // GET /api/model-list — the `model_list` tool's text (modelChoice.mjs).
   if (req.method === "GET" && path === "/api/model-list") {
     try {
@@ -7194,6 +7193,7 @@ const handleRequest = async (req, res) => {
     return;
   }
 
+  // ---------- Resource snapshot (read-only headroom view) ----------
   // GET /api/resource-snapshot?directory=<optional absolute path>
   //                  → {ok, capturedAt, memory{…, opencodeCgroup}, cpu, disk, topProcesses,
   //                     containers, status, suggestedJobMemoryBytes, warnings}
