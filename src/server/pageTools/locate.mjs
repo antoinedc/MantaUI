@@ -10,7 +10,8 @@ export function locateKit(window, document, pins) {
   var BOARD = "data-manta-board";
 
   function collapse(s) { return String(s == null ? "" : s).replace(/\s+/g, " ").trim(); }
-  function textOf(el) { return collapse(el.innerText != null ? el.innerText : el.textContent).slice(0, 120); }
+  function said(el) { return collapse(el.innerText != null ? el.innerText : el.textContent); }
+  function textOf(el) { return said(el).slice(0, 120); }
   function digits(s) { return s.replace(/\d+/g, "#"); }
   function own(el) { return (el.getAttribute(DATA) || "").trim().slice(0, 80); }
   function all(sel, root) { try { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); } catch (x) { return []; } }
@@ -113,6 +114,37 @@ export function locateKit(window, document, pins) {
     return out;
   }
 
+  /** Everything of a tag in the boards of one name (in the whole page when there is none). */
+  function inBoard(name, tag) {
+    var boards = all("[" + BOARD + "]").filter(function (b) { return String(b.getAttribute(BOARD)).slice(0, 60) === name; });
+    var out = [];
+    (boards.length ? boards : [document.body]).forEach(function (root) {
+      if (tag === "*" || root.localName === tag) out.push(root);
+      out = out.concat(all(tag, root));
+    });
+    return out;
+  }
+  /**
+   * What stands round `el`, as the two 32 characters a quote keeps: the words before and after its own, or for a part without words what the nearest
+   * box round it says (the start and the end of it).
+   */
+  function surroundings(el) {
+    if (textOf(el)) {
+      var q = pins.quoteOf(el);
+      return [q.prefix, q.suffix];
+    }
+    var board = el.closest("[" + BOARD + "]");
+    for (var p = el.parentElement; p && el !== board; el = p, p = p.parentElement) {
+      var t = said(p);
+      if (t) return [t.length > 32 ? t.slice(0, 16) + t.slice(-16) : t, ""];
+      if (p === board) break;
+    }
+    return ["", ""];
+  }
+  // A part that had a double when it was described keeps a mark in its quote, which has no other room for it: one with words loses `exact`,
+  // one without words has a `suffix`.
+  function hadDouble(a) { return a.text ? !a.quote.exact : !!a.quote.suffix; }
+
   /** The element of `target` in the document as it is now (this version), or none. `screen` is read once by a caller that asks for many. */
   function here(target, screen) {
     var none = { el: null, how: "none" };
@@ -137,14 +169,23 @@ export function locateKit(window, document, pins) {
     var same = names.length > 0 && told === names.length;
     var text = textOf(el);
     var shape = shapeOf(el) === target.shape;
+    function twins(read) { return inBoard(target.board, el.localName).filter(function (e) { return shapeOf(e) === shapeOf(el) && read(textOf(e)) === read(text); }); }
+    var hit;
     // another declared screen: only what reads and is built exactly the same is the same thing (a title above the switched part)
-    if (other) return text && text === a.text && shape ? { el: el, how: how } : none;
-    if (text === a.text) return text || shape || same ? { el: el, how: how } : none;
+    if (other) hit = !!text && text === a.text && shape;
+    else if (text === a.text) hit = !!text || shape || same;
     // A redrawn list keeps the path and the shape and puts another row there, so different words are another element. Only its numbers may have ticked,
     // and only when nothing else of its shape in its board reads the same once the numbers are out ("Item 1" and "Item 2" do).
-    if (digits(text) !== digits(a.text) || !(shape || same)) return none;
-    var twins = all(el.localName).filter(function (e) { return boardName(e) === target.board && shapeOf(e) === shapeOf(el) && digits(textOf(e)) === digits(text); });
-    return twins.length === 1 ? { el: el, how: how } : none;
+    else hit = digits(text) === digits(a.text) && (shape || same) && twins(digits).length === 1;
+    if (!hit) return none;
+    // A sorted or shortened list puts another row's copy of it at the same path: where there is, or was, a double, what stands round it must be the same.
+    if (how === "path" && (hadDouble(a) || twins(String).length > 1)) {
+      if (screen === undefined) pins.forget();
+      var round = surroundings(el);
+      if (screen === undefined) pins.forget();
+      if (round[0] !== a.quote.prefix || (text ? round[1] !== a.quote.suffix : nameOf(el).slice(0, 80) !== target.name)) return none;
+    }
+    return { el: el, how: how };
   }
 
   /** `el` as a `Target` (P1.3), or null when it could not be found again: the edit is then refused. */
@@ -153,6 +194,13 @@ export function locateKit(window, document, pins) {
     var r = el.getBoundingClientRect();
     var a = pins.describe(el, r.left + r.width / 2, r.top + r.height / 2, true).anchor;
     var target = { anchor: a, name: nameOf(el).slice(0, 80), board: boardName(el), shape: shapeOf(el), screen: screenNow(), view: { w: window.innerWidth, h: window.innerHeight } };
+    var twin = inBoard(target.board, a.tag).some(function (e) {
+      return e !== el && showing(e) && (a.text ? textOf(e) === a.text : shapeOf(e) === target.shape);
+    });
+    if (!a.text) {
+      a.quote = { exact: "", prefix: surroundings(el)[0], suffix: twin ? "+" : "" };
+      pins.forget();
+    } else if (twin) a.quote = { exact: "", prefix: a.quote.prefix, suffix: a.quote.suffix };
     return here(target, target.screen).el === el ? target : null;
   }
 
@@ -170,40 +218,60 @@ export function locateKit(window, document, pins) {
       var marked = withId(keep);
       if (marked.length) return marked.length === 1 ? { el: marked[0], how: "id" } : none;
     }
+    // one of two alike that the next version removed leaves the other looking like it: a part that had a double is found by its id only
+    if (hadDouble(a)) return none;
     if (!a.text) {
+      // Nothing but its place tells a part without words: it must be alone of its shape in its board, and labelled as it was.
       var at = byPath(a.path);
-      if (!at || textOf(at) || shapeOf(at) !== target.shape || boardName(at) !== target.board || !showing(at)) return none;
-      // an exact copy right beside it is a second hit: which of the two it was can't be told
-      var copied = [at.previousElementSibling, at.nextElementSibling].some(function (s) { return s && s.outerHTML === at.outerHTML; });
-      return copied ? none : { el: at, how: "path" };
+      if (!at || textOf(at) || shapeOf(at) !== target.shape || boardName(at) !== target.board || !showing(at) || nameOf(at).slice(0, 80) !== target.name) return none;
+      var alike = inBoard(target.board, a.tag).filter(function (e) { return showing(e) && shapeOf(e) === target.shape; });
+      return alike.length === 1 ? { el: at, how: "path" } : none;
     }
-    var boards = all("[" + BOARD + "]").filter(function (b) { return String(b.getAttribute(BOARD)).slice(0, 60) === target.board; });
-    var roots = boards.length ? boards : [document.body];
     var asked = edits && edits.text ? collapse(edits.text.to).slice(0, 120) : null;
     var quote = a.quote;
     pins.forget();
     var hits = [];
-    roots.forEach(function (root) {
-      var list = all(a.tag, root);
-      if (root.localName === a.tag) list.unshift(root);
-      list.forEach(function (el) {
-        if (!showing(el)) return;
-        var text = textOf(el);
-        var said = !!text && (text === a.text || text === asked);
-        if (!said && !(quote.exact && collapse(el.textContent).indexOf(quote.exact) >= 0)) return;
-        var mine = pins.quoteOf(el);
-        var close = around(quote, mine) >= 0.8;
-        if (said || (close && mine.exact === quote.exact)) hits.push({ el: el, close: close });
-      });
+    inBoard(target.board, a.tag).forEach(function (el) {
+      if (!showing(el)) return;
+      var text = textOf(el);
+      var reads = !!text && (text === a.text || text === asked);
+      if (!reads && !(quote.exact && collapse(el.textContent).indexOf(quote.exact) >= 0)) return;
+      var mine = pins.quoteOf(el);
+      var close = around(quote, mine) >= 0.8;
+      if (reads || (close && mine.exact === quote.exact)) hits.push({ el: el, close: close });
     });
     pins.forget();
     if (hits.length !== 1) return none;
-    // One of two alike that the next version removed leaves the other as the only hit. It stands among other words: so for an element that was not
-    // asked to move, the words around it must still be alike. A Delete takes any hit: "still there" is the careful answer for it.
-    if (!hits[0].close && !(edits && (edits.place || edits.gone))) return none;
+    // One that stands among other words may be another of its kind. Only an element asked to move may, between the neighbours it was asked to have.
+    if (!hits[0].close && !(edits && edits.place && asAsked(hits[0].el, edits.place))) return none;
     return { el: hits[0].el, how: "quote" };
   }
 
-  return { describe: describe, ref: ref, findRef: findRef, sig: sig, nameOf: nameOf, here: here, next: next, screen: screenNow, showing: showing, asDelivered: function (wrap) { onDelivered = wrap; } };
+  /** `el` or, under it, the only child of an only child: a `Sig` is read from the part inside its wrappers. */
+  function reads(s, el) {
+    for (; el; el = el.children.length === 1 && !ownText(el) ? el.children[0] : null) {
+      var g = sig(el);
+      if (g.tag === s.tag && g.text === s.text && g.id === s.id) return true;
+    }
+    return false;
+  }
+  /** Whether `el` stands between the neighbours a move asked for (`order` is its container as previewed, `at` its own place in it), and one of them says which. */
+  function asAsked(el, place) {
+    var order = place.order;
+    if (!order || !order[place.at]) return false;
+    while (el.parentElement && !el.parentElement.hasAttribute(BOARD) && el.parentElement.children.length === 1 && !ownText(el.parentElement)) el = el.parentElement;
+    var told = false;
+    var sides = [[-1, "previousElementSibling"], [1, "nextElementSibling"]];
+    for (var i = 0; i < sides.length; i++) {
+      var want = order[place.at + sides[i][0]];
+      var n = el[sides[i][1]];
+      while (n && (/^(script|style|template|br|wbr|option|source)$/.test(n.localName) || !showing(n))) n = n[sides[i][1]];
+      if (!want ? n : !n || !reads(want, n)) return false;
+      if (want && (want.text || want.id)) told = true;
+    }
+    return told;
+  }
+
+  return { describe: describe, ref: ref, findRef: findRef, sig: sig, nameOf: nameOf, here: here, next: next, screen: screenNow, forget: function () { pins.forget(); }, showing: showing, asDelivered: function (wrap) { onDelivered = wrap; } };
 }
 /* eslint-enable */

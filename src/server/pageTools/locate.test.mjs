@@ -98,8 +98,8 @@ test("next: one of two alike removed leaves the other, which is not taken for it
   const find = old(`<span>web-preview running now</span><button class="go">Stop</button><span>test-runner is idle</span><button>Stop</button>`);
   const later = NEXT(`<span>test-runner is idle</span><button>Stop</button>`);
   assert.equal(find(later).how, "none");
-  // a Delete takes any hit: "it is still there" is the careful answer
-  assert.equal(find(later, { gone: true }).how, "quote");
+  assert.equal(find(later, { gone: true }).how, "none", "a correct Delete");
+  assert.equal(find(later, { place: {} }).how, "none", "a correct Move");
 });
 
 test("next: a hidden twin on another screen's part is not a second hit", () => {
@@ -115,4 +115,83 @@ test("next: something with no text is found only at the same path with the same 
   assert.equal(boot(NEXT(`<i class="go"></i>`)).locate.next(t, null).how, "none");
   assert.equal(boot(NEXT(`<b></b><span><i class="go dot"></i></span>`)).locate.next(t, null).how, "none");
   assert.equal(boot(NEXT(`<i class="go dot"></i><i class="go dot"></i>`)).locate.next(t, null).how, "none", "two alike");
+});
+
+// ---- look-alikes: rows, cards, parts without words
+
+const BOARD = (inner) => `<div data-manta-board="A"><h2>Sandboxes</h2>${inner}</div>`;
+/** The target of `pick` on `page`, then where it is on a later page: the element's own id there, or "none". */
+const later = (page, pick) => {
+  const f = boot(BOARD(page));
+  const target = f.locate.describe(f.document.querySelectorAll(pick)[0]);
+  return (next, edits = { size: { to: { w: 9 } } }) => {
+    const hit = boot(BOARD(next)).locate.next(target, edits, "chg_9f2c41d0aaaaaaaa").el;
+    return hit ? hit.getAttribute("data-is") || "hit" : "none";
+  };
+};
+const ROW = (name, extra = "") => `<li>${extra}<i class="dot" data-is="dot-${name}"></i><b>${name}</b><button data-is="stop-${name}">Stop</button></li>`;
+const LIST = (...names) => `<ul>${names.map((n) => ROW(n)).join("")}</ul>`;
+
+test("next: a part of a row is never matched to another row's, whether a row was added, removed or swapped", () => {
+  for (const [what, pick] of [["a wordless dot", ".dot"], ["a button", "button"]]) {
+    const find = later(LIST("web-preview", "test-runner"), pick);
+    assert.equal(find(LIST("new-one", "web-preview", "test-runner")), "none", `${what}: row added`);
+    assert.equal(find(LIST("test-runner")), "none", `${what}: its row removed`);
+    assert.equal(find(LIST("test-runner", "web-preview")), "none", `${what}: rows swapped`);
+    assert.equal(find(LIST("test-runner"), { gone: true }), "none", `${what}: deleted as asked`);
+  }
+  const wordless = later(LIST("web-preview"), ".dot");
+  assert.equal(wordless(LIST("web-preview")), "dot-web-preview", "alone of its shape: found");
+  assert.equal(wordless(LIST("new-one", "web-preview")), "none", "alone before, not any more");
+});
+
+test("next: two cards with the same boilerplate: the one that is left is not taken for the removed one", () => {
+  const card = (name) => `<div class="card"><h3>${name}</h3><p>Everything you need to get started today.</p><button data-is="${name}">Choose</button><p>Cancel any time, no card needed to try.</p></div>`;
+  const find = later(card("Basic") + card("Pro"), "button");
+  assert.equal(find(card("Pro")), "none");
+});
+
+test("next: a part without words is refused when its label is another one", () => {
+  const icon = (label) => `<button class="edit" aria-label="Rename ${label}" data-is="${label}"></button>`;
+  const find = later(icon("web-preview"), ".edit");
+  assert.equal(find(icon("web-preview")), "web-preview");
+  assert.equal(find(icon("test-runner")), "none");
+});
+
+test("next: a part that had a double is still found by the id it keeps", () => {
+  const find = later(LIST("web-preview", "test-runner"), "button");
+  assert.equal(find(`<a data-feedback="chg-9f2c41d0" data-is="kept">x</a>`), "kept");
+});
+
+test("next: an element moved as asked stands between the neighbours it was asked to have", () => {
+  const f = boot(BOARD(`<div class="bar"><span>Alpha words here</span><button>Go</button></div><div class="foot"><span>Left</span><span>Right</span></div>`));
+  const go = f.$("button");
+  const target = f.locate.describe(go);
+  f.$(".foot").insertBefore(go, f.$(".foot").lastElementChild);
+  const place = f.parts.placeOf(go);
+  const moved = (foot) => boot(BOARD(`<div class="bar"><span>Alpha words here</span></div><div class="foot">${foot}</div>`)).locate.next(target, { place }, "chg_0").how;
+  assert.equal(moved(`<span>Left</span><button>Go</button><span>Right</span>`), "quote");
+  assert.equal(moved(`<span>Left</span><span>Right</span><button>Go</button>`), "none", "somewhere else");
+});
+
+test("here: a row removed or sorted does not hand a preview to another row's part", () => {
+  for (const pick of [".dot", "button"]) {
+    const f = boot(BOARD(LIST("web-preview", "test-runner")));
+    const el = f.$(`li ${pick}`);
+    const target = f.locate.describe(el);
+    assert.equal(f.locate.here(target).el, el);
+    f.$("ul").innerHTML = ROW("test-runner") + ROW("web-preview");
+    assert.equal(f.locate.here(target).el, null, `${pick}: sorted`);
+    f.$("ul").innerHTML = ROW("test-runner");
+    assert.equal(f.locate.here(target).el, null, `${pick}: its row removed`);
+    f.$("ul").innerHTML = ROW("web-preview") + ROW("test-runner");
+    assert.equal(f.locate.here(target).el, f.$(`li ${pick}`), `${pick}: back`);
+  }
+});
+
+test("here: a double that appears later is held to its surroundings too", () => {
+  const f = boot(BOARD(`<p>web-preview</p><button>Stop</button>`));
+  const target = f.locate.describe(f.$("button"));
+  f.$("div").innerHTML = `<p>test-runner</p><button>Stop</button><p>web-preview</p><button>Stop</button>`;
+  assert.equal(f.locate.here(target).el, null);
 });

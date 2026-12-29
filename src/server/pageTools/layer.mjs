@@ -110,6 +110,8 @@ export function layerKit(window, document, locate) {
   function pass() {
     takeBack();
     var screen = locate.screen();
+    // the words of the page are read afresh, once for all the finds
+    locate.forget();
     var found = changes.map(function (c) {
       var el = c.edits && c.target ? locate.here(c.target, screen).el : null;
       var place = el && c.edits.place;
@@ -119,6 +121,7 @@ export function layerKit(window, document, locate) {
       if (into && place.to.before && !before) into = null;
       return { key: c.key, el: el, edits: c.edits, into: into, before: before };
     });
+    locate.forget();
     var here = found.filter(function (f) { return f.el; });
     here.filter(function (f) { return f.into; })
       .sort(function (a, b) { return a.edits.place.seq - b.edits.place.seq; })
