@@ -23,18 +23,18 @@ Read at `b1a60bc2`. Times are CET. **P** = measured, **I** = inferred. Read-only
 - **P** 13 subagents started 17:27-17:31. Their conversations hold 8-90 MB each; the later ones up to 127 MB. An ordinary one holds 1-5 MB. OpenCode's memory was 1.8 GB at 17:26 and 4.1 GB at 17:36.
 - **P** Since 17:00, 64 conversations under those two chats stored 2.5 GB. The largest single message is 16 MB.
 - **P** Memory swings between 2.5 and 5.7 GB within minutes: large data loaded and thrown away, not a steady climb.
-- **P** The write-ahead file doubled (562 to 1,108 MB) between 18:18 and 18:48. The history file, flat at 17.5 GB all day, grew to 19.2 GB by 23:45.
+- **P** The write-ahead file doubled (562 to 1,108 MB) between 18:18 and 18:48. The history file, flat at 17.5 GB until about 21:50, grew to 18.3 GB by 23:45.
 
 **Why the restart only partly helped (P).** It cleared the memory (4.6 to 1.7 GB), but new photo subagents ran at 21:43-22:16, 22:19-22:30 and 23:04-23:35. In the quiet gap at 22:40 the box was fast again.
 
-**Second phase, 19:40-21:20 (I).** CPU fell to 24-37% while OpenCode was blocked on disk in 40-70% of the recorder's dumps (3-20% typically before). Nine conversations with messages of 8-15 MB held memory at 4.6 GB, swap was full and 2.9 GB was available. Less room to cache a 17.5 GB history file means more disk reads.
+**Second phase, 19:40-21:20 (I).** CPU fell to 24-37% while OpenCode was blocked on disk in 40-70% of the recorder's dumps (6-34% in the hours before 17:20). Nine conversations with messages of 8-15 MB held memory at 4.6 GB, swap was full and 2.9 GB was available. Less room to cache a 17.5 GB history file means more disk reads.
 
 ## Other explanations
 | Idea | Verdict |
 |---|---|
 | Number of requests | Ruled out as the trigger: fast at 1,000 a minute, slow at 74 |
 | Leak that grows with uptime | Ruled out: fast for 40 h, fast again at 19:00 in the same process, slow within an hour of a restart |
-| Swap | Not the trigger: swap was as full on 25-27 Dec with health checks at 3-10 ms median. Worsens phase two |
+| Swap | Not the trigger: swap was as full on 25 Dec with health checks at 3-5 ms median. Worsens phase two |
 | Audit pilot's Postgres | Not the trigger: it was blocked on disk as often before 17:20. Likely worsens phase two |
 | history-archive | A victim: its median delete went from about 0.09 s to 1.5 s |
 
