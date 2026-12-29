@@ -16,7 +16,7 @@ import {
   findLast,
   readSavedMode,
   writeSavedMode,
-  modelFromChoice,
+  effectiveModel,
   resolveAgentMentions,
   readPromptHistory,
   appendPromptHistory,
@@ -289,24 +289,20 @@ describe("sessionSelectionFromRecord (BET-1281) — box record → ModelSelectio
   });
 });
 
-describe("resolveSessionChoice (BET-1281) — box sessions + Auto flag → three-state choice", () => {
+describe("resolveSessionChoice (BET-1281) — box sessions → choice", () => {
   const sessions = {
     s1: { providerID: "anthropic", modelID: "claude-sonnet-4-6", updatedAt: 1 },
   };
 
-  it("Auto flag wins → { kind: 'auto' } even with a box record present", () => {
-    expect(resolveSessionChoice(sessions, "s1", true)).toEqual({ kind: "auto" });
-  });
-
   it("a present + valid record → { kind: 'model' }", () => {
-    expect(resolveSessionChoice(sessions, "s1", false)).toEqual({
+    expect(resolveSessionChoice(sessions, "s1")).toEqual({
       kind: "model",
       model: { providerID: "anthropic", modelID: "claude-sonnet-4-6" },
     });
   });
 
   it("absence (no record) → { kind: 'server-default' }", () => {
-    expect(resolveSessionChoice(sessions, "s2", false)).toEqual({ kind: "server-default" });
+    expect(resolveSessionChoice(sessions, "s2")).toEqual({ kind: "server-default" });
   });
 });
 
@@ -348,7 +344,7 @@ describe("parseOldModelPrefs / collectOldModelPrefs (BET-1281 migration)", () =>
     expect(parseOldModelPrefs("manta:chat:sess-1:model", null)).toBeNull();
   });
 
-  it("collectOldModelPrefs builds sessions + auto lists, skipping malformed", () => {
+  it("collectOldModelPrefs builds the sessions to seed, skipping the retired 'auto' and malformed values", () => {
     const getEntry = (k: string): string | null =>
       ({
         "manta:chat:s1:model": JSON.stringify({ providerID: "anthropic", modelID: "claude-sonnet-4-6" }),
@@ -364,7 +360,6 @@ describe("parseOldModelPrefs / collectOldModelPrefs (BET-1281 migration)", () =>
     ]);
     expect(collected).not.toBeNull();
     expect(collected!.sessions).toEqual({ s1: { providerID: "anthropic", modelID: "claude-sonnet-4-6" } });
-    expect(collected!.auto).toEqual(["s2"]);
   });
 
   it("collectOldModelPrefs returns null when nothing parseable was found", () => {
@@ -373,22 +368,27 @@ describe("parseOldModelPrefs / collectOldModelPrefs (BET-1281 migration)", () =>
   });
 });
 
-describe("modelFromChoice (BET-1248 seed derivation)", () => {
-  const sel = { providerID: "anthropic", modelID: "claude-sonnet-4-6" };
-  const server = { providerID: "anthropic", modelID: "claude-opus-4-7" };
+describe("effectiveModel (the model a chat shows and sends)", () => {
+  const saved = { providerID: "anthropic", modelID: "claude-sonnet-4-6" };
+  const last = { providerID: "openai", modelID: "gpt-6" };
+  const fallback = { providerID: "anthropic", modelID: "claude-opus-4-7", variant: "high" };
+  const none = { kind: "server-default" } as const;
 
-  it("{kind:'model'} → the explicit model (default ignored)", () => {
-    expect(modelFromChoice({ kind: "model", model: sel }, server)).toEqual(sel);
+  it("a saved choice wins", () => {
+    expect(effectiveModel({ kind: "model", model: saved }, last, fallback)).toEqual(saved);
   });
-
-  it("{kind:'server-default'} → the global default, or null when none", () => {
-    expect(modelFromChoice({ kind: "server-default" }, server)).toEqual(server);
-    expect(modelFromChoice({ kind: "server-default" }, null)).toBeNull();
+  it("with none, the model that last answered, not the default", () => {
+    expect(effectiveModel(none, last, fallback)).toEqual(last);
   });
-
-  it("{kind:'auto'} → null (the routed pick is applied once a turn resolves)", () => {
-    expect(modelFromChoice({ kind: "auto" }, server)).toBeNull();
-    expect(modelFromChoice({ kind: "auto" }, null)).toBeNull();
+  it("sends none while what last answered isn't known", () => {
+    expect(effectiveModel(none, undefined, fallback)).toBeNull();
+  });
+  it("a chat with no reply takes the fallback, or none", () => {
+    expect(effectiveModel(none, null, fallback)).toEqual(fallback);
+    expect(effectiveModel(none, null, null)).toBeNull();
+  });
+  it("keeps the fallback's effort when the last reply ran on the same model", () => {
+    expect(effectiveModel(none, { providerID: "anthropic", modelID: "claude-opus-4-7" }, fallback)).toEqual(fallback);
   });
 });
 
