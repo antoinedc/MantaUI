@@ -24,6 +24,9 @@ const STALE = "Not saved: the providers changed since you opened this. This is t
 const STALE_UNREAD = "Not saved: the providers changed since you opened this, and the current list couldn't be read. Reopen this page to see it.";
 const UNREAD = "Saved, but the models below couldn't be read again. They update when you reopen this page.";
 
+// the design's second-line and explanation text
+const HELP = "text-[12.5px] leading-[1.5] text-text-faint";
+
 type Load = { kind: "loading" } | { kind: "older" } | { kind: "error"; message: string } | { kind: "ok" };
 type Notice = { tone: "ok" | "error"; text: string } | null;
 
@@ -233,7 +236,7 @@ export function ProviderOrderCard({ budget }: { budget: ReactNode }) {
   } else if (none) {
     groups = (
       <GroupCard key="order">
-        <p className="text-meta text-text-faint">{NONE}</p>
+        <p className={HELP}>{NONE}</p>
       </GroupCard>
     );
   } else if (load.kind === "ok" && data) {
@@ -241,10 +244,10 @@ export function ProviderOrderCard({ budget }: { budget: ReactNode }) {
     groups = [
       <GroupCard key="order" title="Provider order">
         <div className="grid gap-1">
-          <p className="m-0 max-w-[68ch] text-meta text-text-faint">
+          <p className={`m-0 max-w-[68ch] ${HELP}`}>
             For each job, Manta uses the first provider in your list with a model of the right size. If none has one, it uses the next stronger model available.
           </p>
-          <p className="m-0 max-w-[68ch] text-body text-text">Your chats, tasks, agents and routines keep their own model, whatever the order.</p>
+          <p className="m-0 max-w-[68ch] text-[13.5px] text-text">Your chats, tasks, agents and routines keep their own model, whatever the order.</p>
         </div>
         <ol ref={listEl} className="wm-order m-0" aria-label="Provider order" aria-busy={busy || undefined}>
           {providers.map((p, i) => {
@@ -260,10 +263,10 @@ export function ProviderOrderCard({ budget }: { budget: ReactNode }) {
                     <span className="min-w-0 break-words">{p.name}</span>
                     {skip && <StatePill tone={skip.tone}>{skip.words}</StatePill>}
                   </div>
-                  {second && <p className="m-0 text-meta text-text-faint">{second}</p>}
+                  {second && <p className={`m-0 ${HELP}`}>{second}</p>}
                 </div>
                 {providers.length > 1 && (
-                  <div className="flex gap-1">
+                  <div className="flex gap-1 [&_button:disabled]:opacity-40">
                     <IconButton label={`Move ${p.name} up`} icon={<ArrowUp />} disabled={busy || i === 0} onClick={() => void move(p, -1)} hook="manta-order-move-up" />
                     <IconButton label={`Move ${p.name} down`} icon={<ArrowDown />} disabled={busy || i === providers.length - 1} onClick={() => void move(p, 1)} hook="manta-order-move-down" />
                   </div>
@@ -273,10 +276,10 @@ export function ProviderOrderCard({ budget }: { budget: ReactNode }) {
           })}
         </ol>
         <div>
-          <p role="status" data-testid="provider-order-notice" data-tone={notice?.tone} className={`m-0 text-meta ${notice?.tone === "error" ? "text-danger" : "text-ok"}`}>
+          <p role="status" data-testid="provider-order-notice" data-tone={notice?.tone} className={`m-0 text-[12.5px] ${notice?.tone === "error" ? "text-danger" : "text-ok"}`}>
             {notice?.text}
           </p>
-          <p className="m-0 text-meta text-text-faint">
+          <p className={`m-0 ${HELP}`}>
             {providers.length === 1
               ? "Only one provider is connected, so there is nothing to put in order."
               : custom
@@ -293,9 +296,9 @@ export function ProviderOrderCard({ budget }: { budget: ReactNode }) {
           {grouped(work, providers).map(([key, g]) => (
             <li key={key}>
               {g.model ? (
-                <div className="min-w-0 break-words font-medium">
+                <div className="min-w-0 break-words font-[550]">
                   {g.model.name}
-                  <span className="block text-meta font-normal text-text-faint">{providers.find((p) => p.id === g.model!.providerID)?.name ?? g.model.providerID}</span>
+                  <span className={`block font-normal ${HELP}`}>{providers.find((p) => p.id === g.model!.providerID)?.name ?? g.model.providerID}</span>
                 </div>
               ) : (
                 <StatePill tone="warn">No model now</StatePill>
@@ -305,11 +308,11 @@ export function ProviderOrderCard({ budget }: { budget: ReactNode }) {
                   <li key={w.id}>{w.name}</li>
                 ))}
               </ul>
-              {g.why && <p className="wm-use-why m-0 text-meta text-text-faint">{g.why}</p>}
+              {g.why && <p className={`wm-use-why m-0 ${HELP}`}>{g.why}</p>}
             </li>
           ))}
         </ul>
-        <p className="text-meta text-text-faint">Titles, handoffs and summaries use the Summary model, set under Models.</p>
+        <p className={HELP}>Titles, handoffs and summaries use the Summary model, set under Models.</p>
       </GroupCard>,
     ];
   }

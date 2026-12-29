@@ -975,6 +975,8 @@
 :root .wm-set .wm-use > li {
   background: var(--card);
   min-width: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
 }
 :root .wm-set .wm-order > li {
   padding: 12px 18px;
