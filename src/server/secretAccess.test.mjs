@@ -89,6 +89,7 @@ async function box(t, { secrets = [], workspaces = WORKSPACES, config = { projec
     store,
     keys: async (sessionID, opts) => (await access.list({ sessionID, ...opts })).map((m) => m.key),
     /** The value `key` resolves to for this session (read from the file it was handed), or null when refused. */
+    sessionsOf: sessions,
     value: async (sessionID, key, opts) => {
       const res = await access.provide({ key, sessionID, ...opts });
       return res.ok ? readFile(res.path, "utf8") : null;
@@ -705,5 +706,37 @@ test("the files a task is given at launch are the paths secret_provide then hand
       const path = given.find((p) => p.endsWith(`/${key}`));
       assert.equal(res.ok ? res.path : null, path ? join(b.dir, path) : null, `${how}: ${key}`);
     }
+  }
+});
+
+test("what a command may open: shared, its project's, and what the conversations above it were handed", async (t) => {
+  const own = (sessionID, key) => ({ id: `${sessionID}:${key}`, key, value: "v", scope: "session", sessionID, project: null, hint: "", updatedAt: 1 });
+  const b = await box(t, { secrets: [shared("EVERY", "v"), own("ses_side", "PARENT"), own("ses_sub", "MINE"), own("ses_harbor_side", "THEIRS"), own("ses_task", "TASKS")] });
+  await save(b.access, "ses_side", "ORCHARD_KEY", "v");
+  await save(b.access, "ses_harbor_side", "HARBOR_KEY", "v");
+  const project = `projects/${ORCHARD}/ORCHARD_KEY`;
+  const lock = async (sid) => {
+    const res = await b.access.lockFiles(sid);
+    assert.equal(res.checked, true, sid);
+    return res.files.sort();
+  };
+  assert.deepEqual(await lock("ses_side"), ["EVERY", project, "sessions/ses_side/PARENT"]);
+  assert.deepEqual(await lock("ses_sub"), ["EVERY", project, "sessions/ses_side/PARENT", "sessions/ses_sub/MINE"]);
+  // a task is where the chain stops: its parent chat's conversation secrets stay the chat's
+  b.sessionsOf.ses_task.parentID = "ses_side";
+  assert.ok(!(await lock("ses_task")).includes("sessions/ses_side/PARENT"));
+  delete b.sessionsOf.ses_task.parentID;
+  assert.deepEqual(await lock(""), ["EVERY"]);
+  assert.deepEqual(await b.access.lockFiles("ses_unknown"), { checked: false, shared: ["EVERY"], files: ["EVERY"] });
+});
+
+test("what a command of a handed-off task may open: the copies its secret_provide wrote, not the project's own files", async (t) => {
+  const b = await box(t, { secrets: MIXED(), tasks: { ses_job: task("ses_job", ORCHARD) }, sessions: { ...SESSIONS, ses_job: { directory: "/w/orchard-job", slug: ORCHARD, job: true }, ses_helper: { directory: "/w/orchard-job", slug: ORCHARD, parentID: "ses_job" } } });
+  const given = await b.access.provide({ key: "TOKEN", sessionID: "ses_job" });
+  assert.equal(given.path, join(b.dir, "sessions", "ses_job", ".project", "TOKEN"));
+  for (const sid of ["ses_job", "ses_helper"]) {
+    const res = await b.access.lockFiles(sid);
+    assert.equal(res.checked, true, sid);
+    assert.ok(res.files.includes("sessions/ses_job/.project/TOKEN"), `${sid}: ${res.files}`);
   }
 });

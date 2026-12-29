@@ -140,7 +140,7 @@ function mixedCase(s: string): string {
 
 // A reseller alias for a model would, in production, carry that model's OWN
 // declared facts (context / output / input modalities) on the endpoint — the
-// mechanism is fed exactly those by `routingServices` and `modelIdentity`.
+// mechanism is fed exactly those by its live callers.
 // Pass the source entry's own facts when scoring the corpus so layer-4
 // corroboration runs as it would against a live provider: this is what lets a
 // decorated alias of a multi-candidate family resolve uniquely to its source.

@@ -5,6 +5,8 @@ import { continueJob } from "../delegate.mjs";
 import { createHandedActions } from "../work/handedActions.mjs";
 import { jobStoreFakes, listProjectsFake, windowFakes, timelineFakes, worldMaps } from "./delegateWorldFakes.mjs";
 
+/** The box's default model: what a round whose record and session name none runs on. */
+export const DEFAULT_MODEL = { providerID: "anthropic", modelID: "claude-haiku-4-5" };
 export const T0 = 1_700_000_000_000;
 export const PARENT = "ses_parent";
 export const REPO = "/repo";
@@ -29,6 +31,7 @@ export function roundWorld(over = {}, { jobs: seeded = null, folders: more = [],
   const state = { now: T0 };
   const folders = new Set(["/wt/fix-the-parser", ...more]);
   const deps = {
+    configGet: async () => ({ defaultModel: DEFAULT_MODEL }),
     getWindowOption: async () => "job", sleep: async () => {}, ...jobStoreFakes({ jobs, state }),
     listProjects: listProjectsFake({ windows, cwd: REPO }),
     newWindow: async (i) => { calls.window.push(i); windows.push({ index: 7, opencodeSessionId: i.existingSessionId, paneCurrentPath: i.cwd }); return { sessionId: i.existingSessionId, windowIndex: 7 }; },

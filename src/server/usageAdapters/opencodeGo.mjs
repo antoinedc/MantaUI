@@ -60,7 +60,7 @@ export const opencodeGoAdapter = {
   // Has plan windows (5 h, weekly, monthly): the budget reserve applies.
   windowed: true,
   // A 401 / 403 on the usage call is reported to the provider's account health (the
-  // Accounts row and Auto read it), and a good reading clears it. Go only: Kimi's
+  // Accounts row and launches read it), and a good reading clears it. Go only: Kimi's
   // usage endpoint is a separate web API whose 403 does not mean its models refuse.
   reportsHealth: true,
 

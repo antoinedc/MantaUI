@@ -19,11 +19,48 @@
 import { rankSummaryModels, searchSummaryCandidates, shortlist, publicCandidate, SUMMARY_SEARCH_MAX } from "../shared/summaryModel.mjs";
 import { readModalities } from "../shared/modelGuide.mjs";
 import { resolveListPrice } from "./optimizer/prices.mjs";
-import { buildBenchmarkField } from "./routingServices.mjs";
 
 const keyOf = (providerID, modelID) => `${providerID}/${modelID}`;
 const isStr = (v) => typeof v === "string" && v !== "";
 const MAX_CAS_ATTEMPTS = 3;
+const finite = (v) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+
+// The percentile ranking helper the quality gate needs. A benchmark
+// score is ranked against the SAME benchmark's score on every model the box
+// can currently see (the provider-agnostic catalogue). Returns null when the
+// benchmark is not observed anywhere — meaning modelQuality falls through to
+// family/structural, never a bogus 0.
+export function buildBenchmarkField(catalogIndex) {
+  const all =
+    catalogIndex && typeof catalogIndex.allModels === "function" ? catalogIndex.allModels() : [];
+  const field = new Map(); // benchmark name -> sorted scores
+  for (const e of Array.isArray(all) ? all : []) {
+    const bms = Array.isArray(e?.benchmarks) ? e.benchmarks : [];
+    for (const b of bms) {
+      if (!b || typeof b?.name !== "string") continue;
+      const s = finite(b?.score);
+      if (!field.has(b.name)) field.set(b.name, []);
+      field.get(b.name).push(s);
+    }
+  }
+  for (const scores of field.values()) scores.sort((a, b) => a - b);
+  return {
+    benchmarkPercentile(name, score) {
+      const scores = field.get(name);
+      if (!Array.isArray(scores) || scores.length === 0) return null;
+      const s = finite(score);
+      // Midrank percentile: half of the ties count below. A model at the field
+      // median ranks 0.5, exactly where the ≤/≥ ties are ambiguous.
+      let below = 0;
+      let equal = 0;
+      for (const x of scores) {
+        if (x < s) below++;
+        else if (x === s) equal++;
+      }
+      return (below + 0.5 * equal) / scores.length;
+    },
+  };
+}
 
 export const REASON_OPTED_OUT = "Off. Handoffs, titles and remembered instructions use each conversation's own model.";
 export const REASON_UNKNOWN = "Couldn't read the connected models just now, so nothing was changed.";

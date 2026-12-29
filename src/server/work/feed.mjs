@@ -46,7 +46,7 @@ const durationOf = (startedAt, endedAt) => (startedAt != null && endedAt != null
 const compact = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null));
 /** A run's status as a person reads it: a lost run (the box lost its record) is shown as stopped. */
 const statusOf = (s) => (s === "done" || s === "failed" ? s : "stopped");
-/** `true` when Auto routed the run (a column set at launch), else absent: a model the caller named, or one nobody recorded, says nothing. */
+/** History: `true` when the run's launch named no model (a column set at launch), else absent: a model the caller named, or one nobody recorded, says nothing. */
 const autoOf = (r) => (r.auto_routed === 1 ? true : null);
 
 function createMemo({ versionOf, now, ttl = CACHE_MS, max = CACHE_ENTRIES }) {
@@ -120,7 +120,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
       .slice(0, NOW_MAX)
       .map(({ first: r, runs }) => ({
         itemId: r.item_id, number: r.number ?? null, title: r.item_title ?? r.run_title, runs,
-        agent: r.agent ?? null, agentName: r.agent_name ?? null, model: r.model ?? null, ...(autoOf(r) ? { auto: true } : {}), // the model that ran, once known; null = not known yet (Auto); `auto`: Auto routed it
+        agent: r.agent ?? null, agentName: r.agent_name ?? null, model: r.model ?? null, ...(autoOf(r) ? { auto: true } : {}), // the model that ran, once known; null = not known yet; `auto`: its launch named none (history)
         startedAt: r.started_at ?? r.created_at, line: null, step: stepOf(r.item_id), jobId: r.job_id, sessionId: r.session_id ?? null,
       }));
   }

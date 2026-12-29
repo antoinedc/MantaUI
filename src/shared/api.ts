@@ -34,9 +34,6 @@ import type {
   ModelsTableResult,
   ModelsWriteReply,
   ModelsPickerResult,
-  UnidentifiedList,
-  ModelsDeclareInput,
-  ModelsDeclareReply,
   ModelsSetPriceInput,
   ModelsSetPriceReply,
   UsageResumeView,
@@ -287,57 +284,8 @@ export type ReclaimStatus = {
 export type ReclaimResult = { ok: true; freedBytes: number } | { ok: false; error: string };
 
 type PromptModel = { providerID: string; modelID: string; variant?: string };
-// BET-1244: the generic, read-only routing decision (`routing:choose`) — the
-// routing decision carries no `incumbent` but adds
-// `alternatives` (the next-best candidates a surface can offer). `model` stays
-// null on routing-off / no-survivors / failure; `changed` is false whenever no
-// substitution is offered. Never throws: on an internal failure the server
-// returns the incumbent unchanged with reason "routing unavailable".
-type RoutingChooseDecision = {
-  // BET-1535 (S3): the discriminated verdict. "selected" — a healthy model
-  // qualified. "no-healthy-endpoint" — routing was active, nothing healthy
-  // survived, and the incumbent fallback is itself health-excluded (I1) or
-  // health is why nothing survived (I2): `model` is null, `excluded` names the
-  // dead endpoints, and the caller must NOT fall through to the provider
-  // default. "unrouted" — off-path / routing inactive / ordinary no-candidate
-  // fallback (the incumbent rides in `model`, as always).
-  kind?: "selected" | "no-healthy-endpoint" | "unrouted";
-  // no-healthy-endpoint only: the endpoint keys ("providerID/modelID") the
-  // router knows are excluded.
-  excluded?: string[];
-  // WS11 D4 (K3): the banner copy for a no-healthy-endpoint verdict, worded by
-  // the box from the router's structured per-key states. Absent on an older box.
-  copy?: string;
-  // BET-1537 (W9): WHY each excluded key is excluded — the raw endpoint
-  // register state and provider facade state per key (structured; the
-  // renderer's shared endpoint/provider labels do the words). A key missing
-  // here, or with both states null, is still named in `excluded` without a
-  // reason.
-  excludedWhy?: Record<string, { endpoint: string | null; provider: string | null }>;
-  model: PromptModel | null;
-  reason: string;
-  alternatives: PromptModel[];
-  changed: boolean;
-  // BET-1270 6e: the box's facts about the incumbent the caller sent, returned
-  // on the SAME round trip so the renderer holds no health/eligibility state of
-  // its own. `incumbentHealthy` is false when the incumbent's provider is
-  // excluded or failing; `incumbentStillEligible` is the router's completeness
-  // gate (autoEligibility).
-  incumbentHealthy: boolean;
-  incumbentStillEligible: boolean;
-  // Optimizer P2.3 (BET-1345): the server-priced numbers for the rewarm
-  // hysteresis. `savingsPerTurn` is the winner's assessed $ saving over the
-  // incumbent (null when the incumbent didn't survive routing — the switch was
-  // forced anyway); `rewarmCost` is the $ to re-warm the winner's cache prefix
-  // (null when the write rate is unknown). `trace.target.eco` drives the
-  // Auto-row "Eco" label.
-  savingsPerTurn: number | null;
-  rewarmCost: number | null;
-  trace: { target?: { eco?: number } } | null;
-};
 // BET-1249: a provider-agnostic catalogue entry as served by
-// `opencode:model-catalog` (models.dev view). Consumed by the renderer's
-// "Models we couldn't identify" block for identity + typeahead.
+// `opencode:model-catalog` (models.dev view).
 export type ModelCatalogEntry = {
   id?: string;
   name?: string;
@@ -1164,26 +1112,6 @@ export interface Api {
 
   // Model picker.
   opencodeModels(): Promise<OpencodeModel[]>;
-  // BET-1244: the read-only, side-effect-free routing decision for either
-  // surface ("main" | "sub"), resolved by the SAME decision core the subagent
-  // path uses. No state is written and no prompt is sent. Never throws — on
-  // any internal failure it returns the incumbent unchanged with reason
-  // "routing unavailable", alternatives empty, changed false.
-  routingChoose(input: {
-    sessionId: string;
-    directory: string;
-    agent: string;
-    surface: "main" | "sub";
-    // The real conversation size. Absent when the caller had no token reading
-    // yet — an absent value is a caller bug and the headroom check skips
-    // (BET-1267 3b); it is never silently defaulted to 0.
-    contextTokens?: number;
-    needs?: { tools?: boolean; image?: boolean; pdf?: boolean };
-    incumbent: PromptModel | null;
-    // Optimizer P2.3 (BET-1345): the cached prefix size the renderer already
-    // holds (latestTokensRef.cache.read), so the BOX can price the rewarm cost.
-    cachedPrefixTokens?: number;
-  }): Promise<RoutingChooseDecision>;
   // BET-1244: the Accounts "Try again" action — clears the out-of-credit
   // evidence-only flag for a provider, delegated to server-side provider
   // health (supported providers re-read their meter; custom providers clear
@@ -1199,7 +1127,7 @@ export interface Api {
   // register detail keyed "providerID/modelID" (the resolved state, the
   // rate-limit deadline, and the last failure's reason — what the custom
   // rows and the Models list badges render). Never throws; both maps empty
-  // when health isn't wired on the box (routing inert).
+  // when health isn't wired on the box.
   accountHealth(): Promise<{
     // `hold` (#108): present only while the provider's whole plan is held until a
     // stated reset (a "weekly limit reached" refusal); `window` is the limit it named.
@@ -1266,10 +1194,8 @@ export interface Api {
   // No-op on the preload bridge and on demoApi (Proxy fallback).
   onAccountsUpdated(cb: (payload: AccountsUpdatedPayload) => void): () => void;
   onAccountsMoved(cb: (payload: AccountsMovedPayload) => void): () => void;
-  // BET-1249: the provider-agnostic model catalogue for the "Models we
-  // couldn't identify" block — resolve opaque endpoint ids and typeahead over
-  // every known model. `supported:false` when the box has no catalogue yet
-  // (never thrown). Entries are the same shape modelIdentity consumes.
+  // BET-1249: the provider-agnostic model catalogue. `supported:false` when the
+  // box has no catalogue yet (never thrown).
   opencodeModelCatalog(): Promise<{
     supported: boolean;
     size: number;
@@ -1404,8 +1330,6 @@ export interface Api {
     key: string;
     fields: { name?: string; description?: string; context?: string };
   }): Promise<ModelsWriteReply>;
-  modelsUnidentified(): Promise<UnidentifiedList>;
-  modelsDeclare(input: ModelsDeclareInput): Promise<ModelsDeclareReply>;
   modelsSetPrice(input: ModelsSetPriceInput): Promise<ModelsSetPriceReply>;
   onModelsUpdated(cb: (payload: Record<string, never>) => void): () => void;
 

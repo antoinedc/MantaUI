@@ -70,7 +70,7 @@ test("a saved field is an applied change record by the user's own click, origin 
   }
 });
 
-test("name, use it when, not for and model save; an empty routing line or Auto clears the key", async () => {
+test("name, use it when, not for and model save; an empty routing line clears the key, a model is never cleared", async () => {
   const f = await fixture();
   try {
     await f.engine.init();
@@ -81,13 +81,12 @@ test("name, use it when, not for and model save; an empty routing line or Auto c
     let meta = parseAgentMd(await f.file("dev")).meta;
     assert.deepEqual([meta.name, meta.useWhen, meta.notFor, meta.model], ["Developer", "Code changes in this project.", "Reviews that change nothing.", "openai/gpt-6-sol"]);
     assert.equal((await f.engine.settingsSet({ slug: "dev", field: "notFor", value: "" })).outcome, "saved");
-    assert.equal((await f.engine.settingsSet({ slug: "dev", field: "model", value: null })).outcome, "saved", "Auto");
+    assert.equal((await f.engine.settingsSet({ slug: "dev", field: "model", value: null })).outcome, "unchanged", "an older client's \"no model\" keeps it");
     const text = await f.file("dev");
     meta = parseAgentMd(text).meta;
     assert.equal(meta.notFor ?? null, null);
-    assert.equal(meta.model ?? null, null);
+    assert.equal(meta.model, "openai/gpt-6-sol");
     assert.doesNotMatch(text, /not_for:/);
-    assert.doesNotMatch(text, /^model:/m);
     assert.equal((await f.engine.list()).find((a) => a.slug === "dev").name, "Developer", "the list reads the new name");
   } finally {
     await f.cleanup();
@@ -256,8 +255,6 @@ test("a model change keeps the effort the new model offers, else clears it; undo
     await f.engine.undo(change.id);
     const back = await metaOf(f);
     assert.deepEqual([back.model, back.effort], ["openai/gpt-6-sol-fast", "medium"]);
-    await set(f, "model", null);
-    assert.equal((await metaOf(f)).effort, undefined, "Auto has no effort");
   } finally {
     await f.cleanup();
   }

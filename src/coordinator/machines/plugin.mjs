@@ -107,7 +107,7 @@ export function createPlugin({ core, store, gateway, config, provider, listWith,
       return Promise.race([paused, new Promise((resolve) => (timer = setTimeout(resolve, PAUSE_WAIT_MS, {})))]).finally(() => clearTimeout(timer));
     },
     /** → false when there is no running machine for that run. */
-    login: ({ key, token }) => machines.login(key, { token }),
+    login: ({ key, ...login }) => machines.login(key, login),
     /** The branch was merged or dropped. */
     remove: (runKey) => machines.remove(runKey),
     settings: (next) => void (settings = next),

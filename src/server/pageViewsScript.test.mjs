@@ -147,6 +147,26 @@ test("a press says only what a person can see: done, already, not done, changed 
   assert.equal(await press("density", "not-listed"), "nothing");
 });
 
+test("an action is pressed only on a marked button without a value that is enabled and in sight; a named result counts only with no other result of its choice showing", async () => {
+  const f = boot();
+  const kit = viewsKit(f.window, f.window.document);
+  const act = (name, shows) => new Promise((r) => kit.act({ name, shows }, VIEWS, r));
+  assert.equal(await act("start", ""), "changed");
+  assert.equal(f.$("count").textContent, "1");
+  assert.equal(await act("start", "s-ok"), "already", "nothing more is pressed");
+  assert.equal(f.$("count").textContent, "1");
+  assert.equal(await act("start", "s-full"), "not-done");
+  // both results of the choice showing is not the screen that was asked for
+  f.window.document.querySelector('[data-result="s-full"]').classList.remove("off");
+  assert.equal(await act("start", "s-full"), "not-done");
+  assert.equal(await act("density", ""), "nothing", "a choice's button is not an action");
+  f.$("start").disabled = true;
+  assert.equal(await act("start", ""), "nothing");
+  f.$("start").disabled = false;
+  f.$("start").style.display = "none";
+  assert.equal(await act("start", ""), "nothing");
+});
+
 test("a screen nobody can see is not reported on the control's word", () => {
   const f = boot();
   for (const s of f.window.document.querySelectorAll("section")) s.classList.add("off");

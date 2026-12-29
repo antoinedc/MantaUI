@@ -1494,6 +1494,14 @@ main() {
       || warn "write-ingress failed (see /tmp/manta-ingress.err) — \`manta pair\` will fall back to public-default connect block."
   fi
 
+  # The folder beside the home where the server moves secret files, out of reach of agents' commands
+  # (src/server/secretsMove.mjs). The server makes it itself where sudo asks no password; here the installer's own rights are used.
+  if [ "$DRY_RUN" != "1" ] && [ "${IS_MACOS:-0}" != "1" ] && [ "${SUDO_STRATEGY:-none}" != "none" ]; then
+    SECRETS_BESIDE="$(dirname "$HOME")/.manta-$(id -un)"
+    [ -d "$SECRETS_BESIDE" ] || sudo_priv install -d -m 700 -o "$(id -u)" -g "$(id -g)" "$SECRETS_BESIDE" \
+      || warn "could not create $SECRETS_BESIDE: agents' commands can still read saved secrets (see the server log)"
+  fi
+
   UNIT_SRC="$MANTA_HOME/scripts/systemd/manta-server.service"
   [ -f "$UNIT_SRC" ] || die "missing systemd template: $UNIT_SRC"
 

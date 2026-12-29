@@ -255,6 +255,15 @@ if [ -x "$NODE_CMD" ] && [ -f "$MANTA_HOME/src/server/compactionRecent.mjs" ]; t
     || { RECENT_FIX=""; warn "self-update: could not locate the OpenCode history file, so compacted chats are not prepared for a rollback"; }
 fi
 
+# --- The installed command launcher ------------------------------------------
+# A release without src/server/secretsMove.mjs writes its files at the old paths, so the launcher installed beside the home must
+# go: the next update then takes those files as they are. Where it is, is read NOW: an older release can't say.
+LAUNCHER=""
+if [ -f "$MANTA_HOME/src/server/secretsMove.mjs" ]; then
+  LAUNCHER="$("$NODE_CMD" --input-type=module -e 'const m = await import(process.argv[1]); process.stdout.write(m.launcherPath());' "$MANTA_HOME/src/server/secretsMove.mjs")" \
+    || die "self-update: could not locate the installed command launcher"
+fi
+
 echo "MANTA_PROGRESS 3/7 Downloading update"
 if [ "$INSTALL_KIND" = "git" ]; then
   # A git checkout has no vendored runtime under version control — the box runs
@@ -663,6 +672,11 @@ wait_server_healthy() {
   warn "self-update: server did not become healthy at $url after ${attempts}s"
   die "server did not become healthy after the update — re-run install.sh to restore a matching prebuilt tree"
 }
+
+# Decided by the source now on disk, not by the built launcher: in a git checkout that file is not tracked. Only the launcher goes.
+if [ -n "$LAUNCHER" ] && [ ! -f "$MANTA_HOME/src/server/secretsMove.mjs" ]; then
+  rm -f "$LAUNCHER" || die "self-update: could not remove $LAUNCHER"
+fi
 
 case "$(opencode_restart_plan "$PAYLOAD_REPLACED" "$OPENCODE_CHANGED" "$PLUGINS_CHANGED" "$MIGRATION_NEEDED")" in
   both)

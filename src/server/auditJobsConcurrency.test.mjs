@@ -141,7 +141,7 @@ test("concurrent delegate starts never exceed DEFAULT_MAX_RUNNING_JOBS", async (
 
   const N = DEFAULT_MAX_RUNNING_JOBS + 3;
   const attempt = (i) =>
-    del.startJob({ prompt: `job ${i}`, parentSessionID: "PARENT", parentDirectory: "/repo", actor: "agent" }, deps);
+    del.startJob({ prompt: `job ${i}`, parentSessionID: "PARENT", parentDirectory: "/repo", actor: "agent", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" } }, deps);
   const results = await Promise.all(Array.from({ length: N }, (_, i) => attempt(i)));
 
   const okCount = results.filter((r) => r.ok).length;

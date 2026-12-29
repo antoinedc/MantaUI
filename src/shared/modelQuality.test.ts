@@ -2,8 +2,6 @@ import { describe, it, expect } from "vitest";
 import {
   qualityScore,
   tierForScore,
-  meetsFloor,
-  AGENT_FLOOR_SCORE,
   TIERS,
 } from "./modelQuality.mjs";
 import { FAMILY_TIERS } from "./modelGuide.mjs";
@@ -135,27 +133,6 @@ describe("tierForScore", () => {
     expect(tierForScore(0.7)).toBe("deep");
     expect(tierForScore(0.99)).toBe("deep");
     expect(TIERS).toEqual(["fast", "balanced", "deep"]);
-  });
-});
-
-describe("meetsFloor", () => {
-  it("matches the score floors for all five agents", () => {
-    const agents = ["build", "plan", "general", "explore", "title"];
-    for (const s of [0, 0.25, 0.55, 0.85, 1]) {
-      for (const agent of agents) {
-        const floor = AGENT_FLOOR_SCORE[agent] ?? 0;
-        const expected = s >= floor;
-        expect(meetsFloor(s, agent)).toBe(expected);
-      }
-    }
-  });
-
-  it("uses score floors consistent with the tier bands", () => {
-    expect(AGENT_FLOOR_SCORE.build).toBe(0.4);
-    expect(AGENT_FLOOR_SCORE.general).toBe(0.4);
-    expect(AGENT_FLOOR_SCORE.plan).toBe(0.7);
-    expect(AGENT_FLOOR_SCORE.explore).toBe(0);
-    expect(AGENT_FLOOR_SCORE.title).toBe(0);
   });
 });
 

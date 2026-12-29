@@ -102,17 +102,6 @@ test("sessionsInRange: sessions with messages in range, oldest first-message fir
   db.close();
 });
 
-test("endpointStats task: folds assistant rows into per-endpoint figures and reports completeness", { skip: !sqlite }, () => {
-  const db = seedDb(":memory:", 12);
-  const r = TASKS.endpointStats(db, { sinceMs: 0, windowMessages: 5 });
-  assert.equal(r.complete, true);
-  assert.deepEqual(Object.keys(r.endpoints), ["p/m"]);
-  assert.equal(r.endpoints["p/m"].mix.input, 12);
-  const dl = TASKS.endpointStats(db, { sinceMs: 0, budgetMs: -1 });
-  assert.equal(dl.complete, false, "a spent budget is reported, not hidden");
-  db.close();
-});
-
 // ---- the worker, for real ---------------------------------------------------
 
 async function withDbFile(fn) {

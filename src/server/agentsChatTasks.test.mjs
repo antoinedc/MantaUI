@@ -542,7 +542,7 @@ test("AC-1.7 model: the model of the calling message; else the agent's own; else
 test("AC-1.7 a model the box doesn't approve for tasks is refused with the sentence, and nothing is created", async () => {
   const f = await fixture();
   try {
-    refused(await f.engine.chatStart(startCall(f, {}, { providerID: "deepseek", modelID: "deepseek-chat" })), "deepseek/deepseek-chat can't run tasks; pick another model in this conversation or use Auto");
+    refused(await f.engine.chatStart(startCall(f, {}, { providerID: "deepseek", modelID: "deepseek-chat" })), "deepseek/deepseek-chat can't run tasks; pick another model in this conversation");
     nothingCreated(f);
     f.world.approvedModels = [];
     refused(await f.engine.chatStart(startCall(f)), "Couldn't check the models; try again");

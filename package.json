@@ -46,7 +46,6 @@
     "visual:wm-routines": "npm run build && node scripts/visual/wm-routines-page.mjs",
     "visual:wm-routine-report": "npm run build && node scripts/visual/wm-routine-report.mjs",
     "visual:wm-routine-settings": "npm run build && node scripts/visual/wm-routine-settings.mjs",
-    "routing:deck": "node scripts/routing/deck-a.mjs",
     "lint": "eslint ."
   },
   "dependencies": {

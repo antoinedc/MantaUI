@@ -61,6 +61,26 @@ export function sessionReadFakes({ sessions, active, fail }) {
   };
 }
 
+/** Where a job's result and side effects go: recorded on `calls`, messages read from the `messages` map. */
+export function sinkFakes({ calls, messages }) {
+  return {
+    postSynthetic: async (sid, body) => void calls.synth.push({ sid, body }),
+    listMessages: async (sid) => messages.get(sid) ?? [],
+    clearProgress: async () => {},
+    openCommandWindows: () => [],
+    abortSession: async (sid) => void calls.abort.push(sid),
+  };
+}
+
+/** The session reads and moves of a launch in a real checkout, over the `sessions` map; nothing is running. */
+export function checkoutSessionFakes(sessions) {
+  return {
+    moveSession: async (id, directory) => { sessions.get(id).directory = directory; },
+    readSession: async (id) => sessions.has(id) ? { state: "found", session: sessions.get(id) } : { state: "missing" },
+    listActiveIds: async () => [], listChildSessions: async () => [], listInbox: async () => [],
+  };
+}
+
 /** `say` (the child's last assistant text) and `finish` (a child session ended with `outcome`). */
 export function sayAndFinish({ messages, sessions, active, state }) {
   return {
@@ -81,6 +101,15 @@ export function timelineFakes({ timelines, inboxes }) {
   return {
     listRawTimeline: async (sid, { type } = {}) => (timelines.get(sid) ?? []).filter((r) => !type || r.type === type),
     listInbox: async (sid) => inboxes.get(sid) ?? [],
+  };
+}
+
+/** Session, timeline and inbox reads of a world where no read fails and no job has children. */
+export function quietReadFakes({ sessions, active, timelines, inboxes }) {
+  return {
+    ...sessionReadFakes({ sessions, active, fail: {} }),
+    listChildSessions: async () => [],
+    ...timelineFakes({ timelines, inboxes }),
   };
 }
 

@@ -171,3 +171,25 @@ test("the box's own sessions are asked for again while one is being registered, 
   await assert.rejects(patientIds(async () => { broken++; throw new Error("invalid-internal-provenance"); })(), /invalid/);
   assert.equal(broken, 1);
 });
+
+test("on a mockup, the second choice goes to the model with the voice key and 4 s, then the window presses", async () => {
+  const asked = [];
+  const call = (name, args) => ({ output: [{ type: "function_call", name, arguments: JSON.stringify(args) }] });
+  const choose = async (request) => {
+    asked.push(request);
+    return request.body.tools.some((t) => t.name === "pick") ? call("pick", { id: "v1" }) : call("show_on_mockup", {});
+  };
+  const views = { choices: [{ name: "theme", label: "Theme", values: [{ value: "dark", label: "Dark theme" }] }], actions: [] };
+  const b = await box({ choose, rpcs: { "artifacts:get": ({ id }) => ({ page: id === "art_v2" ? { views } : {} }) } });
+  const c = await client(b.url);
+  c.send({ ...HELLO, screen: { view: "page", project: "harbor", page: { id: "art_1", title: "Checkout", current: null, notes: [], shown: { id: "art_v2", controls: true } } } });
+  await c.until((m) => m.t === "ready");
+  c.send({ t: "text", id: "t1", text: "dark theme" });
+  const act = await c.until((m) => m.t === "do");
+  assert.deepEqual([act.name, act.args.id, act.args.press], ["show_on_mockup", "art_v2", { kind: "value", choice: "theme", value: "dark" }]);
+  c.send({ t: "did", id: act.id, ok: true, data: { verdict: "done" } });
+  await c.until((m) => m.t === "said" && m.text === "“Dark theme” is showing.");
+  assert.deepEqual(asked.map((r) => [r.key, r.timeoutMs]), [["k", undefined], ["k", 4000]]);
+  await b.voice.close();
+  b.close();
+});

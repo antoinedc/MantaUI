@@ -51,19 +51,19 @@ async function writeDoc(path, doc) {
 }
 
 /** Manta's own GitHub token, or null when there is none. Throws when the file exists but can't be read (callers say so, never treat it as "none"). */
-export async function readGithubSignIn({ path = STORE_PATH } = {}) {
+export async function readGithubSignIn({ path = join(serverOnlyRoot(), "forge-signin.json") } = {}) {
   const t = (await readDoc(path)).github?.token;
   return typeof t === "string" && t ? t : null;
 }
 
 /** Store the token (replacing any earlier one), keeping the move marker. */
-export function saveGithubSignIn(token, { path = STORE_PATH, now = Date.now } = {}) {
+export function saveGithubSignIn(token, { path = join(serverOnlyRoot(), "forge-signin.json"), now = Date.now } = {}) {
   if (typeof token !== "string" || !token) throw new Error("a sign-in token is required");
   return lock.runExclusive(async () => writeDoc(path, { ...(await readDoc(path)), v: 1, github: { token, savedAt: now() } }));
 }
 
 /** Delete Manta's own token only. Returns whether there was one. */
-export function deleteGithubSignIn({ path = STORE_PATH } = {}) {
+export function deleteGithubSignIn({ path = join(serverOnlyRoot(), "forge-signin.json") } = {}) {
   return lock.runExclusive(async () => {
     const { github, ...rest } = await readDoc(path);
     if (!github) return false;
@@ -73,11 +73,11 @@ export function deleteGithubSignIn({ path = STORE_PATH } = {}) {
 }
 
 /** Whether the one-time move out of shared secrets has completed. */
-export async function sharedMoveDone({ path = STORE_PATH } = {}) {
+export async function sharedMoveDone({ path = join(serverOnlyRoot(), "forge-signin.json") } = {}) {
   return (await readDoc(path)).sharedMoveDone === true;
 }
 
-function markSharedMoveDone({ path = STORE_PATH } = {}) {
+function markSharedMoveDone({ path = join(serverOnlyRoot(), "forge-signin.json") } = {}) {
   return lock.runExclusive(async () => writeDoc(path, { ...(await readDoc(path)), v: 1, sharedMoveDone: true }));
 }
 
@@ -106,7 +106,7 @@ function moveOutOfStateFolder({ path, legacyPath }) {
  * @returns {Promise<{ status: "already-done" | "moved" | "left-alone" | "failed", step?: string }>}
  */
 export async function moveSharedSignIn({
-  path = STORE_PATH,
+  path = join(serverOnlyRoot(), "forge-signin.json"),
   legacyPath = LEGACY_STORE_PATH,
   loadSecrets = loadSecretsStrict,
   removeSecret = deleteSecret,

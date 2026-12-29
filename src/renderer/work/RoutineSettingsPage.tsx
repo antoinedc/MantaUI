@@ -30,6 +30,7 @@ import { WmNavButton } from "../shell/WmNarrow";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { BackGlyph } from "./RoutineReportPage";
 import { useActiveSwitch } from "./ScheduleControls";
+import { catalogueOf, modelText } from "./projectView";
 import { runWhen } from "./routineReportView";
 import {
   NOTIFY_CHOICES,
@@ -281,7 +282,9 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
 
   const specialists = (agents ?? []).filter((a) => !a.error && a.role === "specialist");
   const agentGone = now.agent != null && !specialists.some((a) => a.slug === now.agent);
-  const modelLabel = routineModelLabel(now.model, now.agent ? (specialists.find((a) => a.slug === now.agent)?.name || now.agent) : null, models);
+  const agent = specialists.find((a) => a.slug === now.agent);
+  const agentName = now.agent ? agent?.name || now.agent : null;
+  const modelLabel = routineModelLabel(now.model, agentName, models);
   const cron = cronOf(now.repeat);
   const memoryRun = routine.memoryUpdatedByRunId ? runs.find((r) => r.id === routine.memoryUpdatedByRunId) : undefined;
   const r = now.repeat;
@@ -568,7 +571,8 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
           groups={approved}
           modelOverride={now.model}
           defaultModel={null}
-          onSelect={(m) => m && setField("model", { providerID: m.providerID, modelID: m.modelID })}
+          defaultRow={agentName ? { label: `${agentName}'s model`, sub: modelText(agent?.model, catalogueOf(models)) ?? "" } : undefined}
+          onSelect={(m) => setField("model", m && { providerID: m.providerID, modelID: m.modelID })}
           onClose={() => setModelOpen(false)}
         />
       )}

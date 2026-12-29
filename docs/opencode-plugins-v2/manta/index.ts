@@ -10,13 +10,14 @@ import { Plugin } from "@opencode/plugin";
 import { installBriefing } from "./lib/briefing.ts";
 import { recordPluginLoad } from "./lib/loadProbe.ts";
 import { createDefaultCommandGuard, GUARDED_TOOLS } from "./lib/commandGuard.ts";
-import { createDefaultFileGuard, FILE_TOOLS, refuseFileTool } from "./lib/fileGuard.ts";
+import { createDefaultFileGuard, FILE_TOOLS, READ_TOOLS, refuseFileTool, refuseReadTool } from "./lib/fileGuard.ts";
 import { createDefaultLead } from "./lib/lead.ts";
 import { createDefaultMergeGuard } from "./lib/mergeGuard.ts";
 import { describeQuestionTool } from "./lib/questionText.ts";
 import { createDefaultRetiredGuard } from "./lib/retiredGuard.ts";
 import { createDefaultShellCap } from "./lib/shellCap.ts";
 import { registerShellEnvStrip } from "./lib/shellEnv.ts";
+import { addPortLine } from "./lib/shellLock.ts";
 import { createShellWait } from "./lib/shellWait.ts";
 import { createDefaultToolScope } from "./lib/toolScope.ts";
 import { createDefaultCodeMode, trialEnabled } from "./lib/codemode.ts";
@@ -39,7 +40,7 @@ export default Plugin.define({
     try {
       await registerShellEnvStrip(ctx);
     } catch (e) {
-      console.log(`[manta] shell_env_strip_error ${String((e as any)?.message ?? e)}: agent shells keep OPENCODE_DB and OPENCODE_PASSWORD`);
+      console.log(`[manta] shell_env_strip_error ${String((e as any)?.message ?? e)}: agent shells keep OPENCODE_DB and OPENCODE_PASSWORD, and the secrets lock is off (commands can read every secret)`);
     }
 
     // The built-in `websearch` / `webfetch` are checked for private material BEFORE they run (research layer spec §6.3a):
@@ -61,7 +62,7 @@ export default Plugin.define({
     // The file tools don't write in another project's folder or Manta's own (lib/fileGuard.ts), and write nothing when the box can't say.
     // Fail closed like the web guard: with no hook, `edit` / `write` / `patch` are replaced by refusals in the transform below.
     let fileGuardRegistered = false;
-    const fileGuard = createDefaultFileGuard(); // the event stream below tells it when a waiting call was interrupted
+    const fileGuard = createDefaultFileGuard((ctx as any)?.location?.directory); // the event stream below tells it when a waiting call was interrupted
     try {
       if (typeof ctx?.tool?.hook === "function") {
         await ctx.tool.hook("execute.before", (event: any) => fileGuard.beforeExecute(event));
@@ -88,6 +89,7 @@ export default Plugin.define({
     await ctx.tool.transform((editor: any) => {
       if (!webGuardRegistered) for (const name of WEB_TOOLS) editor.update(name, refuseWebTool);
       if (!fileGuardRegistered) for (const name of FILE_TOOLS) editor.update(name, refuseFileTool);
+      if (!fileGuardRegistered) for (const name of READ_TOOLS) editor.update(name, refuseReadTool);
       editor.update("question", describeQuestionTool);
       for (const def of allTools) {
         // The rare tools (tools/codemode.ts) get a SECOND registration, reachable only through `execute` as `tools.manta.<name>`. Which copy
@@ -179,6 +181,13 @@ export default Plugin.define({
       }
     } catch {
       /* no briefing / lead brief for this instance */
+    }
+
+    // An empty port lookup says why (lib/shellLock.ts). Fail-open: it is only a hint.
+    try {
+      if (typeof ctx?.tool?.hook === "function") await ctx.tool.hook("execute.after", (event: any) => addPortLine(event));
+    } catch {
+      /* no hint for this instance */
     }
 
     // In a chat the lead leads, a long foreground shell wait runs in the background (lib/shellWait.ts). Fail-open: with no hook the call runs as asked.

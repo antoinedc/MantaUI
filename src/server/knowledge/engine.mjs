@@ -70,7 +70,7 @@ const disabled = (reason = "Shared knowledge is off.") => new KnowledgeError("di
  *   hasForgeLogin(kind) → boolean                                                   [INTEGRATION: forge]
  *   backgroundBudget                         the shared background-work budget (src/server/backgroundBudget.mjs): every model call
  *                                            is gated and booked through it; absent → knowledge's model work is refused (fail closed)
- *   getPrices() / bandOf(providerID, modelID)  ledger pricing (optimizer prices, router band)
+ *   getPrices() / bandOf(providerID, modelID)  ledger pricing (optimizer prices, model band)
  *   projectRules(slug, {repoRules}) → string[] briefing part 1 override
  *   undo(change, ctx) → {ok:true} | {ok:false, reason, conflictWith?}                [curator layer]
  *   onSettingsChanged({prev, next})          downgrade cleanup hook                  [curator layer]

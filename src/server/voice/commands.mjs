@@ -10,7 +10,7 @@
 // The desk also asks here for the note last left on the page on screen (`leftNoteOf`) and for the screen as the chooser may see it
 // (`screenForChooser`).
 //
-// `ctx` (built by the desk): `t` (the sentences, text.mjs), `translate(text)` (only in a French call), `log(entry)`, `screen`, `projects` [{slug,name,aka?}], `callId`, `turn`, `at`, `rpc(channel, arg)`, `window(name, args)` →
+// `ctx` (built by the desk): `pick` (the second choice about the open mockup, mockup.mjs), `t` (the sentences, text.mjs), `translate(text)` (only in a French call), `log(entry)`, `screen`, `projects` [{slug,name,aka?}], `callId`, `turn`, `at`, `rpc(channel, arg)`, `window(name, args)` →
 // `{ ok: true, data } | { ok: false, code, message } | { timedOut: true }`, `summaryOf(slug)`, `lookup(question)` (lookup.mjs), `words`
 // (his, with those behind the question they answer), `language`, `clock`, `records` (records.mjs), `callSignal` (aborts when the call
 // ends), `speak` / `show` (a sentence said now, the bar's text of this answer), and `talk`: what the call remembers ({ project, last, passing }).
@@ -20,9 +20,12 @@
 // For answers: `talk.shown` is the question shown last in this call, `answers.question` / `answers.itemWait` the engines' own answer calls,
 // `classify(id)` the settle check's classification, and `hold({ title, text, send })` shows the answer for 4 s before `send` runs.
 
+import { VIEW_VERDICTS } from "../../shared/voiceWire.mjs";
 import { needsCountsOf } from "../work/needsCounts.mjs";
 import { VOICE_CALL } from "../tracker/settle.mjs";
 import { isJustName, parseWhich, thisNoteOf } from "./chooser.mjs";
+import { FIRST_MAX, SENTENCE_END } from "./lookup.mjs";
+import { optionsOf } from "./mockup.mjs";
 import { namesOf, projectByName } from "./names.mjs";
 import { sayMoved, sayPartial, withoutRefs } from "./records.mjs";
 import { whichOf } from "./text.mjs";
@@ -37,8 +40,6 @@ export const LATE_MS = 120_000;
 export const SEND_MS = 10_000;
 const RECORDS_LEAD_MS = 3000; // the records are read this long before the partial answer is due
 const TRANSLATE_MS = 1500;
-// a sentence ends at its mark, but not at the dot of a shortened month, as in lookup.mjs
-const SENTENCE_END = /(?<=[.!?…])(?<!\b(?:janv|févr|avr|juil|sept|oct|nov|déc|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\.)\s+/;
 
 const object = (properties = {}, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
 const project = { type: "string", description: "One of the project names, exactly" };
@@ -65,17 +66,19 @@ export function projectOf(ctx, name) {
   return found;
 }
 
-/** `text` in whole sentences within `room`; a first sentence longer than that is cut at a word. */
+/** `text` in whole sentences within `room`; a first sentence longer than that is kept whole up to `FIRST_MAX`, else cut at a word. */
 function fit(text, room) {
   const whole = String(text ?? "").trim();
   if (whole.length <= room) return whole;
   let out = "";
-  for (const sentence of whole.split(SENTENCE_END)) {
+  const sentences = whole.split(SENTENCE_END);
+  for (const sentence of sentences) {
     const next = out ? `${out} ${sentence}` : sentence;
     if (next.length > room) break;
     out = next;
   }
-  return out || `${whole.slice(0, room - 1).replace(/\s+\S*$/, "")}…`;
+  if (out) return out;
+  return sentences[0].length <= FIRST_MAX ? sentences[0] : `${whole.slice(0, room - 1).replace(/\s+\S*$/, "")}…`;
 }
 
 /** `value` after `ms` on the call's clock; `cancel()` when it is no longer waited for. */
@@ -403,6 +406,77 @@ async function sendAnswer(ctx, shown, option, commit) {
   return { outcome: "sent", say: t.answered };
 }
 
+// ---------- the open mockup (spec 2026-12-29-mockups-by-voice-technical.md) ----------
+
+// What later choices are told was said about a mockup: never the sentence, which may hold a label written in the page (§2.2).
+const ABOUT_MOCKUP = "(about the open mockup)";
+
+/** The sentence for what was really seen after a press; null when the answer can't be read, so nothing is claimed. */
+function mockupSentence(t, verdict, label, needed) {
+  if (!VIEW_VERDICTS.includes(verdict)) return null;
+  if (verdict === "needs") return needed ? t.mockupNeeds(label, needed) : null;
+  const sentences = {
+    done: () => t.mockupDone(label),
+    changed: () => t.mockupChanged(label),
+    "not-done": () => t.mockupNotDone(label),
+    already: () => t.mockupAlready(label),
+    selected: () => t.mockupSelected(label),
+    gone: () => t.mockupGone(label),
+    stale: () => t.mockupStale,
+    typing: () => t.mockupTyping,
+  };
+  return sentences[verdict]();
+}
+
+/** The stored label of what an action needs first: the value its `when` names for that choice, else the choice's own. */
+function neededLabel(views, action, name) {
+  const value = views.actions.find((a) => a.name === action)?.when?.[name];
+  const choice = views.choices.find((c) => c.name === name);
+  if (value === undefined || !choice) return null;
+  return choice.values.find((v) => v.value === value)?.label ?? choice.label;
+}
+
+/** Presses the control of the open mockup that his words name, and says what was seen. */
+async function showOnMockup(ctx) {
+  const { t, clock } = ctx;
+  const { page } = ctx.screen;
+  if (!page) return { say: t.noPageOpen };
+  const { shown } = page;
+  if (!shown) return { say: t.mockupNotReady, detail: t.mockupUpdateApp };
+  if (!shown.controls) return { say: t.mockupNoControls };
+  const views = (await ctx.rpc("artifacts:get", { id: shown.id })).page?.views;
+  const options = optionsOf(views);
+  if (!options.length) return { say: t.mockupNoControls };
+
+  /** One line per second choice: times, a count and code words, never a label or a word of his. */
+  const line = { event: "mockup", turn: ctx.turn, options: options.length, verdict: null };
+  const picking = clock.now();
+  let got;
+  try {
+    got = await ctx.pick({ words: ctx.words, options });
+  } catch (e) {
+    ctx.log({ event: "chooser_failed", turn: ctx.turn, error: e?.name === "TimeoutError" ? "timeout" : e?.status ? `status ${e.status}` : "error" });
+    ctx.log({ ...line, pickMs: clock.now() - picking, picked: "failed" });
+    return { say: t.didntGoThrough };
+  }
+  const pickMs = clock.now() - picking;
+  if (got.kind !== "option") {
+    ctx.log({ ...line, pickMs, picked: got.kind });
+    return got.kind === "none" ? { say: t.mockupNone } : { say: t.mockupWhich, ask: true };
+  }
+  const { option } = got;
+  const press = option.kind === "value" ? { kind: "value", choice: option.choice, value: option.value } : { kind: "action", action: option.action };
+  const sent = clock.now();
+  // `ageMs`: from the end of his words, so that the page refuses when it was loaded or used since
+  const answer = await ctx.window("show_on_mockup", { id: shown.id, press, ageMs: sent - ctx.at });
+  const verdict = answer.ok ? answer.data?.verdict : null;
+  const known = VIEW_VERDICTS.includes(verdict) ? verdict : answer.ok ? "unknown" : null;
+  ctx.log({ ...line, pickMs, windowMs: clock.now() - sent, picked: option.kind, verdict: known });
+  if (!answer.ok) return { say: t.mockupUnknown, detail: answer.message };
+  const say = mockupSentence(t, verdict, option.label, verdict === "needs" ? neededLabel(views, option.action, answer.data.choice) : null);
+  return { say: say ?? t.didntWork };
+}
+
 export const COMMANDS = [
   {
     name: "open_project",
@@ -673,6 +747,15 @@ export const COMMANDS = [
       if (left?.page === ctx.screen.page.id && (picked.which === "all" || picked.which.includes(left.n))) ctx.talk.left = null;
       return { say: ctx.t.notesSent(answer.data?.count) };
     },
+  },
+  {
+    name: "show_on_mockup",
+    description: "Switch what the mockup on screen shows, with the mockup's own controls: a state, a theme, a size, one of its buttons (\"show me what happens at the limit\", \"dark theme\", \"press try again\"). Never to change, move, reword, add or delete something in it, and never to open a page or go back.",
+    input: object(),
+    runs: "window",
+    sends: false,
+    ack: "doing",
+    run: async (ctx) => ({ ...(await showOnMockup(ctx)), plain: true, remember: ABOUT_MOCKUP }),
   },
   {
     name: "show_question",

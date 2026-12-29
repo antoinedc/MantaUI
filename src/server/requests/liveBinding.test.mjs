@@ -3,37 +3,28 @@
 // agents are called or what order they work in: tracking only records what happened.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm, cp } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { createAgentsEngine } from "../agents.mjs";
-import { createDelegateEngine, finishV2Job } from "../delegate.mjs";
-import { fakeConfigWriter } from "../fixtures/agentConfigFake.mjs";
-import { MODES } from "../../shared/autonomyShared.mjs";
+import { finishV2Job } from "../delegate.mjs";
+import { checkoutSessionFakes } from "../fixtures/delegateWorldFakes.mjs";
+import { SLUG, author, askInLead, pilotBox, pilotEngines, pilotLaunchFakes, pilotProject, runningCalls } from "../fixtures/trackedLaunchWorld.mjs";
 import { createRequestStore } from "./store.mjs";
 import { createRequestDelivery, currentUntrackedLaunch } from "./delivery.mjs";
 import { git } from "./snapshots.mjs";
 import { createRequestsRoute } from "./routes.mjs";
 import { createServer } from "node:http";
 
-const SLUG = "pilot-1234567890";
-const author = ["-c", "user.name=Test", "-c", "user.email=test@test.invalid"];
-
 // Runs the same story with the given agent names; returns what tracking recorded, so stories can be compared.
 async function story(t, { builder, checker }) {
   const root = await mkdtemp(join(tmpdir(), "request-live-"));
-  const home = join(root, "home"), agentRoot = join(home, ".manta", "agents"), templates = join(root, "templates");
-  await mkdir(templates, { recursive: true });
-  for (const slug of ["dev", "manta", "architect"]) await cp(fileURLToPath(new URL(`../agentTemplates/${slug}`, import.meta.url)), join(templates, slug), { recursive: true });
+  const box = await pilotBox(root);
+  const { home, templates } = box;
   for (const [slug, isolation] of [[builder, "worktree"], [checker, "none"]]) {
     await mkdir(join(templates, slug), { recursive: true });
-    await writeFile(join(templates, slug, "agent.md"), `---\nname: ${slug}\ndescription: Does the part of the work it is given.\nisolation: ${isolation}\n---\nDo what you are asked.\n`);
+    await writeFile(join(templates, slug, "agent.md"), `---\nname: ${slug}\ndescription: Does the part of the work it is given.\nisolation: ${isolation}\nmodel: anthropic/claude-haiku-4-5\n---\nDo what you are asked.\n`);
   }
-  const project = join(root, "project");
-  await git(root, ["init", "-q", "-b", "main", project]);
-  await writeFile(join(project, "table.txt"), "unsorted\n");
-  await git(project, ["add", "."]); await git(project, [...author, "commit", "-qm", "start"]);
+  const project = await pilotProject(root, "table.txt", "unsorted\n");
   const store = createRequestStore({ path: join(root, "state.sqlite"), now: () => 10 });
   const messages = new Map(), sessions = new Map(); let jobs = [], seq = 0;
   const transport = {
@@ -45,10 +36,7 @@ async function story(t, { builder, checker }) {
   const deps = {
     home, requestDelivery: delivery,
     load: async () => structuredClone(jobs), save: async (next) => { jobs = structuredClone(next); },
-    listProjects: async () => [{ tmuxSession: "pilot", windows: [{ index: 0, opencodeSessionId: "lead", paneCurrentPath: project }] }],
-    configGet: async () => ({ chatAutoAllow: true }), autonomyPolicy: async () => MODES.balanced,
-    listModels: async () => [], chooseSubagentModel: async () => null,
-    gitRun: async (args) => ({ stdout: await git(args[1], args.slice(2)) }),
+    ...pilotLaunchFakes({ project, messages }),
     gitAddWorktree: async ({ cwd }) => {
       // At the real side-effect boundary: a tracked launch reserved its job before any git effect.
       if (!currentUntrackedLaunch()) assert.equal(jobs.at(-1).launchState, "request-reserved");
@@ -57,38 +45,17 @@ async function story(t, { builder, checker }) {
     },
     gitRemoveWorktree: async () => ({ removed: false, reason: "kept for the test" }),
     createChildSession: async (input) => { const s = { ...input, directory: jobs.find((j) => j.childSessionID === input.id).executionDirectory }; sessions.set(input.id, s); return s; },
-    moveSession: async (id, directory) => { sessions.get(id).directory = directory; },
-    readSession: async (id) => sessions.has(id) ? { state: "found", session: sessions.get(id) } : { state: "missing" },
-    listActiveIds: async () => [], listChildSessions: async () => [], listInbox: async () => [],
+    ...checkoutSessionFakes(sessions),
     sendChildPrompt: async (input) => { messages.set(input.sessionId, []); },
-    newWindow: async () => ({ windowIndex: ++seq }), stampOwner: async () => {},
-    listMessages: async (id) => messages.get(id) ?? [], clearProgress: async () => {},
-    postSynthetic: async () => {}, killWindow: async () => {}, getWindowOption: async () => "job",
+    newWindow: async () => ({ windowIndex: ++seq }),
   };
-  const delegate = createDelegateEngine(deps);
-  sessions.set("lead", { id: "lead", directory: project });
-  const agents = createAgentsEngine({ root: agentRoot, templatesDir: templates, home,
-    editConfig: fakeConfigWriter({ cfg: { agent: {} }, edits: [], reloads: 0 }), reload: async () => ({ ok: true }), retryDelayMs: 0,
-    oc: { listMessages: deps.listMessages, readSession: deps.readSession, listQuestions: async () => [] },
-    delegate, requestDelivery: delivery, tmux: { listProjects: deps.listProjects },
-    registry: { identify: async () => ({ slug: SLUG }), lookup: async () => ({ slug: SLUG }), get: async () => ({ slug: SLUG, displayName: "Pilot", paths: [project] }), list: async () => [{ slug: SLUG, displayName: "Pilot", paths: [project] }] },
-    configGet: deps.configGet, autonomyPolicy: deps.autonomyPolicy, jobSessionState: async () => "none", log: { warn: () => {} },
-  });
-  await agents.init();
+  const { agents } = await pilotEngines({ box, project, deps, sessions, delivery });
   t.after(async () => { delivery.close(); store.close(); await rm(root, { recursive: true, force: true }); });
 
   const ask = "Make the table sortable";
-  store.enroll({ sessionId: "lead", projectSlug: SLUG, enabled: true });
-  store.reserveHuman({ sessionId: "lead", messageId: "human", text: ask, createdAt: 10 });
-  store.delivered({ sessionId: "lead", messageId: "human", origin: "user" });
-  const [classified] = store.classify({ sessionId: "lead", messageId: "human", intents: [{ kind: "new", span: { start: 0, end: ask.length, quote: ask }, title: "Sortable table" }] });
+  const { source, classified } = askInLead(store, ask, "Sortable table");
   const request = { projectSlug: SLUG, requestId: classified.requestId };
-  const source = { userMessageId: "human", start: 0, end: ask.length, quote: ask };
-  const call = (tool, sessionID, args) => {
-    const body = { ...args, sessionID, messageID: `message-${++seq}`, callID: `call-${seq}` };
-    messages.set(sessionID, [...(messages.get(sessionID) ?? []), { info: { id: body.messageID, role: "assistant", agent: "build", time: { created: 11 } }, parts: [{ type: "tool", tool, callID: body.callID, state: { status: "running", input: args, time: { start: 11 } } }] }]);
-    return body;
-  };
+  const call = runningCalls(messages, () => ++seq);
   const handoff = async (agent, title, extra = {}) => {
     const result = await agents.handoff(call("agent_handoff", "lead", { agent, title, brief: title, source, ...extra }));
     assert.equal(result.ok, true, JSON.stringify(result));

@@ -17,13 +17,17 @@ import { createWorkerSettings, OWN_ACCOUNT, recipeOf } from "../coordinator/runs
 import { serverOnlyRoot, statePath } from "../shared/paths.mjs";
 import { describeBuild } from "../cli/manta.mjs";
 import { CREDENTIALS_PATH } from "./claudeAuth.mjs";
-import { readClaudeCredentialsFile } from "./accounts.mjs";
+import { readClaudeCredentialsFile, readCodexEntryFile } from "./accounts.mjs";
+import { extractAccountId } from "./codexRefresh.mjs";
 import { createAgentPublisher, REMOTE_CALL_CONFIG } from "./agentPublish.mjs";
 import { isDirectLoopbackRequest } from "./accountsRoute.mjs";
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { isQuestionForm } from "../shared/opencodeV2.mjs";
 import { readOpencodeConfig } from "./providers.mjs";
 import { readFreestyleSandbox } from "./sandboxes.mjs";
+import { resolveRoute } from "./modelRoute.mjs";
+import { listOpencodeModels } from "./opencodeAdmin.mjs";
+import { readLiveCodexEntry, readProviderApiKeyOrThrow, readProviderOAuthToken } from "./opencode.mjs";
 import { createFreestyleLimits } from "./freestyleLimits.mjs";
 
 const PLUGIN = fileURLToPath(new URL("../coordinator/runs/plugin.mjs", import.meta.url));
@@ -73,10 +77,12 @@ export function createForgeFetch({ git, copiesDir, storePath, allowLocalRemotes 
 
 /**
  * An agent's OpenCode definition as this box has it now (the config block agents.mjs compiles, its prompt file read), for the machine
- * that runs its task. Throws when it isn't there: the task then runs on the box.
+ * that runs its task; null for the built-in one. Throws when it isn't there: the task then runs on the box.
  */
 export async function agentDefinition(agent, { readConfig = readOpencodeConfig } = {}) {
   const block = (await readConfig()).agent?.[agent];
+  // the engine's built-in agent needs no definition, unless this box gives it a prompt of its own
+  if (agent === "build" && !block?.prompt) return null;
   const file = /^\{file:(.+)\}$/.exec(block?.prompt ?? "")?.[1];
   const prompt = file
     ? await readFile(file, "utf8").catch((e) => {
@@ -186,8 +192,22 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
     }
   }
 
-  /** The newest login of the seat that serves the task's conversation on this box. */
+  /** The newest ChatGPT login of the seat that serves the task's conversation on this box. Read only: only the box renews it. */
+  async function chatgptLogin(job, model) {
+    const seat = await seats().resolve("codex", job.childSessionID, job.parentSessionID, { model: model.modelID });
+    if (!seat.live && !seat.credentialFile && seat.reason !== "no-seats") throw new Error("no seat can serve");
+    const entry = seat.live || !seat.credentialFile ? await (testOverrides.liveCodex ?? readLiveCodexEntry)() : await readCodexEntryFile(seat.credentialFile);
+    return entry && { access: entry.access, accountId: entry.accountId ?? extractAccountId({ access_token: entry.access }) };
+  }
+
+  /** Claude: the newest login of the seat that serves the task's conversation on this box. Any other model: its route from here. */
   async function loginFor(job, model) {
+    if (model.providerID !== "anthropic") {
+      const list = testOverrides.listModels ?? listOpencodeModels;
+      // (as the task's folder has it, which the machine's engine works in; and as the box has it outside any project)
+      const models = { models: () => list({ directory: job.parentDirectory }), outsideModels: () => list({ directory: homedir() }) };
+      return resolveRoute(model, { ...models, apiKey: readProviderApiKeyOrThrow, oauthToken: readProviderOAuthToken, chatgpt: () => chatgptLogin(job, model), ...testOverrides.route });
+    }
     const seat = await seats().resolve("claude", job.childSessionID, job.parentSessionID, { model: model.modelID });
     if (!seat.live && !seat.credentialFile && seat.reason !== "no-seats") throw new Error("no seat can serve");
     const creds = await readClaudeCredentialsFile(seat.live || !seat.credentialFile ? CREDENTIALS_PATH : seat.credentialFile);

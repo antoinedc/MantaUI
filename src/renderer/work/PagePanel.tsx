@@ -233,7 +233,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
     stopAdding();
     showList();
   }, [stopAdding, showList]);
-  usePageVoice(pins, { row: data?.row, page, ready: Boolean(page && src && hasPopover()), audioBase: originOf(page?.url), onSent: openNotes, mockup, settle: boards.settle });
+  usePageVoice(pins, { row: data?.row, page, ready: Boolean(page && src && hasPopover()), audioBase: originOf(page?.url), onSent: openNotes, mockup, settle: boards.settle, onScreen: { id: data?.row.id ?? shownId, loaded }, press: boards.press });
   // the head's Send, on a mockup (it has no message box): every unsent change, one message
   const sending = useSyncExternalStore(subscribeDrafts, () => getSend(page?.lineage ?? ""));
   const sendChanges = async () => {

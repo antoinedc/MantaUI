@@ -13,9 +13,10 @@ const BUILT_IN = ["bash", "write", "edit", "read", "webfetch", "websearch", "que
 /** Answered by the machine itself (src/worker/loopback.mjs). */
 const ON_MACHINE = ["git_fetch", "resource_snapshot"];
 /** Added to a request-tracked task's rules, or granted by name (delegate.mjs). */
-const ALSO = ["request_context", "request_report", "resource_snapshot"];
+const ALSO = ["routine_report", "request_context", "request_report", "resource_snapshot"];
 const ROUTES = {
   progress_report: "POST /api/progress",
+  routine_report: "POST /api/routines/report",
   secrets_list: "GET /api/secrets",
   secrets_provide: "POST /api/secrets/provide",
   request_context: "GET /api/requests/context",

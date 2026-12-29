@@ -642,3 +642,40 @@ test("a server the user never edited has no limit of the box's own", async (t) =
   for (const job of ["a", "b", "c", "d"]) await w.start(job, null);
   assert.equal(w.plugin.servers().s1.running, 4);
 });
+
+const ROUTE = { domain: "models.example.com", path: "/v1/responses", headers: { authorization: "Bearer MARKER-KEY" }, config: { providers: {} } };
+
+test("a server of an older release turns a model route down, without failing there; Claude goes as before", async (t) => {
+  const w = submissions(t, {});
+  w.add("job:1");
+  w.plugin.admit({ jobId: "job", server: { id: "s1", address: "https://box.example" } });
+  await assert.rejects(w.plugin.submitted("job:1", ROUTE), (e) => e.code === "unavailable" && /takes Claude only until it updates itself/.test(e.message));
+  assert.equal(w.text("job:1"), "go");
+  await w.plugin.submitted("job:1", { token: "login" });
+});
+
+test("a model route is given again whole to a task whose service is down, and a renewed one replaces it", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-ownc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sent = [];
+  const plugin = createPlugin({
+    core: { linkState: () => "unreachable", giveUp: () => {} },
+    store: { getRun: () => ({ run: { status: "running" } }) },
+    events: { serverCommand: async () => ({ ok: true, workspace: { name: "t-1", image: "p", state: "running", active: false } }) },
+    config: { machines: { box: "box-1", stateFile: join(dir, "machines.json"), releaseRoot: dir, settings: {}, own: { servers: [{ id: "s1", address: "https://box.example" }] } } },
+    create: ({ provider }) => ({
+      records: () => (provider ? { "job:1": { runKey: "job:1", workerId: "w1", vmId: "t-1", state: "running" } } : {}),
+      holds: () => Boolean(provider),
+      login: async (next) => void sent.push(next),
+      stop: () => {},
+    }),
+    log: () => {},
+  });
+  t.after(() => plugin.stop());
+  const renewed = { ...ROUTE, headers: { authorization: "Bearer MARKER-NEW" } };
+  await plugin.login({ key: "job:1", ...ROUTE });
+  await plugin.login({ key: "job:1", ...renewed });
+  sent.length = 0;
+  await plugin.checkLost();
+  assert.deepEqual(sent, [{ key: "job:1", ...renewed }]);
+});

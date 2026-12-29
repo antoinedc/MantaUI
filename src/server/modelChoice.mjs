@@ -2,10 +2,9 @@
 // (spec 2026-12-29-no-auto-model §2). A fact that isn't known is left out of a row, never guessed. All I/O is injected.
 
 import { listRoutableModels } from "./opencode.mjs";
-import { accountsFromSnapshots, healthFor, endpointHealthFor } from "./routingServices.mjs";
+import { accountsFromSnapshots, healthFor, endpointHealthFor, modelUsability } from "../shared/modelUsability.mjs";
 import { contextLabel } from "./modelsTable.mjs";
 import { describeModel, fuzzyMatchModel, readModalities, suggestModels } from "../shared/modelGuide.mjs";
-import { modelUsability } from "../shared/modelUsability.mjs";
 
 export const LIST_CAP = 25;
 // so the first provider in the order can't fill the whole list

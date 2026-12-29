@@ -44,18 +44,29 @@ const execFileAsync = promisify(execFileCb);
 
 /**
  * The models V2 currently lists (`GET /api/model` → `data[]`, each
- * `{providerID, modelID, package, …}`). Throws on a transport/HTTP error — callers
+ * `{providerID, modelID, package, …}`). `directory`: as that folder's config makes it; OpenCode answers an empty list the first
+ * time it is asked about a folder, so an empty one is asked for again. Throws on a transport/HTTP error — callers
  * decide whether a missing list is fatal. `fetchFn` is injectable for tests.
  */
-export async function listOpencodeModels({ fetchFn = fetch, timeoutMs = 15_000 } = {}) {
+export async function listOpencodeModels({ fetchFn = fetch, timeoutMs = 15_000, directory, emptyWaits = [200, 500, 1000, 2000] } = {}) {
   const auth = await opencodeAuthHeader();
-  const res = await fetchFn(apiUrl("/api/model"), {
-    headers: auth ? { authorization: auth } : {},
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (!res.ok) throw new Error(`opencode model list failed (${res.status})`);
-  const body = await res.json();
-  return Array.isArray(body?.data) ? body.data : [];
+  const query = directory ? `?location%5Bdirectory%5D=${encodeURIComponent(directory)}` : "";
+  const ask = async () => {
+    const res = await fetchFn(apiUrl(`/api/model${query}`), {
+      headers: auth ? { authorization: auth } : {},
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) throw new Error(`opencode model list failed (${res.status})`);
+    const body = await res.json();
+    return Array.isArray(body?.data) ? body.data : [];
+  };
+  let models = await ask();
+  for (const wait of directory ? emptyWaits : []) {
+    if (models.length) break;
+    await new Promise((r) => setTimeout(r, wait));
+    models = await ask();
+  }
+  return models;
 }
 
 /** How many times one reload may be retried after dropping stale locations. */
