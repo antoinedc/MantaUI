@@ -138,3 +138,6 @@ test("the box's model list not being ready keeps the task on the box", async () 
   await assert.rejects(of("acme", [record("acme", "openai-compatible")], { outsideModels: async () => [] }), (e) => e.stays && /not ready/.test(e.message));
 });
 
+test("Helicone's older domain is a gateway too", async () => {
+  await assert.rejects(of("acme", [record("acme", "openai-compatible", { settings: { baseURL: "https://oai.hconeai.com/v1", apiKey: "config-key-acme" } })]), /destination from a header/);
+});

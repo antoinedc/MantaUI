@@ -80,7 +80,7 @@ const some = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !==
  * headers pass, so its key could be sent to any address. Known by its host, by its own headers, or by a header naming a destination.
  */
 function steeredByHeader(host, headers) {
-  if (/(^|\.)(helicone\.ai|portkey\.ai)$/.test(host)) return true;
+  if (/(^|\.)(helicone\.ai|hconeai\.com|portkey\.ai)$/.test(host)) return true;
   return Object.entries(headers).some(([name, value]) => /^(x-)?(helicone|portkey)-|(target|upstream|forward|destination|custom|base)-?(url|host)/.test(name) || (name !== "http-referer" && name !== "referer" && /^https?:\/\//i.test(value)));
 }
 
