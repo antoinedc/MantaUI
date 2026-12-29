@@ -249,6 +249,14 @@ test("startCommandJob: a plan-agent parent stays plan (explicit agent on create 
   assert.deepEqual(w2.calls.run[0].model, { providerID: "openai", modelID: "gpt-6-sol", variant: "high" });
 });
 
+test("startCommandJob on a chat whose session holds no model runs on the chat's model", async () => {
+  const chat = { providerID: "openai", modelID: "gpt-6-sol" };
+  const w = world({ parent: { model: undefined } });
+  w.deps.chatModel = async () => chat;
+  assert.equal((await startCommandJob(startInput(), w.deps)).ok, true);
+  assert.deepEqual(w.calls.create[0].model, chat);
+});
+
 test("startCommandJob refuses at the cap — same message as startJob — before creating anything", async () => {
   const running = Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) => v2Job({ id: `cap0000${i}`, childSessionID: `ses_c${i}` }));
   const w = world({ jobs: running });

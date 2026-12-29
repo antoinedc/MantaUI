@@ -22,6 +22,7 @@ import { readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { Cron } from "croner";
 import { statePath, expandTilde } from "../shared/paths.mjs";
+import { goneModel, modelOfKey } from "./modelGone.mjs";
 import { readJsonSync, writeJsonAtomic, createMutex, removeStaleTempFiles, createStoreBackup } from "./jsonStore.mjs";
 import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import { startPoller } from "./startPoller.mjs";
@@ -523,18 +524,19 @@ export function notifyTitle(name, kind) {
 const isFindingRun = (run) => (run.status === "done" && run.report?.outcome === "findings") || run.status === "failed" || run.status === "timed_out" || isResolvedUpdate(run);
 
 /**
- * The model a run's task ran on ("provider/model") and whether Auto chose it (the launch named none: the box's routing or its default decided). Nothing for a task
- * that recorded no model, so the report page says nothing rather than guess.
+ * The model a run's task ran on ("provider/model"). Nothing for a task that recorded no model, so the report page says
+ * nothing rather than guess. (Older runs also hold `modelAuto`: the migration reads it, no client is sent it.)
  */
 function modelOfJob(job) {
   const model = jobModelOf(job);
   if (!model) return {};
-  return { model, modelAuto: !(typeof job.requestedModel === "string" && job.requestedModel.includes("/")) };
+  return { model };
 }
 
 export function runWire(run, { memory = true } = {}) {
   const out = { ...run };
   for (const k of RUN_SERVER_ONLY) delete out[k];
+  delete out.modelAuto;
   if (!memory) out.memoryAtStart = "";
   // A findings run whose problems were all already sent: nothing went to the chat, and the report says why (how many are still open).
   if (isAlreadyOpen(run)) out.alreadyOpen = run.delivery.stillOpen;
@@ -1554,12 +1556,38 @@ export function createRoutinesEngine(deps) {
   }
 
   /** The public create (the editor, the `routine_create` tool): an ordinary routine only — a kind is the agents engine's alone. */
-  async function create(input, { runtimeSessionID } = {}) {
+  async function create(input, { runtimeSessionID, tool = false } = {}) {
     if (input && typeof input === "object" && ((input.kind !== undefined && input.kind !== "prompt" && !ROUTINE_KINDS.includes(input.kind)) || input.agentSlug !== undefined)) {
       throw bad("Routines of that kind can't be made here.");
     }
     if (projectFolderOf && input && typeof input === "object" && !(typeof input.directory === "string" && input.directory.trim())) throw refuseFolder("");
-    return createRoutine(input, { runtimeSessionID, checkFolder: true });
+    return createRoutine(tool ? await withCheckedModel(input) : input, { runtimeSessionID, checkFolder: true, tool, named: true });
+  }
+
+  // ---- the model a routine runs on (spec no-auto-model §2) -------------------
+  // `tool` is the AI's call, which is refused; a client's (rpc) keeps or saves a model instead, since it can't answer a refusal.
+
+  const modelRefusal = (res) => bad(res.error, res.code === "models_unavailable" ? 500 : 400);
+
+  /** A tool's model argument, checked and made `{providerID, modelID}`. */
+  async function withCheckedModel(input) {
+    if (!input || typeof input !== "object" || !input.model || !deps.requireModel) return input;
+    const res = await deps.requireModel(input.model, { acceptAtLimit: true });
+    if (!res.ok && res.code) throw modelRefusal(res);
+    const variant = typeof input.model === "object" ? input.model.variant : undefined;
+    return { ...input, model: { ...modelOfKey(res.model), ...(variant ? { variant } : {}) } };
+  }
+
+  /** Why a routine with neither a model nor an agent can't be saved by a tool; the default model for a client's. */
+  async function modelForNeither(tool) {
+    if (tool) {
+      if (!deps.requireModel) return null;
+      throw modelRefusal(await deps.requireModel(null, { acceptAtLimit: true }));
+    }
+    if (!deps.defaultModel) return null;
+    const model = await deps.defaultModel();
+    if (!model?.providerID || !model.modelID) throw bad("No model is connected yet.");
+    return { providerID: model.providerID, modelID: model.modelID };
   }
 
   /** The refusal for a folder that is no project's: logged once (`[supervise] routine-refused`), nothing stored. */
@@ -1613,12 +1641,13 @@ export function createRoutinesEngine(deps) {
     return createRoutine({ ...rest, prompt: `Refresh @${slug}: check the research it rests on and propose only changes your research supports.` }, { extra: { kind: REFRESH_KIND, agentSlug: slug }, noAgent: true });
   }
 
-  async function createRoutine(input, { runtimeSessionID, extra = {}, noAgent = false, checkFolder = false } = {}) {
+  async function createRoutine(input, { runtimeSessionID, extra = {}, noAgent = false, checkFolder = false, tool = false, named = false } = {}) {
     const t = now();
     const fields = cleanInput({ ...input, ...(input?.createdFrom === undefined && runtimeSessionID ? { createdFrom: { sessionID: runtimeSessionID } } : {}) }, { partial: false, isDirectory, now: t });
     if (checkFolder) await requireProjectFolder(fields.directory);
     const agent = noAgent || input?.agent === undefined ? null : await checkAgent(input.agent);
     const itemId = input?.item ? await resolveItem(fields.directory, input.item) : null;
+    if (named && !fields.model && !agent) fields.model = await modelForNeither(tool);
     const routine = await txn(async (store, touch) => {
       let id = newId(4);
       while (store.routines.some((r) => r.id === id)) id = newId(4);
@@ -1656,9 +1685,24 @@ export function createRoutinesEngine(deps) {
     return routineWire(routine, await projectNameOfRoutine(routine));
   }
 
+  /** What the named-models migration reads, and its one write: a model for a routine that has none. */
+  const modelFacts = async () => {
+    const { routines, runs } = await readStore();
+    return { routines, runs };
+  };
+  async function fillModel(id, model) {
+    await txn(async (store, touch) => {
+      const r = store.routines.find((x) => x.id === id);
+      if (!r || r.model) return;
+      r.model = model;
+      touch({ routineId: id });
+    });
+  }
+
   /** On a refresh routine the editor may switch it on or off and move its time: nothing else. */
   const REFRESH_EDITABLE = new Set(["enabled", "cron"]);
-  async function update(id, patch) {
+  async function update(id, patch, { tool = false } = {}) {
+    if (tool) patch = await withCheckedModel(patch);
     const t = now();
     if (patch && typeof patch === "object" && patch.kind !== undefined && !ROUTINE_KINDS.includes(patch.kind)) throw bad('A routine\'s kind can\'t be changed to that: use "digest" or "watch".');
     const fields = cleanInput(patch ?? {}, { partial: true, isDirectory, now: t });
@@ -1681,6 +1725,19 @@ export function createRoutinesEngine(deps) {
       const current = (await readStore()).routines.find((x) => x.id === id);
       if (current) itemPatch = { itemId: patch.item ? await resolveItem(fields.directory ?? current.directory, patch.item) : null };
     }
+    // null clears a model only where an agent's is left to run on; without one a tool is refused and a client's null keeps the value
+    let clearModel = false;
+    let fallback = null;
+    if (patch && (patch.model === null || patch.agent !== undefined)) {
+      const current = (await readStore()).routines.find((x) => x.id === id);
+      if (current && !isInternalKind(current.kind)) {
+        const agent = "agent" in agentPatch ? agentPatch.agent : current.agent;
+        clearModel = patch.model === null && !!agent;
+        const model = clearModel ? null : (fields.model ?? current.model);
+        if (!agent && !agentError && (!model || (tool && patch.model === null))) fallback = await modelForNeither(tool);
+      }
+    }
+    if (patch?.model === null && !clearModel) delete fields.model;
     const routine = await txn(async (store, touch) => {
       const r = store.routines.find((x) => x.id === id);
       if (!r) throw bad("That routine no longer exists.", 404);
@@ -1693,6 +1750,7 @@ export function createRoutinesEngine(deps) {
       }
       const { memory, ...rest } = fields;
       Object.assign(r, rest, agentPatch);
+      if (fallback) r.model = fallback;
       if ("itemId" in itemPatch) {
         if (itemPatch.itemId) r.itemId = itemPatch.itemId;
         else delete r.itemId;
@@ -2050,8 +2108,11 @@ export function createRoutinesEngine(deps) {
     const found = agents ? await agents.routineAgent(routine.agent, routine.directory, opts).catch(() => null) : null;
     if (found?.refused) throw new Error(found.refused);
     if (!found) return { ...out, unavailable: routine.agent };
-    return { ...out, ...(found.model ? { model: found.model } : {}), ...(found.effortNote ? { effortNote: found.effortNote } : {}), agentKey: found.key, seat: found.seat ?? "", instructionsBytes: Number.isFinite(found.instructionsBytes) ? found.instructionsBytes : 0 };
+    return { ...out, ...(found.model ? { model: found.model } : {}), ...(found.agentModel ? { agentModel: found.agentModel } : {}), ...(found.effortNote ? { effortNote: found.effortNote } : {}), agentKey: found.key, seat: found.seat ?? "", instructionsBytes: Number.isFinite(found.instructionsBytes) ? found.instructionsBytes : 0 };
   }
+
+  /** The routine's saved model; for one saved before routines named theirs, what the migration will give it. */
+  const namedModel = async (routine) => routine.model ?? modelOfKey(await deps.pendingModel?.(routine));
 
   /** §4.2 steps 2–6. Every failure is a human sentence on a `failed` run; nothing falls back to the user's checkout. */
   async function startRun(run, routine) {
@@ -2092,15 +2153,19 @@ export function createRoutinesEngine(deps) {
       }
       // The agent and the opening text are decided once and written down BEFORE the session exists: a crash-resend
       // sends exactly this, whatever the routine, the agent or the project brief say by then.
-      const resolved = routine.agent ? await resolveRunAgent(routine, { headlessModel: routine.model ?? null }) : NO_AGENT;
+      const own = routine.model ?? (await namedModel(routine));
+      const resolved = routine.agent ? await resolveRunAgent(routine, { headlessModel: own }) : NO_AGENT;
       const { agentKey, seat, instructionsBytes, unavailable, effortNote } = resolved;
       // the routine's model (or the agent's) carrying the agent's default effort; recorded, so a resend uses the same
-      const model = resolved.model ?? routine.model ?? undefined;
+      const model = resolved.model ?? own ?? resolved.agentModel;
+      if (!model) throw new Error(`Pick a model for the routine "${routine.name}".`);
+      const gone = deps.modelUnavailable ? await deps.modelUnavailable(model) : null;
+      if (gone) throw new Error(goneModel(gone, `the routine "${routine.name}"`));
       // an action on "Never" is refused in a run, whether or not it names an agent
       const limits = deps.autonomyPolicy ? await neverLimits(deps, routine.directory) : { rules: [], line: "" };
       const openingText = [buildOpeningText(buildRunPrompt(routine, run.memoryAtStart, run), { seat, unavailable }), limits.line].filter(Boolean).join("\n\n");
       const contextReport = await runContextReport({ cwd, openingText, seat, instructionsBytes });
-      if (!(await patchRun(run.id, { agentKey, openingText, contextReport, ...(resolved.model ? { sendModel: resolved.model } : {}), ...(effortNote ? { notes: [...run.notes, effortNote] } : {}) }))) {
+      if (!(await patchRun(run.id, { agentKey, openingText, contextReport, sendModel: model, model: `${model.providerID}/${model.modelID}`, ...(effortNote ? { notes: [...run.notes, effortNote] } : {}) }))) {
         if (worktree) await removeWorktreeIfClean(worktree);
         return;
       }
@@ -2146,7 +2211,9 @@ export function createRoutinesEngine(deps) {
   async function startJobRun(run, routine, project) {
     try {
       if (!isDirectory(routine.directory)) throw new Error("The folder no longer exists.");
-      const { agentKey, seat, unavailable } = routine.agent ? await resolveRunAgent(routine) : NO_AGENT;
+      const { agentKey, seat, unavailable, agentModel } = routine.agent ? await resolveRunAgent(routine) : NO_AGENT;
+      // the routine's model, else its agent's: the task engine refuses a launch that names none
+      const model = routine.model ?? (await namedModel(routine)) ?? agentModel;
       let chat;
       try {
         chat = await chats.open({ directory: routine.directory, project });
@@ -2166,7 +2233,7 @@ export function createRoutinesEngine(deps) {
         title: routine.name,
         isolation: routine.access === "edit" ? "worktree" : "none",
         permission: buildRoutineRuleset(routine.access),
-        ...(routine.model ? { model: routine.model } : {}),
+        ...(model ? { model } : {}),
         ...(agentKey ? { agent: agentKey } : {}),
         maxDurationMinutes: RUN_JOB_MINUTES,
         queueIfFull: true,
@@ -3347,6 +3414,8 @@ export function createRoutinesEngine(deps) {
     routinesWithoutProjectFolder,
     createInternal,
     update,
+    modelFacts,
+    fillModel,
     remove,
     runNow,
     settleFromJob,

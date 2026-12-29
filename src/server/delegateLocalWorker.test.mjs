@@ -68,7 +68,7 @@ function world({ takes = true, more = {} } = {}) {
 }
 
 async function start(w) {
-  const res = await startJob({ prompt: "Fix the bug", name: "fix the bug", parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", actor: "agent" }, w.deps);
+  const res = await startJob({ prompt: "Fix the bug", name: "fix the bug", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", actor: "agent" }, w.deps);
   assert.equal(res.ok, true, JSON.stringify(res));
   return w.jobs.find((j) => j.id === res.job.id);
 }
@@ -197,7 +197,7 @@ test("switched on while the server runs: the next task is handed over without a 
   const w = world({ more: { local: undefined } });
   const handed = [];
   w.deps.local = { claim: async (job) => ({ on: "machine", local: true, key: `${job.id}:1`, session: job.childSessionID }), hand: async (job) => (handed.push(job.id), true), sweep: async () => {} };
-  const res = await w.engine.startJob({ prompt: "Fix the bug", name: "fix the bug", parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", actor: "agent" });
+  const res = await w.engine.startJob({ prompt: "Fix the bug", name: "fix the bug", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", actor: "agent" });
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.deepEqual(handed, [res.job.id]);
   assert.equal(w.calls.send.length, 0);
@@ -226,7 +226,7 @@ test("no worker answers: the run is withdrawn and the prompt goes from here; its
   });
   const w = world({ more: { local } });
   engine = w.engine;
-  const res = await startJob({ prompt: "Fix the bug", name: "fix the bug", agent: "dev", parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", actor: "agent" }, w.deps);
+  const res = await startJob({ prompt: "Fix the bug", name: "fix the bug", agent: "dev", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", actor: "agent" }, w.deps);
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal((await result).endCode, "cancelled-before-start");
   await settled();
@@ -484,7 +484,7 @@ test("taken back between the worker's yes and the record: the prompt is sent fro
     return true;
   };
   const engine = createDelegateEngine(w.deps);
-  const res = await engine.startJob({ prompt: "Fix the bug", name: "fix the bug", parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", actor: "agent" });
+  const res = await engine.startJob({ prompt: "Fix the bug", name: "fix the bug", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", actor: "agent" });
   assert.equal(res.ok, true, JSON.stringify(res));
   const job = w.jobs.find((j) => j.id === res.job.id);
   assert.deepEqual(w.calls.send.map((c) => c.messageID), [job.launch.messageId]);

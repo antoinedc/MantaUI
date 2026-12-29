@@ -89,7 +89,7 @@ const PROBLEM = {
   why: "Go-to-market is a separate job from writing code.",
 };
 const FIT = { researchSays: "The entry on go-to-market planning says what it says.", matches: true, why: "The request is the kind it covers.", basis: ["rl_subject", "How an agent fits the team"] };
-const CREATE = { name: "GTM Strategist", description: "Plans go-to-market for a product.", isolation: "worktree", instructions: "You plan go-to-market: positioning, ICP, pricing, channels.\nYou never invent numbers." };
+const CREATE = { name: "GTM Strategist", description: "Plans go-to-market for a product.", model: "anthropic/claude-sonnet-5-5", isolation: "worktree", instructions: "You plan go-to-market: positioning, ICP, pricing, channels.\nYou never invent numbers." };
 let trialSeq = 0;
 const TRIAL_QUOTE = "I drafted the positioning and listed the channels.";
 

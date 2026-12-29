@@ -178,8 +178,11 @@ A row is computed with the largest context of its classes. `upgrade-verify` runs
 - Downgrade: older servers already read these fields. The missing `modelRouting` returns to its default.
 - Agent files go through the agents engine's write path, not raw edits, so user text is preserved.
 
+- **Once only** (a marker, `named-models.json`): an open chat with no saved model gets its last reply's model, on every box, so a choice cleared later isn't refilled; agent routines are filled from their runs once, so their later runs don't pin them.
+- **While the model list is still loading** after a start nothing is saved: a launch of an unfilled item uses the same order without it.
+
 **Old clients** (server, desktop and iPhone update separately):
-- `routines:update` / agent settings with `model:null`: value kept, reply shows the real model. Create with null: `defaultModel` saved.
+- `routines:update` / agent settings with `model:null`: value kept, reply shows the real model. A routine with an agent is the exception: null returns it to its agent's model (the routine page's "{agent}'s model" row, approved by the user). Create with null: `defaultModel` saved.
 - `routing:choose` stays as a stub: `{kind:"unrouted", model: incumbent ?? defaultModel, changed:false, alternatives:[], incumbentHealthy:true, incumbentStillEligible:true}`. `routing:usable-models` stays.
 - `modelAuto` is no longer sent. Old runs keep their model name without "(auto)".
 - Old iPhone prints "Auto" only for a null model, which no longer occurs.

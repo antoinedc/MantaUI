@@ -310,7 +310,7 @@ function runningJob(i) {
 test("startJob refuses a sixth concurrent job with the exact cap error", async () => {
   const h = harness(Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) => runningJob(i)));
   const res = await startJob(
-    { prompt: "extra work", parentSessionID: "parentX", parentDirectory: "/repo" },
+    { prompt: "extra work", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "parentX", parentDirectory: "/repo" },
     h.deps,
   );
   assert.equal(res.ok, false);
@@ -667,7 +667,7 @@ test("startJob persists the session link on the job record (BET-844)", async () 
   const res = await startJob(
     {
       prompt: "complete the issue",
-      parentSessionID: "parent",
+      model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "parent",
       parentDirectory: "/repo",
       link: { issue: { repoKey: "github.com/owner/repo", number: 42 } },
     },
@@ -682,7 +682,7 @@ test("startJob persists the session link on the job record (BET-844)", async () 
 test("startJob leaves the link null when none is provided", async () => {
   const h = startHarness("child_nolink");
   const res = await startJob(
-    { prompt: "plain delegate", parentSessionID: "parent", parentDirectory: "/repo" },
+    { prompt: "plain delegate", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "parent", parentDirectory: "/repo" },
     h.deps,
   );
   assert.equal(res.ok, true);
@@ -701,7 +701,7 @@ test("startJob stamps the new window's owner as job (BET-1377)", async () => {
     stamps.push({ sessionName, windowIndex, owner });
   };
   const res = await startJob(
-    { prompt: "delegate work", parentSessionID: "parent", parentDirectory: "/repo" },
+    { prompt: "delegate work", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "parent", parentDirectory: "/repo" },
     h.deps,
   );
   assert.equal(res.ok, true);
@@ -718,7 +718,7 @@ test("startJob pins the child to its WORKTREE (forced) after the move and before
   const send = h.deps.sendChildPrompt;
   h.deps.sendChildPrompt = async (a) => { order.push("prompt"); return send(a); };
   h.deps.pinKnowledgeSession = async (a) => { order.push("pin"); pins.push(a); };
-  const res = await startJob({ prompt: "delegate work", parentSessionID: "parent", parentDirectory: "/repo" }, h.deps);
+  const res = await startJob({ prompt: "delegate work", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "parent", parentDirectory: "/repo" }, h.deps);
   assert.equal(res.ok, true);
   assert.equal(pins.length, 1);
   assert.equal(pins[0].sessionID, res.job.childSessionID);
@@ -728,18 +728,18 @@ test("startJob pins the child to its WORKTREE (forced) after the move and before
 
   const bad = startHarness("child_pin_bad", 3);
   bad.deps.pinKnowledgeSession = async () => { throw new Error("knowledge exploded"); };
-  const r2 = await startJob({ prompt: "delegate work", parentSessionID: "parent", parentDirectory: "/repo" }, bad.deps);
+  const r2 = await startJob({ prompt: "delegate work", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "parent", parentDirectory: "/repo" }, bad.deps);
   assert.equal(r2.ok, true);
   const sync = startHarness("child_pin_sync", 3);
   sync.deps.pinKnowledgeSession = () => { throw new Error("sync throw"); };
-  assert.equal((await startJob({ prompt: "delegate work", parentSessionID: "parent", parentDirectory: "/repo" }, sync.deps)).ok, true);
+  assert.equal((await startJob({ prompt: "delegate work", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "parent", parentDirectory: "/repo" }, sync.deps)).ok, true);
 });
 
 test("startJob still succeeds when the owner stamp fails (best-effort)", async () => {
   const h = startHarness("child_owner_fail", 2);
   h.deps.stampOwner = async () => { throw new Error("tmux exploded"); };
   const res = await startJob(
-    { prompt: "delegate work", parentSessionID: "parent", parentDirectory: "/repo" },
+    { prompt: "delegate work", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "parent", parentDirectory: "/repo" },
     h.deps,
   );
   assert.equal(res.ok, true);
@@ -760,7 +760,7 @@ function mockModels() {
 
 // BET-1535 Block 3: the shared delegate startJob input (over = per-test knobs).
 function delegateInput(over = {}) {
-  return { prompt: "do it", parentSessionID: "parent", parentDirectory: "/repo", ...over };
+  return { model: { providerID: "anthropic", modelID: "claude-haiku-4-5" },  prompt: "do it", parentSessionID: "parent", parentDirectory: "/repo", ...over };
 }
 
 // The shared routed-spawn: wire models + routing services, start the job,
@@ -881,19 +881,6 @@ test("startJob with unmatchable free text rejects and names candidates (BET-947)
   assert.equal(h.jobs.length, 0, "no job persisted on a bad model");
 });
 
-test("startJob with no model calls deliver without a model key (BET-947 regression)", async () => {
-  const h = startHarness("child_default");
-  const res = await startJob(
-    { prompt: "do it", parentSessionID: "parent", parentDirectory: "/repo" },
-    h.deps,
-  );
-  assert.equal(res.ok, true);
-  assert.equal(h.delivered.length, 1);
-  assert.equal("model" in h.delivered[0], false, "no model key on the default path");
-  const job = h.jobs[0];
-  assert.equal(job.requestedModel, null);
-});
-
 // ----------------------------------------------------------------------------
 // BET-1220 — subagent model routing at spawn
 // ----------------------------------------------------------------------------
@@ -946,141 +933,6 @@ test("chooseSubagentModel routes an explore agent to a fast-tier model when the 
   assert.equal(chosen?.modelID, "claude-haiku-4", "explore under economy must land on the fast-tier model");
 });
 
-test("startJob with routing on normalises the catalog winner to a {providerID, modelID} deliver shape (BET-1220)", async () => {
-  const h = startHarness("child_route_on");
-  // PINS THE CONFIG KEY BY NAME (BET-1227): routing reads `modelRouting`, the
-  // key Settings writes. A rename here fails by construction, so this asserts
-  // the key, not just the behaviour.
-  h.deps.configGet = async () => ({ modelRouting: { preset: "economy" } });
-  h.deps.listSnapshots = () => [];
-  const res = await routedSpawn(h, anthropicTrio());
-  assert.ok(h.delivered[0].model, "routing on should deliver a decided model");
-  assert.equal(h.delivered[0].model.providerID, "anthropic");
-  // economy + general → the balanced floor wins; the winner is NORMALISED from
-  // the catalog's {providerID, id} into sendPrompt's {providerID, modelID}.
-  assert.equal(h.delivered[0].model.modelID, "claude-sonnet-4");
-  assert.equal("id" in h.delivered[0].model, false, "deliver must receive modelID, not the catalog's id field");
-});
-
-// BET-1252 — the EXIT-CRITERIA path: startJob builds its RoutingServices from
-// LIVE-style readers (catalogue + health + ledger) rather than a hand-built
-// `routingServices` injection, and under a configured preset picks a real,
-// non-incumbent model. A provider the reader reports as out-of-credit /
-// rate-limited is excluded from the outcome.
-test("startJob routes to a non-incumbent model from live routing readers (BET-1252)", async () => {
-  const models = [
-    // openai/gpt-5 is the CHEAPEST — but the health reader reports it
-    // rate-limited, so it must be excluded from the decision.
-    normalize("openai", "gpt-5", rawProviderModel({ id: "gpt-5", cost: { input: 0.1, output: 0.4, cache: { read: 0.05, write: 0.15 } }, capabilities: { toolcall: true } })),
-    normalize("anthropic", "claude-opus-4", rawProviderModel({ id: "claude-opus-4", cost: { input: 15, output: 75, cache: { read: 1.5, write: 22.5 } }, capabilities: { reasoning: true, toolcall: true } })),
-    normalize("anthropic", "claude-sonnet-4", rawProviderModel({ id: "claude-sonnet-4", cost: { input: 3, output: 15, cache: { read: 0.3, write: 4.5 } }, capabilities: { reasoning: true, toolcall: true } })),
-    normalize("anthropic", "claude-haiku-4", rawProviderModel({ id: "claude-haiku-4", cost: { input: 1, output: 5, cache: { read: 0.1, write: 1.5 } }, capabilities: { toolcall: true } })),
-  ];
-  // Live-style readers (NOT a pre-built routingServices).
-  const h = liveReaderHarness("child_live_routing", {
-    preset: "economy",
-    models,
-    health: (pid) => (pid === "openai" ? "rate-limited" : "ok"),
-    summary: async () => ({ supported: true, endpoints: {} }),
-  });
-
-  const res = await startJob(delegateInput(), h.deps);
-  assert.equal(res.ok, true);
-  assert.equal(h.delivered.length, 1);
-  // A decided, non-incumbent model — never the rate-limited openai/gpt-5.
-  assert.ok(h.delivered[0].model, "live routing should decide a model");
-  assert.notEqual(h.delivered[0].model.providerID, "openai", "rate-limited provider must be excluded");
-  // economy + general → the cheapest survivor that MEETS the general agent's
-  // balanced floor. gpt-5 (cheapest but rate-limited) and haiku-4 (below the
-  // floor) are both excluded → sonnet-4 wins.
-  assert.deepEqual(h.delivered[0].model, { providerID: "anthropic", modelID: "claude-sonnet-4" });
-});
-
-// BET-1252 (reviewer nit): end-to-end through startJob — a reliability-DERANKED
-// endpoint (bad tool-call rate vs the SAME model's baseline) sorts last, so the
-// routed winner is the sibling endpoint serving the same model at the same
-// price, never the broken one. Proves the ledger wiring actually reaches the
-// router's derank and influences the outcome.
-test("startJob routes to the non-deranked sibling when an endpoint is reliability-penalised (BET-1252)", async () => {
-  const models = [
-    // Same model served by two endpoints at the SAME price — only reliability
-    // can separate them. anthropic/claude-sonnet-4 is the alphabetical
-    // tie-break winner, but its endpoint has a bad tool-call rate → it must be
-    // reliability-penalised and lose to openai's clean copy. This pins that the
-    // ledger's derank actually swings the outcome, not the model-id tie-break.
-    normalize("anthropic", "claude-sonnet-4", rawProviderModel({ id: "claude-sonnet-4", cost: { input: 3, output: 15, cache: { read: 0.3, write: 4.5 } }, capabilities: { reasoning: true, toolcall: true } })),
-    normalize("openai", "claude-sonnet-4", rawProviderModel({ id: "claude-sonnet-4", cost: { input: 3, output: 15, cache: { read: 0.3, write: 4.5 } }, capabilities: { reasoning: true, toolcall: true } })),
-  ];
-  const h = liveReaderHarness("child_derank", {
-    preset: "balanced",
-    models,
-    familyOf: () => "sonnet",
-    health: () => "ok",
-    summary: async () => ({
-      supported: true,
-      endpoints: {
-        "anthropic/claude-sonnet-4": { reliability: { requests: 25, errored: 12, rate: 0.48 }, speed: {}, latency: {}, mix: {} },
-        "openai/claude-sonnet-4": { reliability: { requests: 25, errored: 0, rate: 0 }, speed: {}, latency: {}, mix: {} },
-      },
-    }),
-  });
-
-  const res = await startJob(delegateInput(), h.deps);
-  assert.equal(res.ok, true);
-  assert.equal(h.delivered.length, 1);
-  // The deranked (anthropic, alphabetical winner) endpoint must NOT win the
-  // same-model contest — the clean openai copy does.
-  assert.deepEqual(h.delivered[0].model, { providerID: "openai", modelID: "claude-sonnet-4" });
-});
-
-// BET-1354 — the pacing reader passed via `deps.pacing` reaches
-// buildRoutingServices and actually influences the subagent decision: with the
-// optimizer switch on, an ecoLevel >= 2 forces the effective preset to economy,
-// moving the build agent's TARGET tier from deep (opus-4) down to balanced
-// (sonnet-4) — the floor, which eco may move the target toward but never below.
-// Without a pacing reader (or with the switch off) the subagent routes exactly
-// as today. This is the subagent side of the main-panel routing:choose pacing
-// wiring (BET-1345).
-test("startJob applies optimizer pacing pressure to the subagent decision (BET-1354)", async () => {
-  const liveReaders = () =>
-    liveReaderHarness("child_pacing", {
-      preset: "balanced",
-      cfg: { optimizerEnabled: true },
-      models: [
-        normalize("anthropic", "claude-opus-4", rawProviderModel({ id: "claude-opus-4", cost: { input: 15, output: 75, cache: { read: 1.5, write: 22.5 } }, capabilities: { reasoning: true, toolcall: true } })),
-        normalize("anthropic", "claude-sonnet-4", rawProviderModel({ id: "claude-sonnet-4", cost: { input: 3, output: 15, cache: { read: 0.3, write: 4.5 } }, capabilities: { reasoning: true, toolcall: true } })),
-        normalize("anthropic", "claude-haiku-4", rawProviderModel({ id: "claude-haiku-4", cost: { input: 1, output: 5, cache: { read: 0.1, write: 1.5 } }, capabilities: { toolcall: true } })),
-      ],
-      health: () => "ok",
-      summary: async () => ({ supported: true, endpoints: {} }),
-    });
-
-  // No pacing reader: optimizer is on but pressure is absent -> eco 0 -> the
-  // balanced preset stands, build targets "deep" -> opus-4 wins.
-  const noPacing = liveReaders();
-  const balanced = await startJob(
-    { prompt: "do it", parentSessionID: "parent", parentDirectory: "/repo", subagent_type: "build" },
-    noPacing.deps,
-  );
-  assert.equal(balanced.ok, true);
-  assert.deepEqual(noPacing.delivered[0].model, { providerID: "anthropic", modelID: "claude-opus-4" });
-
-  // With pacing pressure at ecoLevel 2 the effective preset becomes economy ->
-  // build targets "balanced" (its floor) -> sonnet-4 wins. This proves
-  // deps.pacing reached the router and moved the decision, not just that the
-  // builder was called.
-  const withPacing = liveReaders();
-  withPacing.deps.pacing = {
-    pressureFor: async () => ({ lambda: 1, tokensPerPct: 100, deficit: 30, ecoLevel: 2, protection: false }),
-  };
-  const eco = await startJob(
-    { prompt: "do it", parentSessionID: "parent", parentDirectory: "/repo", subagent_type: "build" },
-    withPacing.deps,
-  );
-  assert.equal(eco.ok, true);
-  assert.deepEqual(withPacing.delivered[0].model, { providerID: "anthropic", modelID: "claude-sonnet-4" });
-});
-
 test("startJob ignores the stale modelRouter key and delivers the incumbent (BET-1227)", async () => {
   const h = startHarness("child_stale_key");
   // The wrong, never-written key must NOT activate routing — a preset under
@@ -1097,30 +949,6 @@ test("startJob ignores the stale modelRouter key and delivers the incumbent (BET
   // routing not activated → the requested model passes through byte-identical,
   // proving we are NOT reading the stale `modelRouter` name.
   assert.deepEqual(h.delivered[0].model, { providerID: "anthropic", modelID: "claude-opus-4" });
-});
-
-// BET-1229 — a routed subagent spawn can only ever produce one of the models
-// the user's ticks consent to. startJob hands the router listRoutableModels
-// ("sub", cfg) instead of the raw connected catalogue, so models the user
-// deactivated for subagents are excluded before the router ever sees them.
-test("startJob routes only within the consent (sub) catalogue (BET-1229)", async () => {
-  const h = startHarness("child_consent");
-  // Routing on, and the user has deactivated every subagent model except
-  // claude-opus-4 and gpt-5 (the "ticked" set).
-  h.deps.configGet = async () => ({
-    modelRouting: { preset: "economy" },
-    deactivatedSubagents: ["anthropic/claude-sonnet-4", "anthropic/claude-haiku-4"],
-  });
-  h.deps.listSnapshots = () => [];
-  const models = [...anthropicTrio(), normalize("openai", "gpt-5", rawProviderModel({ id: "gpt-5" }))];
-  const res = await routedSpawn(h, models);
-  assert.ok(h.delivered[0].model, "routing should decide a model");
-  const key = `${h.delivered[0].model.providerID}/${h.delivered[0].model.modelID}`;
-  // The winner must be within the consented set — never a deactivated model.
-  assert.ok(
-    key === "anthropic/claude-opus-4" || key === "openai/gpt-5",
-    `routed subagent landed on deactivated model ${key}`,
-  );
 });
 
 // BET-1535 (S3): the router's typed health verdict is a typed failure, not a
@@ -1203,52 +1031,6 @@ test("chooseSubagentModel withTrace: an empty target band widens and says so; a 
   assert.deepEqual(broke, { model: null, trace: null });
 });
 
-// BET-1535 (S3): a no-healthy-endpoint verdict FAILS the spawn with the typed
-// reason — before any window, worktree, or job record exists (a rejection must
-// orphan nothing) — instead of delivering the opening prompt on a model the
-// router knows is dead.
-test("startJob refuses the spawn on a no-healthy-endpoint verdict, creating nothing (BET-1535)", async () => {
-  const h = startHarness("child_no_healthy");
-  h.deps.configGet = async () => ({ modelRouting: { preset: "balanced" } });
-  h.deps.listSnapshots = () => [];
-  const models = [
-    normalize("anthropic", "claude-sonnet-4", rawProviderModel({ id: "claude-sonnet-4" })),
-    normalize("openai", "gpt-5", rawProviderModel({ id: "gpt-5" })),
-  ];
-  h.deps.listModels = async () => models;
-  h.deps.routingServices = routingServicesFor(models, { health: { anthropic: "out-of-credit", openai: "rate-limited" } });
-  const res = await startJob(
-    { prompt: "do it", parentSessionID: "parent", parentDirectory: "/repo" },
-    h.deps,
-  );
-  assert.equal(res.ok, false);
-  assert.equal(res.code, "no-healthy-endpoint");
-  assert.match(res.error, /no healthy general endpoint available/);
-  assert.match(res.error, /anthropic\/claude-sonnet-4/, "the excluded endpoints are named");
-  assert.equal(h.delivered.length, 0, "no prompt delivered on the verdict");
-  assert.equal(h.jobs.length, 0, "no job persisted on the verdict");
-});
-
-// BET-1535 (S3): the verdict only fires when routing was ACTIVE and health
-// killed everything. An ordinary routing exception degrades to the box default
-// exactly as before — the spawn proceeds.
-test("startJob still spawns when routing throws an ordinary exception (BET-1535)", async () => {
-  const h = startHarness("child_route_throw");
-  h.deps.configGet = async () => ({ modelRouting: { preset: "balanced" } });
-  h.deps.listSnapshots = () => [];
-  h.deps.listModels = async () => [];
-  h.deps.chooseSubagentModel = () => {
-    throw new Error("router exploded");
-  };
-  const res = await startJob(
-    { prompt: "do it", parentSessionID: "parent", parentDirectory: "/repo" },
-    h.deps,
-  );
-  assert.equal(res.ok, true, "a routing exception must never break a spawn");
-  assert.equal(h.delivered.length, 1);
-  assert.equal(h.delivered[0].model, undefined, "degraded to the box default, no model pin");
-});
-
 // ----------------------------------------------------------------------------
 // BET-1275 — delegate model precedence: an explicit model wins, silence routes
 // on the subagent's own intent (11a), a named model is never routed over and
@@ -1308,81 +1090,6 @@ test("BET-1275 11b: a named Sub-ticked model runs on it, skip routing, and emits
   );
 });
 
-test("model hint: routing is NOT switched off — the hint is the router's incumbent and the router's pick runs", async () => {
-  const h = startHarness("child_hint_routed");
-  h.deps.configGet = async () => ({ modelRouting: { preset: "economy" } }); // routing ON
-  h.deps.listSnapshots = () => [];
-  h.deps.listModels = async () => mockModels();
-  let seenIncumbent;
-  h.deps.chooseSubagentModel = ({ incumbent }) => {
-    seenIncumbent = incumbent;
-    return { providerID: "deepseek", modelID: "deepseek-chat" }; // the router overrides the hint
-  };
-  const out = await startJob(
-    { prompt: "do it", parentSessionID: "parent", parentDirectory: "/repo", modelHint: "opus" },
-    h.deps,
-  );
-  assert.equal(out.ok, true);
-  assert.deepEqual(seenIncumbent, { providerID: "anthropic", modelID: "claude-opus-4-5" }, "the hint reaches the router as its incumbent");
-  assert.deepEqual(h.delivered[0].model, { providerID: "deepseek", modelID: "deepseek-chat" }, "the router's choice wins over a hint");
-  assert.equal(out.job.requestedModel, null, "a hint is not a named (pinned) request");
-});
-
-test("model hint: with routing OFF the job runs on the hint, exactly like a named model", async () => {
-  const h = startHarness("child_hint_off");
-  h.deps.configGet = async () => ({}); // no preset → routing off
-  h.deps.listSnapshots = () => [];
-  h.deps.listModels = async () => mockModels();
-  const out = await startJob(
-    { prompt: "do it", parentSessionID: "parent", parentDirectory: "/repo", modelHint: "opus" },
-    h.deps,
-  );
-  assert.equal(out.ok, true);
-  assert.deepEqual(h.delivered[0].model, { providerID: "anthropic", modelID: "claude-opus-4-5" });
-});
-
-test("model hint: an unmatchable hint is dropped (routing proceeds), never fails the spawn", async () => {
-  const h = startHarness("child_hint_bad");
-  h.deps.configGet = async () => ({ modelRouting: { preset: "economy" } });
-  h.deps.listSnapshots = () => [];
-  h.deps.listModels = async () => mockModels();
-  let seenIncumbent = "unset";
-  h.deps.chooseSubagentModel = ({ incumbent }) => {
-    seenIncumbent = incumbent;
-    return { providerID: "deepseek", modelID: "deepseek-chat" };
-  };
-  const out = await startJob(
-    { prompt: "do it", parentSessionID: "parent", parentDirectory: "/repo", modelHint: "zzz-no-such-model" },
-    h.deps,
-  );
-  assert.equal(out.ok, true);
-  assert.equal(seenIncumbent, null);
-  assert.deepEqual(h.delivered[0].model, { providerID: "deepseek", modelID: "deepseek-chat" });
-});
-
-test("model hint: a routing exception falls back to the hint, not the box default", async () => {
-  const h = startHarness("child_hint_throw");
-  h.deps.configGet = async () => ({ modelRouting: { preset: "economy" } });
-  h.deps.listSnapshots = () => [];
-  h.deps.listModels = async () => mockModels();
-  h.deps.chooseSubagentModel = () => {
-    throw new Error("router exploded");
-  };
-  const origErr = console.error;
-  console.error = () => {};
-  let out;
-  try {
-    out = await startJob(
-      { prompt: "do it", parentSessionID: "parent", parentDirectory: "/repo", modelHint: "opus" },
-      h.deps,
-    );
-  } finally {
-    console.error = origErr;
-  }
-  assert.equal(out.ok, true);
-  assert.deepEqual(h.delivered[0].model, { providerID: "anthropic", modelID: "claude-opus-4-5" });
-});
-
 test("BET-1275 rule 3: a named UN-ticked model fails loudly naming close candidates", async () => {
   const h = harness([]);
   h.deps.listModels = async () => mockModels();
@@ -1425,37 +1132,6 @@ test("BET-1275 11b: resolveNamedModel rejects a structured model missing from th
     () => resolveNamedModel({ providerID: "anthropic", modelID: "claude-sonnet-4-6" }, routable),
     /"anthropic\/claude-sonnet-4-6" is not routable on this box/,
   );
-});
-
-test("BET-1275 11a: delegate({}) with subagent_type 'explore' routes with agent=explore (intent, not the winner)", async () => {
-  const h = routingLinesHarness("child_explore");
-  const { out, lines } = await captureRouterLines((input) => startJob(input, h.deps), delegateInput({ subagent_type: "explore" }));
-  assert.equal(out.ok, true);
-  assert.equal(h.delivered.length, 1);
-  // The requested subagent type IS the intent — the [router] line names the
-  // agent the spawn routed as. Assert the intent, not which model won.
-  assertRouterLine(lines, "explore");
-});
-
-test("BET-1275 11a: an absent/blank subagent_type routes with agent=general", async () => {
-  const h = routingLinesHarness("child_blank_agent");
-  const { out, lines } = await captureRouterLines((input) => startJob(input, h.deps), delegateInput({ subagent_type: "   " }));
-  assert.equal(out.ok, true);
-  // A blank subagent_type (unknown) must map to the general agent, not leak
-  // through as an empty agent and not crash.
-  assert.equal(h.delivered.length, 1);
-  assertRouterLine(lines, "general");
-});
-
-test("BET-1275: a background job routes from the box config even with no parent-Auto input", async () => {
-  const h = startHarness("child_routes_unaauto");
-  h.deps.configGet = async () => ({ modelRouting: { preset: "economy" }, deactivatedSubagents: [] });
-  // No `model`, no subagent_type, no composer, NO path where the parent
-  // conversation's Auto state could be consulted — the delegate has no
-  // per-conversation auto choice to inherit (rule 4). Routing must still fire
-  // from the box config's preset and decide a model.
-  const res = await routedSpawn(h, threeTierAnthropicModels());
-  assert.ok(h.delivered[0].model, "routing decided a model with no parent-Auto input");
 });
 
 test("chooseSubagentModel returns the incumbent on an off-path and is load-bearing (BET-1220)", () => {
@@ -1599,7 +1275,7 @@ test("startJob refuses nesting when parentSessionID is a live job's childSession
   const live = { ...runningJob(0), childSessionID: "child_live", status: "running" };
   const h = harness([live]);
   const res = await startJob(
-    { prompt: "nested work", parentSessionID: "child_live", parentDirectory: "/repo" },
+    { prompt: "nested work", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "child_live", parentDirectory: "/repo" },
     h.deps,
   );
   assert.equal(res.ok, false);
@@ -1621,7 +1297,7 @@ test("startJob allows nesting when the blocking job is terminal", async () => {
     projects: [{ tmuxSession: input.sessionName, windows: [parentWin, childWin] }],
   });
   const res = await startJob(
-    { prompt: "nested work", parentSessionID: "child_done", parentDirectory: "/repo" },
+    { prompt: "nested work", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "child_done", parentDirectory: "/repo" },
     h.deps,
   );
   assert.equal(res.ok, true);
@@ -1646,7 +1322,7 @@ test("startJob rolls back the worktree when window creation throws", async () =>
   h.deps.gitRemoveWorktree = async (input) => { removed.push(input); return { removed: true }; };
 
   const res = await startJob(
-    { prompt: "do work", parentSessionID: "parent", parentDirectory: "/repo" },
+    { prompt: "do work", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "parent", parentDirectory: "/repo" },
     h.deps,
   );
   assert.equal(res.ok, false);
@@ -2097,7 +1773,7 @@ test("startJob happy path (non-git cwd) persists a running job and delivers the 
     projects: [{ tmuxSession: input.sessionName, windows: [parentWin, childWin] }],
   });
   const res = await startJob(
-    { prompt: "Fix the login bug please", parentSessionID: "parent-h", parentDirectory: "/repo" },
+    { prompt: "Fix the login bug please", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "parent-h", parentDirectory: "/repo" },
     h.deps,
   );
   assert.equal(res.ok, true);
@@ -2433,7 +2109,7 @@ function approvalEngineHarness(initialJobs = []) {
 
 // BET-1535 Block 3: the shared startJobWithApproval input (over = per-test knobs).
 function approvalInput(over = {}) {
-  return {
+  return { model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, 
     prompt: "run the tests",
     parentSessionID: "ses_p",
     parentDirectory: "/proj",
@@ -2503,7 +2179,7 @@ test("§A4: a job omitting bash receives the catch-all deny at the session-creat
   const h = approvalEngineHarness([]);
   const res = await h.engine.startJobWithApproval({
     prompt: "edit the docs",
-    parentSessionID: "ses_p",
+    model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "ses_p",
     parentDirectory: "/proj",
     tools: [{ permission: "write", pattern: "**/*.md" }], // NO bash-allow
     actor: "agent",
@@ -2821,14 +2497,14 @@ test("reconcileJobsOnBoot leaves V2 jobs alone, whatever their session looks lik
 test("startJob uses an explicit name (the work objective) instead of the prompt's first words", async () => {
   const h = startHarness("child_named");
   const res = await startJob(
-    { prompt: "You are the implementation worker for …", name: "Restore GitHub Actions CI on airtranscript today", parentSessionID: "parent", parentDirectory: "/repo" },
+    { prompt: "You are the implementation worker for …", name: "Restore GitHub Actions CI on airtranscript today", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "parent", parentDirectory: "/repo" },
     h.deps,
   );
   assert.equal(res.ok, true);
   const job = h.jobs[0];
   assert.match(job.name, /^restore-github-actions-ci/);
   const h2 = startHarness("child_unnamed");
-  await startJob({ prompt: "You are the implementation worker", parentSessionID: "parent", parentDirectory: "/repo" }, h2.deps);
+  await startJob({ prompt: "You are the implementation worker", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "parent", parentDirectory: "/repo" }, h2.deps);
   assert.match(h2.jobs[0].name, /^you-are-the/);
 });
 

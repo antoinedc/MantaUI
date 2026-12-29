@@ -620,7 +620,7 @@ test("a skill change needs a trial: none is refused, and a description-only upda
 test("a new agent can come with skills: the folder is made with them, Undo removes the folder", async () => {
   const f = await fixture();
   try {
-    const draft = { name: "CRO Reviewer", description: "Reviews landing pages.", isolation: "none", instructions: "You review landing pages for conversion problems.", skills: [writtenOp()] };
+    const draft = { name: "CRO Reviewer", description: "Reviews landing pages.", model: "anthropic/claude-sonnet-5-5", isolation: "none", instructions: "You review landing pages for conversion problems.", skills: [writtenOp()] };
     const r = await propose(f, { action: "create", agent: undefined, baseHash: undefined, draft });
     assert.equal(r.ok, true, r.error);
     assert.equal(r.change.kind, "create");
@@ -836,7 +836,7 @@ test("refresh: a team agent with no copied skill starts as always", async () => 
 
 // a create the server was writing when it stopped: saved `applying`, the folder claimed, agent.md written, nothing more
 async function crashedCreate(f) {
-  const draft = { name: "CRO Reviewer", description: "Reviews landing pages.", isolation: "none", instructions: "You review landing pages for conversion problems.", skills: [writtenOp()] };
+  const draft = { name: "CRO Reviewer", description: "Reviews landing pages.", model: "anthropic/claude-sonnet-5-5", isolation: "none", instructions: "You review landing pages for conversion problems.", skills: [writtenOp()] };
   const r = await propose(f, { action: "create", agent: undefined, baseHash: undefined, draft });
   assert.equal(r.ok, true, r.error);
   const doc = await store(f);

@@ -387,8 +387,8 @@ const SESSION_RECORD_COLUMNS = ["parent_id", "directory", "agent", "metadata", "
  * omitted when null or unreadable; `parentID` is omitted for a top-level session; `title` is there only when asked for (`withTitle`).
  * @returns {Record<string, { id: string, parentID?: string, directory?: string, agent?: string, title?: string, metadata?: object, time: { created?: number, updated?: number } }>}
  */
-function sessionsById(db, { ids = [], withTitle = false } = {}) {
-  const cols = sessionRecordColumns(db, withTitle === true);
+function sessionsById(db, { ids = [], withTitle = false, withModel = false } = {}) {
+  const cols = sessionRecordColumns(db, withTitle === true, withModel === true);
   const unique = [...new Set((Array.isArray(ids) ? ids : []).filter((x) => typeof x === "string" && x))];
   const out = {};
   for (let i = 0; i < unique.length; i += SESSION_RECORD_CHUNK) {
@@ -399,10 +399,10 @@ function sessionsById(db, { ids = [], withTitle = false } = {}) {
   return out;
 }
 
-/** The record columns this store has (`title` too when `withTitle`): a column the schema lacks leaves that field out, never a throw. */
-function sessionRecordColumns(db, withTitle) {
+/** The record columns this store has (`title` / `model` too when asked): a column the schema lacks leaves that field out, never a throw. */
+function sessionRecordColumns(db, withTitle, withModel = false) {
   const have = new Set(db.prepare("PRAGMA table_info(session_v2)").all().map((c) => c.name));
-  return (withTitle ? [...SESSION_RECORD_COLUMNS, "title"] : SESSION_RECORD_COLUMNS).filter((c) => have.has(c));
+  return [...SESSION_RECORD_COLUMNS, ...(withTitle ? ["title"] : []), ...(withModel ? ["model"] : [])].filter((c) => have.has(c));
 }
 
 /** One `session_v2` row as the record `oc.readSession` gives (see `sessionsById`); `title` only when the row was read with it (as `sessionFromV2` gives it: a string, "" when unset). */
@@ -418,6 +418,14 @@ function sessionRecord(r) {
       if (md && typeof md === "object" && !Array.isArray(md)) rec.metadata = md;
     } catch {
       /* unreadable metadata: left out, as a marker nobody can read marks nothing */
+    }
+  }
+  if (typeof r.model === "string" && r.model) {
+    try {
+      const m = JSON.parse(r.model);
+      if (m?.providerID && m?.id) rec.model = { providerID: m.providerID, modelID: m.id };
+    } catch {
+      /* unreadable: the session says nothing about its model */
     }
   }
   const time = {};

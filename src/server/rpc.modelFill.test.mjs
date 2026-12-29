@@ -79,3 +79,28 @@ test("an older client clearing the default keeps it, and the rest of its save go
   assert.deepEqual(w.updates, [{ chatAutoAllow: true }]);
   assert.deepEqual(out.defaultModel, gpt);
 });
+
+test("delegate:start with no model picked passes the chat's model", async () => {
+  const started = [];
+  const handlers = buildHandlers(
+    stubRpcDeps({
+      oc: world().oc,
+      bus: { publish: () => {} },
+      local: { configGet: async () => ({ projects: [] }) },
+      delegate: { startJob: async (input) => (started.push(input), { ok: true }) },
+    }),
+  );
+  await handlers["delegate:start"]({ prompt: "do it", sessionID: "ses_1", directory: "/d" });
+  assert.deepEqual(started[0].model, gpt);
+});
+
+test("a chat whose saved model is gone is refused by name and nothing is sent", async () => {
+  const w = world();
+  const handlers = buildHandlers(
+    stubRpcDeps({ oc: w.oc, bus: { publish: () => {} }, local: { configGet: async () => ({ projects: [] }) }, modelUnavailable: async () => "GPT" }),
+  );
+  await assert.rejects(handlers["opencode:prompt"]({ sessionId: "ses_gone", text: "hi" }), {
+    message: "GPT isn't available any more. Pick another model for this chat.",
+  });
+  assert.equal(w.sent.length, 0);
+});

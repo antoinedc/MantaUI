@@ -152,7 +152,7 @@ function world({ worktreeRoot = "/wt" } = {}) {
 
 const raw = (type, sid) => ({ type, data: { sessionID: sid } });
 const start = async (w, extra = {}) => {
-  const res = await startJob({ prompt: "Fix the bug", name: "fix-the-bug", parentSessionID: PARENT, parentDirectory: REPO, ...extra }, w.deps);
+  const res = await startJob({ prompt: "Fix the bug", name: "fix-the-bug", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: PARENT, parentDirectory: REPO, ...extra }, w.deps);
   assert.equal(res.ok, true, JSON.stringify(res));
   return w.job(res.job.id);
 };

@@ -801,7 +801,7 @@ test("observed: never counts toward the cap or the nesting rule", async () => {
   w.deps.createChildSession = async (i) => { w.sessions.set(i.id, { id: i.id, directory: REPO }); return { id: i.id, directory: REPO }; };
   w.deps.moveSession = async () => {};
   w.deps.gitAddWorktree = noWorktree;
-  const ok = await startJob({ prompt: "do the thing", name: "thing", parentSessionID: PARENT, parentDirectory: REPO, actor: "agent" }, w.deps);
+  const ok = await startJob({ prompt: "do the thing", name: "thing", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: PARENT, parentDirectory: REPO, actor: "agent" }, w.deps);
   assert.equal(ok.ok, true, JSON.stringify(ok));
 
   // a caller that IS an observed session may start a job (it is not a background job)
@@ -809,7 +809,7 @@ test("observed: never counts toward the cap or the nesting rule", async () => {
   w2.deps.createChildSession = async (i) => ({ id: i.id, directory: REPO });
   w2.deps.moveSession = async () => {};
   w2.deps.gitAddWorktree = noWorktree;
-  const nested = await startJob({ prompt: "x", name: "x", parentSessionID: PARENT, parentDirectory: REPO, actor: "agent" }, w2.deps);
+  const nested = await startJob({ prompt: "x", name: "x", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: PARENT, parentDirectory: REPO, actor: "agent" }, w2.deps);
   assert.equal(nested.ok, true, JSON.stringify(nested));
 });
 

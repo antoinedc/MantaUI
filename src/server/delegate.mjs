@@ -64,7 +64,9 @@ import { attachedAndNamed } from "./attachedInChat.mjs";
 import { backgroundResultText, isBackgroundSubagent } from "../shared/opencodeV2.mjs";
 import { chooseModel, describeDecision } from "../shared/modelRouter.mjs";
 import { listRoutableModels } from "./opencode.mjs";
-import { buildRoutingServices } from "./routingServices.mjs";
+import { accountsFromSnapshots, healthFor, endpointHealthFor } from "./routingServices.mjs";
+import { modelUsability } from "../shared/modelUsability.mjs";
+import { goneModel } from "./modelGone.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { createJobLiveness, activityTarget, activityTimeoutMs } from "./jobLiveness.mjs";
 import {
@@ -999,7 +1001,7 @@ function withToolAllows(rules, tools) {
 
 // The tools the Architect's task may call, besides reading and searching (Agents Phase 5A §4.2).
 const ARCHITECT_TOOL_ALLOWS = ["read", "glob", "grep", "list", "websearch"];
-const ARCHITECT_PLUGIN_TOOLS = [...SPECIALIST_TASK_TOOLS, ...ARCHITECT_TRIAL_TOOLS, ...ARCHITECT_SKILL_TOOLS, "agent_propose"];
+const ARCHITECT_PLUGIN_TOOLS = [...SPECIALIST_TASK_TOOLS, ...ARCHITECT_TRIAL_TOOLS, ...ARCHITECT_SKILL_TOOLS, "model_list", "agent_propose"];
 
 /**
  * The ruleset of the Architect's task, built for launch AND resume by this one function (spec §4.2). Last match wins, so:
@@ -1607,26 +1609,16 @@ export function resolveNamedModel(model, catalog) {
 }
 
 // ---- reasoning effort (OpenCode calls a level a model "variant") ----
-// A level is checked against the model that will really run, from the levels OpenCode lists for it. Never dropped silently.
+// A level is checked against the model that will run, from the levels OpenCode lists for it. Never dropped silently.
 
 const cleanEffort = (v) => String(v ?? "").trim();
 
 /**
- * `effort` on `model` (null = the model OpenCode would use by itself in `at.directory` for `at.agent`): `{ model }` carrying the level as its variant, or `{ error }`, a
- * plain sentence. `unsupported` is set when the model is known and simply doesn't offer the level.
+ * `effort` on `target`: `{ model }` carrying the level as its variant, or `{ error }`, a plain sentence. `unsupported` is set
+ * when the model is known and simply doesn't offer the level.
  */
-async function withEffort(model, effort, deps, at) {
-  let target = model;
+async function withEffort(target, effort, deps) {
   let listed;
-  if (!target) {
-    let why = "";
-    try {
-      target = await deps.getTaskModel?.(at.directory, at.agent);
-    } catch (e) {
-      why = ` (${e?.message ?? e})`;
-    }
-    if (!target) return { error: `Couldn't read the project's default model${why}, so effort "${effort}" can't be checked. Name a model, or leave effort out.` };
-  }
   try {
     listed = ((await deps.listModels?.()) ?? []).find((m) => m.providerID === target.providerID && m.id === target.modelID);
   } catch (e) {
@@ -1647,13 +1639,24 @@ async function withEffort(model, effort, deps, at) {
 }
 
 // An earlier round's level, carried to `model`: kept when the model has it, else the model's own default and a note that says so.
-async function carryEffort(model, effort, deps, at) {
-  const res = await withEffort(model, effort, deps, at);
+async function carryEffort(model, effort, deps) {
+  const res = await withEffort(model, effort, deps);
   if (!res.unsupported) return res;
   return {
-    model: model ? { providerID: model.providerID, modelID: model.modelID } : null,
+    model: { providerID: model.providerID, modelID: model.modelID },
     note: `"${res.unsupported}" has no effort level "${effort}", so this round uses the model's default effort.`,
   };
+}
+
+/** The sentence refusing a saved model that is gone, unticked or signed out (spec no-auto-model §3); null when it can run. */
+async function unavailableModel(model, input, deps) {
+  // free text is a new choice, checked against the ticks by `resolveNamedModel`
+  const saved = typeof model === "string" ? parseModelString(model) : model;
+  if (!saved?.providerID || !deps?.modelUnavailable) return null;
+  const name = await deps.modelUnavailable(saved);
+  if (!name) return null;
+  const forWhat = input?.routine ? `the routine "${input.title ?? input.name ?? "this routine"}"` : (input?.agentName ?? "this task");
+  return goneModel(name, forWhat);
 }
 
 // The closest models for a query that matched nothing. A whole "provider/model" key rarely appears inside an id, so when the plain
@@ -1852,34 +1855,31 @@ export function chooseSubagentModel({
 }
 
 /**
- * The model of another provider a refused task could go to (failed-tasks spec §7, "Use {model}"): among the user's subagent models that
- * `allowed` keeps, the router's best one at the task's level, also when automatic routing is off. Never used without the user's answer.
+ * The model a refused task could go to (failed-tasks spec §7, "Use {model}"): the user's default model, when `allowed` keeps it, it
+ * differs from the task's own and it can run now. Never used without the user's answer.
  * @returns {Promise<Array<{ providerID: string, modelID: string, name?: string }>>} the one pick, or none
  */
 export async function pickOtherModel(job, allowed, deps) {
   const { configGet = async () => ({}), listModels = async () => [], listSnapshots = () => [] } = deps;
   const cfg = (await configGet()) ?? {};
-  const catalog = (await listRoutableModels("sub", cfg, listModels)).filter((m) => allowed({ providerID: m.providerID, modelID: m.id }));
-  if (!catalog.length) return [];
-  const nowMs = Date.now();
-  const services =
-    deps.routingServices ??
-    (await buildRoutingServices(cfg, {
-      catalogIndex: deps.catalogIndex, endpoints: catalog, snapshots: listSnapshots(), providerHealthState: deps.providerHealthState,
-      endpointHealthSnapshot: deps.endpointHealthSnapshot, endpointSummary: deps.endpointSummary, pacing: deps.pacing,
-    }, nowMs));
-  const policy = { ...cfg.modelRouting, preset: cfg.modelRouting?.preset || "balanced" };
-  let pick;
-  try {
-    pick = chooseSubagentModel({ catalog, policy, agent: resolveSubagentAgent(job?.subagentType), nowMs, services });
-  } catch (e) {
-    if (e?.code !== "no-healthy-endpoint") throw e;
-    return [];
-  }
-  if (!pick) return [];
-  const name = catalog.find((m) => m.providerID === pick.providerID && m.id === pick.modelID)?.name;
-  return [{ providerID: pick.providerID, modelID: pick.modelID, ...(name ? { name } : {}) }];
+  const def = toDeliverModel(cfg.defaultModel);
+  if (!def || !allowed({ providerID: def.providerID, modelID: def.modelID })) return [];
+  const last = lastModelOf(job ?? {});
+  if (last?.providerID === def.providerID && last?.modelID === def.modelID) return [];
+  const catalog = await listRoutableModels("sub", cfg, listModels);
+  const hit = catalog.find((m) => m.providerID === def.providerID && m.id === def.modelID);
+  if (!hit) return [];
+  const services = {
+    accounts: accountsFromSnapshots(listSnapshots()),
+    health: healthFor([hit.providerID], deps.providerHealthState),
+    endpointHealth: endpointHealthFor([hit], deps.endpointHealthSnapshot),
+  };
+  if (!modelUsability(hit, services, Date.now()).usable) return [];
+  return [{ providerID: hit.providerID, modelID: hit.id, ...(hit.name ? { name: hit.name } : {}) }];
 }
+
+/** A forge rule's `do: delegate` launch: on the model of the project chat it runs under (none known: refused by `startJob`). */
+export const forgeLaunch = (job, chatModel) => ({ ...job, ...(chatModel ? { model: chatModel } : {}) });
 
 // The two refusals every launch checks before it creates anything: nesting (no
 // background job from inside a background job's session) and the box-wide cap.
@@ -2161,34 +2161,28 @@ async function prepareWorktree({ input, name, parentDirectory, checkout, jobId }
 }
 
 /**
- * @param {{prompt:string, model?:string|{providerID:string, modelID:string, variant?:string}, modelHint?:string|{providerID:string, modelID:string, variant?:string}, subagent_type?:string, parentSessionID:string, parentDirectory:string,
+ * @param {{prompt:string, model:string|{providerID:string, modelID:string, variant?:string}, subagent_type?:string, parentSessionID:string, parentDirectory:string,
  *          link?: {issue?:{repoKey:string,number:number}, pr?:{repoKey:string,number:number}}|null}} input
- *        `model` (BET-947, BET-1275 11b) — optional model for the job's session:
- *        free text resolved via the shared fuzzy matcher, or a structured
- *        {providerID, modelID, variant?} used as-is. A named model is the OFF
- *        SWITCH for Auto routing (never routed over) and must still be in the
- *        user's Sub-ticked (routable) set — an un-ticked / deactivated /
- *        unmatchable value fails the delegation loudly naming candidates.
- *        `modelHint` — optional SUGGESTED model (same forms as `model`). Unlike
- *        `model` it does NOT switch Auto off: it is the router's incumbent, so
- *        usage-aware routing may replace it (only a user-named model is passed as `model`).
- *        `subagent_type` (BET-1275 11a) — the job's own intent declaration; Auto
- *        routing applies this agent's tier floor instead of a hardcoded
- *        "general". Absent/blank maps to "general".
+ *        `model` — REQUIRED: the model the job runs on, somebody's named choice
+ *        (spec 2026-12-29-no-auto-model: nothing chooses at run time). Free
+ *        text resolved via the shared fuzzy matcher, or a structured
+ *        {providerID, modelID, variant?}. It must be in the user's Sub-ticked
+ *        set; one that is gone, unticked or signed out refuses the launch by
+ *        name before anything is created.
+ *        `subagent_type` — the job's declared role; it does not choose a model.
  *        `link` (BET-844) — the optional session link (at most one issue + one
  *        PR, `{issue?, pr?}` shape) a forge-triggered delegate carries so the
  *        progress sink addresses the linked issue/PR. Stored on the job record.
  * @param {object} deps injected I/O (load/save/publish/listProjects/newWindow/
   *        createChildSession/moveSession/sendChildPrompt/gitAddWorktree/gitRun/
-  *        listMessages/listModels/now; routingServices/catalogIndex/
-  *        providerHealthState/endpointSummary/pacing for the router;
-  *        chooseSubagentModel only as a test seam)
+  *        listMessages/listModels/now; `modelUnavailable(model)` → the name of a
+  *        saved model that can't be used any more, else null)
  */
 export async function startJob(input, deps = {}) {
   if (!currentRequestLaunch() && TRACKING_FIELDS.some((k) => input?.[k] !== undefined)) return { ok: false, code: "unavailable", error: "Request-bound delegation must use the delivery adapter" };
   // An untracked launch marks the same boundary a tracked one does (see `beginLaunch` below): a refusal before it started nothing.
   currentUntrackedLaunch()?.arm?.();
-  const { listModels, configGet = async () => ({}), listSnapshots = () => [] } = deps;
+  const { listModels, configGet = async () => ({}) } = deps;
   // listRoutableModels defaults its `models` argument to the REAL opencode.mjs
   // listModels whenever it is handed `undefined` — so passing an absent reader
   // through would hit a live box (or the wrong reader in a test). Guard it: an
@@ -2205,183 +2199,35 @@ export async function startJob(input, deps = {}) {
   const durationError = validateMaxDurationMinutes(input?.maxDurationMinutes);
   if (durationError) return { ok: false, error: durationError };
 
-  // Gather the routing inputs ONCE, up front. They serve BOTH the named-model
-  // path (11b — a named model is validated against the Sub-ticked catalogue,
-  // and that must happen BEFORE a window is created so a rejection orphans
-  // nothing) and the routing path (11a — the route button only fills silence).
-  // Every read is individually guarded so a failure can never break a spawn;
-  // an absent value degrades to "no routing config / empty catalogue".
+  if (!input?.model) return { ok: false, code: "model_required", error: "Name the model this should run on." };
+  // A saved model that stopped working fails the launch by name, before anything is created (never another model).
+  const gone = await unavailableModel(input.model, input, deps);
+  if (gone) return { ok: false, code: "model_unusable", error: gone };
+
   let cfg = {};
   try {
     cfg = (await configGet()) ?? {};
   } catch {
     cfg = {};
   }
-  let policy = {};
-  try {
-    policy = cfg.modelRouting ?? {};
-  } catch {
-    policy = {};
-  }
-  let quota = [];
-  try {
-    quota = listSnapshots();
-    if (!Array.isArray(quota)) quota = [];
-  } catch {
-    quota = [];
-  }
   let catalog = [];
   try {
-    catalog = await listRoutableModels("sub", cfg, listModelsSafe);
+    // a list that isn't complete yet can't refuse a saved model (the box just started)
+    catalog = deps?.modelListSettlesInMs?.() > 0 ? [] : await listRoutableModels("sub", cfg, listModelsSafe);
     if (!Array.isArray(catalog)) catalog = [];
   } catch {
     catalog = [];
   }
-
-  // Resolve the requested model once, up front (11b). A caller-NAMED model is
-  // the off switch for Auto routing — Auto only ever fills silence — so it is
-  // honoured verbatim and never routed over. It must STILL respect the user's
-  // Sub ticks (rule 3), so it is validated against the Sub-filtered catalogue
-  // and an un-ticked / deactivated / unmatchable value fails the delegation
-  // LOUDLY (naming the closest candidates) rather than silently running on it.
-  // A missing model leaves both null — the box default, byte-identical to today.
-  let requestedModel = null;
-  let deliverModel = null;
-  if (input?.model) {
-    try {
-      deliverModel = resolveNamedModel(input.model, catalog);
-    } catch (e) {
-      return { ok: false, error: e?.message ?? String(e) };
-    }
-    requestedModel = `${deliverModel.providerID}/${deliverModel.modelID}`;
+  // The named model must still be in the user's Sub ticks: an un-ticked or unmatchable value fails the delegation loudly,
+  // naming the closest candidates, rather than silently running on it.
+  let effectiveModel;
+  try {
+    // (with no catalogue there is nothing to check against: a saved "provider/model" passes as it is, like the structured form)
+    effectiveModel = resolveNamedModel(catalog.length ? input.model : (parseModelString(input.model) ?? input.model), catalog);
+  } catch (e) {
+    return { ok: false, error: e?.message ?? String(e) };
   }
-
-  // A model HINT (distinct from a named model): a caller's own suggestion
-  // that Auto
-  // routing may override. It is NOT the off switch. It becomes the router's
-  // incumbent, so with routing off (or no survivor) the job runs on it exactly
-  // as a named model would, and with routing on the usage-aware router decides
-  // (a nearly-depleted provider loses to one with headroom). An unmatchable /
-  // unticked hint is dropped with a log rather than failing the spawn — it was
-  // only ever a suggestion. Ignored when a named `model` is also present.
-  let hintModel = null;
-  if (!input?.model && input?.modelHint) {
-    try {
-      hintModel = resolveNamedModel(input.modelHint, catalog);
-    } catch (e) {
-      console.warn(`[delegate] model hint ignored (${e?.message ?? e}); routing without it`);
-      hintModel = null;
-    }
-  }
-
-  // BET-1535 (S3): the ROUTING decision also happens BEFORE a window is
-  // created, so a no-healthy-endpoint verdict refuses the spawn cleanly and
-  // orphans nothing (the same principle as the 11b named-model rejection
-  // above: a rejection must never leave a created window behind). The inputs
-  // are the same gathered-at-the-top routing readers; every read is guarded
-  // exactly as before, and any routing exception still degrades to the box
-  // default (routing never breaks a spawn — only the typed health verdict does).
-  let routedModel = null;
-  if (!input?.model) {
-    const route = deps?.chooseSubagentModel ?? chooseSubagentModel;
-    const resolveRoute = async () => {
-      // One injected clock for this decision (rolling-window edge + TTL timestamp
-      // in buildRoutingServices, and the router's own ordering) — same instant.
-      const nowMs = Date.now();
-      // Build the router's RoutingServices context from live box state (BET-1252).
-      // `deps.routingServices` (test injection) is used verbatim when present;
-      // otherwise the box-side builder assembles catalogue + accounts + health +
-      // declared + reliability from the readers in `deps`. Every reader inside
-      // buildRoutingServices is individually guarded, and the whole assembly is
-      // wrapped so a failure degrades to absent services — but it must NEVER
-      // degrade SILENTLY (11e): "no services" reads as "no model passes
-      // constraints", so a degraded build logs once with the error message.
-      let services = deps?.routingServices;
-      if (!services) {
-        try {
-          services = await buildRoutingServices(cfg, {
-            catalogIndex: deps.catalogIndex,
-            endpoints: catalog,
-            snapshots: quota,
-            providerHealthState: deps.providerHealthState,
-            endpointHealthSnapshot: deps.endpointHealthSnapshot,
-            endpointSummary: deps.endpointSummary,
-            pacing: deps.pacing,
-          }, nowMs);
-        } catch (e) {
-          console.error(`[router] routing services degraded, routing on absent context: ${e?.message ?? e}`);
-          services = null;
-        }
-      }
-      return route({
-        incumbent: hintModel,
-        catalog,
-        policy,
-        agent: resolveSubagentAgent(input?.subagent_type),
-        nowMs,
-        services,
-      });
-    };
-    let verdictErr = null;
-    try {
-      routedModel = await resolveRoute();
-    } catch (e) {
-      // The typed health verdict (BET-1535) is not a routing exception — it
-      // FAILS the spawn with that reason instead of delivering on a model the
-      // router knows is dead. Any other throw is the belt-and-braces guard so
-      // an injected route stub can never break a spawn.
-      if (e?.code === "no-healthy-endpoint") verdictErr = e;
-      else console.error("[router] subagent routing threw, using default:", e?.message ?? e);
-    }
-    // W8 anti-brick (BET-1536): before failing closed, ONE bounded
-    // last-resort probe runs against the least-recently-failed excluded
-    // endpoint (once, subject to that endpoint's own backoff). A pass lifts
-    // the exclusion and the spawn proceeds normally; a fail is recorded and
-    // the refusal surfaces below.
-    if (!routedModel && verdictErr) {
-      const engine = deps?.endpointHealth ?? null;
-      let recovered = false;
-      if (engine && typeof engine.lastResortRecovery === "function") {
-        try {
-          recovered = await engine.lastResortRecovery(verdictErr.excluded);
-        } catch {
-          recovered = false; // a probe failure must never break the refusal
-        }
-      }
-      if (recovered) {
-        verdictErr = null;
-        try {
-          routedModel = await resolveRoute(); // one re-route with fresh services
-        } catch (e2) {
-          if (e2?.code === "no-healthy-endpoint") verdictErr = e2;
-          else console.error("[router] subagent routing threw after recovery, using default:", e2?.message ?? e2);
-        }
-      }
-    }
-    // A routing exception (not the health verdict) degrades to the hint when
-    // one was given — the same "fall back to the incumbent" contract
-    // chooseSubagentModel applies internally — rather than the box default.
-    if (!routedModel && !verdictErr && hintModel) routedModel = hintModel;
-    // Final fail-closed + the W8 self-doubt alarm: a verdict where EVERY drop
-    // was a health drop means the health model may simply be wrong — fail
-    // closed AND say so (ledger row).
-    if (!routedModel && verdictErr) {
-      const engine = deps?.endpointHealth ?? null;
-      if (verdictErr.healthOnly === true && engine && typeof engine.raiseSelfDoubtAlarm === "function") {
-        try {
-          await engine.raiseSelfDoubtAlarm({ excluded: verdictErr.excluded, reason: verdictErr.message });
-        } catch { /* never break the refusal on the alarm */ }
-      }
-      const excluded = Array.isArray(verdictErr?.excluded) && verdictErr.excluded.length > 0 ? ` (excluded: ${verdictErr.excluded.join(", ")})` : "";
-      return {
-        ok: false,
-        code: "no-healthy-endpoint",
-        error: `[router] ${verdictErr?.message ?? "no healthy endpoint available"}${excluded}`,
-      };
-    }
-  }
-
-  let effectiveModel = input?.model ? deliverModel : routedModel;
+  const requestedModel = `${effectiveModel.providerID}/${effectiveModel.modelID}`;
 
   // The effort asked for (or carried over from an earlier round), on the model picked above, before anything is created.
   // `softEffort`: `effort` is the agent's default (a queued start is asked with it again), which never stops a launch
@@ -2390,7 +2236,7 @@ export async function startJob(input, deps = {}) {
   let soft = input?.softEffort ? cleanEffort(input?.effort) : "";
   // then the agent's own default (spec: task's effort > agent's > model's), unless the model already carries a level. A task
   // continued afresh keeps what it had (`keepsEffort`).
-  if (!asked && !carried && !soft && !input?.keepsEffort && !effectiveModel?.variant) {
+  if (!asked && !carried && !soft && !input?.keepsEffort && !effectiveModel.variant) {
     try {
       soft = cleanEffort(await deps?.agentEffort?.(input?.agent));
     } catch (e) {
@@ -2398,16 +2244,12 @@ export async function startJob(input, deps = {}) {
     }
   }
   let effortNote;
-  // with no model picked, the level goes on the folder's own model; a worktree is asked again once it exists (it may differ)
-  let folderEffort = effectiveModel ? "" : asked || carried || soft;
   if (asked || carried || soft) {
-    const at = { directory: parentDirectory, agent: launchAgentOf(input) };
-    const res = asked ? await withEffort(effectiveModel, asked, deps, at) : await carryEffort(effectiveModel, carried || soft, deps, at);
+    const res = asked ? await withEffort(effectiveModel, asked, deps) : await carryEffort(effectiveModel, carried || soft, deps);
     if (res.error && !soft) return { ok: false, error: res.error };
     if (res.error) {
       console.warn(`[delegate] ${res.error} Launching without the agent's default effort.`);
       effortNote = `Couldn't check the agent's default effort "${soft}", so this task uses the model's default effort.`;
-      folderEffort = "";
     } else {
       effectiveModel = res.model;
       effortNote = res.note;
@@ -2419,7 +2261,7 @@ export async function startJob(input, deps = {}) {
 
   // Every job is a real V2 child session moved
   // into its worktree, completing from raw execution outcomes.
-  const out = wireResult(await startJobV2({ input, prompt, parentSessionID, parentDirectory, requestedModel, effectiveModel, folderEffort }, deps));
+  const out = wireResult(await startJobV2({ input, prompt, parentSessionID, parentDirectory, requestedModel, effectiveModel }, deps));
   return effortNote && out.ok ? { ...out, effortNote } : out;
 }
 
@@ -3353,9 +3195,7 @@ async function machineRoom(record, deps) {
   if (record.queued?.continuation || input.isolation !== "worktree" || input.onBox || (machineRefused.get(record.id) ?? 0) > at || notesHeld(record, at)) return "no";
   try {
     // the model that was asked for: a waiting record's `launch` gets its own only when the task starts (a tracker's question has it already)
-    let model = parseModelString(record.requestedModel) ?? record.launch?.model;
-    // (no await without a reader: the pass a launch sets off keeps its order)
-    if (!model && deps.getTaskModel) model = await unnamedTaskModel(input.parentDirectory ?? record.parentDirectory, record.agent, deps);
+    const model = parseModelString(record.requestedModel) ?? record.launch?.model;
     return await deps.remote.room({ ...record, ...input, agent: record.agent, ...(model ? { launch: { ...record.launch, model } } : {}) });
   } catch (e) {
     console.warn(`[delegate] couldn't ask whether a machine can take ${record.id}; it waits for a slot:`, e?.message ?? e);
@@ -3409,11 +3249,19 @@ async function trackerMachineRoom(input, deps) {
 const trackerCapRefusal = (machine, refusal = { ok: false, error: CAP_ERROR }) => (machine === "never" ? { ...refusal, noMachine: true } : refusal);
 
 // One record's start: its stored input, back as the launch's own, through startJob.
-async function startQueuedJob(stub, deps, { machineOnly = false } = {}) {
+async function startQueuedJob(queuedStub, deps, { machineOnly = false } = {}) {
+  // a record queued before every launch named a model gets one from the migration's own rules before it starts
+  let stub = queuedStub;
+  if (!stub.queued?.continuation && !stub.queued?.input?.model && !stub.requestedModel && !stub.model && deps.pendingModel) {
+    const model = await deps.pendingModel(stub);
+    if (model) stub = { ...stub, requestedModel: model };
+  }
   // a launch whose checks live in the agents engine waits until that engine has handed them over (a boot pass can come first)
   const input0 = stub.queued?.input ?? {};
   if ((input0.autonomyFlags || input0.chatOwner) && typeof deps.restoreQueuedInput !== "function") return { ok: false, stillQueued: true, error: "the box is still starting" };
   let input = { ...(stub.queued?.input ?? {}), prompt: stub.prompt, queuedJobId: stub.id, ...(machineOnly ? { machineOnly } : {}) };
+  // the model saved on the record when it was queued
+  if (!input.model && !stub.queued?.continuation) input.model = stub.requestedModel ?? stub.model ?? undefined;
   // a specialist's follow-up round that was started as a new launch keeps the settings it must run under as data
   if (input.continuationAutonomy) input.autonomy = continuationAutonomy(deps, input.continuationAutonomy);
   if (typeof deps.restoreQueuedInput === "function") input = await deps.restoreQueuedInput(input);
@@ -3431,6 +3279,18 @@ async function startQueuedJob(stub, deps, { machineOnly = false } = {}) {
     }
   }
   return res;
+}
+
+/** The named-models migration's write: each of these queued records gets its model, if it still has none. */
+export async function setQueuedModels(models, deps = {}) {
+  await updateRecords(deps, (jobs) => {
+    const changed = new Map();
+    for (const job of jobs) {
+      const model = models.get(job.id);
+      if (model && isQueued(job) && !job.requestedModel && !job.model) changed.set(job.id, { ...job, requestedModel: model, model });
+    }
+    return changed;
+  });
 }
 
 // A queued record that can't start: `failed` with the reason, and the asking chat hears it once (the same result a job that fails after it
@@ -4148,6 +4008,12 @@ export async function resumeJob(id, deps = {}) {
 // V2 jobs that were running when the box restarted are NOT handled here: their
 // state is read from opencode (reconcileV2Jobs), never guessed.
 // ---------------------------------------------------------------------------
+
+/** The model saved for a task whose record and session name none: its agent's, else the default; null when there is neither. */
+async function savedModelFor(agent, deps) {
+  const own = toDeliverModel(parseModelString(await deps.agentModelOf?.(agent)));
+  return own ?? toDeliverModel((await deps.configGet?.())?.defaultModel);
+}
 
 /** The model (and level) a task last ran on, else the one it named; null when it pinned none. */
 const lastModelOf = (job) => toDeliverModel(job.launch?.model) ?? parseModelString(job.requestedModel ?? job.model);
@@ -7521,11 +7387,12 @@ function namesOtherWork(old, ticket) {
 
 // Such a call starts a new session and branch, on the old task's item unless it names one. The agent engine still checks ownership and
 // the same current autonomy before reaching this point.
-function startAfresh(old, input, deps) {
+async function startAfresh(old, input, deps) {
   const itemRef = input.itemRef ?? (old.item ? { item: old.item.id, project: old.item.project } : old.itemRef);
   const askRef = { ...input.askRef, continues: old.id }; // a new record, still the same work
   return startJob({ ...old, taskBrief: undefined, ...input, ...attachedUnion(old, input), itemRef, askRef, parentSessionID: input.sessionID, parentDirectory: old.parentDirectory,
-    prompt: input.prompt, permission: old.basePermission ?? permissionBeforeNever(old), model: input.model ?? old.launch?.model,
+    prompt: input.prompt, permission: old.basePermission ?? permissionBeforeNever(old),
+    model: input.model ?? lastModelOf(old) ?? toDeliverModel((await deps.readSession?.(old.childSessionID))?.session?.model) ?? (await savedModelFor(old.agent, deps)),
     effort: input.effort, inheritedEffort: input.effort ? undefined : old.effort, keepsEffort: true,
     ...(old.specialist ? { autonomy: continuationAutonomy(deps, { autonomyKey: old.autonomyKey, writer: isWriterJob(old) }), continuationAutonomy: { autonomyKey: old.autonomyKey, writer: isWriterJob(old) } } : {}),
     isolation: old.isolation ?? "worktree", isolationRequired: old.isolation !== "none",
@@ -7638,19 +7505,23 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
     if (rs.state !== "found") return noAnswer("couldn't read the job's session — try again");
     const sessionDirectory = rs.session?.directory || peeked.job.parentDirectory;
 
-    // The round's effort: the one asked for, else the task's own. (A queued round already carries its model and level.)
+    // The round's model: the one named, else the one the task last ran on; on an old record that has neither, the old session's,
+    // its agent's, then the default. (A queued round already carries its model and level.)
+    const roundBase = stub ? null : (namedModel ?? lastModelOf(peeked.job) ?? toDeliverModel(rs.session?.model) ?? (await savedModelFor(peeked.job.agent, deps)));
+    if (!stub && !roundBase) return { ok: false, status: 400, error: "Name the model this should run on." };
+    if (!stub && !namedModel) {
+      const gone = await unavailableModel(roundBase, { agentName: peeked.job.agentName }, deps);
+      if (gone) return { ok: false, status: 409, error: gone };
+    }
     let effortModel = null;
     const asked = cleanEffort(input?.effort);
     if (!stub && (asked || (namedModel && peeked.job.effort && !namedModel.variant))) {
       const last = lastModelOf(peeked.job);
-      // (a cleaned-up worktree is only put back further down: the project folder answers for it)
-      const directory = sessionDirectory === peeked.job.worktree && !(await pathExistsVia(deps, sessionDirectory)) ? peeked.job.parentDirectory : sessionDirectory;
-      const at = { directory, agent: peeked.job.agent };
       const res = asked
-        ? await withEffort(namedModel ?? last ?? toDeliverModel(rs.session?.model), asked, deps, at)
+        ? await withEffort(roundBase, asked, deps)
         : last?.providerID === namedModel.providerID && last?.modelID === namedModel.modelID
           ? { model: { ...namedModel, variant: peeked.job.effort } }
-          : await carryEffort(namedModel, peeked.job.effort, deps, at);
+          : await carryEffort(namedModel, peeked.job.effort, deps);
       if (res.error) return { ok: false, status: 400, error: res.error };
       effortModel = res.model;
       effortNote = res.note;
@@ -7700,8 +7571,8 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
         // a round someone asked for starts with its own automatic resume and no earlier Stop; only the box's own resume keeps them
         autoResumedFrom, stopTried, cutWarning, ...inherited } = old;
       const baseCeiling = withLivenessDefaults(old).baseCeilingMs;
-      // the model this round is sent on: the named one, else the one the task last ran on (nothing pinned when it named none)
-      const roundModel = effortModel ?? namedModel ?? lastModelOf(old);
+      // the model this round is sent on (a queued round: the one it was built with)
+      const roundModel = effortModel ?? roundBase ?? lastModelOf(old);
       const job = {
         ...inherited,
         ...rebuilt?.fields,
@@ -8149,15 +8020,17 @@ export async function startCommandJob(input, deps = {}) {
   // The child's controls: what the composer shows, else the parent's own —
   // passed EXPLICITLY (create AND run) so nothing can flip them afterwards.
   const agent = (typeof input.agent === "string" && input.agent) || (typeof parentInfo.agent === "string" && parentInfo.agent) || "build";
+  // what the composer shows, else the one set on the chat's session, else the chat's model (§4's order)
   const model =
-    input.model?.providerID && input.model?.modelID
-      ? { providerID: input.model.providerID, modelID: input.model.modelID, ...(input.model.variant ? { variant: input.model.variant } : {}) }
-      : parentInfo.model?.providerID && parentInfo.model?.id
-        ? { providerID: parentInfo.model.providerID, modelID: parentInfo.model.id, ...(parentInfo.model.variant ? { variant: parentInfo.model.variant } : {}) }
-        : undefined;
+    toDeliverModel(input.model) ??
+    toDeliverModel(parentInfo.model?.providerID && parentInfo.model?.id ? { ...parentInfo.model, modelID: parentInfo.model.id } : null) ??
+    toDeliverModel(await deps.chatModel?.(parentSessionID));
+  if (!model) return { ok: false, error: "Name the model this should run on." };
+  const gone = await unavailableModel(model, { agentName: "this command" }, deps);
+  if (gone) return { ok: false, error: gone };
   const permissions = Array.isArray(parentInfo.permissions) ? parentInfo.permissions : [];
   const name = commandDisplayName(command, args);
-  const modelString = model ? `${model.providerID}/${model.modelID}` : null;
+  const modelString = `${model.providerID}/${model.modelID}`;
 
   // (a) Register FIRST, under the lock that also enforces the cap and nesting.
   const reg = await jobsLock.runExclusive(async () => {
@@ -8520,7 +8393,7 @@ function queuedTicketOf(stub, deps) {
  * window → send. A definite refusal at any step undoes what was made; an UNKNOWN
  * outcome never rolls anything back (see launchDelegate).
  */
-async function startJobV2({ input, prompt, parentSessionID, parentDirectory, requestedModel, effectiveModel, folderEffort }, deps) {
+async function startJobV2({ input, prompt, parentSessionID, parentDirectory, requestedModel, effectiveModel }, deps) {
   const { load = loadJobs, save = saveJobs, publish, listProjects, gitRemoveWorktree, now = () => Date.now() } = deps;
   for (const dep of ["createChildSession", "moveSession", "sendChildPrompt", "newWindow", "listProjects"]) {
     if (typeof deps[dep] !== "function") return { ok: false, error: `background jobs are not wired in this server (${dep} is missing)` };
@@ -8736,19 +8609,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     if (limits.rules.length > 0) jobPermission = [...(jobPermission ?? []), ...limits.rules];
 
     const t = now();
-    let launchModel = toDeliverModel(effectiveModel);
-    // the worktree holds only what is committed, so its default model can differ from the project folder's: the task runs on the worktree's
-    if (folderEffort && worktree) {
-      const res = await withEffort(null, folderEffort, deps, { directory: worktree, agent: jobAgent });
-      if (res.error && input?.softEffort) {
-        console.warn(`[delegate] ${res.error} Launching without the agent's default effort.`);
-        input = { ...input, effort: undefined, softEffort: undefined };
-        launchModel = toDeliverModel(null);
-      } else if (res.error) {
-        await gitRemoveWorktree?.({ path: worktree, force: false })?.catch((e) => console.warn(`[delegate] couldn't remove ${worktree}:`, e?.message ?? e));
-        return { ok: false, error: res.error };
-      } else launchModel = res.model;
-    }
+    const launchModel = toDeliverModel(effectiveModel);
     const ceilingMs = initialCeilingMs({ sweepAllowanceMs: input?.sweepAllowanceMs, maxDurationMinutes: input?.maxDurationMinutes });
     const launchText = buildJobPrompt({
       prompt,
@@ -8905,7 +8766,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
   if (reg.queued) {
     // a machine takes it at once, without waiting for a slot of the box
     if (!reg.duplicate && deps.remote) {
-      const taken = await startOnMachineNow(reg.job, { input, prompt, parentSessionID, parentDirectory, requestedModel, effectiveModel, folderEffort }, deps);
+      const taken = await startOnMachineNow(reg.job, { input, prompt, parentSessionID, parentDirectory, requestedModel, effectiveModel }, deps);
       if (taken) return taken;
     }
     // (older queued work may be waiting only because this call came first: the pass starts whatever a free slot can take)
@@ -9122,16 +8983,6 @@ async function machineBase({ input, parentDirectory, checkout }, deps) {
   }
 }
 
-/** A machine takes a task by its model: the one a task that names none would run on. Null (logged) when that can't be read: it stays here. */
-async function unnamedTaskModel(directory, agent, deps) {
-  try {
-    return toDeliverModel(await deps.getTaskModel?.(directory, agent));
-  } catch (e) {
-    console.warn(`[delegate] couldn't read the default model of ${agent} in ${directory}; no machine for it:`, e?.message ?? e);
-    return null;
-  }
-}
-
 /** Ask for a machine for a `placing` record. Accepted: `place` and the session in one write. Not accepted: the box, same record. */
 async function placeTask(job, deps, local = {}) {
   const asked = placed(job);
@@ -9144,8 +8995,7 @@ async function placeTask(job, deps, local = {}) {
   }
   if (!hasRules(job)) return startOnBox(job, deps, local); // never to a machine without rules
   await deps.notesTrial?.roundStarted(asked);
-  // (recorded only once a machine has it: on the box the task keeps naming none)
-  const model = job.launch.model ?? (await unnamedTaskModel(job.parentDirectory, job.agent, deps));
+  const model = job.launch.model;
   const res = await deps.remote.launch(asked, {
     model,
     agent: job.agent,
@@ -9497,8 +9347,8 @@ async function roundToMachine(job, old, input, deps) {
   let rebuilt = null;
   let model = job.launch.model;
   try {
-    // the box session's own model, which may have been switched in its window; else the default, as at a launch
-    model ??= toDeliverModel((await deps.readSession(old.childSessionID))?.session?.model) ?? (await unnamedTaskModel(job.parentDirectory, job.agent, deps));
+    // the box session's own model, which may have been switched in its window
+    model ??= toDeliverModel((await deps.readSession(old.childSessionID))?.session?.model);
     if (!model || (await deps.remote.room({ ...job, launch: { ...job.launch, model } })) !== "yes") return null;
     if (!hasRules(job)) {
       rebuilt = await rebuiltRoundRules(old, job, sessionId, deps);

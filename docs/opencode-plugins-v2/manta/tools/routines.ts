@@ -29,6 +29,9 @@ const AGENT_HELP =
   "Optional: the slug of one of the user's agents (a slug from the roster) whose role the runs take; each run also gets that agent's brief for the folder's project. Omit for none. On update, null clears it.";
 const agentSchema = (): Record<string, unknown> => ({ type: ["string", "null"], description: AGENT_HELP });
 
+const MODEL_HELP =
+  "The model this will run on, as provider/model. Choose it for what the work is (model_list shows what you can use). It is saved and shown to the user.";
+
 const DIRECTORY_HELP =
   "The folder the routine runs in: a project's folder on this box (for example /home/dev/projects/envie). Omit it to use this conversation's folder; a folder that is no project's (Manta's own included) is refused.";
 
@@ -77,10 +80,11 @@ export const tools: ToolDef[] = [
         memory: str("Facts from this conversation the first run should start knowing (baselines, conventions). Under 60 lines."),
         rollUp: bool(ROLL_UP_HELP),
         agent: agentSchema(),
+        model: str(MODEL_HELP + " Required unless `agent` is set (then the runs use that agent's model)."),
         directory: str(DIRECTORY_HELP),
         item: str(ITEM_HELP),
       },
-      ["access", "kind", "notify", "icon", "memory", "rollUp", "agent", "directory", "item"],
+      ["access", "kind", "notify", "icon", "memory", "rollUp", "agent", "model", "directory", "item"],
     ),
     async execute(args, context) {
       const result = await call("POST", "/api/routines", {
@@ -94,6 +98,7 @@ export const tools: ToolDef[] = [
         ...(args.memory ? { memory: args.memory } : {}),
         ...(typeof args.rollUp === "boolean" ? { rollUp: args.rollUp } : {}),
         ...(typeof args.agent === "string" && args.agent ? { agent: args.agent } : {}),
+        ...(args.model ? { model: args.model } : {}),
         ...(typeof args.item === "string" && args.item ? { item: args.item } : {}),
         sessionID: context.sessionID,
         directory: typeof args.directory === "string" && args.directory.trim() ? args.directory : context.directory,
@@ -138,10 +143,11 @@ export const tools: ToolDef[] = [
         enabled: bool("false pauses the routine, true resumes it."),
         rollUp: bool(ROLL_UP_HELP),
         agent: agentSchema(),
+        model: { type: ["string", "null"], description: MODEL_HELP + " Omit to keep it. null clears it, only for a routine that has an agent." },
         directory: str("Move the routine to another folder: a project's folder on this box (for example /home/dev/projects/envie). Omit to keep it where it is."),
         item: str(ITEM_HELP + " Pass an empty string to clear it."),
       },
-      ["name", "prompt", "cron", "access", "kind", "notify", "icon", "enabled", "rollUp", "agent", "directory", "item"],
+      ["name", "prompt", "cron", "access", "kind", "notify", "icon", "enabled", "rollUp", "agent", "model", "directory", "item"],
     ),
     async execute(args, context) {
       const { id, ...patch } = args;

@@ -109,8 +109,10 @@ import { createTopologyPersister } from "./topology.mjs";
 import { createStreamInterpreter } from "./streamInterp.mjs";
 import { createContextModelResolver } from "./sessionContext.mjs";
 import { loadModelPrefs, getModelPrefs, seedModelPrefs } from "./modelPrefs.mjs";
-import { createDefaultModelKeeper } from "./defaultModel.mjs";
+import { createDefaultModelKeeper, createSessionModelResolver } from "./defaultModel.mjs";
 import { createModelChoice, MODELS_UNAVAILABLE } from "./modelChoice.mjs";
+import { createModelGone } from "./modelGone.mjs";
+import { createNamedModelsMigration } from "./namedModelsMigration.mjs";
 import { createCommandCorrelator, createOriginStore } from "./commandOrigins.mjs";
 import { createLifecycleAdapter, isQuestionForm } from "../shared/opencodeV2.mjs";
 import { handlePermissionAsk, createAutoAnswerLedger } from "./permissionAskPump.mjs";
@@ -215,7 +217,7 @@ import {
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
 import { maxRunningJobs } from "./jobLimit.mjs";
-import { cutOffEnd, logIdleAsks, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf, volumeInDoubt, readCutCommands, readJobCutCommands, machineRunKey } from "./delegate.mjs";
+import { cutOffEnd, forgeLaunch, logIdleAsks, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf, volumeInDoubt, setQueuedModels, readCutCommands, readJobCutCommands, machineRunKey } from "./delegate.mjs";
 import { buildTitleInstruction, displayTitle as jobDisplayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
@@ -793,6 +795,20 @@ const defaultModelKeeper = createDefaultModelKeeper({
     (await tmux.listProjects()).flatMap((p) => (p.windows ?? []).map((w) => w.opencodeSessionId).filter(Boolean)),
   lastReplyModel: (sid) => oc.lastUsedModelStrict(sid),
 });
+// The chat's model (spec no-auto-model §4), for a launch that names none of its own.
+const chatModels = createSessionModelResolver({
+  listModels: () => oc.listModels({}, { strict: true }),
+  configGet: () => local.configGet(),
+  getModelPrefs: () => getModelPrefs(),
+  lastReplyModel: (sid) => oc.lastUsedModelStrict(sid),
+  readSession: (sid) => oc.readSession(sid),
+  agentModel: (directory, agent) => oc.getAgentModel(directory, agent),
+});
+// (while the model list isn't complete yet the resolver may not find the chat's model in it: the last reply's, else the default)
+const chatModelOf = async (sessionId) =>
+  (await chatModels.resolve(sessionId))?.model ??
+  (oc.modelListSettlesInMs() > 0 ? ((await oc.lastUsedModelStrict(sessionId)) ?? (await local.configGet())?.defaultModel ?? null) : null);
+
 // Boot retries while opencode isn't answering yet.
 function ensureDefaultModel(attempt = 0) {
   defaultModelKeeper.ensure().catch((e) => {
@@ -1078,6 +1094,11 @@ const routinesEngine = createRoutinesEngine({
   cutCommands: (job) => readJobCutCommands(job, { listRawTimeline: (sid, o) => oc.listRawTimeline(sid, o), listInbox: (sid) => oc.listInbox(sid), redactText: redactCommandText }),
   recovery: { holdsRun: (id) => recoverySink?.holdsRun(id) === true, closeRun: (id) => recoverySink?.closeRun(id) },
   failureNews: (a) => routineNewsSink(a),
+  // the model a run is given (spec no-auto-model §2, §3, §6): all read at call time, they are built further down
+  requireModel: (input, opts) => modelChoice.requireModel(input, opts),
+  defaultModel: async () => (await local.configGet())?.defaultModel,
+  modelUnavailable: (model) => modelGone.unavailable(model),
+  pendingModel: (routine) => namedModels.forRoutine(routine),
   // (both sinks are built further down; before they are, recording throws and the failure notifies as usual)
   recordFailure: FAILURE_RECOVERY ? (jobId) => recordRunNow({ loadJobs: () => delegateEngine.loadRecordsStrict(), runBinder: () => runItemSink, ledger: recoverySink })(jobId) : null,
   oc,
@@ -1632,6 +1653,47 @@ const modelChoice = createModelChoice({
     return (m) => resolveListPrice({ providerID: m.providerID, modelID: m.id, config, catalog });
   },
 });
+// Whether a saved model can still be used (modelGone.mjs): every launch of one asks before anything is created.
+const modelGone = createModelGone({
+  listModels: (overrides) => oc.listModels(overrides, { strict: true }),
+  configGet: () => local.configGet(),
+  listSnapshots,
+  providerHealthState: (providerID) => providerHealth.state(providerID),
+  settlesInMs: () => oc.modelListSettlesInMs(),
+});
+// Everything saved before a launch had to name a model gets one (namedModelsMigration.mjs). The engines it reads and
+// writes are built further down, so they are read at call time.
+const namedModels = createNamedModelsMigration({
+  whenListSettled: () => oc.whenModelListSettled(),
+  settlesInMs: () => oc.modelListSettlesInMs(),
+  listModels: () => oc.listModels({}, { strict: true }),
+  configGet: () => local.configGet(),
+  userProviderIds: () => oc.getUserSetUpProviderIds(),
+  ensureDefault: () => defaultModelKeeper.ensure(),
+  storedRouting: () => readJsonSync(statePath("config.json"), {}).modelRouting,
+  configUpdate: async (patch) => syncState.applyConfig(await local.configUpdate(patch)),
+  agents: {
+    unnamed: () => agentsEngine.agentModels(),
+    modelOf: (key) => agentsEngine.modelOfAgentKey(key),
+    set: (slug, model) => agentsEngine.setAgentModel(slug, model),
+  },
+  routines: { facts: () => routinesEngine.modelFacts(), setModel: (id, model) => routinesEngine.fillModel(id, model) },
+  jobs: { list: () => delegateEngine.loadRecordsStrict(), setModels: (models) => setQueuedModels(models) },
+  sessionModels: (ids) => knowledgeRunDbTask("sessionsById", { ids, withModel: true }, { timeoutMs: 5_000 }),
+  chats: {
+    list: async () => (await tmux.listProjects()).flatMap((p) => (p.windows ?? []).map((w) => w.opencodeSessionId).filter(Boolean)),
+    saved: async () => (await getModelPrefs()).sessions,
+    lastReply: (sid) => oc.lastUsedModelStrict(sid),
+    seed: async (input) => {
+      await seedModelPrefs(input, { publish: (evt) => bus.publish(evt) });
+      contextModels.invalidatePrefs();
+    },
+  },
+  marker: {
+    load: () => readJsonSync(statePath("named-models.json"), {}),
+    save: (mark) => writeJsonAtomic(statePath("named-models.json"), JSON.stringify(mark)),
+  },
+});
 
 // BET-1252: the box's model catalogue (provider-agnostic, for routing
 // identity/quality). Starts the page poller (immediate first tick, inFlight
@@ -1911,35 +1973,19 @@ const delegateEngine = createDelegateEngine({
     return oc.generateText({ instruction: buildTitleInstruction(text), model: { providerID: writer.providerID, modelID: writer.modelID } });
   },
   listModels: (overrides) => oc.listModels(overrides),
-  // the model a task with none pinned runs on, in its own folder: what an asked-for effort level is checked against
-  getTaskModel: (directory, agent) => oc.getTaskModel(directory, agent),
+  // every launch names its model (spec no-auto-model): these answer for one that was saved earlier
+  modelUnavailable: (model) => modelGone.unavailable(model),
+  pendingModel: (job) => namedModels.forJob(job),
+  modelListSettlesInMs: () => oc.modelListSettlesInMs(),
+  chatModel: (sid) => chatModelOf(sid),
+  agentModelOf: (key) => agentsEngine.modelOfAgentKey(key),
   // an agent's default effort, for a task that names none (the agents engine is built below; only launches call this)
   agentEffort: (key) => agentsEngine.effortOfAgentKey(key),
-  // BET-1220: routing inputs for the subagent model decision in startJob.
-  // configGet supplies the modelRouting policy (absent on a conversation that
-  // has not asked to route → the spawn passes the incumbent through);
-  // listSnapshots supplies quota, and startJob guards both so they can never
-  // break a spawn.
+  // what `pickOtherModel` reads to say whether the default model can run now
   configGet: () => local.configGet(),
   listSnapshots,
-  // BET-1252: the routing-services readers for startJob. All optional; a
-  // missing reader degrades to absent services → the router returns the
-  // incumbent, never breaking a spawn. routingCatalogIndex is the model
-  // catalogue controller; providerHealthState is per-provider working state;
-  // endpointSummary is the DB-backed reliability/telemetry ledger.
-  catalogIndex: routingCatalogIndex,
   providerHealthState: (providerID) => providerHealth.state(providerID),
-  // W4/BET-1536: the endpoint register feeds routing AND the W8 anti-brick
-  // (last-resort probe + self-doubt alarm) in startJob's verdict path.
   endpointHealthSnapshot: () => providerHealth.engine.endpointSnapshot(),
-  endpointHealth: providerHealth.engine,
-  endpointSummary: routingEndpointSummary,
-  // Optimizer P2.3 (BET-1345): pass the pacing state through to startJob's
-  // buildRoutingServices so the subagent model router sees the pacing shadow
-  // price when the optimizer switch is on. Null/absent → pressure absent → the
-  // subagent spawn routes exactly as today (behavior-neutral until the switch is
-  // on, mirroring the main-panel routing:choose wiring in rpc.mjs).
-  pacing: optimizerPacing,
   abortSession: (sid) => oc.abortSession(sid),
   // V2 jobs (Stage B): authoritative reads for completion / reconcile, the
   // wrapped command run's launch, and the one result posted to the parent (N7).
@@ -2349,13 +2395,9 @@ forgeRulesEngine = createRulesEngine({
       { permission: "edit", pattern: "**" },
       { permission: "webfetch", pattern: "**" },
     ]);
-    return delegateEngine.startJob({
-      prompt,
-      parentSessionID: owner.parentSessionID,
-      parentDirectory: cwd,
-      permission,
-      link,
-    });
+    return delegateEngine.startJob(
+      forgeLaunch({ prompt, parentSessionID: owner.parentSessionID, parentDirectory: cwd, permission, link }, await chatModelOf(owner.parentSessionID)),
+    );
   },
   // not awaited: a forge gives its webhook 10 s, and a notification said in a voice call can take 30
   notify: async ({ message, event }) => {
@@ -3177,6 +3219,7 @@ const researchLibrary = createResearchLibrary({
 // in a throwaway copy of a project; the agents engine (built just below) plans each draft and checks the verdicts, read at call time.
 const trialScanner = createSecretScanner();
 const agentTrials = createAgentTrials({
+  modelUnavailable: (model) => modelGone.unavailable(model),
   root: statePath("agents"),
   home: homedir(),
   // test copies go to MANTA_TRIAL_DIR, else config `trialDir`, else the OS temp folder (read once, at start)
@@ -3412,6 +3455,7 @@ const agentsEngine = createAgentsEngine({
     if (failed) throw failed;
     return approved.map((m) => `${m.providerID}/${m.id}`);
   },
+  pendingModel: (slug, key) => namedModels.forAgent(slug, key),
   listModelEfforts: async (key) => {
     const found = (await oc.listModels({}, { strict: true })).find((m) => `${m.providerID}/${m.id}` === key);
     return found ? (found.variants ?? []).map((v) => v.id) : null;
@@ -3639,6 +3683,7 @@ requestDeliveryRegistration = registerRequestDelivery({
   core: requestsEngine, oc, delegate: delegateEngine, agents: agentsEngine, configGet: () => local.configGet(),
   repositoryOf: (directory) => knowledgeEngine.registry.lookup(directory), hint: requestHint,
   topicInChat,
+  requireModel: (input) => modelChoice.requireModel(input),
 });
 // Once at boot (later passes run with the reconcile poller).
 void requestDeliveryRegistration.maintain();
@@ -4061,6 +4106,16 @@ routineFailuresSink = createRoutineFailures({ handle: requestsEngine.store.track
 // The routines poller starts here, not beside its engine: its first tick reads the engines and sinks built since, and the project
 // registry, which the knowledge layer is still opening.
 const { stop: stopRoutinesPoller } = startRoutinesPoller(routinesEngine, { ready: () => knowledgeEngine.ready() });
+// after an update, a sign-in or a new model list: what still names no model gets one; retried while there is no list yet
+function nameSavedModels(attempt = 0) {
+  namedModels.run().catch((e) => {
+    console.warn("[named-models] not done yet:", e?.message ?? e);
+    if (attempt < 5) setTimeout(() => nameSavedModels(attempt + 1), 30_000).unref();
+  });
+}
+nameSavedModels();
+onProviderOauthLanded(() => nameSavedModels());
+onModelCatalogRefreshed(() => nameSavedModels());
 startPoller(() => artifactWork.pulls.catchUp(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts", immediate: false });
 startPoller(() => artifactWork.pulls.settleReady(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts-settle" });
 // Notifications by judgment (spec 2026-12-26): the `notify` tool's route, and the news for a project's chat about what no chat hears.
@@ -4317,6 +4372,7 @@ setInterval(sweepTaskSecrets, 3600_000).unref();
 secretAccess.removeSharedWorkspaceFiles().catch((e) => console.warn(`[secrets] couldn't remove the old shared-workspace files: ${e?.message ?? e}`));
 
 rpcHandlers = buildHandlers({
+  modelUnavailable: (model, surface) => modelGone.unavailable(model, surface),
   secretAccess,
   projectStart,
   voice,
@@ -4962,7 +5018,10 @@ const stopOpencodePump = oc.subscribeEvents((onOpencodeEvent = (raw) => runAsOcS
   if (historyArchive.swallows(raw)) return;
   pendingAsks.observe(raw);
   // any sign-in ends here once opencode lists the new models, including one made outside Manta
-  if (raw?.type === "model.updated") ensureDefaultModel();
+  if (raw?.type === "model.updated") {
+    ensureDefaultModel();
+    void namedModels.run().catch((e) => console.warn("[named-models] not done yet:", e?.message ?? e));
+  }
   locationUnloader.noteEvent(raw);
   abortedQuestions.observe(raw);
   requestsEngine.observeRaw(raw).catch((e) => console.warn("[requests] event bookkeeping failed:", e?.code ?? "unavailable"));
@@ -5802,7 +5861,7 @@ const handleRequest = async (req, res) => {
       if (path === "/api/routines" && req.method === "POST") {
         const body = (await readJsonBody(req)) ?? {};
         if (await outside({ sessionID: body.sessionID, directory: body.directory, done: "scheduled" })) return;
-        const routine = await routinesEngine.create(body, { runtimeSessionID: typeof body.sessionID === "string" ? body.sessionID : undefined });
+        const routine = await routinesEngine.create(body, { runtimeSessionID: typeof body.sessionID === "string" ? body.sessionID : undefined, tool: true });
         respondJson(res, 200, { routine });
         return;
       }
@@ -5813,7 +5872,7 @@ const handleRequest = async (req, res) => {
       if (idMatch && !idMatch[2] && req.method === "PATCH") {
         const { sessionID, ...patch } = (await readJsonBody(req)) ?? {};
         if (await outside({ sessionID, id: idMatch[1], directory: patch.directory, done: "changed" })) return;
-        respondJson(res, 200, { routine: await routinesEngine.update(idMatch[1], patch) });
+        respondJson(res, 200, { routine: await routinesEngine.update(idMatch[1], patch, { tool: true }) });
         return;
       }
       if (idMatch && !idMatch[2] && req.method === "DELETE") {
@@ -6360,7 +6419,7 @@ const handleRequest = async (req, res) => {
         // BET-418 §A: trust mode (chatAutoAllow) skips the approval card.
         const result = await requestDeliveryRegistration.dispatch("delegate", body);
         if (!result.ok) {
-          respondJson(res, 400, { error: result.error });
+          respondJson(res, result.code === "models_unavailable" ? 500 : 400, { error: result.error });
           return;
         }
         respondJson(res, 200, { ...result, ...(result.job ? { id: result.job.id } : {}) });

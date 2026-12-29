@@ -28,7 +28,7 @@ async function story(t, { builder, checker }) {
   for (const slug of ["dev", "manta", "architect"]) await cp(fileURLToPath(new URL(`../agentTemplates/${slug}`, import.meta.url)), join(templates, slug), { recursive: true });
   for (const [slug, isolation] of [[builder, "worktree"], [checker, "none"]]) {
     await mkdir(join(templates, slug), { recursive: true });
-    await writeFile(join(templates, slug, "agent.md"), `---\nname: ${slug}\ndescription: Does the part of the work it is given.\nisolation: ${isolation}\n---\nDo what you are asked.\n`);
+    await writeFile(join(templates, slug, "agent.md"), `---\nname: ${slug}\ndescription: Does the part of the work it is given.\nisolation: ${isolation}\nmodel: anthropic/claude-haiku-4-5\n---\nDo what you are asked.\n`);
   }
   const project = join(root, "project");
   await git(root, ["init", "-q", "-b", "main", project]);

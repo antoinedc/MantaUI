@@ -5,6 +5,7 @@
 //  - it survives a restart, waits on the budget, fails after 24 h with one result, and a request-bound one keeps its reservation;
 //  - the tracker may hold at most 8 slots and never takes a slot a queued chat task waits for.
 // Every opencode / tmux / git call is a fake over one in-memory world; nothing live.
+import { roundWorld } from "./fixtures/delegateRoundWorld.mjs";
 import { DEFAULT_MAX_RUNNING_JOBS } from "../shared/jobLimit.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -13,13 +14,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
-import { startJob, startQueued, reconcileV2Jobs, retryPendingDeliveries, continueJob, resumeJob, startSweeper, sweepDelegateJobs, deleteJob, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, CAP_ERROR, QUEUE_MAX_WAIT_MS, queuePositionOf, countsTowardCap } from "./delegate.mjs";
+import { forgeLaunch, startJob, startQueued, reconcileV2Jobs, retryPendingDeliveries, continueJob, resumeJob, startSweeper, sweepDelegateJobs, deleteJob, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, CAP_ERROR, QUEUE_MAX_WAIT_MS, queuePositionOf, countsTowardCap } from "./delegate.mjs";
 import { takesBoxSlot } from "../shared/jobLimit.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createRequestDelivery } from "./requests/delivery.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { policyKey, normalizePolicy } from "./autonomy.mjs";
-import * as oc from "./opencode.mjs";
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { maxRunningJobs, trackerMaxRunning } from "./jobLimit.mjs";
@@ -86,6 +86,7 @@ function world({ running = 0, tracker = 0, requestDelivery = null, extra = {} } 
   const state = { now: T0, nextWindow: 5, git: true };
   const published = [];
   const deps = {
+    configGet: async () => ({ defaultModel: { providerID: "anthropic", modelID: "claude-haiku-4-5" } }),
     getWindowOption: async () => "job",
     sleep: async () => {},
     ...jobStoreFakes({ jobs, state }),
@@ -152,7 +153,7 @@ function world({ running = 0, tracker = 0, requestDelivery = null, extra = {} } 
 }
 
 /** What `agent_handoff` passes the engine for a plain (non-specialist) task: a chat's launch, queued when the box is full. */
-const chatInput = (extra = {}) => ({
+const chatInput = (extra = {}) => ({ model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, 
   prompt: "Fix the parser\n\n---\nproject notes",
   taskBrief: "Fix the parser",
   name: "fix the parser",
@@ -261,7 +262,7 @@ test("work is started oldest first, across projects, one slot at a time", async 
   const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const first = (await startJob(chatInput(), w.deps)).job;
   w.state.now += 1000;
-  const second = (await startJob(chatInput({ taskBrief: "Other work", prompt: "Other work", name: "other", title: "Other", parentSessionID: PARENT, parentDirectory: "/elsewhere" }), w.deps)).job;
+  const second = (await startJob(chatInput({ taskBrief: "Other work", prompt: "Other work", name: "other", title: "Other", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: PARENT, parentDirectory: "/elsewhere" }), w.deps)).job;
   assert.equal(queuePositionOf(w.jobs, first.id), 1);
   assert.equal(queuePositionOf(w.jobs, second.id), 2);
   await stopJob(w.jobs[0].id, w.deps);
@@ -281,7 +282,7 @@ test("the same brief asked again by the same chat is the same record, with its p
   assert.equal(again.position, 1);
   assert.equal(w.jobs.filter((j) => j.status === "queued").length, 1, "never queued twice");
   // another chat's identical brief is its own task: its result goes to its own chat
-  const other = await startJob(chatInput({ parentSessionID: "ses_third" }), w.deps);
+  const other = await startJob(chatInput({ model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "ses_third" }), w.deps);
   assert.notEqual(other.job.id, one.job.id);
   assert.equal(other.position, 2);
 });
@@ -340,7 +341,7 @@ test("stopping a queued job removes it and posts nothing; a second stop is refus
 test("a queued task whose chat is gone is taken away by the sweep, and a delete removes it too; neither posts anything", async () => {
   const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const orphan = (await startJob(chatInput(), w.deps)).job;
-  const other = (await startJob(chatInput({ parentSessionID: "ses_alive", taskBrief: "Second", prompt: "Second", name: "second" }), w.deps)).job;
+  const other = (await startJob(chatInput({ model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "ses_alive", taskBrief: "Second", prompt: "Second", name: "second" }), w.deps)).job;
   w.deps.sessionExists = async (sid) => sid !== PARENT;
   await sweepDelegateJobs(w.deps);
   assert.equal(w.job(orphan.id), undefined, "nobody is left to report to");
@@ -681,7 +682,7 @@ test("every settle pass of the sweeper starts queued work that a free slot can t
 
 test("a tracker launch is refused at 8 running tracker tasks while a chat handoff starts; it never takes a slot a queued chat task waits for", async () => {
   const w = world({ tracker: TRACKER_SHARE });
-  const trackerInput = (n) => ({
+  const trackerInput = (n) => ({ model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, 
     prompt: `tracker work ${n}`,
     parentSessionID: "ses_tracker",
     parentDirectory: REPO,
@@ -795,7 +796,7 @@ test("delegate_list rows say where a queued task stands: its place among all que
   const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const a = (await startJob(chatInput(), w.deps)).job;
   w.state.now += 5;
-  const b = (await startJob(chatInput({ parentSessionID: "ses_third", taskBrief: "B", prompt: "B", name: "b" }), w.deps)).job;
+  const b = (await startJob(chatInput({ model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "ses_third", taskBrief: "B", prompt: "B", name: "b" }), w.deps)).job;
   const rows = await listJobs({ sessionID: "ses_third" }, { load: async () => structuredClone(w.jobs), readAllProgress: async () => ({}) });
   assert.equal(rows.length, 1);
   assert.equal(rows[0].id, b.id);
@@ -896,6 +897,7 @@ test("stopping a queued request-bound handoff gives its reservation back without
 // queue with them, it is marked with the run it belongs to, and its end posts the findings card the routines engine decides on — or nothing.
 const ids = (n = 1) => ({ jobId: `job_${"a".repeat(30)}${n}`, childSessionId: `ses_${"b".repeat(30)}${n}`, launchMessageId: `msg_${"c".repeat(30)}${n}`, completionMessageId: `msg_${"d".repeat(30)}${n}` });
 const routineInput = (extra = {}) => ({
+  model: { providerID: "anthropic", modelID: "claude-haiku-4-5" },
   prompt: "Run the digest",
   name: "routine Digest",
   title: "Digest",
@@ -1127,7 +1129,8 @@ const EFFORT_MODELS = [
 ];
 const GPT_A = { providerID: "openai", modelID: "gpt-a" };
 const HIGH = { ...GPT_A, variant: "high" };
-const effortWorld = (extra = {}) => world({ extra: { listModels: async () => EFFORT_MODELS, getTaskModel: async () => GPT_A, ...extra } });
+const effortWorld = (extra = {}) => world({ extra: { listModels: async () => EFFORT_MODELS, ...extra } });
+const effortInput = (extra = {}) => chatInput({ model: "openai/gpt-a", ...extra });
 const endRound = async (w, job, text = "Done.") => {
   w.say(job.childSessionID, text);
   w.finish(job.childSessionID, "succeeded", w.state.now + 10);
@@ -1135,9 +1138,9 @@ const endRound = async (w, job, text = "Done.") => {
 };
 
 test("effort reaches OpenCode's create and prompt, on the named model or else the one that would run", async () => {
-  for (const extra of [{ model: "openai/gpt-a" }, {}]) {
+  for (const extra of [{ model: "openai/gpt-a" }, { model: GPT_A }]) {
     const w = effortWorld();
-    const res = await startJob(chatInput({ ...extra, effort: "high" }), w.deps);
+    const res = await startJob(effortInput({ ...extra, effort: "high" }), w.deps);
     assert.equal(res.ok, true, JSON.stringify(res));
     assert.deepEqual(w.calls.create[0].model, HIGH);
     assert.deepEqual(w.calls.send[0].model, HIGH);
@@ -1148,8 +1151,8 @@ test("effort reaches OpenCode's create and prompt, on the named model or else th
 
 test("no effort: the launch is what it always was", async () => {
   const w = effortWorld();
-  const res = await startJob(chatInput(), w.deps);
-  assert.equal(w.calls.create[0].model, undefined);
+  const res = await startJob(effortInput(), w.deps);
+  assert.deepEqual(w.calls.create[0].model, GPT_A);
   assert.equal("effort" in res.job, false);
 });
 
@@ -1157,11 +1160,11 @@ test("an effort the model doesn't have is refused with the levels it has, and no
   const cases = [
     [{ model: "openai/gpt-b" }, /openai\/gpt-b.*no effort level "high".*low/],
     [{ model: "openai/gpt-flat" }, /openai\/gpt-flat.*no effort levels/],
-    [{}, /openai\/gpt-a.*no effort level "max".*low, high/, "max"],
+    [{ model: GPT_A }, /openai\/gpt-a.*no effort level "max".*low, high/, "max"],
   ];
   for (const [extra, sentence, effort = "high"] of cases) {
     const w = effortWorld();
-    const res = await startJob(chatInput({ ...extra, effort }), w.deps);
+    const res = await startJob(effortInput({ ...extra, effort }), w.deps);
     assert.equal(res.ok, false, JSON.stringify(res));
     assert.match(res.error, sentence);
     assert.equal(w.jobs.length, 0);
@@ -1170,8 +1173,8 @@ test("an effort the model doesn't have is refused with the levels it has, and no
 });
 
 test("a queued task starts with its effort", async () => {
-  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS, extra: { listModels: async () => EFFORT_MODELS, getTaskModel: async () => GPT_A } });
-  const res = await startJob(chatInput({ effort: "high" }), w.deps);
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS, extra: { listModels: async () => EFFORT_MODELS } });
+  const res = await startJob(effortInput({ effort: "high" }), w.deps);
   assert.equal(res.queued, true);
   assert.equal(res.job.effort, "high");
   await stopJob(w.jobs[0].id, w.deps);
@@ -1184,7 +1187,7 @@ test("a queued task starts with its effort", async () => {
 test("a fix round and the box's automatic resume keep the effort; a new one replaces it", async () => {
   for (const extra of [{}, { boxResume: true, requestedBy: "manta" }]) {
     const w = effortWorld({ pathExists: async () => true });
-    const first = (await startJob(chatInput({ model: "openai/gpt-a", effort: "high" }), w.deps)).job;
+    const first = (await startJob(effortInput({ model: "openai/gpt-a", effort: "high" }), w.deps)).job;
     await endRound(w, first);
     const next = await continueJob(first.id, { prompt: "again", sessionID: PARENT, ...extra }, w.deps);
     assert.equal(next.ok, true, JSON.stringify(next));
@@ -1202,18 +1205,9 @@ test("a fix round and the box's automatic resume keep the effort; a new one repl
   }
 });
 
-test("a fix round may set effort on a task that never pinned a model", async () => {
-  const w = effortWorld({ pathExists: async () => true });
-  const first = (await startJob(chatInput(), w.deps)).job;
-  await endRound(w, first);
-  const next = await continueJob(first.id, { prompt: "think harder", sessionID: PARENT, effort: "high" }, w.deps);
-  assert.equal(next.ok, true, JSON.stringify(next));
-  assert.deepEqual(w.calls.send[1].model, HIGH);
-});
-
 test("a round that changes the model keeps the effort only when the new model has it, and says so otherwise", async () => {
   const w = effortWorld({ pathExists: async () => true });
-  const first = (await startJob(chatInput({ model: "openai/gpt-a", effort: "low" }), w.deps)).job;
+  const first = (await startJob(effortInput({ model: "openai/gpt-a", effort: "low" }), w.deps)).job;
   await endRound(w, first);
   const kept = await continueJob(first.id, { prompt: "on b", sessionID: PARENT, model: "openai/gpt-b" }, w.deps);
   assert.deepEqual(w.calls.send[1].model, { providerID: "openai", modelID: "gpt-b", variant: "low" });
@@ -1228,7 +1222,7 @@ test("a round that changes the model keeps the effort only when the new model ha
 
 test("a paused task resumes with its effort", async () => {
   const w = effortWorld({ pathExists: async () => true });
-  const first = (await startJob(chatInput({ model: "openai/gpt-a", effort: "high" }), w.deps)).job;
+  const first = (await startJob(effortInput({ model: "openai/gpt-a", effort: "high" }), w.deps)).job;
   // parked the way an interrupted pause leaves it
   Object.assign(w.job(first.id), { status: "paused", pausedAt: T0 });
   w.sessions.delete(first.childSessionID);
@@ -1236,72 +1230,6 @@ test("a paused task resumes with its effort", async () => {
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.deepEqual(w.calls.create.at(-1).model, HIGH);
   assert.equal(w.job(first.id).effort, "high");
-});
-
-// The model a task with none named runs on is its own folder's, read through index.mjs's own wiring and a fake OpenCode where the box's
-// default (gpt-b) differs from the project's (gpt-a).
-function indexModelReader() {
-  const [, name, source] = /^ {2}(get\w*Model): (.+),$/m.exec(readFileSync(new URL("./index.mjs", import.meta.url), "utf8"));
-  return { [name]: new Function("oc", `return ${source}`)(oc) };
-}
-function projectOpencode(t, { folders = {}, defaults = [], down = false } = {}) {
-  const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-  oc._setOcTransport(async (url) => {
-    const u = new URL(url);
-    const dir = u.searchParams.get("location[directory]");
-    if (down) return json({ error: "boom" }, 500);
-    if (u.pathname === "/api/config") return json((folders[dir] ?? []).map((info) => ({ type: "document", path: `${dir}/opencode.json`, info })));
-    if (u.pathname === "/api/model/default") {
-      const id = dir && defaults.length ? defaults.shift() : "gpt-b";
-      return json({ data: id && { providerID: "openai", id } });
-    }
-    if (u.pathname === "/api/provider") return json({ data: [{ id: "openai", activation: "enabled" }] });
-    if (u.pathname === "/api/integration") return json({ data: [] });
-    return json({ data: [] });
-  });
-  t.after(() => oc._setOcTransport(null));
-}
-const configured = (id) => ({ model: { providerID: "openai", model: id } });
-const wiredWorld = () => world({ extra: { listModels: async () => EFFORT_MODELS, sleep: async () => {}, ...indexModelReader() } });
-
-test("effort with no model named runs on the model the task's own folder would use, not the box's default", async (t) => {
-  const cases = [
-    [{ "/repo": [configured("gpt-b"), configured("gpt-a")], "/wt/fix-the-parser": [configured("gpt-a")] }, {}],
-    // a config the worktree doesn't have (not committed): the task runs on what its worktree says
-    [{ "/repo": [configured("gpt-b")], "/wt/fix-the-parser": [configured("gpt-a")] }, {}, "low"],
-    // the task's agent has its own model in that folder
-    [{ "/repo": [configured("gpt-b"), { agents: { "agent-dev": { model: { providerID: "openai", model: "gpt-a" } } } }], "/wt/fix-the-parser": [{ agents: { "agent-dev": { model: { providerID: "openai", model: "gpt-a" } } } }] }, {}],
-    // nothing configured, and a folder OpenCode has only just opened has no default yet
-    [{}, { defaults: [null, "gpt-a", null, "gpt-a"] }],
-  ];
-  for (const [folders, more, effort = "high"] of cases) {
-    projectOpencode(t, { folders, ...more });
-    const w = wiredWorld();
-    const res = await startJob(chatInput({ effort }), w.deps);
-    assert.equal(res.ok, true, JSON.stringify(res));
-    assert.deepEqual(w.calls.send[0].model, { ...GPT_A, variant: effort }, JSON.stringify(folders));
-  }
-});
-
-test("effort with no model named is refused when the project's default model can't be read", async (t) => {
-  for (const opencode of [{ down: true }, {}]) {
-    projectOpencode(t, { ...opencode, defaults: Array(100).fill(null) });
-    const w = wiredWorld();
-    const res = await startJob(chatInput({ effort: "high" }), w.deps);
-    assert.equal(res.ok, false, JSON.stringify(res));
-    assert.match(res.error, /Couldn't read the project's default model.*Name a model, or leave effort out/);
-    noLaunch(w);
-  }
-});
-
-test("effort the worktree's own default model doesn't have is refused, and no session is made", async (t) => {
-  projectOpencode(t, { folders: { "/repo": [configured("gpt-a")], "/wt/fix-the-parser": [configured("gpt-flat")] } });
-  const w = wiredWorld();
-  const res = await startJob(chatInput({ effort: "high" }), w.deps);
-  assert.equal(res.ok, false, JSON.stringify(res));
-  assert.match(res.error, /openai\/gpt-flat.*no effort levels/);
-  assert.equal(w.calls.create.length, 0);
-  assert.equal(w.jobs.length, 0);
 });
 
 // ---- a queue pass set off from inside a request-bound launch starts other chats' tasks as themselves ----
@@ -1702,9 +1630,9 @@ const agentWorld = (effort, extra = {}) => effortWorld({ agentEffort: async (key
 
 test("an agent's default effort goes on a task that names none: handed off, started from its conversation, or a routine run", async () => {
   for (const input of [
-    chatInput({ agent: "agent-dev", model: "openai/gpt-a" }),
-    chatInput({ agent: "agent-dev", model: GPT_A, startedFrom: "agent-chat" }),
-    { ...routineInput(), agent: "agent-dev" },
+    effortInput({ agent: "agent-dev", model: "openai/gpt-a" }),
+    effortInput({ agent: "agent-dev", model: GPT_A, startedFrom: "agent-chat" }),
+    { ...routineInput({ model: GPT_A }), agent: "agent-dev" },
   ]) {
     const w = agentWorld("high");
     const res = await startJob(input, w.deps);
@@ -1716,19 +1644,19 @@ test("an agent's default effort goes on a task that names none: handed off, star
 
 test("the task's own effort beats the agent's; a model level already set and another agent are left alone", async () => {
   const w = agentWorld("high");
-  await startJob(chatInput({ agent: "agent-dev", model: "openai/gpt-a", effort: "low" }), w.deps);
+  await startJob(effortInput({ agent: "agent-dev", model: "openai/gpt-a", effort: "low" }), w.deps);
   assert.equal(w.calls.send[0].model.variant, "low");
   const v = agentWorld("high");
-  await startJob(chatInput({ agent: "agent-dev", model: { ...GPT_A, variant: "low" } }), v.deps);
+  await startJob(effortInput({ agent: "agent-dev", model: { ...GPT_A, variant: "low" } }), v.deps);
   assert.equal(v.calls.send[0].model.variant, "low");
   const o = agentWorld("high");
-  await startJob(chatInput({ agent: "agent-seo", model: "openai/gpt-a" }), o.deps);
+  await startJob(effortInput({ agent: "agent-seo", model: "openai/gpt-a" }), o.deps);
   assert.equal(o.calls.send[0].model.variant, undefined);
 });
 
 test("a model without the agent's level runs on the model's default and says so", async () => {
   const w = agentWorld("high");
-  const res = await startJob(chatInput({ agent: "agent-dev", model: "openai/gpt-b" }), w.deps);
+  const res = await startJob(effortInput({ agent: "agent-dev", model: "openai/gpt-b" }), w.deps);
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(w.calls.send[0].model.variant, undefined);
   assert.match(res.effortNote, /no effort level "high"/);
@@ -1737,7 +1665,7 @@ test("a model without the agent's level runs on the model's default and says so"
 test("a fix round keeps its task's effort, whatever the agent's default has become", async () => {
   let dflt = "high";
   const w = agentWorld(null, { agentEffort: async () => dflt });
-  const first = (await startJob(chatInput({ agent: "agent-dev", model: "openai/gpt-a" }), w.deps)).job;
+  const first = (await startJob(effortInput({ agent: "agent-dev", model: "openai/gpt-a" }), w.deps)).job;
   await endRound(w, first);
   dflt = "low";
   const next = await continueJob(first.id, { prompt: "again", sessionID: PARENT }, w.deps);
@@ -1748,7 +1676,7 @@ test("a fix round keeps its task's effort, whatever the agent's default has beco
 test("an agent pinned to a fast twin runs on the twin, with its default effort", async () => {
   const models = [...EFFORT_MODELS, { providerID: "openai", id: "gpt-a-fast", variants: [{ id: "high" }] }];
   const w = agentWorld("high", { listModels: async () => models });
-  const res = await startJob(chatInput({ agent: "agent-dev", model: "openai/gpt-a-fast" }), w.deps);
+  const res = await startJob(effortInput({ agent: "agent-dev", model: "openai/gpt-a-fast" }), w.deps);
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.deepEqual(w.calls.send[0].model, { providerID: "openai", modelID: "gpt-a-fast", variant: "high" });
 });
@@ -1761,7 +1689,7 @@ test("an agent's default effort that can't be checked is left out, and the task 
     [{ agentEffort: unreadable }, { model: GPT_A }],
   ]) {
     const w = agentWorld("high", extra);
-    const res = await startJob(chatInput({ agent: "agent-dev", ...input }), w.deps);
+    const res = await startJob(effortInput({ agent: "agent-dev", ...input }), w.deps);
     assert.equal(res.ok, true, JSON.stringify(res));
     assert.equal(w.calls.send[0].model?.variant, undefined);
     assert.equal("effort" in res.job, false);
@@ -1772,7 +1700,7 @@ test("a queued task with the agent's default effort starts without it when it ca
   let readable = true;
   const listModels = async () => { if (!readable) throw new Error("model list unavailable"); return EFFORT_MODELS; };
   const w = world({ running: DEFAULT_MAX_RUNNING_JOBS, extra: { listModels, getTaskModel: async () => GPT_A, agentEffort: async () => "high" } });
-  const res = await startJob(chatInput({ agent: "agent-dev", model: GPT_A }), w.deps);
+  const res = await startJob(effortInput({ agent: "agent-dev", model: GPT_A }), w.deps);
   assert.equal(res.queued, true);
   assert.equal(res.job.effort, "high");
   readable = false;
@@ -1784,7 +1712,7 @@ test("a queued task with the agent's default effort starts without it when it ca
 
 test("an effort given for the task is still refused when it can't be checked", async () => {
   const w = agentWorld("high", { listModels: async () => { throw new Error("model list unavailable"); } });
-  const res = await startJob(chatInput({ agent: "agent-dev", model: { ...GPT_A }, effort: "low" }), w.deps);
+  const res = await startJob(effortInput({ agent: "agent-dev", model: { ...GPT_A }, effort: "low" }), w.deps);
   assert.equal(res.ok, false);
   assert.match(res.error, /Couldn't check effort "low"/);
   noLaunch(w);
@@ -1882,7 +1810,7 @@ test("the box's limit holds at resume and in the tracker's share", async (t) => 
   lane.jobs.push(pausedTracker(1));
   const resumed = await resumeJob(lane.jobs[2].id, lane.deps);
   assert.deepEqual([resumed.ok, resumed.error], [false, CAP_ERROR]);
-  const launched = await startJob(chatInput({ queueIfFull: undefined, parentSessionID: "ses_tracker", tracker: { itemId: "itm_9", labelId: "lbl_9", label: "needs review", round: 1, dispatchId: "dsp_99", project: "p" } }), lane.deps);
+  const launched = await startJob(chatInput({ queueIfFull: undefined, model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "ses_tracker", tracker: { itemId: "itm_9", labelId: "lbl_9", label: "needs review", round: 1, dispatchId: "dsp_99", project: "p" } }), lane.deps);
   assert.deepEqual([launched.ok, launched.error], [false, CAP_ERROR]);
   assert.equal((await startJob(chatInput(), lane.deps)).queued, undefined, "a chat's task has the other places");
 });
@@ -1896,4 +1824,37 @@ test("the job list carries what the app needs to count the box's places as the b
   assert.equal(received.length, 5);
   assert.equal(w.jobs.filter(countsTowardCap).length, 4);
   assert.equal(received.filter(takesBoxSlot).length, 4);
+});
+
+// ---- the model a task was named with (spec 2026-12-29-no-auto-model §3) -------
+
+test("a queued task starts on its saved model even if the default changed since", async () => {
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
+  await startJob(chatInput({ queueIfFull: true }), w.deps);
+  w.deps.configGet = async () => ({ defaultModel: { providerID: "openai", modelID: "another" } });
+  await stopJob(w.jobs[0].id, w.deps);
+  await until(() => w.calls.send.length === 1);
+  assert.deepEqual(w.calls.create[0].model, { providerID: "anthropic", modelID: "claude-haiku-4-5" });
+});
+
+test("an unnamed launch, and one whose model is gone, create nothing", async () => {
+  const w = world();
+  const unnamed = await startJob(chatInput({ model: undefined }), w.deps);
+  assert.equal(unnamed.code, "model_required");
+  w.deps.modelUnavailable = async () => "Claude Haiku 4.5";
+  const gone = await startJob(chatInput({ agentName: "Dev" }), w.deps);
+  assert.equal(gone.error, "Claude Haiku 4.5 isn't available any more. Pick another model for Dev.");
+  noLaunch(w);
+});
+
+test("a forge rule's task runs on the chat's model", () => {
+  const model = { providerID: "openai", modelID: "gpt" };
+  assert.deepEqual(forgeLaunch({ prompt: "p", parentSessionID: "s", parentDirectory: "/repo" }, model).model, model);
+});
+
+test("a follow-up of a task with no recorded model runs on the default, never an unnamed one", async () => {
+  const fallback = { providerID: "openai", modelID: "gpt-6-sol" };
+  const w = roundWorld({}, { extra: { configGet: async () => ({ defaultModel: fallback }) } });
+  assert.equal((await continueJob("fail0001", { prompt: "go on", sessionID: w.jobs[0].parentSessionID, requestedBy: "manta" }, w.deps)).ok, true);
+  assert.deepEqual(w.jobs.find((j) => j.continues === "fail0001").launch.model, fallback);
 });

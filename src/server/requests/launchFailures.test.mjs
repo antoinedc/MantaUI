@@ -63,7 +63,7 @@ async function world(t, { links = false } = {}) {
     messages.set("lead", [...(messages.get("lead") ?? []), { info: { id: `m-${callID}`, role: "assistant" }, parts: [{ type: "tool", tool: "delegate", callID, state: { status: "running", input, time: { start: 11 } } }] }]);
     return delivery.dispatch({ tool: "delegate", input: { ...input, sessionID: "lead", messageID: `m-${callID}`, callID }, launch });
   };
-  const startJob = (extra = {}) => async (input) => delegate.startJob({ prompt: input.prompt, parentSessionID: "lead", parentDirectory: project, ...extra });
+  const startJob = (extra = {}) => async (input) => delegate.startJob({ model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, prompt: input.prompt, parentSessionID: "lead", parentDirectory: project, ...extra });
   const operations = () => store.context({ sessionId: "lead" }).operations;
   return { root, project, store, delivery, deps, hooks, messages, addWorktree, delegate, dispatch, startJob, operations, posted, warnings, sessions, jobs: () => jobs, setProjects: (p) => { projects = p; } };
 }
@@ -425,7 +425,7 @@ test("a chat that lost its window launches into the workspace that holds the fol
   const w = await world(t);
   // the lead's window now belongs to another chat
   w.setProjects([{ tmuxSession: "pilot", defaultCwd: w.project, windows: [{ index: 0, opencodeSessionId: "someone-else", paneCurrentPath: w.project }] }]);
-  const res = await w.delegate.startJob({ prompt: "Fix the build", parentSessionID: "lead", parentDirectory: w.project });
+  const res = await w.delegate.startJob({ model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, prompt: "Fix the build", parentSessionID: "lead", parentDirectory: w.project });
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(w.jobs()[0].tmuxSession, "pilot");
   // tracked too
@@ -434,7 +434,7 @@ test("a chat that lost its window launches into the workspace that holds the fol
   assert.equal(w.jobs().at(-1).tmuxSession, "pilot");
   // a folder no workspace holds is still refused, with the same sentence as before
   w.setProjects([{ tmuxSession: "elsewhere", defaultCwd: join(w.root, "other"), windows: [] }]);
-  const refused = await w.delegate.startJob({ prompt: "Fix the build, in a folder no workspace holds", parentSessionID: "lead", parentDirectory: w.project });
+  const refused = await w.delegate.startJob({ model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, prompt: "Fix the build, in a folder no workspace holds", parentSessionID: "lead", parentDirectory: w.project });
   assert.equal(refused.ok, false);
   assert.match(refused.error, /could not resolve the tmux session owning lead/);
 });
