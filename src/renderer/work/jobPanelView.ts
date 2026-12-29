@@ -31,19 +31,13 @@ export function jobPill(s: LineState, recovery?: RunRecovery): { tone: PillTone;
   return { tone: TONE[w.tone], label: w.words.charAt(0).toUpperCase() + w.words.slice(1) };
 }
 
-/** Auto chose the model when the launch named none (the box's own rule for a delegated run, `runItem.mjs`); a run whose job record is gone says nothing of it. */
-const autoOf = (job: DelegateJob | undefined): boolean => !!job && job.origin === "delegate" && !(typeof job.requestedModel === "string" && job.requestedModel.includes("/"));
-
-/** The job ran on a model Auto chose: it has a model on record and its launch named none. */
-export const jobAuto = (job: DelegateJob | undefined): boolean => !!job?.modelUsed && autoOf(job);
-
 /** "Started 09:41": when the job began, else when the conversation saw it. */
 export function jobSubtitle(ref: Pick<JobPanelRef, "at">, job: DelegateJob | undefined, now: number): string | null {
   const at = job?.startedAt || job?.createdAt || ref.at;
   return at ? `Started ${timeText(at, now)}` : null;
 }
 
-/** The key/value block: what it is doing now, who, the model (the catalogue's name, "(auto)" when Auto chose it, never "Auto"), how long. A row the job gave no fact for is not drawn. */
+/** The key/value block: what it is doing now, who, the model (the catalogue's name), how long. A row the job gave no fact for is not drawn. */
 export function jobFacts(ref: JobPanelRef, job: DelegateJob | undefined, now: number, skew: number | undefined, catalogue: Map<string, string>): Facts {
   const out: Facts = [];
   const state = liveState(ref.state, job);
@@ -53,7 +47,7 @@ export function jobFacts(ref: JobPanelRef, job: DelegateJob | undefined, now: nu
   const agent = ref.run.agentName ?? job?.agentName;
   if (agent) out.push({ label: "Who", value: agent });
   const model = job?.modelUsed || job?.model || ref.model;
-  const shown = modelText(model, jobAuto(job), catalogue);
+  const shown = modelText(model, catalogue);
   if (shown) out.push({ label: "Model", value: shown });
   // a job that reported only a count (no list) shows it here; one with a list draws it as the panel's Steps section
   const steps = jobSteps(job);

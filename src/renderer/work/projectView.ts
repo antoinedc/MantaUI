@@ -77,19 +77,17 @@ export function catalogueOf(models: ReadonlyArray<{ providerID: string; id: stri
 }
 
 /**
- * The model as a person reads it: the catalogue's name, with "(auto)" when Auto chose it ("Sonnet 5.5 (auto)"). Auto is a way of choosing, not a model, so a run whose model the box
- * doesn't know yet says nothing rather than "Auto".
+ * The model as a person reads it: the catalogue's name. A run whose model the box doesn't know yet says nothing.
  */
-export function modelText(model: string | null | undefined, auto: boolean | undefined, catalogue: Map<string, string>): string | null {
+export function modelText(model: string | null | undefined, catalogue: Map<string, string>): string | null {
   if (!model) return null;
-  const name = modelLabel(model, catalogue);
-  return auto ? `${name} (auto)` : name;
+  return modelLabel(model, catalogue);
 }
 
 /** "dev · Sonnet 5.5": who and on what; nothing for a row with no agent, and no model part where none is known. */
-export function whoLine(agent: string | null | undefined, model: string | null | undefined, catalogue: Map<string, string>, auto?: boolean): string | null {
+export function whoLine(agent: string | null | undefined, model: string | null | undefined, catalogue: Map<string, string>): string | null {
   if (!agent) return null;
-  return [agent, modelText(model, auto, catalogue)].filter(Boolean).join(" · ");
+  return [agent, modelText(model, catalogue)].filter(Boolean).join(" · ");
 }
 
 // ---- Activity rows ---------------------------------------------------------------------------------------------------------------------------------------
@@ -121,7 +119,7 @@ const lowerFirst = (s: string) => (s ? `${s[0].toLowerCase()}${s.slice(1)}` : s)
 /** A running item is one row however many runs it has (the box groups them; `runs` only says how many). */
 export function nowRowView(r: NowRow, now: number, catalogue: Map<string, string>): RowView {
   const sub = r.recovery ? recoveryText(r.recovery, (ms) => timeText(ms, now)) : [r.line ?? "Running", r.step ? `next: ${lowerFirst(r.step)}` : null].filter(Boolean).join(" · ");
-  return { key: `now:${r.itemId}`, phase: "now", logo: "run", number: r.number, item: r.itemId, title: r.title, sub, time: elapsedText(now - r.startedAt), who: whoLine(r.agentName ?? r.agent, r.model, catalogue, r.auto), ...(r.recovery ? { recovering: true } : {}) };
+  return { key: `now:${r.itemId}`, phase: "now", logo: "run", number: r.number, item: r.itemId, title: r.title, sub, time: elapsedText(now - r.startedAt), who: whoLine(r.agentName ?? r.agent, r.model, catalogue), ...(r.recovery ? { recovering: true } : {}) };
 }
 
 const tasks = (n: number) => `${n} ${n === 1 ? "task" : "tasks"}`;
@@ -227,7 +225,7 @@ export function earlierRowView(r: ActivityRow, now: number, catalogue: Map<strin
   }
   return {
     key: `earlier:${activityKey(r)}`, phase: "earlier", logo, number: r.number ?? null, item: r.itemId ?? null, title: r.title, sub, time: timeText(r.at, now),
-    who: whoLine(r.agentName ?? r.agent, r.model, catalogue, r.auto),
+    who: whoLine(r.agentName ?? r.agent, r.model, catalogue),
     ...(r.kind === "run-ended" && r.status === "failed" && r.actions?.length ? { failure: { actions: r.actions, endReason: r.text ?? null, model: r.model ?? null } } : {}),
   };
 }

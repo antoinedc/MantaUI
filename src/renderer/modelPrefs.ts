@@ -9,16 +9,7 @@
 // never fetches per-session (no per-session RPC channel exists or should be
 // added). Modeled on modelCatalog.ts: module-level cache + a hook.
 //
-// The box store holds a CONCRETE per-session `ModelSelection` or ABSENCE
-// (absence = server default). It has no slot for the desktop "Auto" routing mode
-// (BET-1245), so Auto's flag stays device-local OUTSIDE `manta:chat:` (that
-// namespace is now box-backed; the DoD grep only admits the plan key there).
-// DECIDED END STATE (BET-1287, Option A): Auto is desktop-local BY DESIGN, not a
-// transient split. `kind:"auto"` means the MantaUI ROUTER on this device picks
-// the model, and only the desktop runs that router — the box, iOS and any other
-// client have no router to run, so a box-side `auto` mode would be a value
-// nothing else honors. A second device showing SERVER-DEFAULT for an Auto
-// session is therefore correct, not a bug; do not reconcile it box-side.
+// The box store holds a CONCRETE per-session `ModelSelection` or ABSENCE (no saved choice).
 
 import { useEffect, useMemo, useState } from "react";
 import type {
@@ -88,32 +79,20 @@ export function useModelPrefs(): ModelPrefsState {
   return snapshot;
 }
 
-// ---- device-local Auto flag ----
-// The box cannot represent Auto, so it lives in a short device-local key.
-// Deliberately NOT `manta:chat:`: that namespace is box-backed now, and the
-// one-shot migration scans it for concrete models only. See the header comment.
-// DECIDED END STATE (BET-1287, Option A): Auto is desktop-local by design — only
-// the desktop runs the MantaUI router; a second device showing server-default
-// for an Auto session is correct, not a bug. See the header comment.
-export function sessionAutoKey(sessionId: string): string {
-  return `manta:model-auto:${sessionId}`;
-}
+// ---- the retired device-local "Auto" flags ----
+const RETIRED_AUTO_PREFIX = "manta:model-auto:";
 
-export function readSessionAuto(sessionId: string): boolean {
+/** Drop the flags older versions kept per session. Nothing writes them any more. */
+export function removeRetiredAutoFlags(): void {
   try {
-    return localStorage.getItem(sessionAutoKey(sessionId)) === "1";
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k?.startsWith(RETIRED_AUTO_PREFIX)) keys.push(k);
+    }
+    for (const k of keys) localStorage.removeItem(k);
   } catch {
-    /* disabled storage */
-    return false;
-  }
-}
-
-export function writeSessionAuto(sessionId: string, on: boolean): void {
-  try {
-    if (on) localStorage.setItem(sessionAutoKey(sessionId), "1");
-    else localStorage.removeItem(sessionAutoKey(sessionId));
-  } catch {
-    /* quota / disabled storage */
+    /* disabled storage: nothing was kept there */
   }
 }
 
@@ -137,55 +116,35 @@ export function sessionSelectionFromRecord(
   return model;
 }
 
-/**
- * Resolve the box `sessions` map + the device-local Auto flag into the
- * three-state choice (auto / model / server-default). Auto wins; then a present
- * box record → an explicit model; absence → server default.
- */
+/** A present box record → an explicit model; absence → no saved choice. */
 export function resolveSessionChoice(
   sessions: Record<string, ModelPrefsSessionRecord>,
   sessionId: string,
-  isAuto: boolean,
 ): ModelChoice {
-  if (isAuto) return { kind: "auto" };
   const model = sessionSelectionFromRecord(sessions[sessionId]);
   return model ? { kind: "model", model } : { kind: "server-default" };
 }
 
-/**
- * The current session's choice, live: re-resolved whenever the box mirror
- * refreshes and when the device-local Auto flag changes (reads it per render).
- */
+/** The current session's choice, live: re-resolved whenever the box mirror refreshes. */
 export function useSessionModelChoice(sessionId: string): ModelChoice {
   const { sessions } = useModelPrefs();
-  const isAuto = readSessionAuto(sessionId);
   const rec = sessions[sessionId];
   // Resolve to primitive fields so the memo is STABLE across a no-op box
   // refetch (the mirror hands back a new object with the same contents). A
-  // consumer depends on `sessionChoice` identity to reseed its local override;
-  // making it stable means a routing-applied override is not clobbered by an
-  // empty initial/refetch that resolves to the same stored choice.
+  // consumer depends on `sessionChoice` identity to reseed its local override.
   const providerID =
     typeof rec?.providerID === "string" && rec.providerID !== "" ? rec.providerID : null;
   const modelID =
     typeof rec?.modelID === "string" && rec.modelID !== "" ? rec.modelID : null;
   const variant =
     typeof rec?.variant === "string" && rec.variant !== "" ? rec.variant : undefined;
-  const kind: ModelChoice["kind"] =
-    isAuto ? "auto" : providerID && modelID ? "model" : "server-default";
-  return useMemo(() => {
-    switch (kind) {
-      case "auto":
-        return { kind: "auto" as const };
-      case "model":
-        return {
-          kind: "model" as const,
-          model: { providerID: providerID!, modelID: modelID!, ...(variant ? { variant } : {}) },
-        };
-      default:
-        return { kind: "server-default" as const };
-    }
-  }, [kind, providerID, modelID, variant]);
+  return useMemo<ModelChoice>(
+    () =>
+      providerID && modelID
+        ? { kind: "model", model: { providerID, modelID, ...(variant ? { variant } : {}) } }
+        : { kind: "server-default" },
+    [providerID, modelID, variant],
+  );
 }
 
 /**
@@ -198,21 +157,13 @@ export function sessionBoxSelection(sessionId: string): ModelSelection | null {
 }
 
 /**
- * Persist a user pick: update the device-local Auto flag immediately and write
- * the box. auto → local flag (the box has no Auto slot); model → the box session
- * record; server-default → delete the box session record. This is the single
- * write path — the same setter powers selectModel, auto, /clear carry and the
- * app-control switch-model fallback. Fire-and-forget; a client refetching its
- * own write is a harmless no-op (no echo suppression).
+ * Persist a user pick on the box: a model → the session record; server-default → delete it. This is the single write path —
+ * the same setter powers selectModel, /clear carry and the app-control switch-model fallback. Fire-and-forget; a client
+ * refetching its own write is a harmless no-op (no echo suppression).
  */
 export function setSessionChoice(sessionId: string, choice: ModelChoice): void {
-  writeSessionAuto(sessionId, choice.kind === "auto");
   const api = window.api as Partial<typeof window.api>;
   if (!api.modelPrefsSet) return; // pre-pairing subset
-  // Auto wins in selection resolution, but clear any lingering box record for
-  // the session so turning Auto off later can't resurface a stale model (reviewer
-  // nit). /clear carry of an Auto choice rides this same path and clears the
-  // destination id's record too.
   const selection: ModelPrefsSelection | null =
     choice.kind === "model" ? choice.model : null;
   // Fire-and-forget: the local override already updated optimistically. A failed
@@ -225,30 +176,26 @@ export function setSessionChoice(sessionId: string, choice: ModelChoice): void {
 
 // ---- one-shot migration (BET-1281 step 4) ----
 // The old localStorage keys were `manta:chat:<sessionId>:model`, holding either
-// a `ModelSelection` JSON object, the bare literal `"auto"`, or (badly) something
+// a `ModelSelection` JSON object, the retired literal `"auto"`, or (badly) something
 // else. Scan them into the box, then remove the keys, then set the flag. Do NOT
 // touch `manta:chat:*:plan` (plan mode is out of scope).
 
 const OLD_PREFIX = "manta:chat:";
 const OLD_SUFFIX = ":model";
 
-export type OldModelValue =
-  | { sessionId: string; kind: "model"; model: ModelSelection }
-  | { sessionId: string; kind: "auto" };
+export type OldModelValue = { sessionId: string; model: ModelSelection | null };
 
 /**
- * Parse one legacy storage key/value into a concrete model or an Auto marker.
- * Returns null for non-model keys, an empty session id, a missing value, an
- * unrecognised/malformed value, or the literal "auto"-only forms that carry no
- * model (those are handled by the Auto marker). Malformed values are skipped
- * (returned null) — a broken value must never break the migration.
+ * Parse one legacy storage key/value. `model: null` is the retired `"auto"` literal: nothing to seed, only a key to
+ * remove. Returns null for non-model keys, an empty session id, a missing or malformed value — a broken value must
+ * never break the migration.
  */
 export function parseOldModelPrefs(key: string, raw: string | null): OldModelValue | null {
   if (!key.startsWith(OLD_PREFIX) || !key.endsWith(OLD_SUFFIX)) return null;
   const sessionId = key.slice(OLD_PREFIX.length, key.length - OLD_SUFFIX.length);
   if (sessionId === "") return null;
   if (raw === null) return null;
-  if (raw === "auto") return { sessionId, kind: "auto" };
+  if (raw === "auto") return { sessionId, model: null };
   try {
     const p = JSON.parse(raw);
     if (
@@ -260,7 +207,7 @@ export function parseOldModelPrefs(key: string, raw: string | null): OldModelVal
     ) {
       const model: ModelSelection = { providerID: p.providerID, modelID: p.modelID };
       if (typeof p.variant === "string" && p.variant !== "") model.variant = p.variant;
-      return { sessionId, kind: "model", model };
+      return { sessionId, model };
     }
   } catch {
     /* malformed JSON — skip */
@@ -271,34 +218,30 @@ export function parseOldModelPrefs(key: string, raw: string | null): OldModelVal
 /**
  * Scan a caller-supplied bag of keys via `getEntry` (injectable so the function
  * is pure/unit-testable; the real caller passes localStorage). Builds the
- * `{ sessions }` map + the Auto session ids, skipping malformed values. Returns
- * null when nothing parseable was found (caller then skips the seed + flag).
+ * `{ sessions }` map, skipping malformed values. Returns null when there is
+ * nothing to seed.
  */
 export function collectOldModelPrefs(
   getEntry: (key: string) => string | null,
   keys: string[],
-): { sessions: Record<string, ModelSelection>; auto: string[] } | null {
-  let found = false;
+): { sessions: Record<string, ModelSelection> } | null {
   const sessions: Record<string, ModelSelection> = {};
-  const auto: string[] = [];
   for (const key of keys) {
     const parsed = parseOldModelPrefs(key, getEntry(key));
-    if (!parsed) continue;
-    found = true;
-    if (parsed.kind === "auto") auto.push(parsed.sessionId);
-    else sessions[parsed.sessionId] = parsed.model;
+    if (parsed?.model) sessions[parsed.sessionId] = parsed.model;
   }
-  return found ? { sessions, auto } : null;
+  return Object.keys(sessions).length > 0 ? { sessions } : null;
 }
 
 /**
  * One-shot migration. Called once after pairing (next to loadPersistedSnapshot)
  * when the flag is absent: scan `manta:chat:*:model` keys, seed the concrete
- * models to the box (`model-prefs:seed`) + the Auto flags locally, remove the
+ * models to the box (`model-prefs:seed`), remove the
  * scanned keys, and set the flag. Best-effort; never throws out of boot.
  */
 export function migrateModelPrefs(): void {
   const FLAG = "manta:model-prefs:migrated";
+  removeRetiredAutoFlags();
   try {
     if (localStorage.getItem(FLAG) !== null) return;
     const keys: string[] = [];
@@ -308,15 +251,11 @@ export function migrateModelPrefs(): void {
     }
     const getEntry = (k: string) => localStorage.getItem(k);
     const collected = collectOldModelPrefs(getEntry, keys);
-    if (collected) {
-      const api = window.api as Partial<typeof window.api>;
-      if (collected.sessions && Object.keys(collected.sessions).length > 0 && api.modelPrefsSeed) {
-        void window.api.modelPrefsSeed({ sessions: collected.sessions }).catch(() => {});
-      }
-      for (const sid of collected.auto) setSessionChoice(sid, { kind: "auto" });
+    const api = window.api as Partial<typeof window.api>;
+    if (collected && api.modelPrefsSeed) {
+      void window.api.modelPrefsSeed({ sessions: collected.sessions }).catch(() => {});
     }
-    // Remove every scanned model key (Auto segments of the keys are removed
-    // here too; the Auto flag migration wrote a NEW key, so no conflict).
+    // Remove every scanned model key.
     for (const key of keys) {
       if (parseOldModelPrefs(key, getEntry(key))) localStorage.removeItem(key);
     }

@@ -303,47 +303,29 @@ export function guessMime(filename: string): string {
 export type ModelSelection = { providerID: string; modelID: string; variant?: string };
 
 /**
- * What the session's model picker is set to. Three states (BET-1245):
- * - `{ kind: "auto" }`        — automatic routing picks the model for this conversation.
- * - `{ kind: "model" }`       — an explicit `ModelSelection`, the historical meaning of
- *                               the stored value.
- * - `{ kind: "server-default" }` — today's `null`: let opencode pick its default.
- *
- * The `variant` (effort dial) is stored separately from the model identity:
- * on `model` it rides the `ModelSelection.variant, and the `auto` kind carries
- * its own optional `variant` (BET-1274 10c — choosing an effort never turns
- * Auto off, so Auto must be able to carry it).
- *
- * Kept separate from `ModelSelection` on purpose: widening `ModelSelection` would force
- * every consumer that forwards a model to a provider to re-narrow it.
+ * What the session's model picker is set to:
+ * - `{ kind: "model" }`          — an explicit saved `ModelSelection` (its `variant` is the effort dial).
+ * - `{ kind: "server-default" }` — no saved choice: the chat keeps the model that last answered (`effectiveModel`).
  */
 export type ModelChoice =
-  | { kind: "auto" }
   | { kind: "model"; model: ModelSelection }
   | { kind: "server-default" };
 
 /**
- * Map a three-state `ModelChoice` to the active override `ModelSelection`
- * (or `null`). The single place `modelOverride`'s seed derives from the choice
- * so every consumer keeps reading a plain model (BET-1248):
- *  - `{kind:"model"}`          → the explicit model
- *  - `{kind:"server-default"}` → the global default (today's behaviour)
- *  - `{kind:"auto"}`           → `null` until the router resolves one (the
- *                                routed pick is applied separately to the
- *                                override the moment a turn runs)
+ * The model a chat shows and sends. A saved choice wins. With none, the model that last answered, so an existing chat
+ * never jumps; before the transcript is loaded that isn't known and nothing is sent (the box fills it); a chat with no
+ * reply yet takes `fallback` (its agent's model, else the default). A reply names no effort level, so `fallback` keeps
+ * its own when it is the same model.
  */
-export function modelFromChoice(
+export function effectiveModel(
   choice: ModelChoice,
-  serverDefault: ModelSelection | null,
+  lastAnswered: ModelSelection | null | undefined,
+  fallback: ModelSelection | null,
 ): ModelSelection | null {
-  switch (choice.kind) {
-    case "model":
-      return choice.model;
-    case "server-default":
-      return serverDefault;
-    case "auto":
-      return null;
-  }
+  if (choice.kind === "model") return choice.model;
+  if (lastAnswered === undefined) return null;
+  if (!lastAnswered) return fallback;
+  return fallback?.providerID === lastAnswered.providerID && fallback.modelID === lastAnswered.modelID ? fallback : lastAnswered;
 }
 
 // Per-session plan-mode override (BET-949). Deliberately its OWN storage key,

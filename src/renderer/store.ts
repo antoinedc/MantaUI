@@ -446,9 +446,6 @@ type State = {
   // built-in default (whisper-large-v3-turbo).
   groqApiKey: string;
   voiceTranscriptionModel: string;
-  // Model routing (BET-1215). Nested block mirrors AppConfig#modelRouting;
-  // Settings reads it off the store (config-only — no wiring yet).
-  modelRouting: AppConfig["modelRouting"];
   // BET-409: colour theme preference. "system" follows the OS and re-themes
   // live; "light"/"dark" pin. Mirror of AppConfig.theme. applyConfig pushes
   // the resolved value to <html data-theme> via applyTheme so every config
@@ -910,7 +907,6 @@ export const useStore = create<State>((set, get) => ({
   cacheTtl: null,
   groqApiKey: "",
   voiceTranscriptionModel: "",
-  modelRouting: undefined,
   theme: "system",
   pinnedWindows: [],
   recentWindows: [],
@@ -1038,10 +1034,7 @@ export const useStore = create<State>((set, get) => ({
           cwd: mode === "new-project" ? "~" : "",
           wantWorktree: mode === "new-project" ? false : worktreePerSession ?? true,
           worktreeBranch: "worktree",
-          // Seed from the configured global default (mirror ChatPanel's
-          // readSavedModel ?? configDefaultModel), NOT null — the model menu's
-          // "Server default" row still works because the picker's "clear back
-          // to default" onSelect writes model:null explicitly.
+          // Seed from the configured global default.
           model: defaultModel ?? null,
           plan: false,
           input: "",
@@ -1202,7 +1195,6 @@ export const useStore = create<State>((set, get) => ({
       cacheTtl: c.cacheTtl === "1h" || c.cacheTtl === "5m" ? c.cacheTtl : null,
       groqApiKey: c.groqApiKey ?? "",
       voiceTranscriptionModel: c.voiceTranscriptionModel ?? "",
-      modelRouting: c.modelRouting ? { ...c.modelRouting } : undefined,
       pinnedWindows: Array.isArray(c.pinnedWindows) ? c.pinnedWindows : [],
       theme:
         c.theme === "light" || c.theme === "dark" || c.theme === "system"

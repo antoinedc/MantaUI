@@ -118,10 +118,10 @@ export function cellView(cell: FleetCell | null | undefined, recovery?: RunRecov
 
 const ROLE_LABEL: Record<AgentProfile["info"]["role"], string> = { lead: "Lead", architect: "Architect", specialist: "Specialist" };
 
-/** The header's one line: `@dev · Specialist · Edits code · Auto` (and where it works, for Manta and the Architect). */
+/** The header's one line: `@dev · Specialist · Edits code · openai/gpt-6-sol` (and where it works, for Manta and the Architect). */
 export function factsLine(profile: AgentProfile): string[] {
   const { info } = profile;
-  const facts = [`@${info.slug}`, ROLE_LABEL[info.role] ?? "Specialist", info.isolation === "worktree" ? "Edits code" : "Read-only", info.model || "Auto"];
+  const facts = [`@${info.slug}`, ROLE_LABEL[info.role] ?? "Specialist", info.isolation === "worktree" ? "Edits code" : "Read-only", info.model || "Model not set"];
   if (info.role !== "specialist") facts.push("Works in every project");
   return facts;
 }

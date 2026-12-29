@@ -27,7 +27,6 @@ export const NOT_DRAWN = {
   models: null,
   modelOverride: null,
   defaultModel: null,
-  auto: false,
   activeProviderID: null,
   deactivatedMainModels: [] as string[],
   optInModels: [] as string[],

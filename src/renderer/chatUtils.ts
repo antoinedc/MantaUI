@@ -4139,29 +4139,6 @@ export function releaseUserScrollIntent(intent: UserScrollIntent, now: number): 
   intent.pointerScrolled = false;
 }
 
-/** The distinct provider ids behind the verdict's excluded endpoint keys —
- *  the providers the banner's inline reset covers. */
-export function providersFromExcludedKeys(excluded: string[] | undefined | null): string[] {
-  const out: string[] = [];
-  for (const key of Array.isArray(excluded) ? excluded : []) {
-    if (typeof key !== "string" || !key.includes("/")) continue;
-    const providerID = key.split("/")[0];
-    if (providerID && !out.includes(providerID)) out.push(providerID);
-  }
-  return out;
-}
-
-/** Whether a session's saved model should be cleared because the catalog
- *  lacks it. An EMPTY catalog never clears: it means the list couldn't be read
- *  (or nothing is connected), not that the user's model was removed. */
-export function shouldClearMissingModel(
-  models: ReadonlyArray<{ providerID: string; id: string }> | null | undefined,
-  sel: { providerID: string; modelID: string } | null | undefined,
-): boolean {
-  if (!models || models.length === 0 || !sel) return false;
-  return !models.some((m) => m.providerID === sel.providerID && m.id === sel.modelID);
-}
-
 // ===== Session catch-up (spec 2026-10-30-session-catch-up) =====
 
 export type CatchUpPillState = "catching" | "held" | "error";
