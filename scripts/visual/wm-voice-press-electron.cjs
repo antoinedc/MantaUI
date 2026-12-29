@@ -28,6 +28,7 @@ const OUT = process.env.CHECK_OUT || path.join(ROOT, ".visual-out");
 fs.mkdirSync(OUT, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
+const step = (name) => process.stdout.write(`[wm-voice-press] step  ${name}\n`);
 const check = (name, ok, detail = "") => {
   if (!ok) failed += 1;
   process.stdout.write(`[wm-voice-press] ${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}\n`);
@@ -48,7 +49,7 @@ const BOARDS = `<!doctype html><html><head><meta charset="utf-8"><title>Boards</
   .row { display: flex; gap: 40px } section { width: 520px; height: 420px; border: 1px solid #d6dbe4; border-radius: 10px; padding: 16px; box-sizing: border-box }
 </style></head><body>
 <div data-manta-canvas><div class="row">
-<section data-manta-board="One"><select id="state" data-manta-control="state"><option value="ok">Usual</option><option value="full">Full</option></select>
+<section data-manta-board="One"><select id="state" data-manta-control="state"><option value="ok" data-manta-shows="s-ok">Usual</option><option value="full" data-manta-shows="s-full">Full</option></select>
 <p data-result="s-ok">The usual case</p><p data-result="s-full" hidden>Sandbox limit reached</p><p id="words">Some words</p></section>
 <section data-manta-board="Two"><p>The second design</p></section>
 </div></div>
@@ -57,12 +58,13 @@ const BOARDS = `<!doctype html><html><head><meta charset="utf-8"><title>Boards</
 
 // before any script of the app: a box that says voice is available, and a stand-in for the call's socket
 const TRAP = `(() => {
-  let api;
-  Object.defineProperty(window, "api", { configurable: true, get: () => api, set: (v) => {
-    const get = v.artifactsGet;
-    api = { ...v, voiceStatus: async () => ({ available: true, language: "en" }), voiceUrl: () => "wss://voice.invalid/voice",
-      artifactsGet: async (a) => { const r = await get(a); const p = JSON.parse(sessionStorage.getItem("press_page") || "null"); return r.page && p ? { ...r, page: { ...r.page, url: p.url, feedback: [], views: p.views } } : r; } };
-  } });
+  // (the app installs window.api itself, writable, and says so)
+  window.addEventListener("manta-api-installed", () => {
+    const api = window.api;
+    const get = api.artifactsGet;
+    Object.assign(api, { voiceStatus: async () => ({ available: true, language: "en" }), voiceUrl: () => "wss://voice.invalid/voice",
+      artifactsGet: async (a) => { const r = await get(a); const p = JSON.parse(sessionStorage.getItem("press_page") || "null"); return r.page && p ? { ...r, page: { ...r.page, url: p.url, feedback: [], views: p.views } } : r; } });
+  });
   const Real = window.WebSocket;
   window.__voice = { sent: [] };
   window.WebSocket = function (url, protocols) {
@@ -103,12 +105,15 @@ app.whenReady().then(async () => {
   const win = new BrowserWindow({ show: true, width: 1500, height: 940, webPreferences: { sandbox: false, contextIsolation: true, preload: path.join(ROOT, "out/preload/index.mjs") } });
   const wc = win.webContents;
   wc.on("render-process-gone", (_e, d) => { process.stdout.write(`[wm-voice-press] FAIL  the renderer died: ${JSON.stringify(d)}\n`); app.exit(1); });
+  // the debugger answers once there is a renderer
+  await win.loadURL("about:blank");
   wc.debugger.attach("1.3");
   await wc.debugger.sendCommand("Page.enable");
   await wc.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: TRAP });
   // Talk is offered on a Mac only
-  await wc.debugger.sendCommand("Emulation.setUserAgentOverride", { userAgent: wc.getUserAgent().replace(/\(X11[^)]*\)/, "(Macintosh; Intel Mac OS X 10_15_7)"), platform: "MacIntel" });
+  await wc.debugger.sendCommand("Emulation.setUserAgentOverride", { userAgent: wc.getUserAgent().replace(/\(X11[^)]*\)/, "(Macintosh; Intel Mac OS X 10_15_7)"), platform: "MacIntel", userAgentMetadata: { platform: "macOS", platformVersion: "10.15.7", architecture: "x86", model: "", mobile: false } });
   const search = `demo&desktop&wmpages=${encodeURIComponent(BASE)}`;
+  step("loading the app");
   await win.loadFile(path.join(ROOT, "out/renderer/index.html"), { search });
   await wc.executeJavaScript(`localStorage.setItem("manta_server", ${JSON.stringify(BASE)})`);
 
@@ -150,29 +155,35 @@ app.whenReady().then(async () => {
   };
   const value = (choice, v) => ({ kind: "value", choice, value: v });
 
-  /** A fresh window with this page open in its panel and a call running. */
+  const HOME = `[...document.querySelectorAll('.wm-side button')].find((b) => /Home/.test(b.textContent))`;
+  const TALK = `[...document.querySelectorAll('button')].find((b) => b.textContent === "Talk")`;
+  /** A fresh window with a call running (Talk is in a conversation's composer) and this page open in its panel. */
   const open = async (page) => {
+    step("starting the call");
     await js(`sessionStorage.setItem("press_page", ${JSON.stringify(JSON.stringify(page))})`);
     await new Promise((ok) => { wc.once("did-finish-load", ok); wc.reload(); });
+    await until(`!!document.querySelector('[data-testid="wm-rail-project"]')`, "the project in the rail");
+    await js(`document.querySelector('[data-testid="wm-rail-project"]').click()`);
+    await until(`[...document.querySelectorAll('button')].some((b) => b.textContent === "Conversation")`, "the Conversation tab");
+    await js(`[...document.querySelectorAll('button')].find((b) => b.textContent === "Conversation").click()`);
+    await until(`!!(${TALK})`, "Talk in the conversation's composer");
+    await js(`(${TALK}).click()`);
+    await until(`window.__voice.sent.some((m) => m.t === "hello")`, "the call's hello");
+    await js(`window.__voice.box({ t: "ready", callId: "c1" }); setInterval(() => window.__voice.box({ t: "state", state: "listening" }), 2000)`);
+    step("opening the page");
+    await js(`(${HOME}).click()`);
     await until(`!!document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"]')`, "the page's row is on Home");
     await js(`document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"] .wm-aact button').click()`);
     await until(`!!document.querySelector('${P}[open] iframe')`, "the page opens");
+    await until(`window.__voice.sent.some((m) => m.screen?.page?.shown)`, "the box is told the version on screen");
     await sleep(1500);
-  };
-  const talk = async () => {
-    await until(`[...document.querySelectorAll('${P} button')].some((b) => b.textContent === "Talk")`, "Talk in the page's composer");
-    await js(`[...document.querySelectorAll('${P} button')].find((b) => b.textContent === "Talk").click()`);
-    await until(`window.__voice.sent.some((m) => m.t === "hello")`, "the call's hello");
-    await js(`window.__voice.box({ t: "ready", callId: "c1" }); setInterval(() => window.__voice.box({ t: "state", state: "listening" }), 2000)`);
-    await until(`window.__voice.sent.some((m) => (m.screen?.page?.shown))`, "the box is told the version on screen");
     const shown = await js(`window.__voice.sent.filter((m) => m.screen?.page?.shown).at(-1).screen.page.shown`);
     shownId = shown.id;
     return shown;
   };
 
   // ---- the converted mockup ----
-  await open(mockup);
-  const shown = await talk();
+  const shown = await open(mockup);
   check("the box is told the version on screen and that it has controls", shown.id === "art_p3" && shown.controls === true, JSON.stringify(shown));
   const seen = () => inFrame(`(() => {
     const visible = (e) => !!e && e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
@@ -202,10 +213,11 @@ app.whenReady().then(async () => {
 
   // ---- a page with boards ----
   await open(boards);
-  await talk();
   const where = () => inFrame(`(() => { const c = document.querySelector("[data-manta-canvas]").getBoundingClientRect(); const r = document.querySelector('[data-manta-board="One"]').getBoundingClientRect(); return { canvas: [c.left, c.right], board: [r.left, r.right] }; })()`);
   const dragAway = async () => {
-    const from = await spotOf(`document.querySelector('[data-manta-board="Two"] p')`);
+    // released inside the page: a release outside it would never reach the canvas
+    const y = (await spotOf(`document.querySelector('[data-manta-board="Two"] p')`)).y;
+    const from = { x: 1420, y };
     await mouse("mouseMoved", from.x, from.y, { button: "none" });
     await mouse("mousePressed", from.x, from.y);
     for (let i = 1; i <= 10; i++) await mouse("mouseMoved", from.x - i * 120, from.y, { buttons: 1 });
