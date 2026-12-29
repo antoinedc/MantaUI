@@ -1,8 +1,8 @@
 import SwiftUI
 
 // ===========================================================================
-// A project's page (status, questions, now, earlier, its bottom toolbar) and the
-// Artifacts list, one project's or every project's.
+// A project's page (status, questions, now, earlier, or its list of lines, and
+// its bottom toolbar) and the Artifacts list, one project's or every project's.
 // ===========================================================================
 
 struct ProjectPageScreen: View {
@@ -18,6 +18,11 @@ struct ProjectPageScreen: View {
     @AccessibilityFocusState private var focus: String?
     @State private var opening = false
     @State private var error: String?
+    /// Held as long as the page is in the navigation stack: that is the visit.
+    @StateObject private var asks: AsksStore
+    @State private var doneOnScreen: Set<String> = []
+    @State private var inFront = false
+    @Environment(\.scenePhase) private var scenePhase
 
     init(slug: String, name: String, eventStore: MantaEventStore, actions: HomeActions) {
         self.slug = slug
@@ -25,12 +30,31 @@ struct ProjectPageScreen: View {
         self.eventStore = eventStore
         self.actions = actions
         _model = StateObject(wrappedValue: HomeModel.live(scope: slug))
+        _asks = StateObject(wrappedValue: AsksStore.live(project: slug, eventStore: eventStore))
     }
 
     private var tokens: Tokens { Tokens.scheme(colorScheme) }
     private var target: TalkTarget { TalkTarget(slug: slug) }
 
+    private var seenNow: Set<String> {
+        AskPage.seenNow(onScreen: doneOnScreen, inFront: inFront && sheets.sheet == nil, active: scenePhase == .active)
+    }
+
     var body: some View {
+        page
+            .task { await asks.load() }
+            .onChange(of: asks.list, initial: true) { _, _ in
+                model.hideLineQuestions(asks.showsList ? AskPage.questions(asks.lines) : nil)
+            }
+            .onAppear { inFront = true }
+            .onDisappear { inFront = false }
+            .onChange(of: seenNow) { _, ids in
+                // The store sends each once, and keeps why one wasn't taken.
+                for id in ids { Task { await asks.seen(id) } }
+            }
+    }
+
+    private var page: some View {
         ScrollView {
             VStack(spacing: Metrics.spacing.sp3) {
                 Text(name)
@@ -39,22 +63,28 @@ struct ProjectPageScreen: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
                 HomeBanner(model: model, tokens: tokens)
-                if model.isLoading {
+                if model.isLoading
+                    || AskPage.isReading(answered: asks.answered, offline: asks.offline, error: asks.error) {
                     ProgressView().accessibilityLabel("Loading").padding(Metrics.spacing.sp8)
+                } else if asks.showsList {
+                    list
                 } else {
                     content
                 }
-                if let error {
-                    Text(error)
-                        .font(.manta(size: Metrics.type.small))
-                        .foregroundColor(tokens.danger)
-                }
+                // What `HomeBanner` doesn't already say.
+                if asks.offline && !model.offline { failure("Can’t reach your box.") }
+                if let why = asks.error, why != model.error { failure(why) }
+                if let why = asks.seenError { failure(why) }
+                if let error { failure(error) }
             }
             .padding(.horizontal, Metrics.spacing.sp4)
             .padding(.bottom, Metrics.spacing.sp4)
         }
         .background(tokens.canvas)
-        .refreshable { await model.load() }
+        .refreshable {
+            await asks.load()
+            await model.load()
+        }
         .safeAreaInset(edge: .bottom) {
             TalkDock(target: target, cardVoice: $cardVoice, model: model,
                      showsBar: false, onOpenConversation: actions.openConversation)
@@ -83,9 +113,40 @@ struct ProjectPageScreen: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        needs
+        nowSection(model.project?.now ?? [])
+        if let project = model.project {
+            ProjectWorkLines(project: project, earlier: model.earlier, sheets: sheets,
+                             focus: $focus, tokens: tokens)
+        }
+    }
+
+    private var needs: some View {
         HomeNeedsSection(model: model, tokens: tokens, projectName: { _ in name },
                          onSayElse: { cardVoice = $0 }, onOpen: open)
-        if let now = model.project?.now, !now.isEmpty {
+    }
+
+    /// Where side chats are on: the lines, then the running work that belongs to none.
+    @ViewBuilder
+    private var list: some View {
+        AskListView(groups: asks.groups, tokens: tokens,
+                    cardsTitled: model.hasNeeds && !model.allAnswered,
+                    onOpen: { actions.open(.line(project: slug, ask: $0.id)) },
+                    onDoneVisible: { id, visible in
+                        if visible { doneOnScreen.insert(id) } else { doneOnScreen.remove(id) }
+                    }) { needs }
+        nowSection(AskPage.untied(model.project?.now ?? [], lines: asks.lines))
+    }
+
+    private func failure(_ words: String) -> some View {
+        Text(words)
+            .font(.manta(size: Metrics.type.small))
+            .foregroundColor(tokens.danger)
+    }
+
+    @ViewBuilder
+    private func nowSection(_ now: [WorkNowRow]) -> some View {
+        if !now.isEmpty {
             HomeSectionTitle(text: "Now", tokens: tokens)
             HomeCard(tokens: tokens) {
                 ForEach(Array(now.enumerated()), id: \.element.id) { index, row in
@@ -93,10 +154,6 @@ struct ProjectPageScreen: View {
                     nowRow(row)
                 }
             }
-        }
-        if let project = model.project {
-            ProjectWorkLines(project: project, earlier: model.earlier, sheets: sheets,
-                             focus: $focus, tokens: tokens)
         }
     }
 

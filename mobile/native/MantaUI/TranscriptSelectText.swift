@@ -21,6 +21,7 @@ struct TranscriptSelectTextSheet: View {
     let onQuote: ((String, QuoteDestination) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.quoteInNewSession) private var quoteInNewSession
 
     var body: some View {
         NavigationStack {
@@ -28,6 +29,7 @@ struct TranscriptSelectTextSheet: View {
                 text: text,
                 tokens: tokens,
                 quoteAvailable: onQuote != nil,
+                newSessionAvailable: quoteInNewSession,
                 onQuote: { selection, destination in
                     // The CALLER fires the quote from the sheet's onDismiss, once
                     // the sheet is really gone.
@@ -54,10 +56,11 @@ struct TranscriptSelectableTextView: UIViewRepresentable {
     let text: String
     let tokens: Tokens
     let quoteAvailable: Bool
+    let newSessionAvailable: Bool
     let onQuote: (String, QuoteDestination) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(quoteAvailable: quoteAvailable, onQuote: onQuote)
+        Coordinator(quoteAvailable: quoteAvailable, newSessionAvailable: newSessionAvailable, onQuote: onQuote)
     }
 
     func makeUIView(context: Context) -> UITextView {
@@ -128,9 +131,12 @@ struct TranscriptSelectableTextView: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var quoteAvailable: Bool
         var onQuote: (String, QuoteDestination) -> Void
+        let newSessionAvailable: Bool
 
-        init(quoteAvailable: Bool, onQuote: @escaping (String, QuoteDestination) -> Void) {
+        init(quoteAvailable: Bool, newSessionAvailable: Bool,
+             onQuote: @escaping (String, QuoteDestination) -> Void) {
             self.quoteAvailable = quoteAvailable
+            self.newSessionAvailable = newSessionAvailable
             self.onQuote = onQuote
         }
 
@@ -151,7 +157,7 @@ struct TranscriptSelectableTextView: UIViewRepresentable {
             let quoteInNewSession = UIAction(title: "Quote in new session", image: UIImage(systemName: "plus.bubble")) { [weak self] _ in
                 self?.onQuote(selection, .newSession)
             }
-            return UIMenu(children: [quote, quoteInNewSession] + suggestedActions)
+            return UIMenu(children: [quote] + (newSessionAvailable ? [quoteInNewSession] : []) + suggestedActions)
         }
     }
 }

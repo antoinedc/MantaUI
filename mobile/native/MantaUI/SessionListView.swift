@@ -108,7 +108,7 @@ struct SessionListView: View {
                 switch firstScreen {
                 case .home:
                     HomeScreen(model: home, eventStore: eventStore, actions: homeActions,
-                               stoppedCount: store.unarmedStoppedCount)
+                               stoppedCount: store.unarmedStoppedCount, onOpenLine: openFromHomeQuestion)
                         .toolbar(.hidden, for: .navigationBar)
                 case .sessionList:
                     sessionList(only: nil)
@@ -123,7 +123,9 @@ struct SessionListView: View {
                 destination(for: target)
             }
             .navigationDestination(for: HomeRoute.self) { route in
-                homeDestination(route)
+                // An alert replaces one side chat with another at the same depth: without its own
+                // identity the new screen could keep the old one's conversation and send to it.
+                homeDestination(route).id(route)
             }
             // The sheet hangs off the stack's CONTENT, not off the stack
             // itself. A single view can only run one presentation, and the
@@ -186,9 +188,14 @@ struct SessionListView: View {
                 try? await Task.sleep(nanoseconds: UInt64(MantaPollPolicy.ageLabelSeconds * 1_000_000_000))
             }
         }
+        // A sheet the user opened, like a screen they pushed or left, is newer than a lookup still running.
+        .onChange(of: sheetRoute != nil || showSettings) { _, presented in
+            if presented { _ = routes.begin() }
+        }
         // Popping the last session off the stack lands us back on the list.
         // Two jobs on that transition:
         .onChange(of: path.count) { count in
+            _ = routes.begin()
             guard count == 0 else { return }
             // Back on the list means nothing is open, so nothing is highlighted — and no chat needs heavy frames.
             eventStore.clearAllFocus()
@@ -323,7 +330,7 @@ struct SessionListView: View {
         HomeActions(
             open: { path.append($0) },
             openConversation: { openConversation($0) },
-            openSession: openMessageRoute,
+            openSession: { openSessionFromScreen($0) },
             more: { sheetRoute = .more })
     }
 
@@ -339,6 +346,8 @@ struct SessionListView: View {
                     Task { await store.refresh() }
                 }
                 .onDisappear { sessionsShown = false }
+        case .line(let project, let ask):
+            LineScreen(project: project, ask: ask, eventStore: eventStore, path: $path, actions: homeActions)
         case .artifacts(let slug):
             ArtifactsScreen(slug: slug, eventStore: eventStore)
                 .safeAreaInset(edge: .bottom) {
@@ -361,6 +370,7 @@ struct SessionListView: View {
 
     private func openConversation(_ target: TalkTarget) {
         guard !openingConversation else { return }
+        _ = routes.begin()
         openingConversation = true
         Task {
             defer { openingConversation = false }
@@ -491,7 +501,7 @@ struct SessionListView: View {
     }
 
     private func openSessionRoute(windowKey: String) async {
-        _ = routes.begin()
+        let ticket = routes.begin()
         sheetRoute = nil
         showSettings = false
         var target = SessionRouteLogic.window(forKey: windowKey, in: store.projects)
@@ -502,6 +512,12 @@ struct SessionListView: View {
         guard let target else {
             showFeedback("That session is no longer open")
             return
+        }
+        if let sessionId = target.sessionId, !sessionId.isEmpty, !onScreenThread.contains(sessionId) {
+            let door = await lineDoor(.session(sessionId))
+            guard routes.isCurrent(ticket) else { return }
+            if await openDoor(door, ticket: ticket, onTop: false) { return }
+            guard routes.isCurrent(ticket) else { return }
         }
         var next = NavigationPath()
         openRow = SessionRowEntry.id(project: target.project, windowIndex: target.windowIndex)
@@ -518,7 +534,18 @@ struct SessionListView: View {
         return MantaPushRouter.shared.visibleThreadIDs.union([visible])
     }
 
+    /// A jump to a message (a search hit, an artifact): a side chat opens over its project's page, and the
+    /// pending jump stays for its chat to take.
     private func openMessageRoute(_ sessionID: String) {
+        openRoutedSession(sessionID, fromScreen: false)
+    }
+
+    /// A row on Home or a project's page: a side chat opens on top of that screen.
+    private func openSessionFromScreen(_ sessionID: String) {
+        openRoutedSession(sessionID, fromScreen: true)
+    }
+
+    private func openRoutedSession(_ sessionID: String, fromScreen: Bool) {
         sheetRoute = nil
         showSettings = false
         // The chat already on screen (it may have moved on since it was opened) takes the route itself.
@@ -528,6 +555,9 @@ struct SessionListView: View {
         }
         guard let ticket = routes.lookUp(sessionID) else { return }
         Task {
+            var door = await lineDoor(.session(sessionID))
+            // A jump already names its message: only a side chat changes where it goes.
+            if !fromScreen, case .main = door { door = .asBefore }
             let live = await liveSessionID(of: sessionID)
             let landing = routes.landing(ticket, asked: sessionID, live: live, onScreen: onScreenThread)
             switch landing {
@@ -535,14 +565,16 @@ struct SessionListView: View {
                 return
             case .stay:
                 // The chat didn't know this session as its own: hand it the jump under the name it has.
-                // The newest link to that session counts: one tapped meanwhile waited for this lookup.
-                if case .message(sessionID, let latest, let part)? = navigator.pending {
-                    navigator.open(.message(sessionID: live, messageID: latest, partID: part ?? sessionID))
-                }
+                renamePendingJump(sessionID, to: live)
                 return
             case .open:
                 break
             }
+            if await openDoor(door, ticket: ticket, onTop: fromScreen) {
+                if case .line = door, live != sessionID { renamePendingJump(sessionID, to: live) }
+                return
+            }
+            guard routes.isCurrent(ticket) else { return }
             var next = NavigationPath()
             if let found = SessionRouteLogic.window(forSessionID: live, in: store.projects) {
                 if !found.project.isEmpty { store.noteOpened(project: found.project, index: found.windowIndex) }
@@ -551,6 +583,102 @@ struct SessionListView: View {
                 next.append(SessionOpenTarget(project: "", windowIndex: 0, name: "session", sessionId: live))
             }
             path = next
+        }
+    }
+
+    /// The newest link to that session counts: one tapped meanwhile waited for the lookup.
+    private func renamePendingJump(_ sessionID: String, to live: String) {
+        if case .message(sessionID, let latest, let part)? = navigator.pending {
+            navigator.open(.message(sessionID: live, messageID: latest, partID: part ?? sessionID))
+        }
+    }
+
+    // MARK: - Side chats
+
+    private func lineDoor(_ lookup: AskLookup) async -> LineDoor {
+        let api = AsksAPI.live()
+        var limit = LineAnswer.limit
+        if case .session(let id) = lookup, SessionRouteLogic.window(forSessionID: id, in: store.projects) != nil {
+            limit = LineAnswer.windowLimit
+        }
+        return LineDoor.of(await LineAnswer.of(lookup, limit: limit, find: { try await api.find($0) }))
+    }
+
+    /// false: there is no side chat to open, or it couldn't be opened: the door goes where it did before.
+    private func openDoor(_ door: LineDoor, ticket: Int, onTop: Bool) async -> Bool {
+        switch door {
+        case .asBefore:
+            return false
+        case .line(let project, let ask):
+            if onTop {
+                path.append(HomeRoute.line(project: project, ask: ask))
+            } else {
+                await showLine(project: project, ask: ask, ticket: ticket)
+            }
+            return true
+        case .main(let project, let messageId):
+            return await showMain(project: project, at: messageId, ticket: ticket)
+        }
+    }
+
+    private func showLine(project: String, ask: String, ticket: Int) async {
+        await dismissPresentations()
+        // The project's name, which its page and Back are called by.
+        if home.home == nil { await home.load() }
+        guard routes.isCurrent(ticket) else { return }
+        var next = NavigationPath()
+        for route in LineStack.overProject(project, name: projectName(project), ask: ask) { next.append(route) }
+        openRow = nil
+        path = next
+    }
+
+    /// The project's main conversation, with the jump to that message the chat already has.
+    private func showMain(project: String, at messageId: String, ticket: Int) async -> Bool {
+        do {
+            let api = MantaAPIClient.paired()?.api ?? .live()
+            let found = try await TalkConversations.open(TalkTarget(slug: project), api: api)
+            await store.refresh()
+            await dismissPresentations()
+            guard routes.isCurrent(ticket) else { return true }
+            navigator.open(.message(sessionID: found.sessionId, messageID: messageId, partID: found.sessionId))
+            return true
+        } catch {
+            showFeedback("Couldn’t open the conversation: \(HomeErrors.words(error))")
+            return false
+        }
+    }
+
+    /// The side chat's name on a Home question.
+    private func openFromHomeQuestion(_ door: LineDoor) {
+        let ticket = routes.begin()
+        Task { _ = await openDoor(door, ticket: ticket, onTop: true) }
+    }
+
+    /// A Sessions row whose window already exists.
+    private func openWindowRow(_ target: SessionOpenTarget) {
+        guard let sessionId = target.sessionId, !sessionId.isEmpty else {
+            push(target)
+            return
+        }
+        let ticket = routes.begin()
+        Task {
+            let door = await lineDoor(.session(sessionId))
+            guard routes.isCurrent(ticket) else { return }
+            if await openDoor(door, ticket: ticket, onTop: true) { return }
+            guard routes.isCurrent(ticket) else { return }
+            push(target)
+        }
+    }
+
+    /// A session with no window: a side chat opens with none made for it.
+    private func openWindowless(_ sessionId: String, onTop: Bool, otherwise: @escaping @MainActor () -> Void) {
+        let ticket = routes.begin()
+        Task {
+            let door = await lineDoor(.session(sessionId))
+            guard routes.isCurrent(ticket) else { return }
+            if await openDoor(door, ticket: ticket, onTop: onTop) { return }
+            guard routes.isCurrent(ticket) else { return }
+            otherwise()
         }
     }
 
@@ -623,6 +751,7 @@ struct SessionListView: View {
 
     private func open(_ destination: AlertDestination) async {
         await PagePresenter.dismiss()
+        let ticket = routes.begin()
         let landing = await AlertLanding.of(
             destination,
             now: Date().timeIntervalSince1970 * 1000,
@@ -631,8 +760,30 @@ struct SessionListView: View {
                 return home.canOpen(key)
             },
             artifact: { try await MantaAPIClient.live().artifactContent(id: $0) },
-            projectOfItem: { try await MantaAPIClient.live().workItemPlace($0).project })
+            projectOfItem: { try await MantaAPIClient.live().workItemPlace($0).project },
+            lookUp: { lookup in
+                // The chat on screen is where its own alert leads.
+                if case .session(let id) = lookup, onScreenThread.contains(id) { return .asBefore }
+                return await lineDoor(lookup)
+            })
+        // A chat's or a question's alert never overrides what was opened while the box was being asked.
+        switch destination {
+        case .session, .decision:
+            guard routes.isCurrent(ticket) else { return }
+        case .home, .artifact, .failure:
+            break
+        }
+        await show(landing, ticket: ticket)
+    }
+
+    private func show(_ landing: AlertLanding, ticket: Int) async {
         switch landing {
+        case .line(let project, let ask):
+            await showLine(project: project, ask: ask, ticket: ticket)
+        case .mainMessage(let project, let messageId, let otherwise):
+            if await showMain(project: project, at: messageId, ticket: ticket) { return }
+            guard routes.isCurrent(ticket) else { return }
+            await show(otherwise, ticket: ticket)
         case .session(let sessionId):
             openSession(sessionId)
         case .home(let failure):
@@ -990,10 +1141,12 @@ struct SessionListView: View {
     }
 
     private func openVirtual(_ virtual: SessionVirtualRow) {
-        materializeAndOpen(sessionId: virtual.sessionId) { project, windowIndex, sessionId in
-            let name = store.window(session: project, index: windowIndex)?.name ?? virtual.displayTitle
-            openRow = SessionRowEntry.id(project: project, windowIndex: windowIndex)
-            push(SessionOpenTarget(project: project, windowIndex: windowIndex, name: name, sessionId: sessionId))
+        openWindowless(virtual.sessionId, onTop: true) {
+            materializeAndOpen(sessionId: virtual.sessionId) { project, windowIndex, sessionId in
+                let name = store.window(session: project, index: windowIndex)?.name ?? virtual.displayTitle
+                openRow = SessionRowEntry.id(project: project, windowIndex: windowIndex)
+                push(SessionOpenTarget(project: project, windowIndex: windowIndex, name: name, sessionId: sessionId))
+            }
         }
     }
 
@@ -1004,8 +1157,10 @@ struct SessionListView: View {
             navigator.open(.session(windowKey: candidate.key))
             return
         }
-        materializeAndOpen(sessionId: sessionId) { project, windowIndex, _ in
-            navigator.open(.session(windowKey: SessionRouteLogic.windowKey(project: project, windowIndex: windowIndex)))
+        openWindowless(sessionId, onTop: false) {
+            materializeAndOpen(sessionId: sessionId) { project, windowIndex, _ in
+                navigator.open(.session(windowKey: SessionRouteLogic.windowKey(project: project, windowIndex: windowIndex)))
+            }
         }
     }
 
@@ -1034,7 +1189,7 @@ struct SessionListView: View {
         let canDelete = !MantaOwnChat.matches(project: projectName, window: window)
         Button {
             openRow = SessionRowEntry.id(project: projectName, windowIndex: window.index)
-            push(SessionOpenTarget(project: projectName, windowIndex: window.index, name: window.name, sessionId: window.opencodeSessionId))
+            openWindowRow(SessionOpenTarget(project: projectName, windowIndex: window.index, name: window.name, sessionId: window.opencodeSessionId))
         } label: {
             SessionRowContent(
                 title: window.name,

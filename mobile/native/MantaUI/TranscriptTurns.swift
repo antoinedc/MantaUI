@@ -272,8 +272,9 @@ enum TranscriptReplyMenuModel {
 
     /// The reply menu's items. No text → no menu. A surface that cannot quote
     /// (subagent drill-in) still offers Select text, since copying is read-only.
-    static func items(canQuote: Bool, turnText: String) -> [Item] {
+    static func items(canQuote: Bool, newSession: Bool = true, turnText: String) -> [Item] {
         guard !turnText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
-        return canQuote ? [.quote, .quoteNewSession, .selectText] : [.selectText]
+        guard canQuote else { return [.selectText] }
+        return newSession ? [.quote, .quoteNewSession, .selectText] : [.quote, .selectText]
     }
 }

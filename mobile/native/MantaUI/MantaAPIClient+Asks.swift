@@ -79,11 +79,19 @@ final class AsksEvents {
     }
 }
 
+private struct WeakAsksStore { weak var store: AsksStore? }
+
 extension AsksStore {
+    private static var open: [String: WeakAsksStore] = [:]
+
+    /// The project page and the lines pushed over it share one store, so they are one visit. It goes when the last
+    /// screen holding it goes.
     static func live(project: String, eventStore: MantaEventStore,
                      capabilities: BoxCapabilitiesStore = .shared) -> AsksStore {
+        if let store = open[project]?.store { return store }
         let store = AsksStore(project: project, api: .live(capabilities: capabilities))
         store.events = AsksEvents(store: store, eventStore: eventStore, capabilities: capabilities)
+        open[project] = WeakAsksStore(store: store)
         return store
     }
 }

@@ -184,24 +184,12 @@ enum AskWords {
             .map { $0.text ?? "" }.joined(separator: "\n")
     }
 
-    /// Does the message draw anything (the desktop's `isRenderableMessage`).
-    private static func draws(_ m: OpencodeMessage) -> Bool {
-        if m.info.role.rawValue == "user" {
-            let text = visibleText(m)
-            // A finished job's note is the box's, not a message.
-            if text.drop(while: \.isWhitespace).hasPrefix("[background job \"") { return false }
-            return !text.allSatisfy(\.isWhitespace) || m.parts.contains { $0.type == "file" }
-        }
-        return m.parts.contains { p in
-            switch p.type {
-            case "text": return p.synthetic != true && p.ignored != true && !(p.text ?? "").isEmpty
-            case "step-start", "step-finish": return false
-            case "tool":
-                let tool = ChatJSON.string(p.extra["tool"])
-                return tool != "todowrite" && tool != "todo_write"
-            default: return true
-            }
-        }
+    /// Does the user message draw anything (the desktop's `isRenderableMessage`).
+    private static func draws(userMessage m: OpencodeMessage) -> Bool {
+        let text = visibleText(m)
+        // A finished job's note is the box's, not a message.
+        if text.drop(while: \.isWhitespace).hasPrefix("[background job \"") { return false }
+        return !text.allSatisfy(\.isWhitespace) || m.parts.contains { $0.type == "file" }
     }
 
     /// "Following" / "Added to" go under the last row of Manta's reply to a user message: the last drawn assistant
@@ -217,7 +205,7 @@ enum AskWords {
         }
         for m in messages {
             if m.info.role.rawValue == "user" {
-                guard draws(m) else { continue }
+                guard draws(userMessage: m) else { continue }
                 put()
                 waiting = byMessage[m.info.id]
                 row = nil

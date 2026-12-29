@@ -36,6 +36,8 @@ struct AskTarget: Decodable, Equatable, Sendable {
 struct AskQuestion: Decodable, Equatable, Sendable {
     var id: String
     var text: String
+    /// It is held on a work item (`id` is the item's): only its card answers it, never the text box.
+    var held: Bool? = nil
 }
 
 struct AskLine: Decodable, Equatable, Identifiable, Sendable {
@@ -151,15 +153,24 @@ struct AsksChangedHint: Decodable, Equatable, Sendable {
 }
 
 /// What `asks:find` is asked about.
-enum AskLookup: Equatable, Sendable {
+enum AskLookup: Hashable, Sendable {
     case session(String)
     case question(String)
+
+    /// Alerts and Home name a question's card `question:<id>`; `asks:find` takes the bare id. nil: not a question's card.
+    static func of(decisionKey key: String) -> AskLookup? {
+        let prefix = "question:"
+        guard key.hasPrefix(prefix), key.count > prefix.count else { return nil }
+        return .question(String(key.dropFirst(prefix.count)))
+    }
 }
 
 /// What `asks:find` answers: which line, in which project.
 struct AskPlace: Decodable, Equatable, Sendable {
     var project: String
     var ask: String
+    /// The line's title. A box that doesn't send it is still understood.
+    var title: String? = nil
     /// Set for a line done on the spot, which opens the main conversation there.
     var messageId: String? = nil
 }

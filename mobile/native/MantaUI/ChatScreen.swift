@@ -108,6 +108,8 @@ struct ChatScreen: View {
     var draft: NewSessionDraft? = nil
     /// Opened as a project's conversation (`SessionOpenTarget`).
     var isProjectConversation = false
+    /// Set when this is a side chat: it has no window.
+    var line: ChatLine? = nil
     /// The app's one capability reader (owned by `MantaAppRoot`).
     @EnvironmentObject private var capabilities: BoxCapabilitiesStore
 
@@ -130,7 +132,8 @@ struct ChatScreen: View {
             },
             seed: seed ?? "",
             draft: currentSessionId == nil ? draft : nil,
-            isProjectConversation: isProjectConversation
+            isProjectConversation: isProjectConversation,
+            line: line
         )
         .id(sid)
         .onAppear {
@@ -336,6 +339,7 @@ private struct ChatScreenContent: View {
     /// Manta's or a project's own conversation: its menu is the short one.
     @State private var ownConversation = false
     private let isProjectConversation: Bool
+    private let line: ChatLine?
     /// Drives MessagingUI's `TiledView` scroll layer: stays on the newest
     /// message as content streams and the composer/keyboard resize, and stops
     /// following the moment the user scrolls away. This replaces the whole
@@ -395,7 +399,8 @@ private struct ChatScreenContent: View {
     /// pushed subagent screen, when the path is shallower than this.
     @State private var appearDepth = 0
 
-    init(sessionId: String, title: String, projectName: String, eventStore: MantaEventStore, capabilities: BoxCapabilitiesStore, path: Binding<NavigationPath>, onCleared: @escaping (String, String) -> Void, seed: String = "", draft: NewSessionDraft? = nil, isProjectConversation: Bool = false) {
+    init(sessionId: String, title: String, projectName: String, eventStore: MantaEventStore, capabilities: BoxCapabilitiesStore, path: Binding<NavigationPath>, onCleared: @escaping (String, String) -> Void, seed: String = "", draft: NewSessionDraft? = nil, isProjectConversation: Bool = false, line: ChatLine? = nil) {
+        self.line = line
         self.isProjectConversation = isProjectConversation
         self.title = title
         self.projectName = projectName
@@ -407,7 +412,8 @@ private struct ChatScreenContent: View {
         // empty for every normal open, which leaves the draft empty.
         // The StateObject autoclosure runs once per screen identity, so a
         // re-render of this struct never re-seeds the draft.
-        _composer = StateObject(wrappedValue: ComposerTextController(
+        // A side chat's draft outlives the screen.
+        _composer = StateObject(wrappedValue: line?.draft.composer ?? ComposerTextController(
             text: seed,
             attachments: [],
             draft: draft
@@ -452,31 +458,35 @@ private struct ChatScreenContent: View {
             .environment(\.composerController, composer)
             // The live window name (a rename shows at once), else the title the
             // screen was opened with (WS04 M-04-3).
-            .navigationTitle(sessionStore.window(forSessionID: store.sessionId)?.window.name ?? title)
+            .navigationTitle(barTitle)
             .navigationBarTitleDisplayMode(.inline)
+            // A side chat's title is whole, above the conversation; the bar keeps it only to name Back.
+            .toolbar(removing: removedBarItem)
             .mantaNavigationBarBackground(tokens)
             .toolbar {
-                // Quick session switcher (WS04 M-04-6).
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { navigator.presentSwitcher(project: projectName) } label: {
-                        Image(systemName: "rectangle.stack")
-                    }
-                    .accessibilityLabel("Switch session")
-                }
-                // Conversation search (WS06 M-06-1) — not on a read-only job's screen.
-                if !store.isBackgroundJobReadOnly {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button { showSearch = true } label: {
-                            Image(systemName: "magnifyingglass")
+                if line == nil {
+                    // Quick session switcher (WS04 M-04-6).
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { navigator.presentSwitcher(project: projectName) } label: {
+                            Image(systemName: "rectangle.stack")
                         }
-                        .accessibilityLabel("Search conversations")
+                        .accessibilityLabel("Switch session")
                     }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button { showOverflow = true } label: {
-                        Image(systemName: "ellipsis")
+                    // Conversation search (WS06 M-06-1) — not on a read-only job's screen.
+                    if !store.isBackgroundJobReadOnly {
+                        ToolbarItem(placement: .primaryAction) {
+                            Button { showSearch = true } label: {
+                                Image(systemName: "magnifyingglass")
+                            }
+                            .accessibilityLabel("Search conversations")
+                        }
                     }
-                    .accessibilityLabel("Session actions")
+                    ToolbarItem(placement: .primaryAction) {
+                        Button { showOverflow = true } label: {
+                            Image(systemName: "ellipsis")
+                        }
+                        .accessibilityLabel("Session actions")
+                    }
                 }
             }
             .onAppear {
@@ -684,6 +694,15 @@ private struct ChatScreenContent: View {
             .accessibilityIdentifier("chat-screen")
     }
 
+    private var barTitle: String {
+        line?.title ?? sessionStore.window(forSessionID: store.sessionId)?.window.name ?? title
+    }
+
+    private var removedBarItem: ToolbarDefaultItemKind? {
+        // Kept while there is no header to carry the title.
+        line != nil && !store.loading && !store.loadFailed ? .title : nil
+    }
+
     /// While the session loads there is nothing to act on, so the screen shows
     /// ONLY the transcript-shaped skeleton — no header, no composer, no cards.
     /// Hiding the chrome outright is both honest (a disabled control still
@@ -777,13 +796,14 @@ private struct ChatScreenContent: View {
                         },
                         onUserSend: { followOwnSend() },
                         onGlassBoxHeightChange: { composerGlassHeight = $0 },
-                        sessionDirectory: sessionWindow?.cwd,
-                        onSlashClear: { Task { await clearSession() } },
-                        onSlashFork: { Task { await forkSession() } },
+                        sessionDirectory: line?.cwd ?? sessionWindow?.cwd,
+                        onSlashClear: line == nil ? { _ = Task { await clearSession() } } : nil,
+                        onSlashFork: line == nil ? { _ = Task { await forkSession() } } : nil,
                         onSlashHandoff: { goal in handoffStore.create(trigger: "user", goal: goal) },
                         onMessageSent: { handoffStore.messageSent(row: store.handoffRow) },
                         historyTmuxSession: sessionWindow?.name,
                         historyWindowIndex: sessionWindow?.index,
+                        line: line?.composerLine,
                         text: $composer.text,
                         attachments: $composer.attachments,
                         keptTakes: $composer.keptTakes,
@@ -1097,6 +1117,8 @@ private struct ChatScreenContent: View {
     /// (clear/fork/delete) needs the tmux window index and its working directory.
     /// Resolve both once when the screen appears.
     private func resolveWindow() async {
+        // A side chat has no window, and is never a project's own conversation.
+        guard line == nil else { return }
         guard let projects = try? await api.projects() else { return }
         boxProjectSlug = MantaWorkspaceConversation.projectSlug(of: store.sessionId, in: projects)
         guard let project = projects.first(where: { $0.tmuxSession == projectName }),
@@ -1265,6 +1287,7 @@ private struct ChatScreenContent: View {
         // Deliver the blocking-card actions to the transcript cells via the
         // SwiftUI environment (BET-1214). The subagent drill-in keeps `nil`.
         .environment(\.transcriptCardActions, store.mutationPolicy == .readOnlyJob ? readOnlyCardActions : cardActions)
+        .environment(\.quoteInNewSession, line == nil)
         // The jumped-to message's highlight (WS02 F10, drawn by the cell: M-02-1).
         .environment(\.transcriptHighlightedRowID, store.focusedRowID)
         // Deliver the box-wide widget live store to widget cards so liveness
@@ -1347,6 +1370,9 @@ private struct ChatScreenContent: View {
     @ViewBuilder
     private var sessionHeaderBlock: some View {
         VStack(alignment: .leading, spacing: Metrics.spacing.sp1) {
+            if let line {
+                LineHeader(line: line, tokens: tokens)
+            }
             // "Continued from … · View previous" at the top of a successor.
             if let notice = handoffStore.notice {
                 HandoffNoticeRow(notice: notice, tokens: tokens) {
@@ -1466,7 +1492,7 @@ private struct ChatScreenContent: View {
                 bandColor: contextBandColor,
                 tokens: tokens,
                 onCompact: { store.compact() },
-                onClear: { Task { await clearSession() } },
+                onClear: line == nil ? { _ = Task { await clearSession() } } : nil,
                 onHandOff: { handoffStore.create(trigger: "button") },
                 seat: ChatCardSeatLine.value(accountsStore.conversationSeat),
                 allowsActions: !store.isBackgroundJobReadOnly

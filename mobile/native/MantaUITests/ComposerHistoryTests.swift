@@ -10,6 +10,15 @@ import XCTest
 
 final class ComposerHistoryTests: XCTestCase {
 
+    // MARK: - A side chat, which has no window
+
+    func testALinesHistoryIsKeyedByItsAsk() {
+        let defaults = makeDefaults()
+        PromptHistoryStore.append("block berth 4", ask: "ask_a", defaults: defaults)
+        XCTAssertEqual(PromptHistoryStore.read(ask: "ask_a", defaults: defaults), ["block berth 4"])
+        XCTAssertEqual(PromptHistoryStore.read(ask: "ask_b", defaults: defaults), [])
+    }
+
     // MARK: - UserDefaults plumbing
 
     private func makeDefaults() -> UserDefaults {

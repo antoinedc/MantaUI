@@ -79,6 +79,9 @@ struct MantaAppRoot: View {
                 // BET-628 capture scene — raises the real ChatOverflowSheet so
                 // the Clear confirmation (native action sheet) is captureable.
                 ChatOverflowCaptureScene()
+            } else if let scene, scene == "side-chat" {
+                // A side chat's header and unavailable states, with invented data.
+                LineCaptureScene()
             } else if let scene, scene == "chat-loading" {
                 // D2 / BET-631 fixture: the transcript-shaped session-loading
                 // skeleton as a deterministic measurement scene (real
@@ -95,6 +98,9 @@ struct MantaAppRoot: View {
                 // steps, an expanded output well, a roll-up, a subagent row) —
                 // so the tool-call grouping is measurable with no live box.
                 MantaStepRowsCaptureScene()
+            } else if let scene, scene == "asks-list" {
+                // A project's side chats over invented lines, no box.
+                AskListCaptureScene()
             } else if let scene, scene == "voice-note-stored" {
                 // BET-1050 harness fixture: render the real `VoiceNotePlayerRow`
                 // (the `.stored` waveform) for a finished note, so the stored/

@@ -25,6 +25,15 @@ import UniformTypeIdentifiers
 
 // `ComposerAttachment` lives in ComposerModels.swift (Foundation-only).
 
+/// What the text box of a side chat does differently: it says who it is to, keeps its own prompt history, and
+/// uploads under the main conversation's workspace.
+struct ComposerLine {
+    var ask: String
+    var to: String
+    var placeholder: String
+    var uploadFolder: @MainActor () async throws -> String
+}
+
 struct ComposerView: View {
     let sessionId: String
     /// The box says a handoff is writing (one-conversation spec §4): the text box is read-only and nothing is sent.
@@ -85,6 +94,8 @@ struct ComposerView: View {
     /// the session resolves; helpers treat that as "no history".
     var historyTmuxSession: String? = nil
     var historyWindowIndex: Int? = nil
+    /// Set in a side chat.
+    var line: ComposerLine? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.layoutDirection) private var layoutDirection
     /// Shared glass identity for the composer box ⇄ locked-bar morph. Both
@@ -544,10 +555,12 @@ struct ComposerView: View {
                 keyboardBarKey("@", identifier: "kb-at", enabled: !paused) { text += "@" }
                 keyboardBarKey("/", identifier: "kb-slash", enabled: !paused) { text += "/" }
                 Spacer(minLength: 0)
-                keyboardBarButton("Clear",
-                                  identifier: "kb-clear",
-                                  tint: paused ? tokens.tx4 : tokens.danger,
-                                  enabled: !paused) { showClearConfirm = true }
+                if onSlashClear != nil {
+                    keyboardBarButton("Clear",
+                                      identifier: "kb-clear",
+                                      tint: paused ? tokens.tx4 : tokens.danger,
+                                      enabled: !paused) { showClearConfirm = true }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             // BET-1316: an opaque background band so the keys read as solid
@@ -696,9 +709,21 @@ struct ComposerView: View {
     /// The message field at the top of the box. It reports its own height so
     /// `isTall` can gate the expand overlay once the text wraps past two lines.
     private var textArea: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let line {
+                Text("To: \(line.to)")
+                    .font(.manta(size: Metrics.type.small))
+                    .foregroundColor(tokens.tx3)
+                    .padding(.leading, 5)
+            }
+            editorField
+        }
+    }
+
+    private var editorField: some View {
         ZStack(alignment: .topLeading) {
             if text.isEmpty {
-                Text("Message…")
+                Text(line?.placeholder ?? "Message…")
                     .font(.manta(size: Metrics.type.body))
                     .foregroundColor(tokens.tx4)
                     .padding(.top, 8)
@@ -974,12 +999,18 @@ struct ComposerView: View {
         Task {
             defer { if accessed { url.stopAccessingSecurityScopedResource() } }
             do {
-                let remote = try await api.upload(project: projectName, filename: filename, fileURL: url)
+                let folder = try await uploadFolder()
+                let remote = try await api.upload(project: folder, filename: filename, fileURL: url)
                 await MainActor.run { completeAttachment(id: id, remote: remote, mime: nil) }
             } catch {
                 await MainActor.run { failAttachment(id: id, hint: Self.uploadFailureHint(error, else: "Upload failed")) }
             }
         }
+    }
+
+    private func uploadFolder() async throws -> String {
+        guard let line else { return projectName }
+        return try await line.uploadFolder()
     }
 
     /// Phase-then-load for the PhotosPicker: placeholder chips for EVERY
@@ -1023,7 +1054,8 @@ struct ComposerView: View {
             }
             let mime = ChatVoice.mime(forImageData: data)
             do {
-                let remote = try await api.upload(project: projectName, filename: entry.filename, data: data)
+                let folder = try await uploadFolder()
+                let remote = try await api.upload(project: folder, filename: entry.filename, data: data)
                 completeAttachment(id: entry.id, remote: remote, mime: mime)
             } catch {
                 failAttachment(id: entry.id, hint: Self.uploadFailureHint(error, else: "Photo upload failed"))
@@ -1462,11 +1494,19 @@ struct ComposerView: View {
     /// history. The transcript source is the pure ChatTranscriptMapper
     /// derivation — no duplicated part-filtering logic here.
     private func refreshHistoryEntries() {
-        let persisted = PromptHistoryStore.read(
+        let persisted = line.map { PromptHistoryStore.read(ask: $0.ask) } ?? PromptHistoryStore.read(
             tmuxSession: historyTmuxSession, windowIndex: historyWindowIndex)
         let transcript = ChatTranscriptMapper.userTurnTexts(from: store.messages)
         navigator = ComposerHistoryNavigator(
             entries: mergePromptHistory(persisted: persisted, transcript: transcript))
+    }
+
+    private func remember(_ prompt: String) {
+        if let line {
+            PromptHistoryStore.append(prompt, ask: line.ask)
+        } else {
+            PromptHistoryStore.append(prompt, tmuxSession: historyTmuxSession, windowIndex: historyWindowIndex)
+        }
     }
 
     private func historyUp() {
@@ -1518,8 +1558,7 @@ struct ComposerView: View {
         // Persist the freshly-submitted prompt for ↑/↓ recall. No-op when the
         // session identity is nil or the text was whitespace-only; collapses a
         // consecutive duplicate (BET-1305).
-        PromptHistoryStore.append(trimmed, tmuxSession: historyTmuxSession,
-                                  windowIndex: historyWindowIndex)
+        remember(trimmed)
         let model = modelStore.promptModel
         let sendAttachments = readyAttachments()
         // Only agent selections become wire mentions; files and references are
@@ -1574,19 +1613,20 @@ struct ComposerView: View {
         let modelPref = modelStore.promptModel
         let planAgentPref = modelStore.planToggle.on ? modelStore.planToggle.agent : nil
         let directory = sessionDirectory
+        let omitted = omittedCommands
         Task { @MainActor in
             defer { submitInFlight = false }
 
             let remote = await sources.awaitCommands(api: api, directory: directory, timeout: .seconds(3))
             let runningNow = store.running
-            let plan = ComposerTypeahead.planSlashSend(text: trimmed, running: runningNow, remote: remote)
+            let plan = ComposerTypeahead.planSlashSend(text: trimmed, running: runningNow, remote: remote,
+                                                       omitting: omitted)
 
             // The snapshot's text, sent as an ordinary message.
             @MainActor func sendAsMessage() async {
                 let resolved = ComposerTypeahead.resolveAgentMentions(text: trimmed, names: snapshot.agentNames)
                 onMessageSent()
-                PromptHistoryStore.append(trimmed, tmuxSession: historyTmuxSession,
-                                          windowIndex: historyWindowIndex)
+                remember(trimmed)
                 await store.sendOrSteer(text: trimmed, attachments: ready, model: modelPref,
                                         mentions: resolved.isEmpty ? nil : resolved,
                                         agent: planAgentPref, delivery: delivery)
@@ -1644,8 +1684,7 @@ struct ComposerView: View {
                     return
                 }
                 onMessageSent()
-                PromptHistoryStore.append(trimmed, tmuxSession: historyTmuxSession,
-                                          windowIndex: historyWindowIndex)
+                remember(trimmed)
                 settleAccepted(snapshot)
                 if background {
                     surfaceHint("Running /\(name) in the background — the result comes back here")
@@ -1732,7 +1771,7 @@ struct ComposerView: View {
     /// box's opencode commands and skills.
     private var slashPalette: SlashPalette? {
         guard !paused, let anchor = ComposerTypeahead.detectSlash(in: text, caret: composerCaret) else { return nil }
-        let builtins = ComposerTypeahead.slashCommands(running: store.running)
+        let builtins = ComposerTypeahead.slashCommands(running: store.running, omitting: omittedCommands)
             .filter { $0.kind != .handoff || onSlashHandoff != nil }
         let rows = ComposerTypeahead.paletteRows(
             builtins: builtins,
@@ -1745,6 +1784,10 @@ struct ComposerView: View {
         case .loaded: return .empty
         case .failed: return .failed
         }
+    }
+
+    private var omittedCommands: Set<String> {
+        ComposerTypeahead.omittedCommands(canClear: onSlashClear != nil, canFork: onSlashFork != nil)
     }
 
     /// The `@` popup's rows for the active token: references + files, or agents
