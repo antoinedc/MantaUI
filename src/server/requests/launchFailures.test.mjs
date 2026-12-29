@@ -2,24 +2,20 @@
 // result. Real delegate engine + real request delivery + real git worktrees; only OpenCode and tmux are scripted, every store is disposable.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, symlink, rm } from "node:fs/promises";
+import { mkdtemp, symlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDelegateEngine, resolveDirectoryOwner, deliverJobResult, settleLeftoverReservation } from "../delegate.mjs";
+import { checkoutSessionFakes } from "../fixtures/delegateWorldFakes.mjs";
+import { SLUG, askInLead, pilotProject } from "../fixtures/trackedLaunchWorld.mjs";
 import { createRequestStore } from "./store.mjs";
 import { createRequestDelivery, currentRequestLaunch } from "./delivery.mjs";
 import { git } from "./snapshots.mjs";
 
-const SLUG = "pilot-1234567890";
-const author = ["-c", "user.name=Test", "-c", "user.email=test@test.invalid"];
-
 async function world(t, { links = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), "launch-failures-"));
-  const project = join(root, "project");
-  await git(root, ["init", "-q", "-b", "main", project]);
-  await writeFile(join(project, "AGENTS.md"), "rules\n");
-  if (links) await symlink("AGENTS.md", join(project, "CLAUDE.md")); // the ordinary setup that broke every tracked launch
-  await git(project, ["add", "."]); await git(project, [...author, "commit", "-qm", "start"]);
+  // (the link is the ordinary setup that broke every tracked launch)
+  const project = await pilotProject(root, "AGENTS.md", "rules\n", (at) => (links ? symlink("AGENTS.md", join(at, "CLAUDE.md")) : undefined));
   const store = createRequestStore({ path: join(root, "state.sqlite"), now: () => 10 });
   const messages = new Map(), sessions = new Map(), posted = [], warnings = [];
   let jobs = [], seq = 0;
@@ -39,9 +35,7 @@ async function world(t, { links = false } = {}) {
     gitRemoveWorktree: async () => ({ removed: true }),
     createChildSession: async (input) => (hooks.createChildSession ?? createChild)(input),
     deleteSession: async (id) => (hooks.deleteSession ?? (async () => { sessions.delete(id); }))(id),
-    moveSession: async (id, directory) => { sessions.get(id).directory = directory; },
-    readSession: async (id) => sessions.has(id) ? { state: "found", session: sessions.get(id) } : { state: "missing" },
-    listActiveIds: async () => [], listChildSessions: async () => [], listInbox: async () => [],
+    ...checkoutSessionFakes(sessions),
     sendChildPrompt: async (input) => (hooks.sendChildPrompt ?? (async () => { messages.set(input.sessionId, []); }))(input),
     newWindow: async (a) => (hooks.newWindow ?? (async () => ({ windowIndex: ++seq })))(a), stampOwner: async () => {},
     listMessages: async (id) => messages.get(id) ?? [], clearProgress: async () => {},
@@ -51,19 +45,14 @@ async function world(t, { links = false } = {}) {
   sessions.set("lead", { id: "lead", directory: project });
   t.after(async () => { delivery.close(); store.close(); await rm(root, { recursive: true, force: true }); });
 
-  const ask = "Fix the build";
-  store.enroll({ sessionId: "lead", projectSlug: SLUG, enabled: true });
-  store.reserveHuman({ sessionId: "lead", messageId: "human", text: ask, createdAt: 10 });
-  store.delivered({ sessionId: "lead", messageId: "human", origin: "user" });
-  store.classify({ sessionId: "lead", messageId: "human", intents: [{ kind: "new", span: { start: 0, end: ask.length, quote: ask }, title: "Fix the build" }] });
-  const source = { userMessageId: "human", start: 0, end: ask.length, quote: ask };
+  const { source } = askInLead(store, "Fix the build", "Fix the build");
   // The lead's `delegate` tool call, verified against the transcript the way the box verifies it; `launch` is what the tool runs.
   const dispatch = (callID, launch, args = {}) => {
     const input = { prompt: "Fix the build", source, ...args };
     messages.set("lead", [...(messages.get("lead") ?? []), { info: { id: `m-${callID}`, role: "assistant" }, parts: [{ type: "tool", tool: "delegate", callID, state: { status: "running", input, time: { start: 11 } } }] }]);
     return delivery.dispatch({ tool: "delegate", input: { ...input, sessionID: "lead", messageID: `m-${callID}`, callID }, launch });
   };
-  const startJob = (extra = {}) => async (input) => delegate.startJob({ prompt: input.prompt, parentSessionID: "lead", parentDirectory: project, ...extra });
+  const startJob = (extra = {}) => async (input) => delegate.startJob({ model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, prompt: input.prompt, parentSessionID: "lead", parentDirectory: project, ...extra });
   const operations = () => store.context({ sessionId: "lead" }).operations;
   return { root, project, store, delivery, deps, hooks, messages, addWorktree, delegate, dispatch, startJob, operations, posted, warnings, sessions, jobs: () => jobs, setProjects: (p) => { projects = p; } };
 }
@@ -425,7 +414,7 @@ test("a chat that lost its window launches into the workspace that holds the fol
   const w = await world(t);
   // the lead's window now belongs to another chat
   w.setProjects([{ tmuxSession: "pilot", defaultCwd: w.project, windows: [{ index: 0, opencodeSessionId: "someone-else", paneCurrentPath: w.project }] }]);
-  const res = await w.delegate.startJob({ prompt: "Fix the build", parentSessionID: "lead", parentDirectory: w.project });
+  const res = await w.delegate.startJob({ model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, prompt: "Fix the build", parentSessionID: "lead", parentDirectory: w.project });
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(w.jobs()[0].tmuxSession, "pilot");
   // tracked too
@@ -434,7 +423,7 @@ test("a chat that lost its window launches into the workspace that holds the fol
   assert.equal(w.jobs().at(-1).tmuxSession, "pilot");
   // a folder no workspace holds is still refused, with the same sentence as before
   w.setProjects([{ tmuxSession: "elsewhere", defaultCwd: join(w.root, "other"), windows: [] }]);
-  const refused = await w.delegate.startJob({ prompt: "Fix the build, in a folder no workspace holds", parentSessionID: "lead", parentDirectory: w.project });
+  const refused = await w.delegate.startJob({ model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, prompt: "Fix the build, in a folder no workspace holds", parentSessionID: "lead", parentDirectory: w.project });
   assert.equal(refused.ok, false);
   assert.match(refused.error, /could not resolve the tmux session owning lead/);
 });

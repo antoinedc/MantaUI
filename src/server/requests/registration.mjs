@@ -2,6 +2,7 @@
 // remains independently owned and is never replaced by this.
 import { createRequestDelivery, currentRequestLaunch, currentUntrackedLaunch, TRACKING_FIELDS } from "./delivery.mjs";
 import { RequestError } from "./errors.mjs";
+import { modelOfKey } from "../modelGone.mjs";
 
 export function createDeliveryBridge(read) {
   return new Proxy({}, { get: (_target, method) => (...args) => {
@@ -23,7 +24,7 @@ function turnMessageOf(tool, body) {
   return proof?.verified?.turnMessageId ?? null;
 }
 
-export function registerRequestDelivery({ core, path, oc, delegate, agents, repositoryOf, snapshotRoot, hint = () => {}, configGet = async () => ({}), topicInChat = null, now = Date.now }) {
+export function registerRequestDelivery({ core, path, oc, delegate, agents, repositoryOf, snapshotRoot, hint = () => {}, configGet = async () => ({}), topicInChat = null, requireModel = null, now = Date.now }) {
   const delivery = createRequestDelivery({ store: core.store, path, isLed: (sessionId) => core.isLed(sessionId),
     listMessages: (id, opts) => oc.listMessages(id, opts), readJobs: () => delegate.loadRecordsStrict(),
     readChild: (sid) => oc.readSession(sid), readPrompt: (sid, mid) => oc.readMessageStrict(sid, mid), moveSession: (sid, directory) => oc.moveSession(sid, directory), repositoryOf, snapshotRoot, now });
@@ -40,9 +41,12 @@ export function registerRequestDelivery({ core, path, oc, delegate, agents, repo
         if (!named.ok) return { ok: false, error: named.error };
         topicId = named.topicId;
       }
+      // the model is named by the caller and checked here (spec no-auto-model §2): a refusal starts and records nothing
+      const named = requireModel ? await requireModel(body.model) : null;
+      if (named?.code) return { ok: false, code: named.code, error: named.error };
       const turnMessageId = turnMessageOf("delegate", body);
       const item = typeof body.item === "string" ? body.item.trim() : ""; // the item the work is for; its project is the one the job runs in (checked when the run is bound)
-      return delegate.startJobWithApproval({ ...(topicId ? { topicId } : {}), ...(turnMessageId ? { turnMessageId } : {}), ...(item ? { itemRef: { item, project: null } } : {}), askRef: { ask: body.ask, now: body.now }, prompt: body.prompt, parentSessionID: body.sessionID, parentDirectory: body.directory, model: body.model, effort: body.effort, subagent_type: body.subagent_type, tools: body.tools, maxDurationMinutes: body.maxDurationMinutes, ...(typeof body.base === "string" && body.base.trim() ? { base: body.base.trim() } : {}), trustMode: !!(await configGet())?.chatAutoAllow, queueIfFull: true });
+      return delegate.startJobWithApproval({ ...(topicId ? { topicId } : {}), ...(turnMessageId ? { turnMessageId } : {}), ...(item ? { itemRef: { item, project: null } } : {}), askRef: { ask: body.ask, now: body.now }, prompt: body.prompt, parentSessionID: body.sessionID, parentDirectory: body.directory, model: named ? modelOfKey(named.model) : body.model, effort: body.effort, subagent_type: body.subagent_type, tools: body.tools, maxDurationMinutes: body.maxDurationMinutes, ...(typeof body.base === "string" && body.base.trim() ? { base: body.base.trim() } : {}), trustMode: !!(await configGet())?.chatAutoAllow, queueIfFull: true });
     },
     delegate_send: (body) => delegate.continueJob(body.id, { prompt: body.prompt, sessionID: body.sessionID, askRef: { ask: body.ask, now: body.now } }),
   };

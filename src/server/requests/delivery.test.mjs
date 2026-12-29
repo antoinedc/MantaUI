@@ -1128,7 +1128,7 @@ async function failedTrackedTask(t, { requestDelivery } = {}) {
   const wt = join(w.root, "wt");
   await git(dir, ["worktree", "add", "-q", "-b", "job/fix", wt]);
   const { job } = await trackedJob(w, wt, "resume-original");
-  const failed = failedTask({ id: job.id, childSessionID: job.childSessionID, worktree: wt, executionDirectory: wt, branch: "job/fix", parentDirectory: dir, requestTracking: job.requestTracking, launch: job.launch });
+  const failed = failedTask({ id: job.id, childSessionID: job.childSessionID, worktree: wt, executionDirectory: wt, branch: "job/fix", parentDirectory: dir, requestTracking: job.requestTracking, launch: { ...job.launch, model: { providerID: "anthropic", modelID: "claude-haiku-4-5" } } });
   await w.delivery.afterJobEnded(failed);
   const rw = roundWorld({}, { jobs: [failed], folders: [wt], sessionDirectory: wt, extra: { requestDelivery: requestDelivery ?? w.delivery } });
   const resume = () => continueJob(failed.id, { prompt: "Pick up where you left off", sessionID: failed.parentSessionID, requestedBy: "manta" }, rw.deps);
@@ -1180,7 +1180,7 @@ test("a round that never starts gives the session's attempt back; one that can't
   assert.equal((await off.resume()).ok, true);
   assert.equal(off.roundOf().requestTracking, undefined);
   // a task that was never tracked
-  const plain = roundWorld({}, { extra: { requestDelivery: off.w.delivery } });
+  const plain = roundWorld({}, { extra: { requestDelivery: off.w.delivery, configGet: async () => ({ defaultModel: { providerID: "anthropic", modelID: "claude-haiku-4-5" } }) } });
   assert.equal((await continueJob("fail0001", { prompt: "go on", sessionID: plain.jobs[0].parentSessionID, requestedBy: "manta" }, plain.deps)).ok, true);
   assert.equal(plain.jobs.find((j) => j.continues === "fail0001").requestTracking, undefined);
 });

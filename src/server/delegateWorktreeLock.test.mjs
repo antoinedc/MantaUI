@@ -13,7 +13,7 @@ import { gitRun } from "./gitExec.mjs";
 import { lockReasonOf } from "./worktreeLock.mjs";
 import { createKeptWork } from "./keptWork.mjs";
 import { initRepo } from "./fixtures/worktreeRepo.mjs";
-import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
+import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, sinkFakes, worldMaps, quietReadFakes } from "./fixtures/delegateWorldFakes.mjs";
 import { startJob, resumeJob, pauseJob, stopJob, continueJob, createDelegateEngine, reconcileV2Jobs, reconcileWorktreeLocks, buildCompletionText, reclaimStaleWorktree } from "./delegate.mjs";
 
 const T0 = 1_700_000_000_000;
@@ -37,13 +37,7 @@ function world({ worktreeRoot = "/wt" } = {}) {
     sleep: async () => {},
     ...jobStoreFakes({ jobs, state }),
     listProjects: listProjectsFake({ windows, cwd: REPO }),
-    newWindow: async (i) => {
-      calls.window.push(i);
-      const idx = state.nextWindow++;
-      windows.push({ index: idx, opencodeSessionId: i.existingSessionId, paneCurrentPath: i.cwd });
-      return { sessionId: i.existingSessionId, windowIndex: idx };
-    },
-    ...windowFakes({ calls, windows }),
+    ...windowFakes({ calls, windows, state }),
     gitAddWorktree: async ({ cwd, name, lockReason }) => {
       calls.addWorktree.push({ cwd, name, lockReason });
       const path = `${worktreeRoot}/${name}`;
@@ -100,13 +94,7 @@ function world({ worktreeRoot = "/wt" } = {}) {
       return { stdout: "" };
     },
     pathExists: (p) => onDisk.has(p),
-    readSession: async (sid) => {
-      const s = sessions.get(sid);
-      return s ? { state: "found", session: structuredClone(s) } : { state: "missing" };
-    },
-    listActiveIds: async () => [...active],
-    listChildSessions: async () => [],
-    ...timelineFakes({ timelines, inboxes }),
+    ...quietReadFakes({ sessions, active, timelines, inboxes }),
     createChildSession: async (input) => {
       calls.create.push(input);
       sessions.set(input.id, { id: input.id, parentID: input.parentID, directory: REPO, agent: input.agent, permissions: input.permission });
@@ -126,11 +114,7 @@ function world({ worktreeRoot = "/wt" } = {}) {
       delete sessions.get(input.sessionId)?.outcome;
     },
     deleteSession: async (sid) => void sessions.delete(sid),
-    postSynthetic: async (sid, body) => void calls.synth.push({ sid, body }),
-    listMessages: async (sid) => messages.get(sid) ?? [],
-    clearProgress: async () => {},
-    openCommandWindows: () => [],
-    abortSession: async (sid) => void calls.abort.push(sid),
+    ...sinkFakes({ calls, messages }),
     sessionExists: async (sid) => sessions.has(sid),
     oc: {},
   };
@@ -152,7 +136,7 @@ function world({ worktreeRoot = "/wt" } = {}) {
 
 const raw = (type, sid) => ({ type, data: { sessionID: sid } });
 const start = async (w, extra = {}) => {
-  const res = await startJob({ prompt: "Fix the bug", name: "fix-the-bug", parentSessionID: PARENT, parentDirectory: REPO, ...extra }, w.deps);
+  const res = await startJob({ prompt: "Fix the bug", name: "fix-the-bug", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: PARENT, parentDirectory: REPO, ...extra }, w.deps);
   assert.equal(res.ok, true, JSON.stringify(res));
   return w.job(res.job.id);
 };

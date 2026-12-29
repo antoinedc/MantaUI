@@ -231,7 +231,7 @@ describe("input schema parity (V2 JSON Schema vs the V1 zod args)", () => {
   test("required / optional fields are exactly V1's for the awkward shapes", () => {
     const by = (n) => v2.allTools.find((t) => t.name === n).input;
     assert.deepEqual([...by("schedule_create").required].sort(), ["cron", "prompt", "recurring"]);
-    assert.deepEqual([...by("delegate").required], ["prompt"]);
+    assert.deepEqual([...by("delegate").required].sort(), ["model", "prompt"]);
     assert.deepEqual([...by("box_read").required].sort(), ["args", "tool"]);
     assert.equal(by("media_begin").properties.kind.enum.join(), "image,video");
     assert.equal(by("schedule_list").required, undefined);

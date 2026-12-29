@@ -99,6 +99,8 @@ import { readJsonSync } from "./jsonStore.mjs";
 import { allModels as catalogAllModels, lookupModel as catalogLookupModel, matchModel as catalogMatchModel } from "./modelCatalog.mjs";
 import { createModelsTable } from "./modelsTable.mjs";
 import { createSessionModelResolver } from "./defaultModel.mjs";
+import { goneModel } from "./modelGone.mjs";
+import { AGENT_PACKAGE_PREFIX } from "../shared/subagentSync.mjs";
 import { createModelsUnidentified } from "./modelsUnidentified.mjs";
 import { withLedgerView } from "./ledgerView.mjs";
 import { withSummaryView, withSeriesView } from "./optimizer/view.mjs";
@@ -639,6 +641,8 @@ export function buildHandlers({
   // Routines engine (src/server/routines.mjs). Null when not wired (tests): every
   // `routines:*` channel then answers a plain sentence instead of throwing a TypeError.
   routines = null,
+  // The name of a model a chat holds that can't be used any more, else null (modelGone.unavailable). Null when not wired (tests).
+  modelUnavailable = null,
   // Shared-knowledge engine (src/server/knowledge/engine.mjs). Null when not wired (tests): every
   // `knowledge:*` channel then answers 503.
   knowledge = null,
@@ -831,6 +835,17 @@ export function buildHandlers({
     agentModel: (directory, agent) => oc.getAgentModel(directory, agent),
   });
   const liveSessionOf = (sessionId) => handoff?.resolveAdmissionTarget?.(sessionId).target ?? sessionId;
+  async function isAgentChat({ sessionId, agent }) {
+    const runsAs = agent || (await oc.readSession(liveSessionOf(sessionId)))?.session?.agent;
+    return typeof runsAs === "string" && runsAs.startsWith(AGENT_PACKAGE_PREFIX);
+  }
+  // A chat whose model is gone, unticked or signed out is refused by name (spec no-auto-model §3): never sent on another one.
+  async function assertChatModel(input, model) {
+    let name = model && modelUnavailable ? await modelUnavailable(model, "main") : null;
+    // an agent's own chat runs on the agent's model, which was chosen from the background ticks
+    if (name && (await isAgentChat(input))) name = await modelUnavailable(model, "sub");
+    if (name) throw new Error(goneModel(name, "this chat"));
+  }
   // After the message was accepted: a save that fails is logged, since failing the call would have the client send it again.
   async function saveFilledModel(sessionId, model) {
     try {
@@ -1943,6 +1958,7 @@ export function buildHandlers({
         // a message never goes without a model (spec 2026-12-29-no-auto-model §4); a steered one joins the running turn
         const filled = userInput && !userInput.delivery && !userInput.model ? await sessionModels.resolve(liveSessionOf(userInput.sessionId)) : null;
         if (filled) userInput = { ...userInput, model: filled.model };
+        if (!userInput?.delivery) await assertChatModel(userInput, userInput?.model);
         // A send into a topic names one of THIS chat's topics, or nothing is posted (consolidated work, phase 3a).
         if (userInput?.topicId) topics?.live?.validateSend(userInput);
         if (userInput && requests) Object.assign(userInput, requests.reserveSend(userInput));
@@ -2730,6 +2746,7 @@ export function buildHandlers({
       }
       const command = typed && "background" in typed ? withoutBackground(typed) : typed;
       const filled = command && !command.delivery && !command.model ? await sessionModels.resolve(command.sessionId) : null;
+      if (!command?.delivery) await assertChatModel(command, filled?.model ?? command?.model);
       const ran = await oc.runCommand(filled ? { ...command, model: filled.model } : command);
       if (filled?.save) await saveFilledModel(command.sessionId, filled.model);
       return ran;
@@ -3376,12 +3393,15 @@ export function buildHandlers({
     // BET-795 inbox "Delegate in background": starts a background job through
     // the existing delegate engine (own worktree + branch + rail row) instead
     // of a foreground session. Same engine, same store, same completion path.
-    "delegate:start": (input) => {
+    "delegate:start": async (input) => {
       const i = typeof input === "object" && input !== null ? input : {};
       if (!delegate) return { ok: false, error: "no engine" };
+      // none picked (the Inbox row, older clients): the chat's own model, held to the chat ticks
+      const chatModel = i.model ? undefined : (await sessionModels.resolve(liveSessionOf(i.sessionID)))?.model;
       const startArgs = {
         prompt: i.prompt,
-        model: i.model,
+        model: i.model ?? chatModel,
+        ...(chatModel ? { chatModel: true } : {}),
         parentSessionID: i.sessionID,
         parentDirectory: i.directory,
       };

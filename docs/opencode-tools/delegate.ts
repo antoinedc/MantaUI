@@ -19,28 +19,14 @@ export const delegate = tool({
           "knowledge of this conversation, so include everything it needs: the " +
           "goal, the relevant files/paths, constraints, and what 'done' looks like.",
       ),
-    model: z
-      .string()
-      .optional()
-      .describe(
-        "Optional model id for the job's session, as free text.\u200b " +
-          "Naming a model is the OFF switch for automatic routing: the job " +
-          "runs on EXACTLY this model and Auto never overrides it. It must be " +
-          "a model you approved (ticked) for subagents on this box — an " +
-          "unapproved / unknown value fails loudly naming the closest " +
-          "candidates rather than silently picking a different model. " +
-          "Omit to let Auto route the subagent on its own intent. " +
-          "Not validated client-side.",
-      ),
+    model: z.string().describe("The model this will run on, as provider/model. Choose it for what the work is (model_list shows what you can use). It is saved and shown to the user."),
     effort: z.string().optional().describe(EFFORT_DESCRIPTION),
     subagent_type: z
       .string()
       .optional()
       .describe(
-        "The subagent type / role for this background job, passed to the " +
-          "router as the job's intent ('general', 'explore', 'build', 'plan', " +
-          "or a custom named agent). Auto applies that agent's tier floor. " +
-          "Omit to default to 'general'.",
+        "The subagent type / role for this background job ('general', 'explore', " +
+          "'build', 'plan', or a custom named agent). Omit to default to 'general'.",
       ),
     tools: z
       .array(
