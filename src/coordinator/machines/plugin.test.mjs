@@ -66,6 +66,16 @@ test("a route is the machine's one rule: its key goes to the rule alone and noth
   for (const { command, stdin } of w.task().execs) assert.doesNotMatch(`${command} ${stdin ?? ""}`, /MARKER-model-token/);
 });
 
+test("a running task's login that becomes another provider's route replaces its rule whole", async (t) => {
+  const w = await world(t);
+  const key = w.submit();
+  await w.plugin.submitted(key, LOGIN);
+  await w.plugin.login({ key, domain: "api.example.com", path: "/v1/responses", headers: { authorization: "Bearer MARKER-other-key" } });
+  const [rule, ...more] = [...w.fake.rules.values()];
+  assert.deepEqual(more, []);
+  assert.deepEqual([rule.domain, rule.match.path.exact, rule.transform], ["api.example.com", "/v1/responses", [{ headers: { authorization: "Bearer MARKER-other-key" } }]]);
+});
+
 test("a result pauses the machine; work left on it keeps it and says which files", async (t) => {
   const w = await world(t);
   const clean = w.submit("j1");
