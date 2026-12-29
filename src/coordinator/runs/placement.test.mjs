@@ -104,5 +104,5 @@ test("a read-only routine, or one with no agent, stays on the box for its own re
       assert.match(placed.why, /read-only routine, or one with no agent/);
     }
   }
-  assert.equal(placeRun(routine, open).why, "a routine");
+  assert.match(placeRun(routine, open).why, /a routine/);
 });

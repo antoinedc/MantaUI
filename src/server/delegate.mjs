@@ -563,7 +563,11 @@ const MACHINE_WHERE_WAS =
   "If a commit holds a secret or private file, don't publish the branch; say so in your result.\n";
 // The same, for a later round of a read-only task, which works in no branch of its own.
 const FOLDER_NOTE = "Folders and files named in earlier rounds may not exist here.";
-const FOLDER_ON_MACHINE = `This round runs on a separate machine, in a fresh copy of the project at its latest commit. ${FOLDER_NOTE}`;
+// A read-only task on a machine is told what it reads: a copy misses what git does, and a search there finds nothing without saying why.
+const COPY_NOTE =
+  "It has a fresh copy of the project at its latest commit: git-ignored files and files outside the project aren't here. " +
+  'If something you need is missing, name it and end blocked, never "nothing found".';
+const FOLDER_ON_MACHINE = `This round runs on a separate machine. ${COPY_NOTE} ${FOLDER_NOTE}`;
 const FOLDER_ON_BOX = `This round runs on Manta's box, in the project's folder. ${FOLDER_NOTE}`;
 const boxWhere = (worktree, branch) =>
   `You are working in an isolated git worktree at ${worktree}, on branch ${branch}.\n` +
@@ -7751,7 +7755,8 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
         ...(sanitizeTitle(input?.title) ? { title: sanitizeTitle(input.title), titleSource: "given" } : {}),
         ...(input?.requestedBy === "manta" ? { requestedBy: "manta" } : {}),
         ...(input?.allowPr === false ? { allowPr: false } : {}),
-        ...(input?.onBox === true ? { onBox: true } : {}),
+        // (a routine's task whose last round ran here: what it sent or listed may be here only, and this round no longer says it is a routine's)
+        ...(input?.onBox === true || (old.routine && !offBox(old)) ? { onBox: true } : {}),
         // the topic and turn of THIS round (not the earlier round's)
         ...topicStampOf(input),
         // the item this round names, when it names one (else the box takes the item of the run it continues)
@@ -9154,7 +9159,7 @@ async function endEvidence(job, deps) {
 async function folderCommit(directory, deps) {
   try {
     const git = gitFor(deps);
-    const status = await git(["--no-optional-locks", "-C", directory, "status", "--porcelain", "--untracked-files=all"]);
+    const status = await git(["--no-optional-locks", "-C", directory, "status", "--porcelain", "--untracked-files=all", "--", ":(top)", ":(top,exclude).manta-deliver"]); // (what `deliver` hands over is no work)
     if (String(status?.stdout ?? "").trim()) {
       console.info(`[delegate] ${directory} holds work in no commit: a read-only task there runs on the box`);
       return null;
@@ -9215,7 +9220,8 @@ async function placeTask(job, deps, local = {}) {
   const res = await deps.remote.launch(asked, {
     model,
     agent: job.agent,
-    prompt: job.launch.text,
+    // (not kept on the record: the box, when it takes the task after all, reads the folder itself)
+    prompt: job.isolation === "none" ? `${job.launch.text}\n\nThis task runs on a separate machine. ${COPY_NOTE}` : job.launch.text,
     // (a task on a machine has no subagents)
     permission: [...(standard ?? job.permission), { permission: "subagent", pattern: "*", action: "deny" }],
     baseCommit: job.baseSha,
@@ -9710,6 +9716,9 @@ async function roundToBox(job, why, deps, { reconciled }) {
       ...live[at],
       placeAttempt: live[at].place.tried + 1,
       place: undefined,
+      // (a box round from here on, also when it is parked unsent: it takes a slot, and is in no line)
+      noSlot: undefined,
+      requeue: undefined,
       childSessionID: sessionId,
       worktree,
       branch,

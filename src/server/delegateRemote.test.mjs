@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -1376,6 +1376,7 @@ function realRemote({ freestyle = false } = {}) {
       capacity: async () => ({ room: machines.room, machines: 0, spentUsd: 0 }),
       submit: async (s) => (machines.submits.push(s), { ok: true, fresh: true }),
       holder: async () => null,
+      remove: async () => ({ ok: true }),
     },
     engine: () => ({}),
     settings: () => (freestyle ? { enabled: true, projects: { p: { setup: "true" } }, agents: "all", maxMachines: 3, dailyUsd: 30 } : null),
@@ -3083,6 +3084,7 @@ function folder(w, { head = BASE, status = "" } = {}) {
   return state;
 }
 const readOnly = { isolation: "none" };
+const COPY_SAID = /fresh copy of the project at its latest commit: git-ignored files and files outside the project aren't here\..*end blocked, never "nothing found"/s;
 const FOLDER_HEAD = "d".repeat(40);
 const sentRounds = (w) => {
   const sent = [];
@@ -3124,7 +3126,9 @@ test("a read-only task goes to a machine from the folder's commit when git statu
   assert.equal(w.calls.create.length + w.calls.addWorktree.length, 0);
   const [[, , opts]] = w.remote.named("launch");
   assert.equal(opts.baseCommit, FOLDER_HEAD);
-  assert.equal(opts.prompt, plain.launch.text, "the same words as on the box: nothing about committing");
+  assert.ok(opts.prompt.startsWith(plain.launch.text), "the box's words first: nothing about committing");
+  assert.match(opts.prompt.slice(plain.launch.text.length), COPY_SAID);
+  assert.equal(job.launch.text, plain.launch.text, "not kept: the box would read it too");
   assert.deepEqual(opts.permission.slice(0, -1), plain.permission, "read-only on the machine too");
   assert.ok(w.calls.git.some((c) => c.includes("status --porcelain --untracked-files=all")), "untracked files count");
 });
@@ -3154,6 +3158,7 @@ test("a read-only task a machine turns down runs in the folder", async () => {
   const job = await start(w, readOnly);
   assert.equal(w.remote.named("launch").length, 1);
   assert.deepEqual([job.place, job.worktree, job.executionDirectory, w.calls.addWorktree.length, w.calls.send.length], [undefined, null, REPO, 0, 1]);
+  assert.doesNotMatch(w.calls.send[0].text, COPY_SAID);
 });
 
 test("the Architect's read-only task is never offered to a machine", async () => {
@@ -3213,7 +3218,7 @@ test("a follow-up of a read-only box task goes to a machine when the folder is c
       assert.equal(round.place?.on, "machine");
       assert.equal(round.worktree, null);
       const [[, , { text }]] = w.remote.named("nextRound");
-      assert.match(text, /latest commit/);
+      assert.match(text, COPY_SAID);
       assert.doesNotMatch(text, /[Cc]ommit your work|your branch/);
     }
     assert.equal(w.calls.addWorktree.length, 0);
@@ -3304,4 +3309,90 @@ test("a generic job from before its rules could be told apart stays on the box, 
   delete w.job(job.id).noOwnRules;
   const round = await follow(w, job.id);
   assert.deepEqual([round.place, round.status, w.remote.named("nextRound").length], [undefined, "running", 0]);
+});
+
+// ---- the lead's `onBox`, and what follows a routine's run ----
+
+test("onBox keeps a generic job on the box", async () => {
+  const w = world();
+  const job = await start(w, { ...generic, onBox: true });
+  assert.deepEqual([job.place, job.worktree, w.remote.calls.length], [undefined, "/wt/fix-the-bug", 0]);
+});
+
+test("a follow-up with onBox brings a generic job back from its machine", async () => {
+  const { remote, machines } = realRemote();
+  machines.room = 1;
+  const w = world({ remote });
+  w.deps.listModels = async () => MODELS;
+  w.engine = w.newEngine();
+  const job = await start(w, { ...generic, model: CLAUDE });
+  assert.equal(job.place?.on, "machine");
+  await report(w, job);
+  const res = await w.engine.continueJob(job.id, { prompt: "open the pull request", sessionID: PARENT, onBox: true });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const round = w.job(res.job.id);
+  assert.deepEqual([round.place, round.onBox, round.worktree, round.status], [undefined, true, "//repo-job-fix-the-bug", "running"]);
+  assert.equal(machines.submits.length, 1, "only the first round went out");
+});
+
+test("a follow-up to a routine's run on the box stays there, read-only or with no agent", async () => {
+  const routine = { routineId: "r", runId: "u" };
+  for (const over of [readOnly, generic]) {
+    const w = world();
+    folder(w);
+    w.remote.refuse = "a routine";
+    w.deps.listModels = async () => MODELS;
+    w.engine = w.newEngine();
+    const job = await start(w, { ...over, routine, model: CLAUDE });
+    w.remote.refuse = null;
+    w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]);
+    w.say(job.childSessionID, "Shall I send it?");
+    w.finish(job.childSessionID, "succeeded");
+    await settleV2Job(w.job(job.id), w.deps);
+    await settled();
+    if (over === generic) cleanWorktree(w, w.job(job.id));
+    const round = await follow(w, job.id, "Yes, send it");
+    assert.deepEqual([round.place, round.onBox], [undefined, true]);
+    assert.equal(w.remote.named("nextRound").length, 0);
+  }
+});
+
+test("Manta's delivery folder doesn't keep a read-only task on the box; any other untracked file does", async (t) => {
+  const repo = await realpath(await mkdtemp(join(tmpdir(), "folder-repo-")));
+  t.after(() => rm(repo, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-C", repo, ...args], { encoding: "utf8" });
+  git("init", "-q", "-b", "main");
+  await mkdir(join(repo, "src"));
+  await writeFile(join(repo, "src", "a.js"), "a\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "init");
+  await mkdir(join(repo, ".manta-deliver"));
+  await writeFile(join(repo, ".manta-deliver", "note.md"), "delivered\n");
+  const offered = async (directory) => {
+    const w = world();
+    w.deps.gitRun = (args) => gitRun(args);
+    w.engine = w.newEngine();
+    await start(w, { ...readOnly, parentDirectory: directory });
+    return w.remote.named("launch").length;
+  };
+  // (asked from a subfolder too: the folder left out is the repository's top one)
+  assert.equal(await offered(repo), 1);
+  assert.equal(await offered(join(repo, "src")), 1);
+  await writeFile(join(repo, "plan.md"), "draft\n");
+  assert.equal(await offered(repo), 0);
+  assert.equal(await offered(join(repo, "src")), 0);
+});
+
+test("a follow-up paused while a machine refused it, the box full, then counts as a box task", async () => {
+  const { w, job, next } = await finishedWithBoxFull();
+  w.remote.nextRound = async (round) => {
+    assert.equal((await w.engine.pauseJob(round.id)).ok, true);
+    return { accepted: false, why: "no machine in time" };
+  };
+  await followQueued(w, job.id);
+  await w.engine.startQueued();
+  await settled();
+  const round = next();
+  assert.deepEqual([round.status, round.noSlot, round.requeue], ["paused", undefined, undefined]);
+  assert.equal(countsTowardCap({ ...round, status: "running" }), true);
 });
