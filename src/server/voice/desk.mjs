@@ -18,6 +18,7 @@ export const PING_MS = 5000;
 const MISSED_PINGS = 2;
 const TICK_MS = 1000;
 const ACK_WAIT_MS = 400;
+const CARRY_HOLD_MS = 8000; // how long an unanswered question of Manta's holds back fillers and late answers
 const BYE_PLAYED_MS = 4000;
 const NEWS_REACT_MS = 15_000; // news doesn't restart the minute of silence: it only leaves him this long to react
 const SHOWN_MAX = 1200; // the bar scrolls; what is spoken stays short
@@ -106,7 +107,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
   let stops = 0; // times he told Manta to stop talking
   let ending = null; // { code, timer } : end once the goodbye has played
   let reading = null; // the news sentence, until it was played or given up: { done, sounded, said }
-  let newsAudio = false; // the latest audio sent to the window was news
+  let uncounted = false; // the latest audio sent to the window doesn't restart the counts from `lastAddressed` (`counts`)
 
   // requests
   let request = null; // { id, segments: Map(turn → text), typed: [], state, seq, stash }
@@ -169,7 +170,14 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
 
   // ---------- news (news.mjs) ----------
 
-  const quiet = () => started && !ended && !ending && !userSpeaking && !speaking && !queue.length && !playing && !reading && !held && !carry && running === 0 && request?.state !== "choosing";
+  const free = () => started && !ended && !ending && !userSpeaking && !speaking && !queue.length && !playing && !reading && !held && running === 0 && request?.state !== "choosing";
+  const quiet = () => free() && !carry; // news waits for his answer to a question of Manta's, however long
+
+  /** Manta asked him something and he still has time to answer: fillers and late answers wait. */
+  const awaitingReply = () => !!carry && clock.now() - lastAddressed < CARRY_HOLD_MS;
+
+  /** A line that restarts the counts once heard. News never does, nor a filler behind an open question. */
+  const counts = (line) => !line.news && !(carry && line.kind === "wait");
 
   const leaveTimeToReact = () => {
     lastAddressed = Math.max(lastAddressed, clock.now() - (SILENCE_MS - NEWS_REACT_MS));
@@ -292,7 +300,8 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     speaking = null;
     timings.done(item);
     settle();
-    if (!item.news) lastAddressed = clock.now();
+    if (item.owed) owed.delete(item.owed); // the service is done with it: it is on the bar, sounded or not
+    if (counts(item)) lastAddressed = clock.now();
     if (item.news && item.news === reading) {
       reading.said = true;
       if (cut || !reading.sounded) heardNews(false);
@@ -308,16 +317,17 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
   /** The turn he waits on: the one being chosen, else the newest `check` command he hasn't told Manta to stop about. */
   const awaited = () => (request?.state === "choosing" ? request.record : [...waits].reverse().find((turn) => turn.stops === stops) ?? null);
 
-  const silent = () => !ended && !ending && !userSpeaking && !speaking && !queue.length && !playing && !carry;
+  const silent = () => !ended && !ending && !userSpeaking && !speaking && !queue.length && !playing;
 
   function armFill(ms) {
     if (!silent() || !awaited()) return;
     clock.clearTimeout(fill);
+    // behind an open question, not before his time to answer it is over
     fill = clock.setTimeout(() => {
       const turn = awaited();
-      if (!turn || !silent()) return;
+      if (!turn || !silent() || awaitingReply()) return;
       speak((turn.fills = (turn.fills ?? 0) + 1) % 2 ? t.stillLooking : t.stillSlow, { kind: "wait", turn });
-    }, ms);
+    }, carry ? Math.max(ms, lastAddressed + CARRY_HOLD_MS - clock.now()) : ms);
   }
 
   // ---------- answers that come after their turn ----------
@@ -341,10 +351,11 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       .catch(failed);
   }
 
-  /** Says the oldest late answer, at a quiet moment only. After "stop" it goes on the bar. */
+  /** Says the oldest late answer, at a quiet moment only. After "stop" it goes on the bar. Either way, a question Manta left open is over. */
   function deliverLate() {
-    while (lates.length && quiet()) {
+    while (lates.length && free() && !awaitingReply()) {
       const debt = lates.shift();
+      carry = null;
       const { say, detail, remember } = debt.answer;
       debt.turn.exchange.said = remember ?? say;
       if (stops === debt.turn.stops) return speak(say, { detail, kind: "late", turn: debt.turn, owed: debt });
@@ -483,7 +494,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     }
   }
 
-  /** The project list, or after `LIST_MS` the last one read in this call. With none read yet, the read is waited for. */
+  /** The project list; after `LIST_MS`, or when the read fails, the last one read in this call. With none read yet, the read is waited for. */
   async function projectList() {
     const read = projects().then((list) => (lastList = list));
     if (!lastList) return read;
@@ -493,6 +504,9 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       const list = await Promise.race([read, late]);
       if (list) return list;
       log({ event: "projects_slow" });
+      return lastList;
+    } catch (e) {
+      log({ event: "projects_failed", error: String(e?.name ?? "error") });
       return lastList;
     } finally {
       clock.clearTimeout(timer);
@@ -737,7 +751,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       if (ended || !speaking) return;
       const wasSilent = !playing;
       playing = true;
-      newsAudio = !!speaking.news;
+      uncounted = !counts(speaking);
       if (speaking.news) speaking.news.sounded = true;
       timings.audio(speaking, pcm.length, wasSilent);
       if (speaking.owed) owed.delete(speaking.owed);
@@ -813,9 +827,8 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     }
     if (!started) return;
     if (now - startedAt >= LIMIT_MS) return end("limit");
-    // an answer still being looked for keeps the call; one that only waits for him to answer a question of Manta's does not
-    const due = [...owed].some((debt) => !debt.answer) || (lates.length > 0 && !carry);
-    const busy = userSpeaking || speaking || queue.length || reading || held || running > 0 || request?.state === "choosing" || due;
+    if (lates.length && !awaitingReply()) wake(); // his time to answer is over
+    const busy = userSpeaking || speaking || queue.length || reading || held || running > 0 || request?.state === "choosing" || owed.size > 0;
     if (!busy && now - lastAddressed >= SILENCE_MS) end("silence");
   }
 
@@ -895,7 +908,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
         case "flushed":
           playing = msg.t === "flushed" ? msg.playing : false;
           if (msg.t === "played") timings.played();
-          if (msg.t === "played" && !newsAudio) lastAddressed = clock.now(); // the minute of silence starts when Manta has been heard out
+          if (msg.t === "played" && !uncounted) lastAddressed = clock.now(); // the minute of silence starts when Manta has been heard out
           if (ending) return void end(ending.code);
           if (!playing && reading?.said) heardNews(true);
           updateState();

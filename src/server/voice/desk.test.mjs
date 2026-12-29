@@ -1,6 +1,7 @@
 // The desk: the promises of spec §10 that are its own (1, 2, 3, 6), and how turns and calls behave (§4, §9).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { COMMANDS } from "./commands.mjs";
 import { createDesk } from "./desk.mjs";
 import { command, fakeCall, HOME, PROJECTS, timedVoice } from "./testKit.mjs";
 
@@ -833,17 +834,122 @@ test("typed words get a filler too while they are being chosen", async () => {
   assert.deepEqual(c.spoken(), [STILL]);
 });
 
-test("while Manta waits for his answer there is no filler, and a late answer waits too", async () => {
-  const c = await slowCall({ choices: { q: command("ask"), hm: { kind: "unclear", question: "Which one?" }, "that one": { kind: "not_for_manta" } } });
+// A question of Manta's he leaves unanswered holds what he is owed for 8 s, no longer.
+const UNCLEAR = { kind: "unclear", question: "Which one?" };
+const asking = { q: command("ask"), hm: UNCLEAR, "that one": command("ask") };
+const QUESTION = "Which one?";
+const questionEnd = (c) => c.sounds.find((s) => s.text === QUESTION).to;
+
+test("while Manta waits for his answer there is no filler and no late answer for 8 s, then both may come", async () => {
+  const c = await slowCall({ choices: asking });
   const a = later();
   await c.say("q");
-  c.ask.runs[0].done({ later: a.promise });
+  c.ask.runs[0].done({ say: PARTIAL, kind: "partial", later: a.promise });
+  await c.clock.advance(5000);
+  await c.say("hm");
+  a.resolve({ say: LATE });
+  await c.clock.advance(9000); // the question is heard out 2.4 s in
+  assert.equal(c.heardTexts().at(-1), QUESTION);
+  await c.clock.advance(5000);
+  const late = c.sounds.find((s) => s.text === LATE);
+  assert.ok(late.from - questionEnd(c) >= 8000 && late.from - questionEnd(c) <= 11_000, String(late.from - questionEnd(c)));
+});
+
+for (const seconds of [20, 75]) {
+  test(`an ignored question and a late answer ${seconds} s later: said once, and the call is still open`, async () => {
+    const c = await slowCall({ choices: asking });
+    const a = later();
+    await c.say("q");
+    c.ask.runs[0].done({ say: PARTIAL, kind: "partial", later: a.promise });
+    await c.clock.advance(5000);
+    await c.say("hm");
+    await c.clock.advance(seconds * 1000);
+    assert.deepEqual(c.ends(), []);
+    a.resolve({ say: LATE });
+    await c.clock.advance(20_000);
+    assert.equal(c.heardTexts().filter((t) => t === LATE).length, 1);
+    assert.deepEqual(c.ends(), []);
+  });
+}
+
+test("a question asked before the first answer: a filler within 10 s of its end, then more until the answer", async () => {
+  const c = await slowCall({ choices: asking });
   await c.say("q");
   await c.clock.advance(500);
   await c.say("hm");
+  await c.clock.advance(30_000);
+  const after = c.sounds.slice(c.sounds.findIndex((s) => s.text === QUESTION));
+  assert.ok(after.length >= 4, JSON.stringify(c.heardTexts()));
+  assert.ok(after.slice(1).every((s) => s.text === STILL || s.text === SLOW));
+  assert.ok(after[1].from - after[0].to <= 10_000, String(after[1].from - after[0].to));
+  assert.ok(longestGap(after[1].from, after.slice(1)) <= 5000, "a filler doesn't start the 8 s again");
+});
+
+test("an answer within 8 s is understood with the words behind it, and the late answer comes after", async () => {
+  const c = await slowCall({ choices: asking });
+  const a = later();
+  await c.say("q");
+  c.ask.runs[0].done({ say: PARTIAL, kind: "partial", later: a.promise });
+  await c.clock.advance(5000);
+  await c.say("hm");
+  await c.clock.advance(3000);
   a.resolve({ say: LATE });
-  await c.clock.advance(20_000);
-  assert.equal(c.heardTexts().at(-1), "Which one?");
+  await c.clock.advance(2000);
+  await c.say("that one");
+  assert.deepEqual([c.calls.choose.at(-1).question, c.calls.choose.at(-1).behind], [QUESTION, "hm"]);
+  c.ask.runs[1].done({ say: "Lantern is fine." });
+  await c.clock.advance(10_000);
+  assert.deepEqual(c.heardTexts().slice(-2), ["Let me check. Lantern is fine.", LATE]);
+});
+
+test("after a late answer, a yes no longer answers \"send it or not?\": nothing is sent", async () => {
+  const c = await slowCall({
+    commands: [COMMANDS.find((x) => x.name === "tell_project")], rpcs: chat,
+    choices: { q: command("ask"), "Don't tell Harbor to deploy tonight": tell("deploy tonight"), Yes: tell("deploy tonight") },
+  });
+  const a = later();
+  await c.say("q");
+  c.ask.runs[0].done({ say: PARTIAL, kind: "partial", later: a.promise });
+  await c.clock.advance(5000);
+  await c.say("Don't tell Harbor to deploy tonight");
+  a.resolve({ say: LATE });
+  await c.clock.advance(15_000);
+  assert.deepEqual(c.heardTexts().slice(-2), ["Should I send that or not?", LATE]);
+  await c.say("Yes");
+  await c.clock.advance(5000);
+  assert.deepEqual(c.calls.rpc, []);
+});
+
+test("with nothing owed, an unanswered question ends the call after a minute, and news still waits behind it", async () => {
+  const c = await slowCall({ choices: asking });
+  await c.say("hm");
+  await c.clock.advance(3000);
+  c.call.offer({ body: "Backup finished." }, { signal: new AbortController().signal, project: async () => null });
+  await c.clock.advance(25_000);
+  assert.deepEqual(c.spoken(), [QUESTION]);
+  await c.clock.advance(35_000);
+  assert.deepEqual(c.ends().map((e) => e.code), ["silence"]);
+});
+
+test("a late answer the voice service never sounds is on the bar and doesn't keep the call open", async () => {
+  const c = await slowCall();
+  const a = later();
+  await c.say("q");
+  c.ask.runs[0].done({ say: PARTIAL, kind: "partial", later: a.promise });
+  await c.clock.advance(5000);
+  c.service.say = (id) => queueMicrotask(() => c.on().sayDone({ id, spoken: "", cut: true }));
+  a.resolve({ say: LATE });
+  await c.clock.advance(70_000);
+  assert.equal(c.said().at(-1), LATE);
+  assert.deepEqual(c.ends().map((e) => e.code), ["silence"]);
+});
+
+test("the project list fails after a good read: the last one is used", async () => {
+  let lists = 0;
+  const c = await slowCall({ projects: () => (lists++ ? Promise.reject(new Error("down")) : PROJECTS) });
+  await c.say("q");
+  assert.deepEqual(c.calls.choose[0].projects, PROJECTS);
+  assert.equal(c.logged("projects_failed").length, 1);
 });
 
 test("a late answer waits while a newer question is being looked at", async () => {
