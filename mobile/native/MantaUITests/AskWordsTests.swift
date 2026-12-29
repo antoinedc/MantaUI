@@ -167,6 +167,10 @@ final class AskWordsTests: XCTestCase {
                                   AskLine(id: "e", state: .earlier), AskLine(id: "f", state: .earlier)])
         XCTAssertEqual(got.groups.map(\.title), ["Running", "Waiting · 1"])
         XCTAssertEqual(got.earlierTitle, "Done earlier · 2")
+        XCTAssertNil(got.openByDefault)
+        XCTAssertEqual(AskWords.group([AskLine(id: "n", state: .needs), AskLine(id: "w", state: .waiting),
+                                       AskLine(id: "e", state: .earlier)]).openByDefault, .waiting)
+        XCTAssertEqual(AskWords.group([AskLine(id: "n", state: .needs), AskLine(id: "e", state: .earlier)]).openByDefault, .earlier)
         XCTAssertEqual(AskWords.filedWord("opened"), "Following")
         XCTAssertEqual(AskWords.filedWord("added"), "Added to")
         XCTAssertNil(AskWords.filedWord("merged"))
