@@ -345,6 +345,78 @@ describe("editing tools in the page panel", () => {
     expect(dialog().open).toBe(true);
   });
 
+  const clickByMouse = async (el: Element) => {
+    await act(async () => void el.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
+    await flush();
+  };
+  const escIn = async () => {
+    const e = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    await act(async () => void (document.activeElement ?? document.body).dispatchEvent(e));
+    return e.defaultPrevented;
+  };
+  const fullButton = () => dialog().querySelector<HTMLButtonElement>(".wm-pbar .wm-pfull")!;
+  const presses = () => said.map((m) => m.mantaTools?.do?.kind).filter((k) => k === "full" || k === "unfull");
+  const isFull = (full: boolean) => from({ canvas: { v: 1, boards: 2, narrow: false, full, zoom: true } });
+
+  it("Full size pressed with the mouse hands the keys to the mockup, and Esc there leaves full size, not the panel", async () => {
+    await open();
+    const inPage = vi.spyOn(frame(), "focus");
+    await clickByMouse(fullButton());
+    expect(inPage).toHaveBeenCalledTimes(1);
+    await isFull(true);
+    await from({ esc: true });
+    expect(presses()).toEqual(["full", "unfull"]);
+    expect(dialog().open).toBe(true);
+    await isFull(false);
+    await from({ esc: true });
+    expect(presses()).toEqual(["full", "unfull"]);
+  });
+
+  it("an Esc from the page closes what is open before it leaves full size", async () => {
+    await open();
+    await from({ tool: { ask: "move" } });
+    await from(resize(1));
+    await isFull(true);
+    await press(bar("1 change"));
+    await act(async () => void dialog().querySelector("dialog.wm-pnotes")!.dispatchEvent(Object.assign(new Event("toggle"), { newState: "open" })));
+    await from({ esc: true });
+    expect(presses()).toEqual([]);
+    await from({ esc: true });
+    expect(presses()).toEqual(["unfull"]);
+  });
+
+  it("Full size pressed by keyboard keeps the focus, and the next Esc goes to the mockup", async () => {
+    await open();
+    const inPage = vi.spyOn(frame(), "focus");
+    fullButton().focus();
+    await press(fullButton());
+    expect(inPage).not.toHaveBeenCalled();
+    expect(await escIn()).toBe(true);
+    expect(inPage).toHaveBeenCalledTimes(1);
+    expect(dialog().open).toBe(true);
+  });
+
+  it("Send pressed with the mouse or by keyboard leaves Esc with the mockup", async () => {
+    await open();
+    await from({ tool: { ask: "move" } });
+    await from(resize(1));
+    const inPage = vi.spyOn(frame(), "focus");
+    await clickByMouse(sendButton()!);
+    expect(inPage).toHaveBeenCalledTimes(1);
+    await from({ tool: { ask: "move" } });
+    await from(resize(2, 200, "body > p"));
+    sendButton()!.focus();
+    await press(sendButton());
+    expect(inPage).toHaveBeenCalledTimes(1);
+    // the list that opened by itself closes first
+    await act(async () => void dialog().querySelector<HTMLElement>("dialog.wm-pnotes")!.hidePopover());
+    await flush();
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(await escIn()).toBe(true);
+    expect(inPage).toHaveBeenCalledTimes(2);
+    expect(dialog().open).toBe(true);
+  });
+
   it("switch off: today's note box still drops typed words when dismissed", async () => {
     setPageTools(false);
     await open(3, -1);

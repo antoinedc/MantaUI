@@ -6,11 +6,11 @@
 import { CHANGE_CAPS, checkDraw, checkEdits, checkFound, checkTarget, type Draw, type Edits, type Found, type Target } from "../../shared/pageChanges.mjs";
 import type { FrameViews } from "./pagePins";
 
-/** The editing tools are off: the frame draws no toolbar and no tool can be on. */
-export const PAGE_TOOLS: boolean = false;
+/** The editing tools of a mockup are on. Off (tests only), the frame draws no toolbar and no tool can be on. */
+export const PAGE_TOOLS: boolean = true;
 let toolsOn = PAGE_TOOLS;
 export const pageToolsOn = (): boolean => toolsOn;
-/** Tests and the demo only (`?wmtools`): not a setting. */
+/** Tests only: not a setting. */
 export const setPageTools = (on: boolean): void => void (toolsOn = on);
 
 export type Tool = "use" | "move" | "hand" | "text" | "comment" | "pen" | "arrow" | "box";

@@ -190,22 +190,22 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
   const pins = usePagePins({ page, frameRef, loaded, shownId: data?.row.id ?? shownId, tools: boards });
   const check = usePageCheck({ page, src, shownId: data?.row.id ?? shownId, loaded, title: data?.row.title ?? "" });
   const agent = data?.row.agent ? `@${data.row.agent}` : "The agent";
-  // Undo and Redo leave the keys in the mockup, so that Esc keeps its step-by-step order there. Pressed by keyboard, the button keeps the focus and the next Esc goes back into the mockup first.
-  const usedHistory = useRef(false);
-  const history = (act: () => void, byPointer: boolean) => {
+  // Undo, Redo, Full size and Send leave the keys in the mockup, so that Esc keeps its step-by-step order there. Pressed by keyboard, the button keeps the focus and the next Esc goes back into the mockup first.
+  const keysOwed = useRef(false);
+  const toMockup = (act: () => void, byPointer: boolean) => {
     act();
-    usedHistory.current = !byPointer;
+    keysOwed.current = !byPointer;
     if (byPointer) frameRef.current?.focus();
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || !usedHistory.current) return;
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || !keysOwed.current) return;
       const target = e.target as HTMLElement;
       // the button, or nowhere (it was disabled by its own press)
-      if (target !== document.body && !target.closest?.("[data-history]")) return;
+      if (target !== document.body && !target.closest?.("[data-keys]")) return;
       if ([...(colRef.current?.closest("dialog")?.querySelectorAll<HTMLElement>(".wm-pmenu, .wm-pnote-pop") ?? [])].some(popoverOpen)) return;
       e.preventDefault();
-      usedHistory.current = false;
+      keysOwed.current = false;
       frameRef.current?.focus();
     };
     document.addEventListener("keydown", onKey, true);
@@ -292,6 +292,8 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
       stopAdding();
       notesTrigger.current?.focus();
     } else if (listOpen) closeList(fromPage);
+    // nothing left to step out of in the mockup: its full size is next
+    else if (fromPage && boards.canvas?.full) boards.toggleFull();
   };
   const goBackRef = useRef(goBack);
   goBackRef.current = goBack;
@@ -337,7 +339,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
         createPortal(
           <div className="wm-pbar">
             {page && <VersionMenu page={page} shownId={shownId} onPick={pickVersion} />}
-            {pinned && mockup && <HistoryButtons canUndo={boards.canUndo} canRedo={boards.canRedo} onUndo={(byPointer) => history(boards.undo, byPointer)} onRedo={(byPointer) => history(boards.redo, byPointer)} />}
+            {pinned && mockup && <HistoryButtons canUndo={boards.canUndo} canRedo={boards.canRedo} onUndo={(byPointer) => toMockup(boards.undo, byPointer)} onRedo={(byPointer) => toMockup(boards.redo, byPointer)} />}
             {pinned && (
               <NotesButton
                 mode={mockup ? "changes" : pageToolsOn() && !boards.oldBox ? "list" : "today"}
@@ -354,11 +356,11 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
               />
             )}
             {pinned && mockup && pins.drafts.length > 0 && (
-              <button type="button" className="wm-btn wm-btn-p" disabled={sending.pending} onClick={() => void sendChanges()}>
+              <button type="button" className="wm-btn wm-btn-p" disabled={sending.pending} data-keys="" onClick={(e) => toMockup(() => void sendChanges(), e.detail > 0)}>
                 Send
               </button>
             )}
-            <PageToolsHead canvas={boards.canvas} onFull={boards.toggleFull} />
+            <PageToolsHead canvas={boards.canvas} onFull={(byPointer) => (mockup ? toMockup(boards.toggleFull, byPointer) : boards.toggleFull())} />
             {page && hasPopover() && <ShareLink rowId={shownId} version={page.version} />}
           </div>,
           bar,

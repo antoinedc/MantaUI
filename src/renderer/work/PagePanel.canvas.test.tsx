@@ -11,7 +11,7 @@ import { applyTheme } from "../theme";
 import { resetExpandedPanels } from "./expandPanel";
 import { closeArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
-import { FULL_ANSWER_MS } from "./pageTools";
+import { FULL_ANSWER_MS, setPageTools } from "./pageTools";
 import { boxMocks, installPageShims, dialog, frame, opener, presser, rowOf, URLS, type N } from "./pagePanelTestKit";
 
 beforeAll(() => installPageShims());
@@ -28,6 +28,8 @@ describe("mockup boards in the page panel", () => {
   let said: Array<Record<string, any>> = [];
 
   beforeEach(() => {
+    // today's behaviour, with the editing tools switched off
+    setPageTools(false);
     resetStore();
     resetExpandedPanels();
     said = [];

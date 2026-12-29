@@ -11,7 +11,6 @@ import { DEMO_T0 } from "./demoFixture.js";
 import { nowMs } from "../clock.js";
 import { statusOf } from "../../server/work/statusRule.mjs";
 import { outcomeOf } from "../../shared/pageChanges.mjs";
-import { setPageTools } from "../work/pageTools";
 import type { PageChangesDoc, PageChangesHint } from "../../shared/pageChanges.mjs";
 import type { Api } from "../../shared/api.js";
 import type {
@@ -496,8 +495,6 @@ const demoPageWrites: Pick<Api, "artifactsSharePage" | "artifactsFeedbackTarget"
 };
 
 // ---- the notes and changes kept on a page (the box's `artifacts:page-changes*`, in memory) ------------------------------------------------------------------------
-/** `?wmtools`: the editing tools are on in the demo. */
-if (typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmtools")) setPageTools(true);
 const changesHeard: Hear<PageChangesHint> = new Set();
 const changeDocs = new Map<string, PageChangesDoc & { sentN: number }>();
 function changesOf(id: string) {
