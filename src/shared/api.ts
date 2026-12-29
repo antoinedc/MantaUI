@@ -18,7 +18,7 @@ import type {
   SendToChatInput,
   SendToChatResult,
 } from "./routines.js";
-import type { AsksChangedHint, AsksList } from "./askTypes.js";
+import type { AskFindInput, AskFound, AsksChangedHint, AsksList } from "./askTypes.js";
 import type { SandboxTime, ServersAddCommand, ServersError, ServersList, ServersRemoved, ServersSaved, TimeSteps } from "./servers.js";
 import type { LimitKey } from "./limits.mjs";
 import type {
@@ -1678,6 +1678,8 @@ export interface Api {
   asksList(input: { project: string }): Promise<AsksList>;
   /** Write: this finished line has been on screen. Idempotent; an open ask stays unseen. */
   asksSeen(input: { ask: string }): Promise<{ ok: true }>;
+  /** The line a conversation or question card belongs to. Null when none, side chats are off, or the box hasn't got the call. */
+  asksFind(input: AskFindInput): Promise<AskFound | null>;
   /** Bus kind `asks.changed`: a line of this project changed. A hint: refetch. */
   onAsksChanged(cb: (p: AsksChangedHint) => void): () => void;
   /** A decision's context (W5b; capability `needs-context-1`). `pending` = not written yet: the caller shows the fallback at once. */

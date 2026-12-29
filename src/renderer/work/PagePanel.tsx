@@ -269,6 +269,9 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
   // why a link pressed in this page didn't open
   const [linkSaid, setLinkSaid] = useState<{ src: string; message: string } | null>(null);
 
+  // why a link pressed in this page didn't open
+  const [linkSaid, setLinkSaid] = useState<{ src: string; message: string } | null>(null);
+
   const frameSays = (() => {
     if (read.error != null || data == null) return null;
     if (data.availability !== "available") return "The page isn’t there any more.";

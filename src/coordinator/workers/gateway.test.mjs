@@ -570,3 +570,49 @@ test("a good enrolment is told to the host, a refused one is not", async (t) => 
   assert.equal((await rig.http("POST", HTTP.enroll, { body: JSON.stringify({ code }) })).status, 403);
   assert.deepEqual(told, ["w1"]);
 });
+
+// ---- a run's secret files ----
+
+test("a machine's secret files are asked of the server each time, over an encrypted link, for its own run only, and never logged", async (t) => {
+  const rig = await createRig(t);
+  const asked = [];
+  let refuse = false;
+  rig.host.secrets = async (a) => {
+    asked.push(a);
+    if (refuse) throw new Error("No secret named TOKEN is in scope");
+    return [{ path: a.name ?? "EVERY", value: "MARKER-VALUE" }];
+  };
+  const a = await rig.task("w1", "j1");
+  const b = await rig.task("w2", "j2");
+  const path = "/worker/v1/runs/j1/1/secrets";
+  const get = (url = path, over = {}) => rig.http("GET", url, { credential: a.credential, ...over });
+
+  const all = await get();
+  assert.deepEqual([all.status, all.body, all.headers["cache-control"]], [200, { secrets: [{ path: "EVERY", value: "MARKER-VALUE" }] }, "no-store"]);
+  assert.deepEqual((await get(`${path}?key=TOKEN`)).body.secrets, [{ path: "TOKEN", value: "MARKER-VALUE" }]);
+  assert.deepEqual(asked, [
+    { runKey: "j1:1", sessionId: "ses_j1", projectId: "proj-1", name: undefined },
+    { runKey: "j1:1", sessionId: "ses_j1", projectId: "proj-1", name: "TOKEN" },
+  ]);
+  // through the box's proxy, and over the tailnet
+  assert.equal((await get(path, { from: "203.0.113.7", headers: { "x-forwarded-proto": "https", "x-forwarded-for": "203.0.113.7" } })).status, 200);
+  assert.equal((await get(path, { from: "100.101.2.3" })).status, 200);
+
+  asked.length = 0;
+  assert.equal((await get(path, { from: "203.0.113.7" })).status, 403);
+  assert.equal((await get(path, { from: "203.0.113.7", headers: { "x-forwarded-for": "203.0.113.7", "x-forwarded-proto": "http" } })).status, 403);
+  assert.equal((await get(path, { credential: b.credential })).status, 403);
+  assert.equal((await rig.http("GET", path)).status, 401);
+  assert.equal((await get(`${path}?key=..%2Fx`)).status, 400);
+  assert.equal((await rig.http("PUT", path, { credential: a.credential, body: "x" })).status, 405);
+  assert.deepEqual(asked, []);
+
+  refuse = true;
+  const no = await get(`${path}?key=TOKEN`);
+  assert.equal(no.status, 502);
+  assert.doesNotMatch(no.bytes.toString(), /MARKER|TOKEN/);
+  assert.doesNotMatch(rig.logs.join("\n"), /MARKER/);
+  // the server's refusal can name a secret: the log says the run and the fact only
+  assert.ok(rig.logs.join("\n").includes("its secrets were not given"));
+  assert.ok(!rig.logs.join("\n").includes("TOKEN"), "a secret's name is in the log");
+});

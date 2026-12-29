@@ -2827,9 +2827,7 @@ export function createAgentsEngine({
       name: requestTitle(text, slug),
       agentName: agent.meta.name,
       request: text,
-      plainBrief: text,
-      // files attached to the request are only on this box: the task is not placed on a machine
-      ...(input.boxFiles ? { boxFiles: true } : {}),
+      ...(input.attachedFiles?.length ? { attachedFiles: input.attachedFiles } : {}),
       // the capability stamp (§4.2): only an Architect launched here carries one; a user's mention is never a build hand-off
       ...(architect ? { architect: { mode: "unknown" } } : {}),
       ...seatStamp(seated),
@@ -3067,6 +3065,12 @@ export function createAgentsEngine({
     }
     if (record?.canonicalId === BOX_ID) return FULL_SCOPE;
     return { kind: "project", project: slug, name: record ? projectNameOf(record) : slug };
+  }
+
+  /** `projectScope` of a task before its session exists: the project its record names, else the folder it was asked from. */
+  async function taskScope({ project, parentDirectory }) {
+    const recorded = await storedProjectId({ project, parentDirectory });
+    return recorded ? recordedScope(recorded) : folderScope(parentDirectory);
   }
 
   /** `folderScope` of the folder a chat is in: one that isn't there any more is said so, since trying again never brings it back. */
@@ -3767,6 +3771,14 @@ export function createAgentsEngine({
     } catch {
       return null;
     }
+  }
+
+  /** The project a task's record is for, as `projectScope` reads it for its session: its slug, or null when it has none or it can't be told. */
+  async function taskProject(job) {
+    const recorded = await storedProjectId(job);
+    if (!recorded) return null;
+    const scope = await recordedScope(recorded);
+    return scope.kind === "project" ? scope.project : null;
   }
 
   /** Is `project` the project this chat's own folder belongs to (so naming it changes nothing)? Never for a chat inside Manta's folders. */
@@ -10944,6 +10956,8 @@ export function createAgentsEngine({
     routineScopeRefusal,
     delegateScopeRefusal,
     projectScope,
+    taskProject,
+    taskScope,
     forgeRulesScope,
     clearChat,
     chats,

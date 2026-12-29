@@ -1,0 +1,21 @@
+kernel 6.1.102, 7941 MiB, 4 CPU
+PASS  sandbox: a task runs on the box until the project is copied, then on the server  (first task on the box)
+[28s] a task on the box says: Machine: 4 CPU, 7.8 GB memory, 31.2 GB disk. Highest reading: memory 1.6 GB, processor 51%, disk 6.9 GB. No memory kills.
+PASS  TAG-hog: runs on the machine  (d42094ad:1)
+[60s] TAG-hog [done] 1 message(s) | Machine: 4 CPU, 7.8 GB memory, 31.2 GB disk. Highest reading: memory 2.9 GB, processor 41%, disk 6.9 GB. 1 process killed for lack of memory, while running: systemd-run -q --scope -p MemoryMax=1500M -p MemorySwapMax=0 node hog.js; sleep…
+[60s] TAG-hog kept (456 bytes): {"v":1,"at":1798491617788,"size":{"cpus":4,"memoryBytes":8326746112,"diskBytes":33501757440},"shared":false,"now":{"memoryBytes":1507885056,"cpuPercent":null,"diskBytes":7382257664},"peak":{"memoryBytes":3161047040,"cpuPercent":40.92783505154639,"diskBytes":7382257664},"kills":{"count":1,"calls":[]},"key":"d42094ad:1","receivedAt":1798491617806,"commands":["systemd-run -q --scope -p MemoryMax=1500M -p MemorySwapMax=0 node hog.js; sleep…"],"final":true}
+[60s] the job list while it ran: Machine (read 8 s ago): 4 CPU, 7.8 GB memory, 31.2 GB disk. Now: memory 1.6 GB, processor 4%, disk 6.9 GB. Highest reading: memory 2.9 GB, processor 41%, disk 6.9 GB. 1 process killed for lack of memory, while running: systemd-run -q --scope -p MemoryMax=1500M -p MemorySwapMax=0 node hog.js; sleep…
+FAIL  the kill is counted and its command named
+PASS  nothing of the second line in the message or the record
+PASS  TAG-plain: runs on the machine  (c4411007:1)
+[76s] TAG-plain [done] 1 message(s) | Machine: 4 CPU, 7.8 GB memory, 31.2 GB disk. Highest reading: memory 1.5 GB, processor 28%, disk 6.9 GB. No memory kills.
+[76s] TAG-plain kept (374 bytes): {"v":1,"at":1798491634756,"size":{"cpus":4,"memoryBytes":8326746112,"diskBytes":33501757440},"shared":false,"now":{"memoryBytes":1627430912,"cpuPercent":19.85645933014354,"diskBytes":7391834112},"peak":{"memoryBytes":1627430912,"cpuPercent":28.063851699279095,"diskBytes":7391834112},"kills":{"count":0,"calls":[]},"key":"c4411007:1","receivedAt":1798491634783,"final":true}
+PASS  a plain kill -9 counts none
+PASS  TAG-lost: runs on the machine  (e8cf248b:1)
+[96s] the machine is gone now
+[135s] TAG-lost [failed] 1 message(s) | Machine (last heard 1 min before the end): 4 CPU, 7.8 GB memory, 31.2 GB disk. Highest reading: memory 1.3 GB, processor unknown, disk 6.9 GB. No memory kills.
+[135s] TAG-lost kept (334 bytes): {"v":1,"at":1798491640590,"size":{"cpus":4,"memoryBytes":8326746112,"diskBytes":33501757440},"shared":false,"now":{"memoryBytes":1360248832,"cpuPercent":null,"diskBytes":7394721792},"peak":{"memoryBytes":1360248832,"cpuPercent":null,"diskBytes":7394721792},"kills":{"count":0,"calls":[]},"key":"e8cf248b:1","receivedAt":1798491640592}
+PASS  a lost machine leaves its last figures with their age
+{"id":"msg_a5c253f1d4fc4ef19eda9294e2e34edc","metadata":{"source":"subagent","childID":"ses_910b959589f24fa09099cba5f10e480f","agent":"agent-dev","state":"failed","manta":{"jobId":"e8cf248b","name":"TAG-lost","model":"anthropic/claude-haiku-4-5"}},"time":{"created":1798491692728},"text":"[background job \"tag-lost-run64-c2xlzxagotaw\" failed]\nMachine (last heard 1 min before the end): 4 CPU, 7.8 GB memory, 31.2 GB disk. Highest reading: memory 1.3 GB, processor unknown, disk 6.9 GB. No memory kills.\nItem: #4. To try again, continue this job (e8cf248b), or name item #4 on a new task.\n\nError: the run was cut off — the machine running it was lost. Something may already have been sent.","description":"TAG-lost","type":"synthetic"}
+[136s] 1 FAILED
+ended with 1; kernel: task_memcg=/system.slice/run-r3a6e1f24b5c64f378bf0ab07f5398b2e.scope,task=node-MainThread,pid=3421,uid=0

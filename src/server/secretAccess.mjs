@@ -22,19 +22,30 @@
 // Entries saved under Manta's own workspace (`manta-agents`) are the exception: it holds every project's chats and nothing
 // says whose they are, so only work that belongs to no project gets them. A project is told to have it saved again; the
 // stored entry stays.
+//
+// A handed-off task with a shell (its record says `secretTools`), and every task asking from a machine, is judged by its
+// record instead: shared entries, its conversation's own, and its project's that are certainly its own. No workspace counts.
+// Its project secrets are written under its own session folder, the only place its command rules open. A machine gets
+// values only through `machineFiles`, and nothing is written on the box for it.
 
-import { readdir, rm } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { readdir, readFile, rm } from "node:fs/promises";
+import { basename, join, relative } from "node:path";
 import { homedir } from "node:os";
 import { secretsRoot } from "../shared/paths.mjs";
+import { hasShell } from "./autonomy.mjs";
 import {
   findShareable,
+  isValidKey,
   isValidProject,
   listSecrets,
   loadSecrets,
+  materializedPath,
   provideSecret,
+  resolveSecret,
   saveSecrets,
   setSecret,
+  TASK_PROJECT_DIR,
+  visibleSecrets,
 } from "./secrets.mjs";
 import { resolveWorkspace } from "./peers.mjs";
 import { MANTA_WORKSPACE } from "./workspaceConversation.mjs";
@@ -49,24 +60,36 @@ const isAgents = (name) => typeof name === "string" && name.toLowerCase() === MA
 const isSharedWorkspaceEntry = (s) => s.scope === "project" && !s.registered && isAgents(s.project);
 const saveAgain = (key) =>
   `"${key}" is an older secret saved under Manta's shared workspace, so no project can use it. Ask the user to save it again for this project.`;
+const noSecret = (key) => `No secret named "${key}" is available to this session.`;
+const PLAIN_ID = /^[A-Za-z0-9_-]{1,128}$/;
+/** Does the task's ruleset (the server's form, last match wins) let it call `tool`? */
+const allowsTool = (rules, tool) => (rules ?? []).findLast((r) => [tool, "*"].includes(r.permission) && ["*", "**"].includes(r.pattern))?.action === "allow";
 const stripDeleted = (path) => String(path ?? "").replace(/ \(deleted\)$/, "");
 
 /**
  * @param {object} deps
  * @param {(sessionID: string) => Promise<{kind: string, project?: string}>} deps.projectScope  agents.mjs `projectScope`
+ * @param {(task: {project?: object, parentDirectory: string}) => Promise<{kind: string, project?: string}>} deps.taskScope  agents.mjs `taskScope`
  * @param {() => Promise<object[]>} deps.listWorkspaces  the box's tmux listing
  * @param {() => Promise<{projects?: object[]}>} deps.configGet  the stored workspace → folder links
  * @param {{ lookup(folder: string): Promise<object|null>, list(): Promise<object[]> }} deps.registry  read-only
  * @param {(sessionID: string) => Promise<{state: string, session?: object}>} deps.readSession
  * @param {(sessionID: string) => Promise<boolean>} deps.isJob  is this session a background task or a routine run
+ * @param {(sessionID: string) => Promise<object|null>} [deps.taskOfSession]  the newest task record whose session it is
+ * @param {(runKey: string) => Promise<object|null>} [deps.taskOfRun]  the running task whose machine run it is
+ * @param {(job: object) => Promise<string|null>} [deps.taskProject]  agents.mjs `taskProject`
  */
 export function createSecretAccess({
   projectScope,
+  taskScope,
   listWorkspaces,
   configGet,
   registry,
   readSession,
   isJob,
+  taskOfSession = async () => null,
+  taskOfRun = async () => null,
+  taskProject,
   load = loadSecrets,
   save = saveSecrets,
   publish,
@@ -151,14 +174,35 @@ export function createSecretAccess({
     }
   }
 
+  /** `rank(entry)` (see secrets.mjs) for work of this project (`scope`) in this workspace (`at`: how it was found). */
+  async function ranking({ linked, scope, at, near, workspace, background }) {
+    const slug = scope.kind === "project" ? scope.project : null;
+    const certain = await certainty(linked);
+    const link = linked.find((l) => l.name === workspace)?.slug ?? null;
+    /** Does this conversation get its project's `entry`? A task only through the workspace it runs in. */
+    const reaches = (s) =>
+      !background || (!!workspace && (isAgents(workspace) || (link ? link === slug : !!s.workspaces?.includes(workspace))));
+    return (s) => {
+      if (s.registered) return slug && s.project === slug && reaches(s) ? 0 : null;
+      const own = !!workspace && s.project === workspace;
+      if (isAgents(s.project) && scope.kind !== "all") return null;
+      if (own && at.matchedBy === "session") return 1;
+      if (slug && !background && certain(s.project, slug)) return s.project === near ? 1 : 2;
+      return own ? 3 : null;
+    };
+  }
+
   /**
-   * What `sessionID` gets: `rank(entry)` (see secrets.mjs) and where a "this project" save goes (`target`, null when the
-   * project can't be told). `byDirectory`: the agent's tools also reach the workspace holding a window in the session's own
-   * folder, as they did before (the folder is read on the box).
+   * What `sessionID` gets: `rank(entry)` and where a "this project" save goes (`target`, null when the project can't be
+   * told). `byDirectory`: the agent's tools also reach the workspace holding a window in the session's own folder, as they
+   * did before (the folder is read on the box).
    */
-  async function accessFor(sessionID, { byDirectory = false } = {}, known = null) {
+  async function accessFor(sessionID, { byDirectory = false, offBox = false } = {}, known = null) {
     const { live, linked } = known ?? (await links());
     if (!sessionID) return { rank: () => null, target: null, workspace: null };
+    const task = await taskOfSession(sessionID);
+    if (task && (offBox || task.secretTools)) return taskAccess(task, linked);
+    if (offBox) return { rank: () => null, target: null, workspace: null };
     const read = await readSession(sessionID);
     const directory = read?.state === "found" ? read.session?.directory : undefined;
     // the folder gives access only with `byDirectory`; `near` only orders what the caller gets anyway
@@ -167,26 +211,31 @@ export function createSecretAccess({
     const workspace = at?.project?.tmuxSession ?? null;
     const scope = await projectScope(sessionID);
     const slug = scope.kind === "project" ? scope.project : null;
-    const certain = await certainty(linked);
     const background = await isBackground(sessionID);
-    const link = linked.find((l) => l.name === workspace)?.slug ?? null;
-    /** Does this conversation get its project's `entry`? A task only through the workspace it runs in. */
-    const reaches = (s) =>
-      !background || (!!workspace && (isAgents(workspace) || (link ? link === slug : !!s.workspaces?.includes(workspace))));
-    const rank = (s) => {
-      if (s.registered) return slug && s.project === slug && reaches(s) ? 0 : null;
-      const own = !!workspace && s.project === workspace;
-      if (isAgents(s.project) && scope.kind !== "all") return null;
-      if (own && at.matchedBy === "session") return 1;
-      if (slug && !background && certain(s.project, slug)) return s.project === near ? 1 : 2;
-      return own ? 3 : null;
-    };
+    const rank = await ranking({ linked, scope, at, near, workspace, background });
     let target = null;
     if (slug) target = { project: slug, registered: true };
     // deliberately no project (home, Manta's folders): a workspace of the user's still keeps its own, as before
     else if (scope.kind === "all" && at?.matchedBy === "session" && !isAgents(workspace)) target = { project: workspace };
     return { rank, target, workspace: at?.matchedBy === "session" ? workspace : null, inProject: !!slug };
   }
+
+  async function taskAccess(task, linked) {
+    const slug = await taskProject(task);
+    const certain = await certainty(linked);
+    const rank = (s) => {
+      if (s.registered) return slug && s.project === slug ? 0 : null;
+      return slug && certain(s.project, slug) ? 1 : null;
+    };
+    return { rank, target: slug ? { project: slug, registered: true } : null, workspace: null, inProject: !!slug, task };
+  }
+
+  /** Where a task's file of `entry` goes: a project secret under the task's own session folder. */
+  const taskPath = (sessionID) => (entry, root) => {
+    if (entry.scope !== "project") return materializedPath(entry, root);
+    if (!PLAIN_ID.test(sessionID)) throw new Error("that session id can't name a folder");
+    return join(root, "sessions", sessionID, TASK_PROJECT_DIR, entry.key);
+  };
 
   /** The same, for a read: when it can't be worked out the caller still gets shared and conversation secrets. */
   async function readAccess(sessionID, options, known) {
@@ -222,9 +271,9 @@ export function createSecretAccess({
     };
   }
 
-  async function list({ sessionID, all = false, byDirectory = false } = {}) {
+  async function list({ sessionID, all = false, byDirectory = false, offBox = false } = {}) {
     const { known, nameOf } = await gather();
-    const rank = all ? null : (await readAccess(sessionID, { byDirectory }, known)).rank;
+    const rank = all ? null : (await readAccess(sessionID, { byDirectory, offBox }, known)).rank;
     const metas = listSecrets({ sessionID, project: rank, includeAll: all, nameOf }, { load });
     if (!all) return metas;
     let replacedBy;
@@ -238,9 +287,16 @@ export function createSecretAccess({
     return metas.map((m) => (m.scope === "project" ? { ...m, replaceableFrom: replacedBy(byId.get(m.id)) } : m));
   }
 
-  async function provide({ key, sessionID, byDirectory = false }) {
-    const access = await readAccess(sessionID, { byDirectory });
-    const result = await provideSecret({ key, sessionID, project: access.rank, ...(dir ? { dir } : {}) }, { load });
+  /** `offBox`: asked for a task on a machine. Nothing is written here: its machine fetches the value. */
+  async function provide({ key, sessionID, byDirectory = false, offBox = false }) {
+    const access = await readAccess(sessionID, { byDirectory, offBox });
+    const pathOf = access.task ? taskPath(sessionID) : materializedPath;
+    let result;
+    if (offBox) {
+      if (!access.task) return { ok: false, error: noSecret(key) };
+      const entry = isValidKey(key) ? resolveSecret(load(), key, sessionID, access.rank) : null;
+      result = entry ? { ok: true, path: pathOf(entry, dir ?? secretsRoot()), key: entry.key, hint: entry.hint ?? "" } : { ok: false, error: noSecret(key) };
+    } else result = await provideSecret({ key, sessionID, project: access.rank, pathOf, ...(dir ? { dir } : {}) }, { load });
     if (!result.ok && access.inProject && load().some((s) => s.key === key && isSharedWorkspaceEntry(s))) {
       return { ...result, error: saveAgain(key) };
     }
@@ -315,6 +371,21 @@ export function createSecretAccess({
     return found.entry ? { ...found, projectName: nameOf(found.entry) } : found;
   }
 
+  /**
+   * The project secret files a task is given, as paths under the secrets folder (`projects/<project>/<key>`): what its
+   * permission rules open (autonomy.mjs `jobRules`). Asked before the task's session exists, so from what its record will
+   * say: the `workspace` its window goes in, and its `project` or else the folder it was asked from. The same ranking
+   * `secret_provide` then answers it with (a task, matched by its own window).
+   */
+  async function taskFiles({ workspace, project, parentDirectory }) {
+    const { linked } = await links();
+    const scope = await taskScope({ project, parentDirectory });
+    const rank = await ranking({ linked, scope, at: { matchedBy: "session" }, near: workspace, workspace, background: true });
+    return visibleSecrets(load(), null, rank)
+      .filter((m) => m.scope === "project")
+      .map((m) => `projects/${m.project}/${m.key}`);
+  }
+
   /** At server start: the copies of those entries written for a project's work before it stopped getting them. */
   async function removeSharedWorkspaceFiles() {
     const projects = join(dir ?? secretsRoot(), "projects");
@@ -328,5 +399,51 @@ export function createSecretAccess({
     for (const name of names.filter(isAgents)) await rm(join(projects, name), { recursive: true, force: true });
   }
 
-  return { list, provide, set, find, removeSharedWorkspaceFiles };
+  /**
+   * For the machine of run `runKey`, the files as the box would have them: `[{ path, value }]`, `path` under the secrets
+   * folder. Without a `key`: the shared ones whose file is on the box now. With one: that secret, only if the task's rules
+   * let it ask. The task is the box's record of the run; a session or project that isn't its own is refused.
+   */
+  async function machineFiles({ runKey, sessionID, projectId, key }) {
+    const task = await taskOfRun(runKey);
+    if (!task || task.childSessionID !== sessionID) throw new Error("no running task of the box has that run and session");
+    const own = await taskProject(task);
+    if (own && own !== projectId) throw new Error("that run is not for the task's project");
+    // no rules on the record: nothing says the task may have any
+    if (!task.permission?.length || !hasShell(task.permission)) return [];
+    const root = dir ?? secretsRoot();
+    if (key === undefined) {
+      const files = [];
+      for (const entry of load().filter((s) => s.scope === "shared" && isValidKey(s.key))) {
+        try {
+          files.push({ path: entry.key, value: await readFile(materializedPath(entry, root), "utf8") });
+        } catch (e) {
+          if (e?.code !== "ENOENT") throw e;
+        }
+      }
+      return files;
+    }
+    if (!allowsTool(task.permission, "secrets_provide")) throw new Error(noSecret(key));
+    const access = await readAccess(sessionID, { offBox: true });
+    const entry = isValidKey(key) ? resolveSecret(load(), key, sessionID, access.rank) : null;
+    if (!entry) throw new Error(noSecret(key));
+    return [{ path: relative(root, taskPath(sessionID)(entry, root)), value: entry.value }];
+  }
+
+  /** Removes the project secrets written for tasks that no longer run: `running(sessionID)`. */
+  async function sweepTaskCopies(running) {
+    const sessions = join(dir ?? secretsRoot(), "sessions");
+    let ids;
+    try {
+      ids = await readdir(sessions);
+    } catch (e) {
+      if (e?.code === "ENOENT") return;
+      throw e;
+    }
+    for (const id of ids) {
+      if (!(await running(id))) await rm(join(sessions, id, TASK_PROJECT_DIR), { recursive: true, force: true });
+    }
+  }
+
+  return { list, provide, set, find, taskFiles, removeSharedWorkspaceFiles, machineFiles, sweepTaskCopies };
 }

@@ -180,8 +180,9 @@ export function createSqliteStore(path = statePath("coordinator.sqlite"), { now 
     getCall: (id) => one("SELECT data FROM call WHERE id = ?", id),
     putCall(row) {
       must();
-      // a call not seen before is one more of its attempt's
-      const runKey = q("SELECT 1 FROM call WHERE id = ?").get(row.callId) ? null : q("SELECT run_key FROM conv WHERE id = ?").get(row.convId)?.run_key;
+      // a call not seen before is one more of its attempt's; but not the check the add-on makes before every shell command, which
+      // is no tool call of the task's (tools.mjs still limits how fast it may come)
+      const runKey = row.what === "POST /api/agent/command-check" || q("SELECT 1 FROM call WHERE id = ?").get(row.callId) ? null : q("SELECT run_key FROM conv WHERE id = ?").get(row.convId)?.run_key;
       if (runKey) write("INSERT INTO quota (run_key, calls) VALUES (?, 1) ON CONFLICT (run_key) DO UPDATE SET calls = calls + 1", runKey);
       write("INSERT INTO call (id, at, data) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET at = excluded.at, data = excluded.data", row.callId, row.at, json(row));
     },

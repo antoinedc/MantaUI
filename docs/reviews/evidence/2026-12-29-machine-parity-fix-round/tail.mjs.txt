@@ -1,0 +1,59 @@
+
+// ---- appended by whole.sh, after step 3's helpers (secrets-tail.mjs.txt) ----
+// Review finding 2: on a user's own server, a workspace that expires, rests or is removed keeps no secret file, and a restart of a
+// worker that goes on keeps them. The verbs are the server's own `manta-workspace`, run as its hourly timer and the box run them.
+const VERB = "/opt/manta-releases/current/node/bin/node /opt/manta-releases/current/app/scripts/worker/server/manta-workspace";
+const record_ = (name) => `/var/lib/manta-server/workspaces/${name}.json`;
+const of = (name) => Number(srv(`find /run/manta-secrets-manta-ws@${name} -type f 2>/dev/null | wc -l`));
+
+/** A task that is given both secrets and then stays in its round. → the workspace's name. */
+async function held(tag) {
+  const known = new Set(workspaces());
+  const job = await startTask(tag, steps64([provide("API_KEY"), sh_("sleep 900")]), where.sample);
+  const name = await until(() => workspaces().find((w) => !known.has(w) && of(w) >= 2), 180);
+  check(`${tag}: running on the server with its two files`, Boolean(name) && unitState_(name) === "active", `${job.place?.key ?? "box"} ${name} ${name ? of(name) : 0} files`);
+  return { id: job.id, name };
+}
+const unitState_ = (name) => srv(`systemctl is-active manta-ws@${name}.service`);
+/** The verb, then at once what it left, in one call: the box gets no turn in between. */
+const after = (name, script) => srv(`${script} >/root/verb.log 2>&1; echo "exit $?"; echo "files $(find /run/manta-secrets-manta-ws@${name} /var/lib/manta-server/homes/${name}/.manta-secrets -type f 2>/dev/null | wc -l)"; echo "state $(grep -o '"state":"[a-z]*"' ${record_(name)} 2>/dev/null || echo removed)"; echo "unit $(systemctl is-active manta-ws@${name}.service)"; tail -c 300 /root/verb.log`);
+const gone = (label, out, state) => check(label, /^exit 0$/m.test(out) && /^files 0$/m.test(out) && out.includes(state), out.replace(/\n/g, " | "));
+const stop = async (id) => {
+  await rpc("delegate:stop", id).catch((e) => say("stop:", e.message));
+  await ended(id, 180);
+};
+
+async function fixRound() {
+  const a = await held("TAG-expire");
+  const before = pidOf(a.name);
+  srv(`systemctl restart manta-ws@${a.name}.service`);
+  await sleep(30_000);
+  check("a restart of the worker mid-round keeps the files", pidOf(a.name) !== before && unitState_(a.name) === "active" && of(a.name) === 2, `pid ${before} → ${pidOf(a.name)}, ${of(a.name)} files`);
+  check("and the round goes on", (await record(a.id))?.status === "running", (await record(a.id))?.status);
+  // past its limit, mid-round: what the server's hourly timer then does with no box to say anything
+  gone("expiry mid-round leaves no file", after(a.name, `sed -i 's/"expiresAt":[0-9]*/"expiresAt":1/' ${record_(a.name)} && ${VERB} expire`), '"state":"resting"');
+  await stop(a.id);
+
+  const b = await held("TAG-rest");
+  gone("rest leaves no file", after(b.name, `${VERB} rest ${b.name} --for-ms 600000`), '"state":"resting"');
+  await stop(b.id);
+
+  const c = await held("TAG-remove");
+  gone("removal leaves no file", after(c.name, `${VERB} remove ${c.name}`), "removed");
+  await stop(c.id);
+}
+
+try {
+  await joined("add");
+  sh("docker cp /root/stepper.mjs srv:/root/model.mjs; docker cp $(node -p process.execPath) srv:/root/node");
+  srv(`printf '[Service]\\nExecStart=/root/node /root/model.mjs\\nRestart=always\\n[Install]\\nWantedBy=multi-user.target\\n' > /etc/systemd/system/model.service
+systemctl daemon-reload && systemctl enable --quiet --now model.service`);
+  await warmUp("sample");
+  await saveSecrets();
+  await fixRound();
+} catch (e) {
+  failed++;
+  console.log("STOPPED", e?.stack ?? e);
+}
+if (failed) console.log("---- the coordinator's own lines\n" + serverLog.join("").split("\n").filter((l) => l.includes("[coordinator]")).slice(-20).join("\n").slice(-3000));
+await finish();

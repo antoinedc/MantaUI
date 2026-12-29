@@ -37,6 +37,19 @@ peers/notify. Key facts:
   in a project's chat finds only that project's project secrets.
   Entries filed under `manta-agents` (it takes no new ones) go only to work of no project: a project's chat or task is
   told to have the secret saved again, the stored entry stays, and the server removes their written files at start.
+- **Handed-off tasks** (a specialist's background task in its own worktree, with a shell, not the Architect, not read-only,
+  no explicit tool grants; record field `secretTools`, set in `delegate.mjs`) have `secret_list`/`secret_provide` and are judged
+  by their record, not by the workspace they run in: shared entries, their conversation's own, and their project's
+  (`taskProject`, `agents.mjs`) that are certainly its own. No certain project = shared only. A project secret is written to
+  `sessions/<child session>/.project/<key>`, so the command rules below need no new allow. Copies go on delete/change/share
+  and, once the task stops running, at server start and hourly (`sweepTaskCopies`).
+- **On a machine** (sandbox or own server) the same tools and limits. Values travel only on
+  `GET /worker/v1/runs/:job/:attempt/secrets[?key=]` (`gateway.mjs`): the run's own machine, an encrypted link, asked of the
+  server at that moment (`machineFiles`), stored nowhere, logged as a count. The worker (`src/worker/secrets.mjs`) writes them
+  at the same paths under its own home, in a folder in memory (`manta-worker.service`): the shared ones before the first
+  turn, a project's before `secret_provide` answers; all deleted before the round's result is sent. A secrets call from a
+  machine writes no file on the box. A worker too old to receive the files (no `secrets` in its
+  `hello`, `knows.mjs`) has `secret_provide` refused with that reason (`tools.mjs`): it is never handed a path.
 - **Global opencode tool**, `docs/opencode-tools/secrets.ts`, **COPIED** (not
   symlinked — same `@opencode-ai/plugin` gotcha) to
   `~/.config/opencode/tools/secrets.ts`, **plus the shared `manta-auth.ts` module
@@ -56,7 +69,7 @@ peers/notify. Key facts:
   `jobRules` (`src/server/autonomy.mjs`, last match wins) opens, for bash and for OpenCode's per-folder
   `external_directory` check, the shared files and the task's OWN session folder
   (`sessions/<child session id>/`, so the child id is minted BEFORE its rules, also on resume). Still denied:
-  other sessions' and the `projects/` folders, `..` / `//` / `./` detours, any write (edit/write tools and shell
+  other sessions' folders, other projects' files (for a task WITHOUT `secretTools` its own project's are allowed one by one, as `secretAccess.taskFiles` lists them at launch and resume; one saved mid-run waits for the next resume; a handed-off task gets copies instead, above, and no `projects/` file is opened to it), `..` / `//` / `./` detours, any write (edit/write tools and shell
   redirects / `rm` / `mv` / `cp` / `tee`…), and every file tool — a `read` would put the value in the transcript, so
   use `$(cat <path>)`. Those allows sit BEFORE the other protected / merge / kind denies, so a command that also
   touches `~/.manta/secrets.json`, `auth.json`, a merge or an Ask-level action still ends on a deny. Command-text
