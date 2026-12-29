@@ -17,7 +17,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
-import { latency } from "./latencyStats.mjs";
+import { httpRouteKey, latency } from "./latencyStats.mjs";
 
 /** At most this many opencode requests in flight per poller, unless the poller says otherwise (`startPoller({ ocCap })`). */
 export const DEFAULT_POLLER_CAP = 4;
@@ -49,6 +49,22 @@ const NONE = sourceFor("(none)", null);
  */
 export function runAsOcSource(label, fn, { cap = null } = {}) {
   return store.run(sourceFor(String(label), Number.isInteger(cap) && cap > 0 ? cap : null), fn);
+}
+
+const ROUTE_WORD = /^[a-z]+(?:-[a-z]+)*$/;
+const HEX_ID = /^[0-9a-f]{8,}$/;
+
+/**
+ * Run an HTTP request's handler with its opencode requests counted under `http:<METHOD> <route>`; a path outside /api runs as is. The
+ * route is the `[latency] http` line's, and any segment that is not a plain route word is masked too (8-hex job ids, names). Not limited,
+ * and not kept in the registry of sources: a scanner's random paths must not grow it.
+ */
+export function runAsRouteOcSource(method, rawPath, fn) {
+  // A regex, not a string literal: the app-contract inventory reads a quoted prefix here as a route that serves everything under it.
+  if (!/^\/api\//.test(String(rawPath ?? ""))) return fn();
+  const [verb, path] = httpRouteKey(method, rawPath).split(" ");
+  const route = path.split("/").map((s) => (s === "" || (ROUTE_WORD.test(s) && !HEX_ID.test(s)) ? s : ":id")).join("/");
+  return store.run({ label: `http:${verb} ${route}`, cap: null, inFlight: 0, peak: 0, waiting: [] }, fn);
 }
 
 /** The label requests made now are attributed to. */

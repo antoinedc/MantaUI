@@ -285,7 +285,7 @@ test("e2e: a crash exits at once: the drain is not on that path", async () => {
 
 test("index.mjs routes every listener through the drain and drains before the flush", () => {
   const src = readFileSync(fileURLToPath(new URL("./index.mjs", import.meta.url)), "utf8");
-  assert.equal((src.match(/httpDrain\.attach\(createServer\(httpDrain\.wrap\(handleRequest\)\)\)/g) ?? []).length, 2, "main and tailnet listener");
+  assert.equal((src.match(/httpDrain\.attach\(createServer\(httpDrain\.wrap\(handleRouted\)\)\)/g) ?? []).length, 2, "main and tailnet listener");
   assert.doesNotMatch(src, /createServer\(handleRequest\)/);
   assert.match(src, /installShutdownFlush\(\{\s*(?:\/\/[^\n]*\n\s*)*drain: \(\) => push\.drainAfterNews\(\(\) => httpDrain\?\.drain\(\)\)/);
   assert.match(src, /settleJsonWrites\(\)/);

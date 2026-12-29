@@ -634,6 +634,16 @@ export function createCapture(deps = {}) {
       forget(sessionID);
       return { captured: false, notes: 0, skipped: "unmapped" };
     }
+    const row = selRow.get(sessionID);
+    const inBacklog = row?.backlog_since != null;
+    const overBudget = { captured: false, notes: 0, skipped: backlogStep ? "budget-backlog" : "budget" };
+    const askBudget = async () => (heldBack ? { ok: false } : budget.canSpend({ workType: TASK_CLASS }));
+    // A session already in catch-up stays queued when the budget refuses: ask that first, so waiting costs OpenCode no request.
+    let spend = null;
+    if (inBacklog) {
+      spend = await askBudget();
+      if (!spend.ok) return overBudget;
+    }
     const exclusion = await isExcluded(sessionID);
     if (exclusion === "unknown") return { captured: false, notes: 0, skipped: "lookup-failed" };
     if (exclusion) {
@@ -642,15 +652,12 @@ export function createCapture(deps = {}) {
     }
     if (t < st.retryAt) return { captured: false, notes: 0, skipped: "backoff" };
 
-    const row = selRow.get(sessionID);
     const today = localDay(t);
-    const inBacklog = row?.backlog_since != null;
     if (inBacklog && row.backlog_day === today && row.backlog_windows >= MAX_BACKLOG_WINDOWS_PER_DAY) {
       log(`[knowledge] capture catch-up: ${sessionID} has used its ${MAX_BACKLOG_WINDOWS_PER_DAY} windows for today; the rest waits for tomorrow`);
       if (!backlogStep) st.retryAt = nextLocalMidnight(t);
       return { captured: false, notes: 0, skipped: "backlog-daily-cap" };
     }
-    const overBudget = { captured: false, notes: 0, skipped: backlogStep ? "budget-backlog" : "budget" };
     const cursor = row && (row.cursor_at > 0 || row.cursor_id) ? { at: row.cursor_at, id: row.cursor_id } : null;
     const stopTracking = () => {
       st.dirty = false;
@@ -677,7 +684,7 @@ export function createCapture(deps = {}) {
       };
     }
 
-    const spend = heldBack ? { ok: false } : await budget.canSpend({ workType: TASK_CLASS });
+    spend ??= await askBudget();
     if (!spend.ok) {
       // A capture the budget held back, with content waiting, is what puts a session into catch-up (and only that).
       if (!inBacklog && (st.dirty || st.compact)) {
