@@ -1,5 +1,6 @@
 Asked through the app's own call path in Electron 31.7.7, at 7023ae89 (wm-voice-press-electron.cjs, with these two pages in place of its own).
 ratio / later: IntersectionObserver's visible share of the named result, at the verdict and 0.7 s later.
+For "acc" the ratio reads 1 because the folded element has no height: its visible AREA is zero (use the area, not the ratio or isIntersecting).
 
 PROBE views 5
 PROBE dead already at verdict {"h":785,"ratio":0,"top":53,"w":1499} later {"h":785,"ratio":0,"top":53,"w":1499} handler ran false
