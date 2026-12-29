@@ -35,7 +35,7 @@ const APP = `<!doctype html><html><head><meta name="viewport" content="width=dev
 <iframe sandbox="allow-scripts" id="f"></iframe><script>
 var f=document.getElementById("f");
 window.app={tool:"use",can:"all",ack:0,changes:[],log:[],answer:true,n:0};
-app.send=function(over){Object.assign(app,over||{});f.contentWindow.postMessage({mantaTools:{v:1,tool:app.tool,can:app.can,latest:4,dark:false,foot:0,ack:app.ack,changes:app.changes,views:[]}},"*")};
+app.send=function(over){Object.assign(app,over||{});f.contentWindow.postMessage({mantaTools:{v:1,tool:app.tool,can:app.can,latest:4,dark:false,foot:0,ack:app.ack,changes:app.changes,views:[],do:app.do}},"*")};
 function merge(a,b){var o=Object.assign({},a);for(var k in b){if(b[k]===null)delete o[k];else o[k]=b[k]}return o}
 window.addEventListener("message",function(e){
   if(e.source!==f.contentWindow)return;var d=e.data;
@@ -60,9 +60,24 @@ function check(name, ok, detail = "") {
   console.log(`${ok ? "ok  " : "FAIL"} ${name}${ok || !detail ? "" : "  " + detail}`);
 }
 
+// ---------------------------------------------------------------- the example's walks (its checks tools, keyboard, phone and locked-frame), on the example's mockup without its names and on a real one
+const EXAMPLE_ROWS = [["web-preview", "4 min"], ["api-worker", "11 min"], ["docs-build", "25 min"]];
+const board = (name) => `<article class="board" data-manta-board="${name}"><div class="scr"><div class="top"><b class="title">Sandboxes</b><span class="pill"><span>8</span>&nbsp;of 16 running</span></div><div class="body" data-result="ready"><div class="meter"><i></i></div><ul class="rows">${EXAMPLE_ROWS.map((r) => `<li class="row"><b>${r[0]}</b><span class="st">Running</span><span class="age">${r[1]}</span></li>`).join("")}<li class="more"><span>and <span>5</span> more</span></li></ul><button type="button" class="go" onclick="window.started=(window.started||0)+1">Start a sandbox</button><p class="foot">Sandboxes stop after 30 minutes idle.</p></div><div class="body" data-result="full" hidden><p class="banner"><b>Sandbox limit reached.</b> Stop one to start another.</p></div></div></article>`;
+const exampleCss = `:root{color-scheme:light dark}body{margin:0;font:14px system-ui,sans-serif;background:light-dark(#f4f5f7,#14171d);color:light-dark(#1b2433,#e8ecf4)}#mbar{padding:6px 14px}.plane{display:flex;gap:28px;padding:24px;align-items:flex-start}
+.board{width:322px;border:1px solid #8886;border-radius:12px;background:light-dark(#fff,#202530)}.scr{padding:16px}.top{display:flex;justify-content:space-between;margin-bottom:12px}.body{display:flex;flex-direction:column;gap:12px}
+.meter{height:10px;border-radius:5px;background:#8884}.meter i{display:block;height:100%;width:50%;background:#1764D8}.rows{margin:0;padding:0;list-style:none}.row{display:flex;gap:10px;padding:8px 0;border-bottom:1px solid #8883}.row b{flex:1}.more{padding:8px 0}
+.go{height:36px;border:0;border-radius:8px;background:#1764D8;color:#fff;font:inherit}.foot{margin:0;font-size:12px}[hidden]{display:none!important}@media (max-width:759px){.plane{flex-direction:column;align-items:center}.board{width:min(322px,100%)}}`;
+const EXAMPLE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${exampleCss}</style></head><body>
+<div id="mbar"><button type="button" data-manta-control="state" data-manta-value="ready" data-manta-shows="ready" aria-pressed="true">Usual case</button> <button type="button" data-manta-control="state" data-manta-value="full" data-manta-shows="full" aria-pressed="false">Limit reached</button></div>
+<div data-manta-canvas><div class="plane">${["A", "B", "C"].map((n) => board("Board " + n)).join("")}</div></div>
+<script>document.getElementById("mbar").addEventListener("click",function(e){var v=e.target.dataset.mantaValue;if(!v)return;document.querySelectorAll("[data-result]").forEach(function(r){r.hidden=r.dataset.result!==v});document.querySelectorAll("#mbar button").forEach(function(b){b.setAttribute("aria-pressed",String(b.dataset.mantaValue===v))})})</script></body></html>`;
+const REAL = fs.readFileSync(new URL("../../docs/screens/servers/freestyle-mockup.html", import.meta.url), "utf8")
+  .replace('<div class="stage"><div class="frame">', '<div class="stage" data-manta-canvas><div><div class="frame" data-manta-board="Servers">')
+  .replace(/(<\/div>\s*<\/div>)(?![\s\S]*<div class="frame")(?=\s*<script)/, "$1</div>");
+
 const server = http.createServer((req, res) => {
   const served = (html) => withPageScripts(html).replace("<head>", "<head>" + OPEN);
-  const body = req.url === "/page" ? served(PAGE) : req.url === "/noboard" ? served(NOBOARD) : APP;
+  const body = req.url === "/page" ? served(PAGE) : req.url === "/noboard" ? served(NOBOARD) : req.url === "/example" ? served(EXAMPLE) : req.url === "/real" ? served(REAL) : APP;
   res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
   res.end(body);
 });
@@ -330,6 +345,259 @@ const shot = (t, name) => SHOTS && t.page.screenshot({ path: path.join(SHOTS, na
   const seen = await t.seen();
   check("phone: no page handler saw a touch or a click", seen.length === 0, seen.slice(0, 8).join(","));
   check("phone: no page error", t.errors.length === 0, t.errors.join("; "));
+  await t.context.close();
+}
+
+// ---------------------------------------------------------------- the example's walks
+const SEL = (t) => t.frame.evaluate(() => { const h = document.querySelector("[data-manta-tools]"); const s = h && h.shadowRoot.querySelector(".sel"); return s && !s.hidden ? h.shadowRoot.querySelector(".sname").textContent : ""; });
+const ui = (t, css) => t.frame.locator("[data-manta-tools] " + css);
+const inUi = (t, fn) => t.frame.evaluate(`(() => { const root = document.querySelector("[data-manta-tools]").shadowRoot; return (${fn})(root); })()`);
+const focused = (t) => inUi(t, (root) => root.activeElement ? root.activeElement.getAttribute("data-tool") || root.activeElement.className : "page:" + document.activeElement.tagName);
+/** The delivered boards as text and places, to compare after undo (the canvas' own pan and zoom is not part of the page). */
+const snap = (t) => t.frame.evaluate(() => {
+  const ser = (n) => (n.nodeType === 3 ? n.data : n.nodeType !== 1 ? "" : "<" + n.localName + [...n.attributes].map((a) => ` ${a.name}="${a.value}"`).sort().join("") + ">" + [...n.childNodes].map(ser).join("") + "</" + n.localName + ">");
+  return [...document.querySelectorAll("[data-manta-board]")].map(ser).join("") + [...document.querySelectorAll("[data-manta-board] *")].map((e) => [e.offsetLeft, e.offsetTop, e.offsetWidth, e.offsetHeight].join(",")).join(";");
+});
+const A = '[data-manta-board="Board A"] ';
+const B = '[data-manta-board="Board B"] ';
+const names = (t, sel) => t.frame.evaluate((s) => [...document.querySelector(s).children].map((e) => e.getAttribute("class")).join(">"), sel);
+const kept = (t) => t.page.evaluate(() => window.app.changes.length);
+/** Ctrl + click goes to the deepest part, Shift + Enter steps out to the one asked for. */
+async function pickPart(t, selector) {
+  const r = await t.rect(selector);
+  await t.page.keyboard.down("Control");
+  await t.click(r.cx, r.cy);
+  await t.page.keyboard.up("Control");
+  for (let i = 0; i < 5; i++) {
+    const same = await inUi(t, `(root) => { const a = root.querySelector(".sel").getBoundingClientRect(), b = document.querySelector('${selector}').getBoundingClientRect(); return !root.querySelector(".sel").hidden && Math.abs(a.left - b.left) < 1.5 && Math.abs(a.top - b.top) < 1.5 && Math.abs(a.width - b.width) < 1.5 && Math.abs(a.height - b.height) < 1.5; }`);
+    if (same) return;
+    await t.key("Shift+Enter");
+  }
+  check("pick " + selector, false, await SEL(t));
+}
+
+// tools.mjs: by mouse, 1280
+for (const [label, extra, init] of [["mouse 1280", {}], ["dark 1280", { colorScheme: "dark" }], ["mouse 1024", { viewport: { width: 1024, height: 800 } }], ["mouse 780", { viewport: { width: 780, height: 900 } }]]) {
+  const t = await open({ viewport: { width: 1280, height: 900 }, ...extra }, "/example");
+  const dark = label.startsWith("dark");
+  await t.send({ can: "all", tool: "use", dark });
+  const orig = await snap(t);
+  const go = await t.rect(A + ".go");
+  check(label + ": one toolbar, Use pressed, every tool has a name", (await ui(t, "[aria-label=Tools]").count()) === 1 && (await ui(t, "button[aria-pressed=true]").count()) === 1 &&
+    (await ui(t, "button[data-tool]").evaluateAll((l) => l.every((b) => b.getAttribute("aria-label") && b.dataset.tip))) && /· V/.test(await t.button("move").getAttribute("data-tip")));
+  await t.click(go.cx, go.cy);
+  check(label + ": Use: the mockup's own button works", (await t.frame.evaluate(() => window.started)) === 1);
+  await t.button("move").click(); await t.wait();
+  let r = await t.rect(A + ".row b");
+  await t.click(go.cx, go.cy);
+  check(label + ": Move: a click selects and does not press", (await t.frame.evaluate(() => window.started)) === 1 && (await SEL(t)) !== "");
+  await t.key("Escape"); await t.key("Escape"); await t.key("Escape");
+  check(label + ": Esc steps out to nothing", (await SEL(t)) === "", await SEL(t));
+  // hover, select, go deeper
+  await t.page.mouse.move(r.cx, r.cy); await t.wait();
+  const body = await t.rect(A + ".body");
+  const hov = await ui(t, ".hov").boundingBox();
+  check(label + ": hover outlines what a click would select", !!hov && Math.abs(hov.width - body.w) < 2, JSON.stringify(hov));
+  await t.click(r.cx, r.cy);
+  const chain = [await SEL(t)];
+  check(label + ": the size shows under the selection", /^\d+ × \d+$/.test(await ui(t, ".ssize").textContent()));
+  const h = await inUi(t, (root) => [...root.querySelectorAll(".h.c")].filter((e) => !e.hidden).map((e) => [e.offsetWidth, parseFloat(getComputedStyle(e, "::after").width) || e.offsetWidth - 2 * parseFloat(getComputedStyle(e, "::after").left)]));
+  check(label + ": four corner handles, 8 px, with 24 px targets", h.length === 4 && h.every((x) => x[0] === 8 && x[1] >= 24), JSON.stringify(h));
+  for (let i = 0; i < 3; i++) { await t.page.mouse.dblclick(r.cx, r.cy); await t.wait(); chain.push(await SEL(t)); }
+  check(label + ": the outer part first, each double-click one level in", new Set(chain).size === 4 && chain.every(Boolean), chain.join(" > "));
+  const other = await t.rect(A + ".row:nth-child(3) b");
+  await t.click(other.cx, other.cy);
+  check(label + ": once inside, a click picks at that level", (await SEL(t)) !== chain[3] && (await SEL(t)) !== chain[0], await SEL(t));
+  await t.page.keyboard.down("Control"); await t.click(r.cx, r.cy); await t.page.keyboard.up("Control");
+  check(label + ": Ctrl + click goes to the deepest part", (await SEL(t)) === chain[3], await SEL(t));
+  // text in place
+  await t.log();
+  await t.page.mouse.dblclick(r.cx, r.cy); await t.wait();
+  check(label + ": double-click on a text edits it in place", await t.frame.evaluate(() => document.activeElement.isContentEditable));
+  await t.page.keyboard.type("api v2 host");
+  check(label + ": letters typed in a text do not switch tools", (await t.page.evaluate(() => window.app.tool)) === "move");
+  await t.key("Enter");
+  check(label + ": Enter keeps the text; one change", (await t.frame.locator(A + ".row b").first().textContent()) === "api v2 host" && (await kept(t)) === 1 && (await t.frame.evaluate(() => !document.querySelector("[contenteditable]"))));
+  const up = [];
+  for (let i = 0; i < 5; i++) { await t.key("Escape"); up.push(await SEL(t)); }
+  check(label + ": Esc goes out one level at a time, then nothing", up[4] === "" && new Set(up).size === 5, up.join(" > "));
+  await t.send({ tool: "text" });
+  r = await t.rect(B + ".title");
+  await t.click(r.cx, r.cy);
+  check(label + ": Text tool: one click edits a text", await t.frame.evaluate(() => document.activeElement.classList.contains("title") && document.activeElement.isContentEditable));
+  await t.page.keyboard.type("Your sandboxes"); await t.key("Escape");
+  check(label + ": Esc leaves the text and keeps it", (await t.frame.locator(B + ".title").textContent()) === "Your sandboxes" && (await kept(t)) === 2);
+  r = await t.rect(B + ".more");
+  await t.click(r.x + r.w - 5, r.cy);
+  check(label + ": a text in several pieces says so and is not changed", /more than one piece/.test(await ui(t, ".status").textContent()) && (await t.frame.evaluate(() => !document.querySelector("[contenteditable]"))));
+  // move by dragging the element itself
+  await t.send({ tool: "move" });
+  await pickPart(t, A + ".meter");
+  r = await t.rect(A + ".meter");
+  const btn = await t.rect(A + ".go");
+  await t.log();
+  const before = await names(t, A + ".body");
+  await t.page.mouse.move(r.cx, r.cy); await t.page.mouse.down(); await t.page.mouse.move(r.cx, r.cy + 20, { steps: 4 }); await t.page.mouse.move(r.cx, btn.y + 3, { steps: 8 }); await t.wait();
+  check(label + ": dragging: a line shows the place, the order is untouched", (await ui(t, ".drop").isVisible()) && (await names(t, A + ".body")) === before && (await t.log()).length === 0);
+  await t.page.mouse.up(); await t.wait(350);
+  check(label + ": dropped: the meter is after the list, still selected", (await names(t, A + ".body")) === "rows>meter>go>foot" && (await SEL(t)) !== "", await names(t, A + ".body"));
+  await t.key("ArrowDown");
+  check(label + ": arrow keys move one place", (await names(t, A + ".body")) === "rows>go>meter>foot", await names(t, A + ".body"));
+  // resize by edge and corner, at the canvas' zoom
+  await pickPart(t, B + ".meter");
+  const size = () => t.frame.evaluate((s) => { const e = document.querySelector(s); return [e.offsetWidth, e.offsetHeight]; }, B + ".meter");
+  const zoom = () => t.frame.evaluate((s) => { const e = document.querySelector(s); return e.getBoundingClientRect().width / e.offsetWidth; }, B.trim());
+  const k = await zoom();
+  const s0 = await size();
+  let g = await ui(t, '[data-h="s"]').boundingBox();
+  await t.drag(g.x + g.width / 2, g.y + g.height - 2, g.x + g.width / 2, g.y + g.height - 2 + 16 * k);
+  const s1 = await size();
+  check(label + ": the bottom edge makes it taller by what the pointer moved", Math.abs(s1[1] - s0[1] - 16) <= 1, `${s0} -> ${s1}`);
+  g = await ui(t, '[data-h="se"]').boundingBox();
+  await t.drag(g.x + 4, g.y + 4, g.x + 4 - 40 * k, g.y + 4 + 10 * k);
+  const s2 = await size();
+  check(label + ": a corner changes both", Math.abs(s2[0] - s1[0] + 40) <= 1 && Math.abs(s2[1] - s1[1] - 10) <= 1, `${s1} -> ${s2}`);
+  await pickPart(t, A + ".go");
+  for (let i = 0; i < 8; i++) await t.key("Control+ArrowUp");
+  check(label + ": a size the layout does not give says both, in the warning colour", /× \d+ · asked 28 tall$/.test(await ui(t, ".ssize").textContent()) === false ? (await t.frame.evaluate((s) => document.querySelector(s).offsetHeight, A + ".go")) === 28 : (await ui(t, ".ssize.warn").count()) === 1, await ui(t, ".ssize").textContent());
+  // delete
+  await pickPart(t, A + ".foot"); await t.key("Delete");
+  check(label + ": Delete takes it out of the preview, not out of the page", (await t.frame.evaluate((s) => { const e = document.querySelector(s); return !!e && e.getClientRects().length === 0; }, A + ".foot")) && (await SEL(t)) === "");
+  // comment
+  await t.send({ tool: "comment" }); await t.log();
+  r = await t.rect(B + ".pill"); await t.click(r.cx, r.cy);
+  await one(t, label + ": a comment is one note at the element", "note", ["where the click was", (m) => !!m.target && Math.abs(m.x - r.cx) <= 1]);
+  // draw
+  for (const [kind, from, to] of [["pen", ".meter", ".go"], ["arrow", ".title", ".rows"], ["box", ".more", null]]) {
+    await t.send({ tool: kind });
+    const s = await t.rect(`[data-manta-board="Board C"] ${from}`), e = to && (await t.rect(`[data-manta-board="Board C"] ${to}`));
+    if (e) await t.drag(s.cx, s.cy, e.cx, e.cy + 2);
+    else await t.drag(s.x - 5, s.y - 5, s.x + s.w + 5, s.y + s.h + 5);
+    check(label + ": " + kind + ": one mark, back to Move", (await t.page.evaluate(() => window.app.tool)) === "move" && !!(await one(t, label + ": " + kind, "mark")));
+  }
+  check(label + ": drawings sit on top; the page under them is unchanged", (await ui(t, ".ink [data-key]").count()) === 3 && (await t.frame.evaluate(() => document.querySelectorAll("[data-manta-board] svg, [data-manta-board] path").length)) === 0);
+  await shot(t, label.replace(" ", "-") + "-edit");
+  // the hand, Space, zoom, fit
+  const at = () => t.rect(A + ".title");
+  await t.send({ tool: "move" });
+  await inUi(t, (root) => root.querySelector(".surface").focus());
+  let p0 = await at();
+  await t.page.mouse.wheel(0, 100); await t.wait();
+  check(label + ": inside the page a plain wheel is left to the page", (await at()).w === p0.w);
+  await t.frame.evaluate(() => scrollTo(0, 0)); await t.wait();
+  p0 = await at();
+  const selected = await SEL(t);
+  await t.page.keyboard.down(" "); const cv = await t.rect("[data-manta-canvas]"); await t.drag(cv.x + cv.w - 30, cv.y + 120, cv.x + cv.w + 20 - 40, cv.y + 140);  await t.page.keyboard.up(" ");
+  check(label + ": Space + drag pans, and selects nothing new", Math.abs((await at()).x - p0.x - 10) < 2 && (await SEL(t)) === selected, `${p0.x} -> ${(await at()).x}`);
+  p0 = await at();
+  await t.page.mouse.move(p0.cx, p0.cy); await t.page.keyboard.down("Control"); await t.page.mouse.wheel(0, -240); await t.page.keyboard.up("Control"); await t.wait(200);
+  check(label + ": Ctrl + wheel zooms at the pointer", (await at()).w > p0.w * 1.2 && Math.abs((await at()).cx - p0.cx) < 12);
+  await t.send({ tool: "hand" }); p0 = await at(); await t.drag(600, 300, 570, 300);
+  check(label + ": the hand pans by a drag", Math.abs((await at()).x - p0.x + 30) < 2);
+  await inUi(t, (root) => root.querySelector(".surface").focus());
+  await t.key("Shift+Digit1");
+  check(label + ": Shift + 1 fits everything", await t.frame.evaluate(() => { const s = document.querySelector("[data-manta-canvas]").getBoundingClientRect(); return [...document.querySelectorAll("[data-manta-board]")].every((b) => { const r = b.getBoundingClientRect(); return r.left >= s.left - 1 && r.right <= s.right + 1; }); }));
+  await t.log(); await t.key("Escape");
+  await one(t, label + ": Esc leaves the hand for Move", "tool", ["move", (m) => m.ask === "move"]);
+  // Full size with a tool on: the app's button sends `do`
+  p0 = await at();
+  await t.send({ do: { seq: 1, kind: "full" } }); await t.wait(250);
+  check(label + ": Full size with a tool on fills the window and keeps the toolbar on top", (await t.frame.evaluate(() => { const c = document.querySelector("[data-manta-canvas]").getBoundingClientRect(); return c.width === innerWidth && c.height === innerHeight; })) && (await t.button("move").isVisible()));
+  await t.button("comment").click(); await t.wait();
+  await one(t, label + ": Full size: the toolbar can be pressed", "tool", ["comment", (m) => m.ask === "comment"]);
+  await t.send({ tool: "move" });
+  await pickPart(t, A + ".title"); await t.key("Escape"); await t.key("Escape"); await t.key("Escape");
+  check(label + ": Full size: Esc steps out of the selection and does not leave it", (await SEL(t)) === "" && (await t.frame.evaluate(() => document.querySelector("[data-manta-canvas]").matches(":popover-open"))));
+  const pre = await t.rect(A + ".title"); await t.page.mouse.move(640, 400); await t.page.mouse.wheel(0, 90); await t.wait(200);
+  check(label + ": Full size: a plain wheel pans", (await t.rect(A + ".title")).y < pre.y - 50);
+  await t.send({ do: { seq: 2, kind: "unfull" } }); await t.wait(250);
+  check(label + ": back in the page", await t.frame.evaluate(() => !document.querySelector("[data-manta-canvas]").matches(":popover-open")));
+  // the app undoes everything: an empty list
+  await t.page.evaluate(() => { window.app.changes = []; }); await t.send({ tool: "use" }); await t.wait(400);
+  const back = await snap(t);
+  let i = 0; while (i < orig.length && orig[i] === back[i]) i++;
+  check(label + ": an empty list gives back the delivered page exactly", back === orig, back.slice(i - 100, i + 60) + " | was " + orig.slice(i - 100, i + 60));
+  const go2 = await t.rect(A + ".go"); await t.click(go2.cx, go2.cy);
+  check(label + ": back on Use, the mockup works", (await t.frame.evaluate(() => window.started)) === 2);
+  check(label + ": no console message", t.errors.length === 0, t.errors.join("; "));
+  await t.context.close();
+}
+
+// keyboard.mjs: no pointer, reduced motion
+{
+  const t = await open({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" }, "/example");
+  await t.send({ can: "all", tool: "use" });
+  await t.frame.evaluate(() => window.focus()); await t.page.locator("#f").focus();
+  const order = [];
+  for (let i = 0; i < 24 && order.at(-1) !== "use"; i++) { await t.page.keyboard.press("Tab"); order.push(await t.frame.evaluate(() => (document.activeElement.hasAttribute("data-manta-tools") ? "tools" : document.activeElement.className || document.activeElement.textContent.slice(0, 20)))); if (order.at(-1) === "tools") order[order.length - 1] = await focused(t); }
+  check("keys: Tab reaches the toolbar, and the mockup's own button before it", order.at(-1) === "use" && order.includes("go"), order.join(" > "));
+  check("keys: the toolbar is one Tab stop", (await inUi(t, (root) => [...root.querySelector("[aria-label=Tools]").querySelectorAll("button")].filter((b) => b.tabIndex === 0).length)) === 1 || (await inUi(t, () => "focusGroup" in HTMLElement.prototype)));
+  check("keys: focus is visible on a tool", await inUi(t, (root) => { const c = getComputedStyle(root.activeElement); return c.outlineStyle !== "none" && parseFloat(c.outlineWidth) >= 2; }));
+  check("keys: a tool's name shows on keyboard focus", (await inUi(t, (root) => getComputedStyle(root.activeElement, "::after").opacity)) === "1");
+  await t.key("ArrowRight"); check("keys: arrows walk the toolbar without switching tools", (await focused(t)) === "move" && (await t.page.evaluate(() => window.app.tool)) === "use", await focused(t));
+  await t.key("End"); const last = await focused(t); await t.key("Home");
+  check("keys: Home and End jump to its ends", last === "draw" && (await focused(t)) === "use", last);
+  await t.key("ArrowRight"); await t.key("Enter");
+  check("keys: Enter turns Move on and hands the keys to the canvas", (await t.page.evaluate(() => window.app.tool)) === "move" && (await focused(t)) === "surface", await focused(t));
+  check("keys: focus is visible on the canvas", await inUi(t, (root) => getComputedStyle(root.querySelector(".glass")).outlineStyle !== "none"));
+  const chain = [];
+  // two boxes go by the same word, so what is selected is told apart by where it is
+  const spot = async () => (await SEL(t)) + " " + (await inUi(t, (root) => root.querySelector(".sel").getAttribute("style")));
+  for (const k of ["Enter", "Enter", "Tab", "Shift+Tab"]) { await t.key(k); chain.push(await spot()); }
+  check("keys: Enter selects the first board, Enter goes in, Tab and Shift + Tab walk", new Set(chain).size === 3 && chain[1] === chain[3] && (await focused(t)) === "surface", chain.join(" > "));
+  await t.key("Tab"); await t.key("Enter"); await t.key("Tab"); await t.key("Tab");
+  check("keys: in again and across, to the button", (await SEL(t)).includes("Start a sandbox"), await SEL(t));
+  check("keys: a screen reader hears what is selected", /Start a sandbox.* selected, \d+ by 36/.test(await ui(t, ".vh").textContent()), await ui(t, ".vh").textContent());
+  await t.log();
+  await t.key("ArrowUp");
+  check("keys: an arrow moves it one place, and says where", /is now in .*after/.test(await ui(t, ".status").textContent()) && (await SEL(t)).includes("Start a sandbox"), await ui(t, ".status").textContent());
+  await t.log(); await t.key("Control+z");
+  await one(t, "keys: Ctrl + Z asks for undo", "step", ["undo", (m) => m === "undo"]);
+  await t.key("Control+Shift+z");
+  await one(t, "keys: Ctrl + Shift + Z asks for redo", "step", ["redo", (m) => m === "redo"]);
+  await t.page.evaluate(() => { window.app.changes = []; }); await t.send();
+  await t.key("Control+ArrowLeft"); await t.key("Control+Shift+ArrowLeft");
+  check("keys: Ctrl + arrows resize by 1 px, by 10 with Shift", /^279 × 36$/.test(await ui(t, ".ssize").textContent()), await ui(t, ".ssize").textContent());
+  await t.log();
+  await t.key("Enter");
+  check("keys: Enter on a text edits it; the mockup's button is not pressed", (await t.frame.evaluate(() => document.activeElement.isContentEditable && !window.started)));
+  await t.key("Control+a"); await t.page.keyboard.type("Go v2"); await t.key("Control+z");
+  check("keys: Ctrl + Z while typing undoes typing, not the page", (await t.log()).length === 0 && (await t.frame.evaluate(() => !!document.querySelector("[contenteditable]"))));
+  await t.key("Control+a"); await t.page.keyboard.type("Go"); await t.key("Enter");
+  check("keys: Enter keeps the text and the selection", (await t.frame.locator(A + ".go").textContent()) === "Go" && (await focused(t)) === "surface" && (await SEL(t)) !== "", await focused(t));
+  await t.key("Enter"); await t.page.keyboard.type("Nope"); await t.key("Escape");
+  check("keys: Esc leaves a text and keeps what was typed", (await t.frame.locator(A + ".go").textContent()) === "Nope" && (await SEL(t)) !== "");
+  await t.log(); await t.key("c");
+  await one(t, "keys: C on a selection asks for its comment", "note", ["on it", (m) => !!m.target]);
+  await t.key("Shift+Enter"); await t.key("Enter"); await t.key("Tab");
+  check("keys: Shift + Enter goes to the parent", (await SEL(t)) !== "", await SEL(t));
+  await t.key("Delete");
+  check("keys: Delete removes it from the preview", (await t.frame.evaluate((s) => document.querySelector(s).getClientRects().length, A + ".rows")) === 0, await SEL(t));
+  await t.key("Enter"); await t.key("Enter");
+  const deep = await SEL(t); await t.key("Escape"); const up1 = await SEL(t); await t.key("Escape");
+  check("keys: Esc steps out one level at a time, then to nothing", !!deep && !!up1 && deep !== up1 && (await SEL(t)) === "", [deep, up1, await SEL(t)].join(" > "));
+  await t.key("t"); await t.key("Escape");
+  check("keys: Esc on another tool goes back to Move", (await t.page.evaluate(() => window.app.tool)) === "move");
+  check("keys: reduced motion: no animation left running", (await t.frame.evaluate(() => document.getAnimations().length)) === 0);
+  await t.log(); await t.frame.locator("#mbar button").first().click(); await t.page.keyboard.press("v"); await t.page.keyboard.press("h");
+  check("keys: letters do nothing when the canvas does not have focus", (await t.log()).length === 0);
+  // Esc with the app's notes open: the gesture, then the selection, then the app
+  await t.frame.evaluate(() => {});
+  await t.send({ tool: "move" });
+  await t.page.evaluate(() => document.getElementById("f").contentWindow.postMessage({ mantaPins: { mode: false, show: true, marks: [], views: [] } }, "*"));
+  await pickPart(t, A + ".title");
+  await t.log();
+  const ladder = [await SEL(t)];
+  for (let i = 0; i < 6 && ladder.at(-1) !== ""; i++) { await t.key("Escape"); ladder.push(await SEL(t)); }
+  check("keys: with the notes open, Esc still steps out of the selection", ladder.at(-1) === "" && ladder.length > 2 && !(await t.log()).some((m) => m.esc), ladder.join(" > "));
+  await t.key("Escape");
+  await one(t, "keys: then Esc is the app's", "esc");
+  const bn = await t.rect(A.trim());
+  await t.click(bn.x + 24, bn.y - 14);
+  check("keys: a board's name selects the board and gives the canvas the keys", (await SEL(t)) !== "" && (await focused(t)) === "surface", (await SEL(t)) + " / " + (await focused(t)));
+  await t.key("Escape");
+  check("keys: and Esc deselects it", (await SEL(t)) === "", await SEL(t));
+  check("keys: no console message", t.errors.length === 0, t.errors.join("; "));
   await t.context.close();
 }
 

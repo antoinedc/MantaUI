@@ -49,6 +49,7 @@ export function toolsKit(window, document, parent, canvas) {
   var gesture = null;
   var edit = null;
   var outside = false;
+  var wantKeys = false; // Move was chosen by keyboard: the canvas takes the keys once the app has turned it on
   var swallow = false;
   var lastPointer = "mouse";
   var statusTimer = 0;
@@ -95,6 +96,8 @@ export function toolsKit(window, document, parent, canvas) {
     for (var n = el.firstChild; n; n = n.nextSibling) if (n.nodeType === 1) return false;
     return true;
   }
+  /** A board goes by its own name. */
+  function nameOf(el) { return isBoard(el) ? el.getAttribute("data-manta-board").trim().slice(0, 40) : deps.locate.nameOf(el); }
   function words(s) { return String(s).replace(/\s+/g, " ").trim(); }
   function movable(el) { return !isBoard(el) || deps.parts.siblings(el).length > 1; }
 
@@ -247,7 +250,7 @@ export function toolsKit(window, document, parent, canvas) {
     change(el, { place: set }, s);
     slide(was);
     var thin = el.offsetWidth < 8 ? "width" : el.offsetHeight < 4 ? "height" : "";
-    status("Moved. " + deps.locate.nameOf(el) + " is now " + placeText(el) + ". " + (thin ? "The layout gives it no " + thin + " there, so it can’t be seen: resize it, or move it again."
+    status("Moved. " + nameOf(el) + " is now " + placeText(el) + ". " + (thin ? "The layout gives it no " + thin + " there, so it can’t be seen: resize it, or move it again."
       : set && set.stuck ? "The layout decides the place here, so nothing moved on screen. Send still asks for it." : "The rest of the layout followed."));
   }
   function setText(el, value, from, was, known) {
@@ -276,7 +279,7 @@ export function toolsKit(window, document, parent, canvas) {
     var el = sel.el;
     if (!change(el, { gone: true })) return;
     select(null);
-    status("Deleted. " + deps.locate.nameOf(el) + " is out of your preview. Undo brings it back; Send asks the agent to remove it.");
+    status("Deleted. " + nameOf(el) + " is out of your preview. Undo brings it back; Send asks the agent to remove it.");
   }
   function mark(board, kind, pts) {
     var target = deps.locate.describe(board);
@@ -319,7 +322,7 @@ export function toolsKit(window, document, parent, canvas) {
 
   // ---- text, edited in place on the element itself
   function startEdit(el) {
-    if (!textOnly(el)) return status(deps.locate.nameOf(el) + " is more than one piece of text. Go one level in, or leave a comment.");
+    if (!textOnly(el)) return status(nameOf(el) + " is more than one piece of text. Go one level in, or leave a comment.");
     var s = subject(el);
     if (!s) return;
     if (effective() === "move") select(el);
@@ -366,7 +369,7 @@ export function toolsKit(window, document, parent, canvas) {
   function select(el) {
     sel = el ? { el: el } : null;
     hovered = null;
-    if (el) announce(deps.locate.nameOf(el) + " selected, " + el.offsetWidth + " by " + el.offsetHeight);
+    if (el) announce(nameOf(el) + " selected, " + el.offsetWidth + " by " + el.offsetHeight);
     draw();
   }
   function goIn(x, y) {
@@ -412,8 +415,10 @@ export function toolsKit(window, document, parent, canvas) {
   }
   function actName(board, x, y) {
     var t = effective();
-    if (t === "move") select(board);
-    else if (t === "comment") comment(board, x, y);
+    if (t === "move") {
+      ui.surface.focus({ preventScroll: true }); // the press was on the name: the keys (Esc, arrows, Delete) are the canvas's
+      select(board);
+    } else if (t === "comment") comment(board, x, y);
   }
 
   // ---- our own pieces
@@ -635,7 +640,7 @@ export function toolsKit(window, document, parent, canvas) {
     if (edit) ui.sel.style.pointerEvents = "none";
     if (!on2 || edit) ui.ssize.hidden = true;
     if (!on2) return;
-    var name = deps.locate.nameOf(node);
+    var name = nameOf(node);
     ui.sname.textContent = name;
     at(ui.sname, r.left, r.top - 19);
     var size = editsOf(node).size;
@@ -701,14 +706,19 @@ export function toolsKit(window, document, parent, canvas) {
   }
   function within(r, x, y) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; }
 
+  /** Give an element its `style` attribute back. (Read first: the browser brings it up to date only then, and removing it unread leaves `style=""`.) */
+  function restyle(el, value) {
+    el.getAttribute("style");
+    if (value === null) el.removeAttribute("style");
+    else el.setAttribute("style", value);
+  }
   function cancel() {
     var g = gesture;
     gesture = null;
     if (!g) return;
     live = null;
     if (g.kind === "move" && g.started) {
-      if (g.style === null) g.el.removeAttribute("style");
-      else g.el.setAttribute("style", g.style);
+      restyle(g.el, g.style);
       deps.layer.resume();
     }
     apply();
@@ -813,8 +823,7 @@ export function toolsKit(window, document, parent, canvas) {
         else apply();
       } else if (g.kind === "drawing") moveDrawing(g.draw, g.dx, g.dy);
       else {
-        if (g.style === null) g.el.removeAttribute("style");
-        else g.el.setAttribute("style", g.style);
+        restyle(g.el, g.style);
         deps.layer.resume();
         apply();
         move(g.el, g.slot);
@@ -914,14 +923,14 @@ export function toolsKit(window, document, parent, canvas) {
       if (movable(picked)) move(picked, deps.parts.step(picked, arrow[0] + arrow[1]));
     }
   }
-  /** One step out at a time: a drag, the app's notes, the selection, the tool. */
+  /** One step out at a time: a gesture (typing is handled where it happens), the selection, the app's notes, the tool. */
   function escape(e) {
     var t = effective();
     if (gesture) { e.preventDefault(); return cancel(); }
+    if (sel) { e.preventDefault(); return select((sel.el && deps.parts.up(sel.el)) || null); }
     if (deps.pins.open()) { e.preventDefault(); if (!e.repeat) say({ esc: true }); return; }
     if (t === "use") return;
     e.preventDefault();
-    if (sel) return select((sel.el && deps.parts.up(sel.el)) || null);
     if (t !== "move") ask("move");
   }
 
@@ -980,7 +989,8 @@ export function toolsKit(window, document, parent, canvas) {
       case "click":
         if (button) {
           // chosen by keyboard: the keys now belong to the canvas
-          if (e.detail === 0 && button.getAttribute("data-tool") === "move" && effective() === "move") ui.surface.focus({ preventScroll: true });
+          wantKeys = e.detail === 0 && button.getAttribute("data-tool") === "move";
+          if (wantKeys && effective() === "move") ui.surface.focus({ preventScroll: true });
           return ask(button.getAttribute("data-tool"));
         }
         if (effective() === "use" || !node || node.closest(".dock") || node.getAttribute("data-h")) return;
@@ -1035,6 +1045,12 @@ export function toolsKit(window, document, parent, canvas) {
       if (fresh) { sel = { draw: fresh.key }; selectNewDraw = null; }
     }
     draw();
+    // (the canvas can take the focus only once it is drawn)
+    if (host && wantKeys && now === "move") {
+      wantKeys = false;
+      place(); // now, not at the next frame
+      ui.surface.focus({ preventScroll: true });
+    }
   }
   function close() {
     if (!host) return;
