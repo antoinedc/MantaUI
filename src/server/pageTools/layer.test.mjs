@@ -217,3 +217,44 @@ test("pause stops watching until resume; clear takes everything back", async () 
   await f.frames();
   assert.equal(p.style.width, "");
 });
+
+test("a panel moved into an area, a card moved from that area into the panel, the area redrawn: undo leaves one of each", async () => {
+  const AREA = `<div id="card">card</div>`;
+  const f = boot(`<div data-manta-board="A"><aside><div id="filters"><b>Filters</b></div></aside><main>${AREA}</main></div>`);
+  const filters = f.$("#filters");
+  const card = f.$("#card");
+  f.layer.apply([
+    change(f.locate.describe(filters), place(f, filters, f.$("main"), null, 1), "a"),
+    change(f.locate.describe(card), place(f, card, filters, null, 2), "b"),
+  ]);
+  f.$("main").innerHTML = AREA;
+  await f.frames();
+  f.layer.apply([]);
+  assert.equal(f.$("main").innerHTML, AREA);
+  assert.equal(f.$("aside").innerHTML, `<div id="filters"><b>Filters</b></div>`);
+});
+
+test("a field in a moved element keeps the focus and the caret through every pass", async () => {
+  const f = boot(`<div data-manta-board="A"><div id="panel"><input id="q" value="hello"><div contenteditable="true" id="e">words</div></div><div id="to"></div></div>`);
+  const input = f.$("#q");
+  const move = change(f.locate.describe(f.$("#panel")), place(f, f.$("#panel"), f.$("#to"), null));
+  input.focus();
+  input.setSelectionRange(2, 4);
+  const at = () => [f.document.activeElement.id, input.selectionStart, input.selectionEnd];
+  f.layer.apply([move]);
+  assert.deepEqual(at(), ["q", 2, 4], "applying");
+  f.$("h1, #to").append(f.document.createElement("i"));
+  await f.frames();
+  assert.deepEqual(at(), ["q", 2, 4], "a pass the page caused");
+  f.locate.describe(f.$("#e"));
+  assert.deepEqual(at(), ["q", 2, 4], "describing");
+  f.layer.apply([]);
+  assert.deepEqual(at(), ["q", 2, 4], "undoing");
+  const edit = f.$("#e");
+  edit.tabIndex = 0;
+  edit.focus();
+  f.window.getSelection().setBaseAndExtent(edit.firstChild, 1, edit.firstChild, 3);
+  f.layer.apply([move]);
+  assert.equal(f.document.activeElement, edit);
+  assert.equal(String(f.window.getSelection()), "or");
+});

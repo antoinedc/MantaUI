@@ -73,3 +73,26 @@ test("placeOf keeps the slot, the order of the container and words for the perso
   assert.equal(p.words, "in List, after Row “one”");
   assert.equal(f.parts.placeOf(f.$("#r1")).words, "first in List, before Row “two”");
 });
+
+test("a wrapper that only fills its board is passed over, and places are inside it", () => {
+  const f = boot(`<div data-manta-board="A" id="a" data-box="0 0 300 300"><div id="fill" data-box="0 0 300 300">
+    <h2 data-box="0 0 300 40">Title</h2><p id="p" data-box="0 50 300 40">text</p><p id="q" data-box="0 100 300 40">more</p></div></div>`);
+  assert.equal(id(f.parts.pick(5, 60, false)), "p", "the first click lands on something useful");
+  assert.deepEqual(f.parts.down(f.$("#a")).map(id), ["h2", "p", "q"]);
+  assert.equal(id(f.parts.up(f.$("#p"))), "a");
+  const s = f.parts.slotAt(20, 250, f.$("#p"));
+  assert.deepEqual([id(s.p), id(s.b)], ["fill", null], "empty space of the wrapper is inside it");
+  assert.equal(f.parts.step(f.$("h2"), -1), null, "nothing to step out to");
+});
+
+test("a grid whose first item fills its row: a drop between two cards below lands between them", () => {
+  const f = boot(`<div data-manta-board="A" data-box="0 0 300 300"><div id="grid" data-box="0 0 300 140">
+    <div id="hero" data-box="0 0 300 40">hero</div><div id="c1" data-box="0 50 145 40">one</div><div id="c2" data-box="155 50 145 40">two</div></div>
+    <p id="p" data-box="0 200 300 40">text</p></div>`);
+  const at = (x, y) => {
+    const s = f.parts.slotAt(x, y, f.$("#p"));
+    return s && [id(s.p), id(s.b), s.ax];
+  };
+  assert.deepEqual(at(150, 70), ["grid", "c2", "x"]);
+  assert.deepEqual(at(250, 10), ["grid", "hero", "y"], "a full row is before or after by its middle, not its side");
+});

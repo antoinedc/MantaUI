@@ -86,7 +86,7 @@ export function layerKit(window, document, locate) {
     var carried = writes.some(function (o) { return o.kind === "move" && o.el.contains(w.from); });
     if (w.left.parentNode !== w.from || (!w.left.isConnected && !carried)) {
       // where it came from was drawn again, with its own copy: ours is left over
-      if (el.parentNode === w.to && el.isConnected) w.to.removeChild(el);
+      if (el.parentNode === w.to) w.to.removeChild(el);
     } else if (el.parentNode === w.to || redrawn) w.from.insertBefore(el, w.left);
     if (w.left.parentNode) w.left.parentNode.removeChild(w.left);
     if (w.came.parentNode) w.came.parentNode.removeChild(w.came);
@@ -142,6 +142,22 @@ export function layerKit(window, document, locate) {
     return found.map(function (f) { return { key: f.key, el: f.el }; });
   }
 
+  /** Writing takes a moved element out of the page for a moment, and with it the focus and the caret inside it: answers what puts them back. */
+  function holdFocus() {
+    var el = document.activeElement;
+    if (!el || el === document.body) return function () {};
+    var caret = typeof el.selectionStart === "number" ? [el.selectionStart, el.selectionEnd, el.selectionDirection] : null;
+    var sel = window.getSelection();
+    var range = !caret && sel.anchorNode && el.contains(sel.anchorNode) ? [sel.anchorNode, sel.anchorOffset, sel.focusNode, sel.focusOffset] : null;
+    function within(node, offset) { return Math.min(offset, node.nodeType === 3 ? node.length : node.childNodes.length); }
+    return function () {
+      if (document.activeElement === el || !el.isConnected) return;
+      el.focus({ preventScroll: true });
+      if (caret) el.setSelectionRange(caret[0], caret[1], caret[2]);
+      else if (range && range[0].isConnected && range[2].isConnected) sel.setBaseAndExtent(range[0], within(range[0], range[1]), range[2], within(range[2], range[3]));
+    };
+  }
+
   /**
    * Moving an element out of a scrolling box, even to put it straight back, moves that box's scroll: what the person was looking at stays put.
    * A preview that is shorter can force a box up (`short`): it goes back once the preview allows, unless the person has scrolled since.
@@ -153,9 +169,11 @@ export function layerKit(window, document, locate) {
     for (var i = 0; i < list.length; i++) if (list[i].scrollTop || list[i].scrollLeft) want.set(list[i], [list[i].scrollTop, list[i].scrollLeft]);
     short.forEach(function (s, el) { if (el.scrollTop === s.left[0] && el.scrollLeft === s.left[1]) want.set(el, s.was); });
     short.clear();
+    var refocus = holdFocus();
     try {
       return fn();
     } finally {
+      refocus();
       want.forEach(function (to, el) {
         // assigned even when it still reads the same: the browser's scroll anchoring moves it at the next frame unless a scroll was asked for
         el.scrollTop = to[0];

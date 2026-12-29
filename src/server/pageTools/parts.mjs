@@ -22,10 +22,19 @@ export function partsKit(window, document, locate) {
     var b = rect(el.children[0]);
     return Math.abs(a.left - b.left) <= 1 && Math.abs(a.top - b.top) <= 1 && Math.abs(a.right - b.right) <= 1 && Math.abs(a.bottom - b.bottom) <= 1;
   }
+  /** A box that only wraps its whole board, however many it holds: passed over like a wrapper (spec 7.2). */
+  function filler(el) {
+    if (isBoard(el) || svg(el) || !el.children.length || !el.parentElement) return false;
+    for (var n = el.firstChild; n; n = n.nextSibling) if (n.nodeType === 3 && n.data.trim()) return false;
+    var a = rect(el);
+    var b = rect(boardOf(el));
+    return Math.abs(a.left - b.left) <= 1 && Math.abs(a.top - b.top) <= 1 && Math.abs(a.right - b.right) <= 1 && Math.abs(a.bottom - b.bottom) <= 1;
+  }
+  function passed(el) { return wrapper(el) || filler(el); }
   function isPart(el) {
     if (!el || el.nodeType !== 1 || LEFT_OUT.test(el.localName) || !boardOf(el)) return false;
     if (el.parentElement && el.parentElement.closest("svg")) return false;
-    return showing(el) && !wrapper(el);
+    return showing(el) && !passed(el);
   }
 
   /** The parts directly inside `el`. */
@@ -34,7 +43,7 @@ export function partsKit(window, document, locate) {
     if (svg(el)) return out;
     elements(el).forEach(function (c) {
       if (isPart(c)) out.push(c);
-      else if (!LEFT_OUT.test(c.localName) && showing(c) && wrapper(c)) out = out.concat(down(c));
+      else if (!LEFT_OUT.test(c.localName) && showing(c) && passed(c)) out = out.concat(down(c));
     });
     return out;
   }
@@ -89,10 +98,17 @@ export function partsKit(window, document, locate) {
     for (var n = el.nextElementSibling; n; n = n.nextElementSibling) if (!LEFT_OUT.test(n.localName)) return n;
     return null;
   }
-  /** Side by side ("x") or one under the other ("y"). */
+  /** Whether two stand on one line, side by side. */
+  function beside(a, b) {
+    var p = rect(a);
+    var q = rect(b);
+    return (q.left >= p.right - 1 || p.left >= q.right - 1) && q.top < p.bottom - 1 && p.top < q.bottom - 1;
+  }
+  function lined(k, list) { return !!k && list.some(function (o) { return o !== k && beside(k, o); }); }
+  /** Side by side ("x") or one under the other ("y"): "x" when any two neighbours share a line (a grid may start with an item that fills a row). */
   function axis(p) {
     var c = items(p);
-    if (c.length > 1) return rect(c[1]).left >= rect(c[0]).right - 1 ? "x" : "y";
+    if (c.length > 1) return c.some(function (k, i) { return i && beside(c[i - 1], k); }) ? "x" : "y";
     var s = window.getComputedStyle(p);
     return s.display.indexOf("flex") >= 0 && s.flexDirection.indexOf("row") === 0 ? "x" : "y";
   }
@@ -118,11 +134,14 @@ export function partsKit(window, document, locate) {
       if (!t) return null;
       p = holds(t) ? t : unit(t).parentElement;
       while (p !== board && (wrapper(p) || peer(p, el))) p = p.parentElement;
+      // the empty room of a box that fills the board is in that box, not beside it
+      for (var only = items(p); only.length === 1 && filler(only[0]); only = items(p)) p = only[0];
       // near the edge of a container the place is beside it; where edges lie on each other, each step out needs the pointer twice as close (8, 4, 2 px)
-      for (var zone = 8; p !== board; zone /= 2) {
+      for (var zone = 8; p !== board && !filler(p); zone /= 2) {
         var r = rect(p);
         var outer = unit(p).parentElement;
-        var a = axis(outer) === "x" ? [x, r.left, r.right] : [y, r.top, r.bottom];
+        var around = items(outer);
+        var a = (around.length > 1 ? lined(unit(p), around) : axis(outer) === "x") ? [x, r.left, r.right] : [y, r.top, r.bottom];
         var z = Math.min(zone, (a[2] - a[1]) / 4);
         if (a[0] - a[1] < z || a[2] - a[0] < z) p = outer;
         else break;
@@ -136,7 +155,8 @@ export function partsKit(window, document, locate) {
     var i = 0;
     for (; i < list.length; i++) {
       var q = rect(list[i]);
-      if (wraps ? y < q.top || (y < q.bottom && x < q.left + q.width / 2) : ax === "x" ? x < q.left + q.width / 2 : y < q.top + q.height / 2) break;
+      // among lines, one that has its line to itself is before or after by its middle height
+      if (wraps ? (lined(list[i], list) ? y < q.top || (y < q.bottom && x < q.left + q.width / 2) : y < q.top + q.height / 2) : ax === "x" ? x < q.left + q.width / 2 : y < q.top + q.height / 2) break;
     }
     var next = list[i] || null;
     var b = next;
@@ -144,6 +164,8 @@ export function partsKit(window, document, locate) {
       b = follows(list[list.length - 1]);
       if (b === u) b = follows(u);
     }
+    // the line drawn for the place: upright between two on one line
+    if (wraps) ax = lined(next || list[list.length - 1], list) ? "x" : "y";
     var out = { p: p, b: b, ax: ax, prev: (next ? list[i - 1] : list[list.length - 1]) || null, next: next };
     return out;
   }
@@ -155,7 +177,7 @@ export function partsKit(window, document, locate) {
     var board = isBoard(el);
     var list = items(p);
     var i = list.indexOf(u);
-    var out = !board && !isBoard(p) ? unit(p) : null;
+    var out = !board && !isBoard(p) && !filler(p) ? unit(p) : null;
     function into(c) { var real = inner(c); return !board && holds(real) && !peer(real, el) ? real : null; }
     var k = list[i + (dir < 0 ? -1 : 1)];
     var slot;
