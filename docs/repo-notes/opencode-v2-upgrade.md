@@ -111,17 +111,13 @@ to be bounded instead of fast:
   `time_created` index and stops at a deadline. A reader that runs out of budget
   returns the NEWEST part of the answer plus how to continue (`truncated:true`,
   a resume cursor) — never nothing, never a hang. Callers: ⌘F search
-  (`truncated`), `box_read`'s `search_messages`, the search-index sweep, endpoint stats.
+  (`truncated`), `box_read`'s `search_messages`, the search-index sweep.
 - The model ledger cache holds a HORIZON, not the whole history: a read loads
   the recent 48 h first, publishes it, then steps down through 7 d / 14 d / 30 d
   / target (each tier published), reading only the gap. It leans on
   `session.time_updated >= newest message` (measured: lag ≤ 300 ms; skipped
   sessions get a 10-minute slack). Cold wide reads: all-history 120 s in the
   worker (was 5-7 min of main-thread page queries).
-- `endpointSummary` is stale-while-revalidate: a fresh reading (≥ 60 s, longer
-  after a slow scan) is returned as-is, a stale one (≤ 1 h) is returned while ONE
-  background refresh runs, and with nothing cached a caller waits ≤ 8 s then gets
-  `{supported:false}` while the scan fills the memo.
 - When adding a reader: if its SQL cannot be answered from an index within ~100 ms
   on a 34 GB DB, it belongs in `dbTasks` behind a time budget — measure it against
   the real DB read-only first (`EXPLAIN QUERY PLAN`, and a throwaway process).

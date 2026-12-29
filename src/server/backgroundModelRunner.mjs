@@ -12,12 +12,10 @@ import { statePath } from "../shared/paths.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { createJsonStore, patchStore } from "./storeKit.mjs";
 import { listRoutableModels } from "./opencode.mjs";
-import { buildRoutingServices } from "./routingServices.mjs";
-import { lookupModel, matchModel, allModels } from "./modelCatalog.mjs";
 import { chooseHiddenModel } from "./hiddenWorkModel.mjs";
 import { safeSummaryCode, runFailureClass, canFailover } from "./runOutcome.mjs";
 import { endpointKey } from "../shared/endpointKey.mjs";
-import { modelUsability } from "../shared/modelUsability.mjs";
+import { modelUsability, accountsFromSnapshots, healthFor, endpointHealthFor } from "../shared/modelUsability.mjs";
 
 // ---------------------------------------------------------------------------
 // Task classes (§12.3) — a literal table in code. NEVER a model id.
@@ -212,7 +210,7 @@ async function activeRemove(sid, { activeStore }) {
  * @param {Function} [a.deps.onOperation]  async ({phase: "attempt"|"outcome", operation, taskClass, code, reason?}) => void —
  *   an observer of every model attempt and its outcome; failures of it never affect the run (default: none)
  * @param {Function} [a.deps.resolveModel]  async ({taskClass,tier,meta,configGet}) -> model|null
- * @param {Function} [a.deps.configGet]  async () -> AppConfig (for model routing)
+ * @param {Function} [a.deps.configGet]  async () -> AppConfig
  * @param {Function} [a.deps.validate]  async (result) => bool — structured-output check; triggers the cascade
  * @param {{take: Function, remainingMs: Function}} [a.deps.dispatchGate]  a caller's allowance for a batch of runs: `take()` → `{ok}|{ok:false, reason}` is asked right
  *   before EVERY model dispatch (the failover and the tier escalation included) and a refusal ends the run `{ok:false, code:"allowance", reason}` with no model
@@ -505,31 +503,22 @@ async function runOnce({ taskClass, meta, tier, context, directory, deps, operat
 }
 
 // ---------------------------------------------------------------------------
-// Model resolution (productions default — the existing catalog/router path).
+// Model resolution (the production default: the hidden-work rule).
 // ---------------------------------------------------------------------------
 
-// BET-1535 (W0): the routing readers the composition root (index.mjs) registers
-// once — the SAME live readers it wires into delegate's startJob and rpc's
-// routing:choose (provider health working state, usage snapshots, the DB-backed
-// endpoint ledger, the optimizer pacing state). Defaults stay null → the
-// services build degrades exactly as before, so a module that never registers
-// (or a test) keeps today's absent-context behaviour. Reuses the ONE
-// buildRoutingServices assembly — no second reader wiring. Shape contracts are
-// enforced at consume time: `snapshots` through readSnapshotsForRouting (the
-// services build only reads arrays), the others as registered.
+// The live readers the composition root (index.mjs) registers once: what hidden-work resolution and the
+// "which of these can run now" answer read. Defaults stay null, so a module that never registers (or a test)
+// reads nothing as excluded. Shape contracts are enforced at consume time: `snapshots` through readSnapshots.
 const defaultResolveReaders = {
   providerHealthState: null,
-  // W4/BET-1536: the endpoint register's routing snapshot + the engine
-  // itself (the W8 last-resort probe + self-doubt alarm in
-  // defaultResolveModel). Null → routing runs with no endpoint-health
-  // context and no recovery hook, exactly as before S4.
+  // W4/BET-1536: the endpoint register's snapshot + the engine itself (the W8
+  // last-resort probe + self-doubt alarm in defaultResolveModel). Null → no
+  // endpoint-health context and no recovery hook.
   endpointHealthSnapshot: null,
   endpointHealth: null,
   // () => Promise<{order, candidates}> — providerOrder.mjs `inputs`: what the hidden-work rule reads.
   hiddenWorkInputs: null,
   snapshots: null,
-  endpointSummary: null,
-  pacing: null,
 };
 
 export function setDefaultResolveReaders(readers = {}) {
@@ -539,21 +528,15 @@ export function setDefaultResolveReaders(readers = {}) {
 }
 
 /**
- * BET-1535 (W0): normalize the registered snapshots reader into the ARRAY
- * buildRoutingServices consumes. `buildRoutingServices` reads `deps.snapshots`
- * only through `Array.isArray(...)` guards (and `accountsFromSnapshots`
- * likewise), so a function-valued reader reads as ABSENT — the exact inert
- * wiring this fix closes. delegate's own wiring calls its reader first
- * (`quota = listSnapshots()`); this helper gives the registration the same
- * contract. A reader that rejects, or resolves to a non-array, degrades to an
- * empty array — never an exception, never a silent no-op.
+ * BET-1535 (W0): the registered snapshots reader as the ARRAY the usability check reads: a function-valued reader
+ * passed on unread would read as absent. A reader that rejects, or resolves to a non-array, degrades to an empty
+ * array — never an exception.
  *
- * @param {Function|Array|null|undefined} reader — the registered `snapshots`
- *   entry: either the live reader function (called once per resolution) or an
- *   already-resolved array (passthrough).
- * @returns {Promise<Array<object>>} usage snapshots for the services build
+ * @param {Function|Array|null|undefined} reader — the registered `snapshots` entry: the live reader function
+ *   (called once per read) or an already-resolved array.
+ * @returns {Promise<Array<object>>} usage snapshots
  */
-export async function readSnapshotsForRouting(reader) {
+export async function readSnapshots(reader) {
   if (typeof reader === "function") {
     try {
       const out = (await reader()) ?? [];
@@ -755,10 +738,10 @@ export function startEphemeralReaper(deps) {
 // Usable models (2026-09-25 audit). A background turn that goes out with NO
 // model falls back to an agent's default — which once sat on an exhausted plan
 // for 11 hours while the usage poller already knew. These helpers answer "which
-// of these can take a turn right now?" from the SAME live readers the router uses.
+// of these can take a turn right now?" from the registered live readers.
 // ---------------------------------------------------------------------------
 
-export async function buildLiveRouting(configGet, nowMs) {
+async function liveUsability(configGet, listModels) {
   let cfg = {};
   if (typeof configGet === "function") {
     try {
@@ -769,26 +752,18 @@ export async function buildLiveRouting(configGet, nowMs) {
   }
   let catalog = [];
   try {
-    catalog = (await listRoutableModels("sub", cfg)) ?? [];
+    catalog = (await listRoutableModels("sub", cfg, listModels)) ?? [];
   } catch {
     catalog = [];
   }
-  const quota = await readSnapshotsForRouting(defaultResolveReaders.snapshots);
-  let services = {};
-  try {
-    services = (await buildRoutingServices(cfg, {
-      catalogIndex: { lookupModel, matchModel, allModels },
-      endpoints: catalog,
-      snapshots: quota,
-      providerHealthState: defaultResolveReaders.providerHealthState,
-      endpointHealthSnapshot: defaultResolveReaders.endpointHealthSnapshot,
-      endpointSummary: defaultResolveReaders.endpointSummary,
-      pacing: defaultResolveReaders.pacing,
-    }, nowMs)) ?? {};
-  } catch {
-    services = {};
-  }
-  return { cfg, catalog, services };
+  const snapshots = await readSnapshots(defaultResolveReaders.snapshots);
+  const providerIDs = [...catalog.map((m) => m?.providerID), ...snapshots.flatMap((s) => s?.providerIDs ?? [])];
+  const services = {
+    accounts: accountsFromSnapshots(snapshots),
+    health: healthFor(providerIDs, defaultResolveReaders.providerHealthState),
+    endpointHealth: endpointHealthFor(catalog, defaultResolveReaders.endpointHealthSnapshot),
+  };
+  return { catalog, services };
 }
 
 export function parseModelRef(ref) {
@@ -804,10 +779,11 @@ export function parseModelRef(ref) {
 /**
  * Usability of each candidate right now. `candidates` = "provider/model"
  * strings or {providerID, modelID}; omitted → the whole routable catalogue.
+ * `listModels` replaces the live model list (tests).
  * Each row: { model, usable, reason, resetsAt } (resetsAt epoch ms or null).
  */
-export async function usableModelsNow({ candidates, configGet, nowMs = Date.now(), live } = {}) {
-  const { catalog, services } = live ?? (await buildLiveRouting(configGet, nowMs));
+export async function usableModelsNow({ candidates, configGet, nowMs = Date.now(), live, listModels } = {}) {
+  const { catalog, services } = live ?? (await liveUsability(configGet, listModels));
   const list = Array.isArray(candidates) && candidates.length > 0
     ? candidates.map(parseModelRef).filter(Boolean).map((c) =>
       catalog.find((m) => m?.providerID === c.providerID && m?.id === c.id) ?? c)

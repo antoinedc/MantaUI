@@ -287,31 +287,9 @@ export type AppConfig = {
   boxTimeZone?: string | null;
   // ----- Manta Optimizer (BET-1342 / Phase 2) -----
   // Master switch for the optimizer. DEFAULT FALSE. Opt-in: with it OFF the
-  // optimizer changes nothing. It does NOT gate Automatic Manta Routing —
-  // routing is gated per-conversation by the composer's model picker
-  // (modelRouting.preset stays pinned at "balanced" regardless of this flag).
+  // optimizer changes nothing.
   // The switch being ON changes NO behaviour until the actuation stages land.
   optimizerEnabled?: boolean;
-  // ----- Model routing (BET-1215) -----
-  // Manta picks the model for a conversation while Auto is on (the per-session
-  // gate). Config carries the balance dial; the Auto on/off switch is the
-  // composer's model picker, never this block.
-  modelRouting?: {
-    // Three-way balance dial. Default "balanced".
-    preset: "economy" | "balanced" | "performance";
-    // Per-agent tier override (config-only — no UI builds this). Absent /
-    // partial = fall back to the preset's tier table.
-    perAgent?: Record<string, "fast" | "balanced" | "deep">;
-    // Per-endpoint identity + price declared by the user. Key: "providerID/modelID".
-    declaredModels?: Record<
-      string,
-      {
-        catalogId?: string;
-        price?: { input: number; output: number } | "free";
-        caches?: false | { read?: boolean; write?: boolean };
-      }
-    >;
-  };
 };
 
 // ----- Live tmux state -----
@@ -1673,8 +1651,6 @@ export const IPC = {
   // Model picker: list available models on the remote opencode server (with
   // provider secrets stripped before forwarding).
   opencodeModels: "opencode:models",
-  // BET-1244: generic read-only routing decision for either surface (main|sub).
-  routingChoose: "routing:choose",
   // BET-1244: Accounts "Try again" — clear a provider's out-of-credit flag.
   accountsRetry: "accounts:retry",
   // BET-1250: per-provider health snapshot for the merged Accounts list.
@@ -1700,9 +1676,7 @@ export const IPC = {
   accountsResignCancel: "accounts:resign-cancel", // ({flowId}) → {ok:true}
   accountsRemoveSeat: "accounts:remove-seat", // ({provider, seatId}) → ProviderView | {error}
   accountsSessionSeat: "accounts:session-seat", // ({sessionId}) → SessionSeat | null
-  // BET-1249: the provider-agnostic model catalogue (models.dev) for the
-  // renderer's "Models we couldn't identify" block — resolve opaque endpoint
-  // ids and typeahead over every known model. Read-only; entry-level data.
+  // BET-1249: the provider-agnostic model catalogue (models.dev). Read-only; entry-level data.
   opencodeModelCatalog: "opencode:model-catalog",
   // Provider management: list/set custom providers + discover models.
   opencodeGetProviders: "opencode:get-providers",
@@ -1914,8 +1888,6 @@ export const IPC = {
   modelsRetrySubSync: "models:retry-sub-sync", // () → ModelsWriteReply
   modelsOptIn: "models:opt-in", // ({keys}) → ModelsWriteReply
   modelsSetOverride: "models:set-override", // ({key,fields}) → ModelsWriteReply
-  modelsUnidentified: "models:unidentified", // () → UnidentifiedList
-  modelsDeclare: "models:declare", // ({key,catalogId}|{key,form}) → ModelsDeclareReply
   modelsSetPrice: "models:set-price", // ({providerID,modelID,draft}) → ModelsSetPriceReply
 
   // ---- per-session model prefs (manta-server owned; BET-1279) ----
@@ -2968,10 +2940,10 @@ export type DelegateJob = {
   // A queued task: its place among all queued work (1 = next), and the plain words for it ("Waiting for a slot · 3rd in line").
   queuePosition?: number;
   waiting?: string;
-  // The model the task ran on ("provider/model"): the one its newest round was sent on (Auto's pick included), else the one asked for.
+  // The model the task ran on ("provider/model"): the one its newest round was sent on, else the one asked for.
   // null when none was recorded. Absent on an older box.
   modelUsed?: string | null;
-  // The model the launch NAMED ("provider/model"); absent when it named none, so Auto chose `modelUsed`. Already on the wire (the record's own field).
+  // The model the launch NAMED ("provider/model"); absent only on tasks from before every launch named one. Already on the wire (the record's own field).
   requestedModel?: string | null;
   // Liveness + progress (spec 2026-11-14-background-job-liveness-and-progress §5.3).
   // Absent on an older box.
@@ -3054,7 +3026,7 @@ export interface AgentInfo {
   name: string;
   description: string;
   isolation: AgentIsolation;
-  model: string | null; // "provider/model" or null (Auto/default)
+  model: string | null; // "provider/model", or null when none is saved
   effort?: string | null; // the default effort, a level of `model`; absent = the model's own default
   color: string | null;
   builtIn: boolean;
@@ -4044,8 +4016,7 @@ export type InputModality = string;
 // the provider's raw object-of-flags form and the canonical array form.
 // `readModalities` (src/shared/modelGuide.mjs) is the ONLY supported way to
 // read these two fields. `toolcall`/`reasoning`/`attachment` pass through as
-// booleans. `toolcall` matches the upstream opencode capability name (the
-// router's filterByConstraints checks `capabilities.toolcall`), so the box
+// booleans. `toolcall` matches the upstream opencode capability name, so the box
 // must NOT rename it to `tools` (BET-1228).
 export type OpencodeModelCapabilities = {
   toolcall?: boolean;
@@ -4068,9 +4039,7 @@ export type OpencodeModel = {
   limit?: { context: number | null; output?: number };
   // Price in $ per 1M tokens, as reported by the provider. Each field is
   // `number | undefined`: undefined (or a field absent from `cost`) means the
-  // price is UNKNOWN, which is deliberately distinct from 0 (free) — the
-  // router treats unknown as free but the distinction is load-bearing for a
-  // later issue in the routing epic (BET-1228).
+  // price is UNKNOWN, which is deliberately distinct from 0 (free) (BET-1228).
   cost?: {
     input?: number; // $ per 1M input tokens
     output?: number; // $ per 1M output tokens
@@ -4389,51 +4358,6 @@ export type ModelsPickerResult = {
   delegateGroups: { provider: string; keys: string[] }[];
   recents: { providerID: string; modelID: string; variant?: string; fast?: boolean; key: string }[];
 };
-
-export type UnidentifiedRow = {
-  key: string;
-  label: string;
-  providerID: string;
-  modelID: string;
-  state: "exact" | "ambiguous" | "none";
-  confidence?: "certain" | "probable";
-  evidence?: string;
-  catalogId: string | null;
-  match?: { id: string; name: string; tier?: "fast" | "balanced" | "deep"; context?: number; description?: string };
-  candidates: { id: string; name: string }[];
-  missing: ("identity" | "price" | "caching" | "quality")[];
-  help: string;
-  actions: ("confirm" | "change" | "pick" | "identify")[];
-  chips?: boolean;
-};
-export type UnidentifiedList = {
-  supported: boolean;
-  intro: string;
-  footer: string;
-  unavailableText?: string;
-  rows: UnidentifiedRow[];
-};
-export type ModelsDeclareForm = {
-  catalogId: string;
-  price: "free" | "custom" | null;
-  costIn: string;
-  costOut: string;
-  caching: "none" | "custom";
-  reads: boolean;
-  writes: boolean;
-};
-export type ModelsDeclareInput =
-  | { key: string; catalogId: string }
-  | { key: string; form: ModelsDeclareForm };
-export type ModelsDeclareReply =
-  | {
-      ok: true;
-      outcome: "resolved" | "still-needs" | "catalogue-unavailable";
-      row: UnidentifiedRow | null;
-      list: UnidentifiedList;
-      message: string;
-    }
-  | { ok: false; field?: string; code?: string; message: string };
 
 export type ModelsSetPriceInput = {
   providerID: string;

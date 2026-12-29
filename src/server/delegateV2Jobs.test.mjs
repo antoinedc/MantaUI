@@ -116,6 +116,7 @@ function world({ jobs: seed = [], git = true } = {}) {
   };
 
   const deps = {
+    configGet: async () => ({ defaultModel: { providerID: "anthropic", modelID: "claude-haiku-4-5" } }),
     getWindowOption: async () => "job", // seeded and launched holders model job ownership
     sleep: async () => {},
     ...jobStoreFakes({ jobs, state }),
@@ -229,7 +230,7 @@ function world({ jobs: seed = [], git = true } = {}) {
 
 // every specialist task's ruleset ends with the four tracker tools any caller may use (file, read, suggest, and set to close what it filed or clear what it asked)
 const TRACKER_SPECIALIST_ALLOWS = ["tracker_file", "tracker_read", "tracker_suggest", "tracker_set"].map((permission) => ({ permission, pattern: "*", action: "allow" }));
-const input = (extra = {}) => ({ prompt: "Fix the bug in the parser", name: "fix the bug", parentSessionID: PARENT, parentDirectory: REPO, ...extra });
+const input = (extra = {}) => ({ model: { providerID: "anthropic", modelID: "claude-haiku-4-5" },  prompt: "Fix the bug in the parser", name: "fix the bug", parentSessionID: PARENT, parentDirectory: REPO, ...extra });
 const start = async (w, extra) => {
   const res = await startJob(input(extra), w.deps);
   assert.equal(res.ok, true, JSON.stringify(res));
@@ -894,7 +895,7 @@ test("C1 N7: a finished job posts exactly the spec'd body, queue + resume, under
     id: job.completionMessageId,
     text: buildCompletionText(done),
     description: "Fix the bug in the parser", // the card says it in plain words; the slug (job.name) is only the branch and window
-    metadata: { source: "subagent", childID: job.childSessionID, agent: "build", state: "completed", manta: { jobId: id, name: "Fix the bug in the parser" } },
+    metadata: { source: "subagent", childID: job.childSessionID, agent: "build", state: "completed", manta: { jobId: id, name: "Fix the bug in the parser", model: "anthropic/claude-haiku-4-5" } },
     delivery: "queue",
     resume: true,
   });
@@ -1502,6 +1503,7 @@ function headlessWorld(opts) {
 
 // A job dispatched into another project's repository from a headless parent.
 const headlessInput = (extra = {}) => ({
+  model: { providerID: "anthropic", modelID: "claude-haiku-4-5" },
   prompt: "Implement the parser change",
   name: "fix the bug",
   parentSessionID: HEADLESS,
@@ -4591,7 +4593,7 @@ test("deliverResult:false survives continueJob and resume", async () => {
 test("targetProject: a parent with no window of its own (a routine's headless session) still launches into the named workspace", async () => {
   const w = world();
   w.sessions.set("ses_headless", { id: "ses_headless", directory: REPO });
-  const res = await startJob(input({ parentSessionID: "ses_headless", targetProject: "manta-agents", deliverResult: false }), w.deps);
+  const res = await startJob(input({ model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "ses_headless", targetProject: "manta-agents", deliverResult: false }), w.deps);
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(w.calls.window[0].sessionName, "manta-agents");
   assert.equal(w.job(res.job.id).tmuxSession, "manta-agents");
@@ -4693,7 +4695,7 @@ async function finishedOnModel(model) {
   w.deps.autonomyPolicy = async () => MODES.balanced;
   w.deps.listModels = async () => APPROVED;
   w.deps.configGet = async () => ({});
-  const id = await start(w, { agent: "agent-dev", isolation: "worktree", requestedBy: "manta", allowPr: false, agentName: "Dev", request: "Fix login", specialist: true, autonomy: { load: async () => MODES.balanced, check: () => null }, ...(model ? { model } : {}) });
+  const id = await start(w, { agent: "agent-dev", isolation: "worktree", requestedBy: "manta", allowPr: false, agentName: "Dev", request: "Fix login", specialist: true, autonomy: { load: async () => MODES.balanced, check: () => null }, model: model ?? "anthropic/claude-sonnet-5-5" });
   const child = w.job(id).childSessionID;
   w.finish(child, "succeeded", T0 + 1);
   await w.engine.observeRaw(raw("session.execution.succeeded", child));
@@ -4701,16 +4703,6 @@ async function finishedOnModel(model) {
   w.calls.send.length = 0;
   return { w, id };
 }
-
-test("task model: a job's wire record says the model it ran on — the named one, else the one Auto sent it to, else none", async () => {
-  const named = await finishedOnModel("openai/gpt-6-sol");
-  assert.equal((await listJobs({}, { load: named.w.deps.load })).find((j) => j.id === named.id).modelUsed, "openai/gpt-6-sol");
-  const plain = await finishedOnModel(null);
-  assert.equal((await listJobs({}, { load: plain.w.deps.load })).find((j) => j.id === plain.id).modelUsed, null);
-  const routed = await finishedOnModel(null);
-  routed.w.jobs[0].launch = { ...routed.w.jobs[0].launch, model: SONNET }; // what Auto picked at the launch
-  assert.equal((await listJobs({}, { load: routed.w.deps.load })).find((j) => j.id === routed.id).modelUsed, "anthropic/claude-sonnet-5-5");
-});
 
 test("continueJob without a model: the next round runs on the model the task last ran on, and its record says so", async () => {
   const { w, id } = await finishedOnModel("openai/gpt-6-sol");
@@ -4727,15 +4719,6 @@ test("continueJob without a model: the next round runs on the model the task las
   const third = await continueJob(res.job.id, { prompt: "round three", sessionID: PARENT }, w.deps);
   assert.equal(third.ok, true, JSON.stringify(third));
   assert.deepEqual(w.calls.send.at(-1).model, SOL);
-});
-
-test("continueJob without a model on a task that named none: nothing is pinned, as before", async () => {
-  const { w, id } = await finishedOnModel(null);
-  const res = await continueJob(id, { prompt: "round two", sessionID: PARENT }, w.deps);
-  assert.equal(res.ok, true, JSON.stringify(res));
-  assert.equal("model" in w.calls.send.at(-1), false);
-  assert.equal(res.job.launch.model, null);
-  assert.equal(res.job.modelUsed, null);
 });
 
 test("continueJob with a model: that round runs on the new model, the record says so, and later rounds keep it", async () => {
@@ -4772,7 +4755,8 @@ test("task model: the posted result carries the model the task ran on in its man
   const named = await finishedOnModel("openai/gpt-6-sol");
   assert.equal(buildResultSynthetic(named.w.job(named.id)).metadata.manta.model, "openai/gpt-6-sol");
   const plain = await finishedOnModel(null);
-  assert.equal("model" in buildResultSynthetic(plain.w.job(plain.id)).metadata.manta, false);
+  const { launch: _l, model: _m, requestedModel: _r, ...unrecorded } = plain.w.job(plain.id);
+  assert.equal("model" in buildResultSynthetic(unrecorded).metadata.manta, false);
   // the round that ran on a new model says that one
   const { w, id } = await finishedOnModel("anthropic/claude-sonnet-5-5");
   const next = await continueJob(id, { prompt: "review it", sessionID: PARENT, model: "openai/gpt-6-sol" }, w.deps);
@@ -4829,7 +4813,7 @@ test("a task started under a hidden (internal) parent never inherits its marker:
   w.sessions.set("ses_hidden", { id: "ses_hidden", directory: REPO, metadata: { manta: { tracker: "p", internal: true } } });
   // the production pin refuses (null) a session Manta marked internal: `sessionExclusion` is its own check
   w.deps.pinKnowledgeSession = async ({ sessionID }) => (sessionExclusion(w.sessions.get(sessionID)) ? null : { slug: RONDA });
-  const res = await startJob(chatTask({ parentSessionID: "ses_hidden" }), w.deps);
+  const res = await startJob(chatTask({ model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "ses_hidden" }), w.deps);
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(w.calls.send.length, 1, "the opening prompt was sent");
   assert.equal(isMarkedInternal(w.sessions.get(res.job.childSessionID)), false, "the child is not an internal session");
@@ -5341,7 +5325,7 @@ test("tracker launch: a task started for a label may use all six tracker tools; 
 // ---------------------------------------------------------------------------
 async function composed({ windowed = true, trust = true, mixed = false, wanted = () => true } = {}) {
   const base = await mkdtemp(joinPath(tmpdir(), "tracker-compose-"));
-  const { templatesDir, folders, dirSlug } = await makeAgentProjectFixture(base, { scout: true, canonicalFolders: true });
+  const { templatesDir, folders, dirSlug } = await makeAgentProjectFixture(base, { scout: true, canonicalFolders: true, extra: "model: anthropic/claude-haiku-4-5\n" });
   const folder = folders[RONDA_PROJECT];
   const w = specialistWorld();
   const otherFolder = Object.values(folders).find((f) => f !== folder);
@@ -7923,6 +7907,12 @@ test("secrets: a refused resume leaves the paused task the project files it had 
   assert.equal((await resumeJob(id, w.deps)).ok, false);
   assert.equal(w.job(id).status, "paused");
   assert.deepEqual(w.job(id).projectSecrets, ["projects/alpha/GH_TOKEN"]);
+});
+
+test("secrets: the list of a task's secret files never leaves the server (#997)", async () => {
+  const [job] = await listJobs({}, { load: async () => [{ id: "j", status: "done", projectSecrets: ["projects/alpha/GH_TOKEN"] }], readAllProgress: async () => ({}) });
+  assert.equal(job.id, "j");
+  assert.equal("projectSecrets" in job, false);
 });
 
 test("secrets: a handed-off task is given copies, so no project file is opened to it, at launch or on resume", async () => {

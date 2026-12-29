@@ -10,12 +10,13 @@
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { launcherPath, moveSecretFiles } from "../src/server/secretsMove.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REAL_SCRIPT = join(HERE, "self-update.sh");
@@ -137,7 +138,16 @@ describe("health check after the restart", () => {
 
 // ------------------------------------------------------------------ git box
 
-function gitBox() {
+/** What a release with the command launcher carries, as far as the updater looks. */
+function lockSources(dir) {
+  for (const file of ["src/server/secretsMove.mjs", "src/shared/paths.mjs"]) {
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    copyFileSync(join(HERE, "..", file), join(dir, file));
+  }
+}
+
+// `lock`: which of the two commits carry the launcher.
+function gitBox({ lock = [] } = {}) {
   const sb = sandbox();
   const origin = join(sb.root, "origin.git");
   const seed = join(sb.root, "seed");
@@ -147,6 +157,8 @@ function gitBox() {
     writeFileSync(join(seed, "package.json"), JSON.stringify({ name: "manta-ui", version }));
     writeFileSync(join(seed, "marker.txt"), marker);
     installScripts(seed); // identical bytes in every commit: the running script is never rewritten
+    rmSync(join(seed, "src"), { recursive: true, force: true });
+    if (lock.includes(marker)) lockSources(seed);
     git(seed, "add", "-A");
     git(seed, "commit", "-q", "-m", marker);
     return git(seed, "rev-parse", "HEAD");
@@ -228,11 +240,12 @@ describe("git box", () => {
 // -------------------------------------------------------------- packaged box
 
 // `node`: the body of the release's vendored runtime/node/bin/node (a shell script); unset = the release ships no runtime.
-function release(host, { version, sha, marker, manifestSha = sha, node }) {
+function release(host, { version, sha, marker, manifestSha = sha, node, lock }) {
   const stage = join(host, "stage", `manta-${version}`);
   mkdirSync(join(stage, "src", "server"), { recursive: true });
   mkdirSync(join(stage, "node_modules"), { recursive: true });
   writeFileSync(join(stage, "src", "server", "index.mjs"), `// ${marker}`);
+  if (lock) lockSources(stage);
   writeFileSync(join(stage, "node_modules", "x"), "");
   writeFileSync(join(stage, "marker.txt"), marker);
   const includes = ["src", "node_modules", "marker.txt"];
@@ -506,4 +519,92 @@ test("rolling back to a release without the fix still fills `recent` on compacti
   assert.deepEqual(JSON.parse(db.prepare("SELECT data FROM session_message").get().data), { summary: "s", recent: "" });
   db.close();
   assert.match(readFileSync(b.sb.calls, "utf8"), /restart opencode-serve/);
+});
+
+// ------------------------------------------------------- the installed command launcher
+
+/** The box's secret files moved beside its state home, with the launcher installed, as a start of a release with the lock leaves them. */
+async function locked(sb) {
+  const hidden = join(sb.root, `.manta-${userInfo().username}`);
+  const state = join(sb.state, ".manta");
+  mkdirSync(hidden, { mode: 0o700 });
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, "auth.json"), "token-1");
+  writeFileSync(join(state, "devices.json"), "a b");
+  await moveSecretFiles({ home: sb.state, hidden });
+  mkdirSync(join(hidden, "bin"));
+  writeFileSync(launcherPath(hidden), "launcher");
+  writeFileSync(join(hidden, "bin", "other"), "kept");
+  return {
+    installed: () => existsSync(launcherPath(hidden)),
+    // as a release writes them: a new file renamed over whatever is at the old path
+    write: (name, text) => {
+      writeFileSync(join(state, `${name}.tmp`), text);
+      renameSync(join(state, `${name}.tmp`), join(state, name));
+    },
+    restart: () => moveSecretFiles({ home: sb.state, hidden }),
+    read: (name) => readFileSync(join(state, name), "utf8"),
+    hidden,
+  };
+}
+
+describe("the installed command launcher", () => {
+  test("git box: back on a release without it, then forward: what that release changed survives", async () => {
+    const b = gitBox({ lock: ["NEW"] });
+    run(b.sb, b.mantaHome);
+    const box = await locked(b.sb);
+    // the built file is not in git: it stays on disk on the older commit
+    mkdirSync(join(b.mantaHome, "vendor", "opencode"), { recursive: true });
+    writeFileSync(join(b.mantaHome, "vendor", "opencode", "manta-lock"), "launcher");
+
+    const back = run(b.sb, b.mantaHome, ["--to", b.old]);
+    assert.equal(back.code, 0, back.log);
+    assert.equal(box.installed(), false);
+    assert.equal(readFileSync(join(box.hidden, "bin", "other"), "utf8"), "kept");
+    assert.equal(readFileSync(join(box.hidden, ".manta", "devices.json"), "utf8"), "a b");
+
+    box.write("devices.json", "b c"); // one removed, one paired
+    box.write("auth.json", "token-2"); // a full access reset
+    const forward = run(b.sb, b.mantaHome);
+    assert.equal(forward.code, 0, forward.log);
+    await box.restart();
+    assert.equal(box.read("devices.json"), "b c");
+    assert.equal(box.read("auth.json"), "token-2");
+  });
+
+  test("git box: an update between releases that have it keeps it, built file or not, and the hidden copy still wins", async () => {
+    const b = gitBox({ lock: ["OLD", "NEW"] });
+    const box = await locked(b.sb);
+    const r = run(b.sb, b.mantaHome);
+    assert.equal(r.code, 0, r.log);
+    assert.equal(b.head(), b.fresh);
+    assert.equal(box.installed(), true);
+    box.write("auth.json", "planted");
+    box.write("devices.json", "planted");
+    await box.restart();
+    assert.equal(box.read("auth.json"), "token-1");
+    assert.equal(box.read("devices.json"), "a b");
+  });
+
+  test("packaged box: installing a release without it removes it", async () => {
+    const b = packagedBox(); // the release published as latest has no launcher, as a revert would
+    lockSources(b.mantaHome);
+    const box = await locked(b.sb);
+    const r = b.run();
+    assert.equal(r.code, 0, r.log);
+    assert.equal(b.marker(), "NEW");
+    assert.equal(box.installed(), false);
+    assert.equal(readFileSync(join(box.hidden, ".manta", "auth.json"), "utf8"), "token-1");
+  });
+
+  test("packaged box: an update to a release that has it keeps it", async () => {
+    const b = packagedBox();
+    lockSources(b.mantaHome);
+    publishLatest(b.host, { version: "1.1.0", sha: "c".repeat(40), marker: "LOCK", lock: true });
+    const box = await locked(b.sb);
+    const r = b.run();
+    assert.equal(r.code, 0, r.log);
+    assert.equal(b.marker(), "LOCK");
+    assert.equal(box.installed(), true);
+  });
 });

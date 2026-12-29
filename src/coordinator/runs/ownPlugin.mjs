@@ -133,7 +133,7 @@ export function createPlugin(args) {
   }
 
   const silentSince = new Map(); // workerId → when this process first saw it silent: a restart of the box starts the clock again
-  /** jobId → the login last sent for it. Memory only; after a restart of the box the server process sends each running task's again. */
+  /** jobId → the login last sent for it (`{ token }` or a model route). Memory only; after a restart of the box the server process sends each running task's again. */
   const logins = new Map();
   /** A server that restarted has lost its logins and started nothing: the task's is given again, which starts it. */
   async function restore(set, runKey, vmId) {
@@ -142,7 +142,7 @@ export function createPlugin(args) {
       // (only its service being down calls for it: a server on its way down takes a login that the restart then loses)
       const w = await set.provider.get(vmId);
       // (read now: the login may have been renewed while the server was asked)
-      if (w?.state === "running" && !w.active) await set.plugin.login({ key: runKey, token: logins.get(jobOf(runKey)).token });
+      if (w?.state === "running" && !w.active) await set.plugin.login({ key: runKey, ...logins.get(jobOf(runKey)) });
     } catch (e) {
       log("warn", `run ${runKey}: its login is not back on its server yet: ${e.message}`);
     }
@@ -254,6 +254,8 @@ export function createPlugin(args) {
         if (set.provider.refusal(e) === "busy" || /limit of \d+ task machines/.test(e.message)) throw new BadInput("full", e.message);
         throw e;
       };
+      // a model route (no Claude token): a server of an older release takes none, and the run is turned down, not failed there
+      if (login && !login.token && !(await set.provider.knowsRoutes())) throw new BadInput("unavailable", "the server's release takes Claude only until it updates itself");
       const row = store.getRun(key);
       const { projectId, workdir } = row.params;
       await recipe(set, projectId, workdir.localPath);
@@ -287,7 +289,8 @@ export function createPlugin(args) {
     remove: (key) => pluginFor(key).remove(key),
     limits: (key, next) => pluginFor(key).limits(key, next),
     login: (next) => {
-      if (ownOf(next.key)) logins.set(jobOf(next.key), { token: next.token });
+      const { key, ...login } = next;
+      if (ownOf(key)) logins.set(jobOf(key), login);
       return pluginFor(next.key).login(next);
     },
     abandon: (key) => pluginFor(key).abandon(key),

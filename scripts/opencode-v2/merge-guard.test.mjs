@@ -41,7 +41,7 @@ describe("the merge command guard", () => {
   test("commands that can't be a forge merge never ask the box", async () => {
     const p = await plugin(() => new Response(JSON.stringify({ refuse: REFUSAL })));
     for (const command of ["ls", "git merge origin/main", "gh pr view 7"]) await p.call(command);
-    await p.call("gh pr merge 7", "read");
+    await p.call("gh pr merge 7", "glob"); // (`read` would be refused by the file guard: no path)
     assert.equal(p.asked.length, 0);
   });
 

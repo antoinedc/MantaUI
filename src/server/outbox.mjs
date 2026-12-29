@@ -16,9 +16,11 @@
 //     download (/api/peek) and /api/download leave the source in place.
 //   - The arrival toast (`agentFile`) still fires on new files.
 
-import { readdir, stat, copyFile, mkdir, rm, readFile, writeFile } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { join, basename } from "node:path";
 import { outboxRoot as defaultOutboxRoot } from "../shared/paths.mjs";
+import * as homeFs from "./homeFs.mjs";
+import { copyOpened, openSendable } from "./sendableFile.mjs";
 import { startPoller, sweepTimer } from "./startPoller.mjs";
 
 const POLL_MS = 3000;
@@ -55,7 +57,7 @@ export function isSidecar(name) {
 // identical to a file that predates the sidecar.
 async function readSidecar(path) {
   try {
-    const raw = await readFile(path, "utf-8");
+    const raw = await homeFs.readFile(path, "utf-8");
     const meta = raw ? JSON.parse(raw) : null;
     return meta && typeof meta === "object" ? meta : {};
   } catch {
@@ -66,7 +68,7 @@ async function readSidecar(path) {
 // Best-effort, never throws.
 async function writeSidecar(path, meta) {
   try {
-    await writeFile(path, JSON.stringify(meta));
+    await homeFs.writeFile(path, JSON.stringify(meta));
   } catch {
     /* non-fatal — the push still succeeds, metadata is lost */
   }
@@ -160,25 +162,40 @@ export async function pushArtifact(
   if (sessionID === "." || sessionID === ".." || /[/\\\0]/.test(sessionID)) {
     return { ok: false, error: "sessionID must be a plain folder name" };
   }
-  // The integration registrar verifies the real tool call before capturing.
-  // Media is a different surface and is never inferred as a request output.
-  const capture = !media && deliveryCapture ? await deliveryCapture.prepare({
-    tool: "send_file", input: { path: filePath, ttlHours, notify: announce === true },
-    filePath: readFrom ?? filePath, sessionID, messageID, callID,
-  }) : null;
-  const sourcePath = capture?.path ?? readFrom ?? filePath;
-  let src;
+  // checked before anything is copied, the request's own snapshot included
+  let source;
   try {
-    src = await stat(sourcePath);
-    if (!src.isFile()) return { ok: false, error: `"${filePath}" is not a regular file` };
-  } catch {
-    return { ok: false, error: `Source file "${filePath}" not found or not readable` };
+    source = await openSendable(readFrom ?? filePath);
+  } catch (e) {
+    return { ok: false, error: e.message };
   }
-  const safe = basename(typeof name === "string" && name ? name : filePath).replace(/["\\/]/g, "_");
-  const destDir = join(root, sessionID);
-  await mkdir(destDir, { recursive: true });
-  const dest = join(destDir, safe);
-  await copyFile(sourcePath, dest);
+  // without a readable file, a tracked delivery still goes to the capture, which says why
+  const unreadable = { ok: false, error: `Source file "${filePath}" not found or not readable as a regular file` };
+  if (!source && !deliveryCapture) return unreadable;
+  let capture, safe, destDir, dest;
+  try {
+    // The integration registrar verifies the real tool call before capturing.
+    // Media is a different surface and is never inferred as a request output.
+    capture = !media && deliveryCapture ? await deliveryCapture.prepare({
+      tool: "send_file", input: { path: filePath, ttlHours, notify: announce === true },
+      filePath: readFrom ?? filePath, sessionID, messageID, callID,
+    }) : null;
+    safe = basename(typeof name === "string" && name ? name : filePath).replace(/["\\/]/g, "_");
+    destDir = join(root, sessionID);
+    await homeFs.mkdir(destDir, { recursive: true });
+    dest = join(destDir, safe);
+    if (!source && !capture) return unreadable;
+    if (capture) {
+      const snapshot = await openSendable(capture.path);
+      if (!snapshot) return { ok: false, error: `Source file "${filePath}" not found or not readable` };
+      try { await copyOpened(snapshot, dest); } finally { await snapshot.handle.close(); }
+    } else await copyOpened(source, dest);
+  } catch (e) {
+    if (e?.name !== "RefusedFileError") throw e;
+    return { ok: false, error: e.message };
+  } finally {
+    await source?.handle.close();
+  }
   const msgId =
     typeof messageID === "string" && messageID.trim() ? messageID : null;
   // Always (re)write the sidecar: a re-push of a same-named file is a new
@@ -229,13 +246,13 @@ export async function expireArtifacts(
           continue;
         }
         if (now - st.mtimeMs > ttlMs) {
-          await rm(subFull, { force: true });
-          await rm(sidecarPath(subFull), { force: true });
+          await homeFs.rm(subFull, { force: true });
+          await homeFs.rm(sidecarPath(subFull), { force: true });
           removed++;
         }
       }
       if ((await readdir(full, { withFileTypes: true })).length === 0) {
-        await rm(full, { recursive: true, force: true });
+        await homeFs.rm(full, { recursive: true, force: true });
       }
     } catch {
       /* per-dir best effort */

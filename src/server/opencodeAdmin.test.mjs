@@ -612,3 +612,13 @@ describe("listOpencodeModels", () => {
     await assert.rejects(() => listOpencodeModels({ fetchFn: async () => new Response("", { status: 503 }) }), /503/);
   });
 });
+
+describe("listOpencodeModels for a folder", () => {
+  it("names the folder, and asks again while OpenCode has not loaded it yet", async () => {
+    const asked = [];
+    const fetchFn = async (url) => (asked.push(String(url)), Response.json({ data: asked.length < 3 ? [] : [{ providerID: "a", modelID: "m" }] }));
+    assert.deepEqual(await listOpencodeModels({ fetchFn, directory: "/work/a b", emptyWaits: [1, 1, 1] }), [{ providerID: "a", modelID: "m" }]);
+    assert.equal(asked.length, 3);
+    assert.match(asked[0], /\/api\/model\?location%5Bdirectory%5D=%2Fwork%2Fa%20b$/);
+  });
+});

@@ -763,7 +763,7 @@ export function registerBoxReadCoreTools(register, deps = {}) {
     description:
       "Which models can take a turn RIGHT NOW. For each candidate returns {model, usable, reason, " +
       "resetsAt}: unusable when its plan usage limit is reached, its account is rate-limited/out of " +
-      "credit/unauthorized, or its endpoint is dead — the same checks the router applies. `resetsAt` " +
+      "credit/unauthorized, or its endpoint is dead — the same checks a launch applies. `resetsAt` " +
       "(epoch ms) is when an exhausted plan recovers, when known. `candidates` = optional list of " +
       "\"provider/model\" ids; omitted → every routable model. Read-only.",
     params: { candidates: null },

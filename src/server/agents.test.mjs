@@ -1499,7 +1499,7 @@ test("agent_handoff's tool description carries the same model guidance", async (
   const tools = await readFile(new URL("../../docs/opencode-plugins-v2/manta/tools/agents.ts", import.meta.url), "utf-8");
   const at = tools.indexOf('name: "agent_handoff"');
   const description = tools.slice(at, tools.indexOf("input: input(", at)).replace(/\s+/g, " ");
-  assert.match(description, /Leave `?model`? empty to use the agent's own model/);
+  assert.match(description, /Leave `?model`? empty to use the agent's saved model/);
   assert.match(description, /when the user asks.*different model family.*independence.*usage limit/);
 });
 
@@ -1655,7 +1655,7 @@ test("dispatch: a settings read failure refuses before anything starts", async (
 
 test("buildLeadBrief: the mechanics send a new agent to @architect and keep agent_change for small dictated edits (byte-stable line)", () => {
   const a = buildLeadBrief({ body: "B", roster: [] });
-  assert.ok(a.includes("- A new agent (even one the user fully specified) or a substantial rework goes to @architect: write the charter yourself from the request (job, trigger, never-do; \"The user's words\" quoted word for word; the problem it solves; the role in general terms, as an agent that works in any project; the facts of the current project listed separately under \"For this project\", which the Architect puts in a brief for that project and never in the agent's instructions) and tell the user in one line what you assumed. The charter states what the user asked and leaves the design (scope, overlap, extend vs create) to the Architect, who asks the user if needed. Don't ask the user to review a charter; if something essential is unclear, ask targeted questions all at once in one question call. Use `agent_change` yourself only for small edits the user dictates or when @architect is not on the team, never in place of @architect. Whether a change is applied or waits for a click depends on the user's settings and is only known afterwards, so don't promise or predict an approval step, and say an agent exists only once the tool says it was created. When you draft an agent yourself, give it isolation `worktree` unless the job is purely advisory and the user asked for read-only, and leave the model empty (Auto) unless the user named one."));
+  assert.ok(a.includes("- A new agent (even one the user fully specified) or a substantial rework goes to @architect: write the charter yourself from the request (job, trigger, never-do; \"The user's words\" quoted word for word; the problem it solves; the role in general terms, as an agent that works in any project; the facts of the current project listed separately under \"For this project\", which the Architect puts in a brief for that project and never in the agent's instructions) and tell the user in one line what you assumed. The charter states what the user asked and leaves the design (scope, overlap, extend vs create) to the Architect, who asks the user if needed. Don't ask the user to review a charter; if something essential is unclear, ask targeted questions all at once in one question call. Use `agent_change` yourself only for small edits the user dictates or when @architect is not on the team, never in place of @architect. Whether a change is applied or waits for a click depends on the user's settings and is only known afterwards, so don't promise or predict an approval step, and say an agent exists only once the tool says it was created. When you draft an agent yourself, give it isolation `worktree` unless the job is purely advisory and the user asked for read-only, and the model it should run on: the one the user named, else the one that fits the job (`model_list` shows what you can use)."));
   assert.ok(!a.includes("the user approves on the card when their settings require it"));
   assert.ok(!a.includes("Draft complete, specific instructions"));
   assert.ok(a.includes("- When @architect's result arrives it ends with `Outcome:` lines written by the server, one per proposal. Report each as it says (live, waiting for a click, or discarded); say a change needs approval or isn't live yet only when an Outcome line says so. With no Outcome line, say you don't know yet and point to the card."));
@@ -1754,14 +1754,16 @@ test("buildLeadBrief: a result carrying a question block is put to the user in o
 });
 
 test("checkDraft: field rules — lengths, one line, colour, isolation, unknown and role keys, model approval", () => {
-  const good = { name: "Reviewer", description: "Reviews code.", isolation: "none", instructions: "  Review.  " };
-  const bad = (draft, re, opts = { create: true }) => {
+  const good = { name: "Reviewer", description: "Reviews code.", model: "anthropic/claude-sonnet-5-5", isolation: "none", instructions: "  Review.  " };
+  const bad = (draft, re, opts = { create: true, approved: [good.model] }) => {
     const r = checkDraft(draft, opts);
     assert.ok(r.error, `expected an error for ${JSON.stringify(draft)}`);
     assert.match(r.error, re);
   };
-  const r = checkDraft({ ...good, useWhen: "  ", model: null }, { create: true });
-  assert.deepEqual(r.fields, { name: "Reviewer", description: "Reviews code.", isolation: "none", instructions: "Review." }, "trimmed; empty / null optional fields are dropped on create");
+  // every new agent names its model
+  bad({ ...good, model: null }, /Name the model/);
+  const r = checkDraft({ ...good, useWhen: "  " }, { create: true, approved: [good.model] });
+  assert.deepEqual(r.fields, { name: "Reviewer", description: "Reviews code.", model: "anthropic/claude-sonnet-5-5", isolation: "none", instructions: "Review." }, "trimmed; empty / null optional fields are dropped on create");
   bad({ ...good, name: "x".repeat(41) }, /40/);
   bad({ ...good, name: "two\nlines" }, /one line/);
   bad({ ...good, description: "two\nlines" }, /one line/);
@@ -1777,15 +1779,16 @@ test("checkDraft: field rules — lengths, one line, colour, isolation, unknown 
   bad({ ...good, mood: "calm" }, /Unknown field "mood"/);
   bad({ ...good, name: 5 }, /text/);
   bad({ ...good, name: null }, /can't be cleared/);
-  bad({ description: "d", isolation: "none", instructions: "i" }, /name/);
-  bad({ name: "n", isolation: "none", instructions: "i" }, /description/);
-  bad({ name: "n", description: "d", instructions: "i" }, /isolation/);
-  bad({ name: "n", description: "d", isolation: "none" }, /instructions/);
+  bad({ description: "d", model: "anthropic/claude-sonnet-5-5", isolation: "none", instructions: "i" }, /name/);
+  bad({ name: "n", model: "anthropic/claude-sonnet-5-5", isolation: "none", instructions: "i" }, /description/);
+  bad({ name: "n", description: "d", model: good.model, instructions: "i" }, /isolation/);
+  bad({ name: "n", description: "d", model: good.model, isolation: "none" }, /instructions/);
   bad(null, /draft/);
   bad({ ...good, model: "x/y" }, /x\/y isn't an approved model; pick one of a\/b, c\/d/, { create: true, approved: ["c/d", "a/b"] });
   assert.equal(checkDraft({ ...good, model: "a/b" }, { create: true, approved: ["a/b"] }).fields.model, "a/b");
   // update: partial; null clears only the nullable ones; the lead keeps its model, isolation and routing lines
-  assert.deepEqual(checkDraft({ description: "New", model: null, useWhen: "" }, { create: false }).fields, { description: "New", model: null, useWhen: null });
+  assert.deepEqual(checkDraft({ description: "New", useWhen: "" }, { create: false }).fields, { description: "New", useWhen: null });
+  bad({ description: "New", model: null }, /Name the model/, { create: false });
   bad({}, /Nothing to change/, { create: false });
   bad({ isolation: null }, /can't be cleared/, { create: false });
   bad({ model: "a/b" }, /Manta's model can't be changed here/, { create: false, lead: true, approved: ["a/b"] });
@@ -1819,7 +1822,7 @@ test("buildCreateMd / editAgentMd: the bytes round-trip through the parser; an e
 });
 
 const APPROVED = ["anthropic/claude-sonnet-5-5", "openai/gpt-6-sol"];
-const DRAFT = { name: "Reviewer", description: "Reviews code.", isolation: "none", instructions: "You review code.\nYou never edit files." };
+const DRAFT = { name: "Reviewer", description: "Reviews code.", model: "anthropic/claude-sonnet-5-5", isolation: "none", instructions: "You review code.\nYou never edit files." };
 let changeSeq = 0;
 // a request body the tool would post; each call gets its own message and call ids unless given
 const chg = (over = {}) => {
@@ -2069,8 +2072,8 @@ test("agent_change: models must be Sub-approved; lead model / isolation, a role 
     assert.equal(touched.change.state, "applied");
     assert.equal(parseAgentMd(await readFile(join(f.root, "reviewer", "agent.md"), "utf-8")).meta.model, "openai/gpt-6-sol");
     const cleared = await run(f, chg({ action: "update", agent: "reviewer", draft: { model: null } }));
-    assert.equal(cleared.change.state, "applied");
-    assert.equal(parseAgentMd(await readFile(join(f.root, "reviewer", "agent.md"), "utf-8")).meta.model, null);
+    assert.match(cleared.error, /model/i, "an agent's model can't be cleared");
+    assert.equal(parseAgentMd(await readFile(join(f.root, "reviewer", "agent.md"), "utf-8")).meta.model, "openai/gpt-6-sol");
   } finally {
     await f.cleanup();
   }

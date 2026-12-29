@@ -149,4 +149,11 @@ test("delegate and delegate_send pass the ask and sub-line to the run", async (t
   assert.deepEqual(started[0].askRef, { ask: "ask_1", now: "Looking" });
   await registration.launch.delegate_send({ id: "job1", prompt: "Again", sessionID: "ses_chat", now: "Fixing" });
   assert.deepEqual(sent[0].input.askRef, { ask: undefined, now: "Fixing" });
+  // a full box keeps the round in line, where a machine can take it, instead of refusing it
+  assert.equal(sent[0].input.queueIfFull, true);
+  assert.deepEqual([started[0].onBox, sent[0].input.onBox], [undefined, undefined]);
+  // the lead keeps a job on the box, or brings one back, with either tool
+  await registration.launch.delegate({ prompt: "Fix it here", sessionID: "ses_chat", directory: "/p", onBox: true });
+  await registration.launch.delegate_send({ id: "job1", prompt: "Here now", sessionID: "ses_chat", onBox: true });
+  assert.deepEqual([started[1].onBox, sent[1].input.onBox], [true, true]);
 });

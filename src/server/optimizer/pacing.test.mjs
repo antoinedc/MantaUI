@@ -111,41 +111,28 @@ test("tokensPerPct returns the measured ratio when movement is sufficient", () =
   assert.equal(tokensPerPct("claude:session", { ledgerTokensSince: 5000, state }), 100);
 });
 
-test("pressureFor picks the largest-deficit window for a provider", async () => {
+test("pressureWindows reads each window's deficit, eco level and measured tokens per pct", async () => {
   const { st } = makeState({
     now: fixed(0),
     totals: { anthropic: 5000 },
     initial: {
       windows: {
-        "claude:session": { deficit: 10, pct: 60, at: 10, tokensAtMark: 1000, pctAtMark: 40, rates: [1, 2, 3, 4, 5, 6, 7, 8], providerIDs: ["anthropic"], startedAt: 0, resetsAt: 1e9 },
-        "claude:weekly": { deficit: 30, pct: 80, at: 10, tokensAtMark: 1000, pctAtMark: 40, rates: [1, 2, 3, 4, 5, 6, 7, 8], providerIDs: ["anthropic"], startedAt: 0, resetsAt: 1e9 },
+        "claude:session": { deficit: 10, pct: 60, at: 10, tokensAtMark: 1000, pctAtMark: 58, providerIDs: ["anthropic"] },
+        "claude:weekly": { deficit: 30, pct: 80, at: 10, tokensAtMark: 1000, pctAtMark: 40, providerIDs: ["anthropic"] },
       },
     },
   });
-  const p = await st.pressureFor("anthropic");
-  assert.ok(p);
-  assert.equal(p.deficit, 30); // worst window wins
-  assert.equal(p.ecoLevel, 2); // 30 is in [25, 40)
-  assert.equal(p.tokensPerPct, 100); // (5000-1000)/(80-40)
-  assert.equal(p.lambda, 30 / 25);
-});
-
-test("pressureFor returns null for a provider with no window", async () => {
-  const { st } = makeState({
-    now: fixed(0),
-    initial: { windows: { "claude:session": { deficit: 5, pct: 50, providerIDs: ["anthropic"] } } },
+  assert.deepEqual(await st.pressureWindows(), {
+    "claude:session": { deficit: 10, ecoLevel: 1, tokensPerPct: null },
+    "claude:weekly": { deficit: 30, ecoLevel: 2, tokensPerPct: 100 },
   });
-  assert.equal(await st.pressureFor("openai"), null);
-  assert.equal(await st.pressureFor(""), null);
 });
 
-test("pressureFor returns null when the ledger read fails (fail-open)", async () => {
-  // ledgerTokens loader returns null → sumTokens null → tokensPerPct null.
+test("pressureWindows reports no tokens per pct when the ledger read fails (fail-open)", async () => {
   const { st } = makeState({
     now: fixed(0),
     totals: null,
     initial: { windows: { "claude:session": { deficit: 20, pct: 70, pctAtMark: 40, tokensAtMark: 1000, providerIDs: ["anthropic"] } } },
   });
-  const p = await st.pressureFor("anthropic");
-  assert.equal(p.tokensPerPct, null);
+  assert.equal((await st.pressureWindows())["claude:session"].tokensPerPct, null);
 });

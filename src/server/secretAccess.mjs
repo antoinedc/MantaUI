@@ -386,6 +386,38 @@ export function createSecretAccess({
       .map((m) => `projects/${m.project}/${m.key}`);
   }
 
+  /**
+   * What the lock lets a command of this conversation open, as paths under the secrets folder: the shared files, and what
+   * `secret_provide` gives it and each conversation above it, up to the task or chat it belongs to. `checked` false: that
+   * couldn't be worked out, so shared only.
+   */
+  async function lockFiles(sessionID) {
+    // the list names the files: an entry whose names aren't valid ones names none
+    const all = load().filter(
+      (s) => isValidKey(s.key) && (s.scope !== "project" || isValidProject(s.project)) && (s.scope !== "session" || PLAIN_ID.test(s.sessionID)),
+    );
+    const fileOf = (entry) => materializedPath(entry, ".");
+    const shared = all.filter((s) => s.scope === "shared").map(fileOf);
+    const files = new Set(shared);
+    try {
+      const known = sessionID ? await links() : null;
+      let id = sessionID;
+      for (let depth = 0; id && depth < 8; depth += 1) {
+        const read = await readSession(id);
+        if (read?.state !== "found") throw new Error(`session ${id} can't be read`);
+        const { rank, task } = await accessFor(id, { byDirectory: true }, known);
+        // a handed-off task's project secrets are the copies under its own session folder, where `provide` writes them
+        const pathOf = task ? taskPath(id) : materializedPath;
+        for (const m of visibleSecrets(all, id, rank)) if (m.scope !== "shared") files.add(pathOf(m, "."));
+        id = (await isJob(id)) ? null : read.session?.parentID;
+      }
+    } catch (e) {
+      warn(`[secrets] couldn't check what session ${sessionID} may use: ${e?.message ?? e}`);
+      return { checked: false, shared, files: shared };
+    }
+    return { checked: true, shared, files: [...files] };
+  }
+
   /** At server start: the copies of those entries written for a project's work before it stopped getting them. */
   async function removeSharedWorkspaceFiles() {
     const projects = join(dir ?? secretsRoot(), "projects");
@@ -445,5 +477,5 @@ export function createSecretAccess({
     }
   }
 
-  return { list, provide, set, find, taskFiles, removeSharedWorkspaceFiles, machineFiles, sweepTaskCopies };
+  return { list, provide, set, find, taskFiles, lockFiles, removeSharedWorkspaceFiles, machineFiles, sweepTaskCopies };
 }

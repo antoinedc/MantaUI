@@ -56,16 +56,29 @@ test("submitted: the project's snapshot is built and a machine taken from it, th
   assert.doesNotMatch(elsewhere, /MARKER/);
 });
 
-test("the OpenCode Go provider, only when asked for: its one path instead of Anthropic's, and a placeholder key for the engine", async (t) => {
-  const w = await world(t, { provider: "opencode-go" });
-  await w.plugin.submitted(w.submit(), LOGIN);
+test("a route is the machine's one rule: its key goes to the rule alone and nothing about the model to the engine's service", async (t) => {
+  const w = await world(t);
+  await w.plugin.submitted(w.submit(), { domain: "opencode.ai", path: "/inference/go/openai/v1/chat/completions", headers: { authorization: "Bearer MARKER-model-token" } });
   const [rule, ...more] = w.task().spec.tls.rules;
   assert.deepEqual(more, [], "the key goes to no other host");
   assert.deepEqual([rule.domain, rule.match], ["opencode.ai", { method: ["POST"], path: { exact: "/inference/go/openai/v1/chat/completions" } }]);
   assert.deepEqual(rule.transform, [{ headers: { authorization: "Bearer MARKER-model-token" } }]);
-  const { command } = w.task().execs.find((e) => e.stdin);
-  assert.match(command, /OPENCODE_API_KEY=placeholder/);
-  assert.ok(command.indexOf("daemon-reload") < command.indexOf("enable -q --now manta-worker"), "the engine starts with it");
+  for (const { command, stdin } of w.task().execs) assert.doesNotMatch(`${command} ${stdin ?? ""}`, /MARKER-model-token/);
+});
+
+test("a running machine's rule takes new header values, never another address, also when the box doesn't know the old one", async (t) => {
+  const w = await world(t);
+  const key = w.submit();
+  const at = { domain: "api.example.com", path: "/v1/responses" };
+  await w.plugin.submitted(key, { ...at, headers: { authorization: "Bearer MARKER-key-1" } });
+  const rule = () => [...w.fake.rules.values()].map((r) => [r.domain, r.match.path.exact, r.transform[0].headers.authorization]);
+  await w.plugin.login({ key, ...at, headers: { authorization: "Bearer MARKER-key-2" } });
+  assert.deepEqual(rule(), [["api.example.com", "/v1/responses", "Bearer MARKER-key-2"]]);
+  for (const moved of [{ domain: "api.other.example" }, { path: "/v1/chat/completions" }]) await w.plugin.login({ key, ...at, ...moved, headers: { authorization: "Bearer MARKER-key-3" } });
+  await w.plugin.login({ key, token: "MARKER-claude" });
+  assert.deepEqual(rule(), [["api.example.com", "/v1/responses", "Bearer MARKER-key-2"]]);
+  assert.equal(w.logs.filter((l) => /another address/.test(l)).length, 1);
+  assert.doesNotMatch(w.logs.join(" "), /MARKER/);
 });
 
 test("a result pauses the machine; work left on it keeps it and says which files", async (t) => {

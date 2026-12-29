@@ -196,28 +196,6 @@ export function providerLinesFor(endpoints, enabledCounts, nowMs) {
   return out;
 }
 
-/** The no-healthy-endpoint verdict's banner copy: what was excluded, why, and the way out. */
-export function formatNoHealthyEndpointCopy(decision) {
-  const excluded = Array.isArray(decision?.excluded) ? decision.excluded : [];
-  if (excluded.length === 0) {
-    return "Auto couldn't pick a healthy model. The turn was not sent; switch off Auto, reset health below, or pick a model to send.";
-  }
-  const why = decision?.excludedWhy ?? {};
-  const named = excluded
-    .map((key) => {
-      const entry = why[key];
-      if (!entry) return key;
-      const bits = [];
-      const ep = typeof entry.endpoint === "string" ? endpointStateLabel(entry.endpoint) : null;
-      if (ep) bits.push(ep);
-      const pv = typeof entry.provider === "string" ? providerStateLabel(entry.provider) : null;
-      if (pv) bits.push(pv);
-      return bits.length > 0 ? `${key} (${bits.join(", ")})` : key;
-    })
-    .join(", ");
-  return `Auto couldn't pick a healthy model — ${named} excluded. The turn was not sent; switch off Auto, reset health below, or pick a model to send.`;
-}
-
 const nonEmpty = (s) => (typeof s === "string" && s.trim() !== "" ? s.trim() : null);
 
 /** "seat was at its limit" / "to balance load" / the reason with separators as spaces; null when none. */

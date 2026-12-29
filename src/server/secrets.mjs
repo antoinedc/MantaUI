@@ -32,14 +32,11 @@ import { readFileSync } from "node:fs";
 import { writeFile, mkdir, chmod, rm, readdir } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { join, dirname } from "node:path";
-import { statePath, secretsRoot } from "../shared/paths.mjs";
+import { statePath, secretsRoot, handedPath } from "../shared/paths.mjs";
 import { createMutex, readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 
-const STORE_PATH = statePath("secrets.json");
-// Where `secret_provide` writes the materialized value files. Shared secrets go
-// directly under here; session-scoped under sessions/<sessionID>/ so two
-// sessions can hold same-named secrets without colliding on disk.
-const SECRETS_DIR = secretsRoot();
+// The store and the value files are asked for at each use (paths.mjs `movedHome`).
+const storePath = () => statePath("secrets.json");
 
 // ---------------------------------------------------------------------------
 // Pure helpers (tested)
@@ -184,7 +181,7 @@ function sameSlot(a, scope, owner, key, registered = false) {
 export const TASK_PROJECT_DIR = ".project";
 
 /** Every task's copy of the secret `key`: removed with the file of an entry that is deleted or changed. */
-export async function removeTaskCopies(key, dir = SECRETS_DIR) {
+export async function removeTaskCopies(key, dir = secretsRoot()) {
   let sessions;
   try {
     sessions = await readdir(join(dir, "sessions"));
@@ -203,7 +200,7 @@ async function removeFiles(entry, dir) {
 // Path the value file is materialized to for a resolved entry. Shared →
 // ~/.manta-secrets/<key>; session → ~/.manta-secrets/sessions/<sessionID>/<key>;
 // project → ~/.manta-secrets/projects/<project>/<key>.
-export function materializedPath(entry, dir = SECRETS_DIR) {
+export function materializedPath(entry, dir = secretsRoot()) {
   if (entry.scope === "session" && entry.sessionID) {
     return join(dir, "sessions", entry.sessionID, entry.key);
   }
@@ -217,7 +214,7 @@ export function materializedPath(entry, dir = SECRETS_DIR) {
 // Store (atomic write + 0600, same shape as schedule.mjs / servePage.mjs)
 // ---------------------------------------------------------------------------
 
-export function loadSecrets(path = STORE_PATH) {
+export function loadSecrets(path = storePath()) {
   const parsed = readJsonSync(path, {});
   return Array.isArray(parsed?.secrets) ? parsed.secrets : [];
 }
@@ -226,7 +223,7 @@ export function loadSecrets(path = STORE_PATH) {
  * The stored secrets, read STRICTLY: a missing store is empty, but a read, parse or schema error THROWS. For checks that
  * must refuse rather than guess (a source definition is scanned for stored values; an unreadable store is not "no secrets").
  */
-export function loadSecretsStrict(path = STORE_PATH) {
+export function loadSecretsStrict(path = storePath()) {
   let text;
   try {
     text = readFileSync(path, "utf-8");
@@ -244,7 +241,7 @@ export function loadSecretsStrict(path = STORE_PATH) {
   return parsed.secrets;
 }
 
-export async function saveSecrets(secrets, path = STORE_PATH) {
+export async function saveSecrets(secrets, path = storePath()) {
   await writeJsonAtomic(path, JSON.stringify({ secrets }, null, 2), { mode: 0o600 });
 }
 
@@ -266,7 +263,7 @@ const oneAtATime = (fn) => (...args) => writes.runExclusive(() => fn(...args));
 export const setSecret = oneAtATime(setSecretNow);
 async function setSecretNow(
   { key, value, scope = "shared", sessionID = null, project = null, registered = false, workspace = null, retires = null, hint = "", now = () => Date.now() },
-  { load = loadSecrets, save = saveSecrets, publish, dir = SECRETS_DIR } = {},
+  { load = loadSecrets, save = saveSecrets, publish, dir = secretsRoot() } = {},
 ) {
   if (!isValidKey(key)) {
     return {
@@ -347,7 +344,7 @@ export const updateSecret = oneAtATime(updateSecretNow);
 async function updateSecretNow(
   id,
   patch,
-  { load = loadSecrets, save = saveSecrets, publish, now = () => Date.now(), dir = SECRETS_DIR } = {},
+  { load = loadSecrets, save = saveSecrets, publish, now = () => Date.now(), dir = secretsRoot() } = {},
 ) {
   const p = patch ?? {};
   const secrets = load();
@@ -436,7 +433,7 @@ export async function sessionInfoFor(ids, readSession, { max = SESSION_INFO_MAX 
 // Delete by store id (the UI passes the id from a listed meta). Also removes
 // any materialized value file. Returns { ok, deleted }.
 export const deleteSecret = oneAtATime(deleteSecretNow);
-async function deleteSecretNow(id, { load = loadSecrets, save = saveSecrets, publish, dir = SECRETS_DIR } = {}) {
+async function deleteSecretNow(id, { load = loadSecrets, save = saveSecrets, publish, dir = secretsRoot() } = {}) {
   const secrets = load();
   const idx = secrets.findIndex((s) => s.id === id);
   if (idx === -1) return { ok: true, deleted: false };
@@ -493,7 +490,7 @@ export const shareSecret = oneAtATime(shareSecretNow);
 async function shareSecretNow(
   id,
   { key, updatedAt },
-  { load = loadSecretsStrict, save = saveSecrets, publish, now = () => Date.now(), dir = SECRETS_DIR, log = console } = {},
+  { load = loadSecretsStrict, save = saveSecrets, publish, now = () => Date.now(), dir = secretsRoot(), log = console } = {},
 ) {
   let current;
   try {
@@ -555,7 +552,7 @@ async function materializeEntry(entry, dir, path) {
 // RETURNED — only the path, so nothing secret reaches the transcript. The
 // caller (secret_provide tool) instructs the agent to use $(cat <path>).
 export async function provideSecret(
-  { key, sessionID, project, dir = SECRETS_DIR, pathOf = materializedPath },
+  { key, sessionID, project, dir = secretsRoot(), pathOf = materializedPath },
   { load = loadSecrets } = {},
 ) {
   if (!isValidKey(key)) {
@@ -567,6 +564,6 @@ export async function provideSecret(
     return { ok: false, error: `No secret named "${key}" is available to this session.` };
   }
   const path = await materializeEntry(entry, dir, pathOf(entry, dir));
-  return { ok: true, path, key: entry.key, hint: entry.hint ?? "" };
+  return { ok: true, path: handedPath(path), key: entry.key, hint: entry.hint ?? "" };
 }
 

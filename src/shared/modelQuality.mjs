@@ -10,13 +10,12 @@
 // capabilities.reasoning, limit.{context,output}, cost). Fields are read
 // defensively so a not-yet-normalised model degrades gracefully.
 //
-// The caller decides policy. A result with `known: false` means "not a
-// routing candidate" — that policy is applied by the caller, not encoded
-// here.
+// The caller decides policy. What a result with `known: false` means is
+// applied by the caller, not encoded here.
 
 import { FAMILY_TIERS } from "./modelGuide.mjs";
 
-/** The three routing tiers, ordered: fast < balanced < deep. */
+/** The three tiers, ordered: fast < balanced < deep. */
 export const TIERS = ["fast", "balanced", "deep"];
 
 // Percentile bands. Declared here and nowhere else:
@@ -39,15 +38,6 @@ export const FAMILY_SEED_SCORES = Object.fromEntries(
     SEED_BY_TIER[tier] ?? SEED_BY_TIER.balanced,
   ]),
 );
-
-/** Minimum score an agent may run on. Replaces AGENT_FLOOR's tier names. */
-export const AGENT_FLOOR_SCORE = {
-  build: BALANCED_MIN, // >= balanced
-  plan: DEEP_MIN, // >= deep
-  general: BALANCED_MIN, // >= balanced
-  explore: 0, // >= fast
-  title: 0, // >= fast
-};
 
 const BENCH_PREFERENCE = [
   "SWE-Bench Verified",
@@ -126,8 +116,8 @@ function structuralScore(m) {
  *   3. Structural. Coarse placement from capabilities.reasoning /
  *      limit.context / limit.output / price band. `basis: "structural"`,
  *      `known: true`.
- *   4. Nothing. `known: false`, score 0. The caller decides whether an
- *      unknown model is a routing candidate — not encoded here.
+ *   4. Nothing. `known: false`, score 0. The caller decides what an
+ *      unknown model may do — not encoded here.
  *
  * @param {object} model            OpencodeModel (family, capabilities.reasoning, limit, cost)
  * @param {object} [catalogEntry]   provider-agnostic catalogue entry:
@@ -177,19 +167,4 @@ export function tierForScore(score) {
   if (score < BALANCED_MIN) return TIERS[0];
   if (score < DEEP_MIN) return TIERS[1];
   return TIERS[2];
-}
-
-/**
- * Whether a score is high enough for a given agent. Floors map to the same
- * effective tiers AGENT_FLOOR encoded: build/general >= balanced,
- * plan >= deep, explore/title >= fast. An unknown agent has no floor.
- *
- * @param {number|undefined} score
- * @param {string} agent
- * @returns {boolean}
- */
-export function meetsFloor(score, agent) {
-  const floor = AGENT_FLOOR_SCORE[agent];
-  if (floor === undefined) return true;
-  return typeof score === "number" && Number.isFinite(score) && score >= floor;
 }

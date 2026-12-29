@@ -18,11 +18,11 @@
 // `exec` / fs are passed in — tests inject fakes.
 
 import { execFile } from "node:child_process";
-import { chmod, readdir, readFile, readlink, stat, writeFile } from "node:fs/promises";
+import { chmod, readdir, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { stateHome, STATE_DIRNAME } from "../shared/paths.mjs";
+import { hiddenRoot, statePath } from "../shared/paths.mjs";
 
 export const OPENCODE_UNIT = "opencode-serve.service";
 export const OPENCODE_PLIST_LABEL = "com.mantaui.opencode";
@@ -38,7 +38,7 @@ export function opencodeBinPath(variant, home = homedir()) {
 
 /** `~/.manta/opencode-password` — K1's single source for the fixed password. */
 export function passwordFilePath() {
-  return join(stateHome(), STATE_DIRNAME, "opencode-password");
+  return statePath("opencode-password");
 }
 
 /**
@@ -213,6 +213,18 @@ export function ensureOomPolicy(text) {
   return lines.join("\n");
 }
 
+// The password's line in the unit is in the home, and `systemctl show` prints it. With the hidden folder there, it goes in a
+// file inside it and the unit only names that file.
+const PASSWORD_ENV_NAME = "opencode.env";
+const ENV_FILE_LINE = /^EnvironmentFile=.*\/opencode\.env\n/gm;
+
+/** The unit naming `file` for the password instead of holding it; `file` null: naming no file at all. */
+export function usePasswordFile(text, file) {
+  const bare = String(text ?? "").replace(ENV_FILE_LINE, "");
+  if (!file || !/^\[Service\]$/m.test(bare)) return bare;
+  return patchUnitText(bare, { env: { OPENCODE_PASSWORD: null } }).replace(/^\[Service\]$/m, `[Service]\nEnvironmentFile=${file}`);
+}
+
 // -------------------------------------------------------------------- the rest
 
 /** Which supervisor runs opencode on this box. */
@@ -251,7 +263,10 @@ export function createOpencodeService({
   read = (p) => readFile(p, "utf8"),
   write = (p, t, mode) => writeFile(p, t, { mode }),
   exists = (p) => existsSync(p),
+  list = (p) => readdir(p, { withFileTypes: true }),
+  remove = (p) => rm(p, { force: true }),
   readPassword = () => readOpencodePassword({ env: {} }),
+  ensurePassword = async () => (await import("./upgradeV2Prepare.mjs")).ensurePasswordFile(), // it imports this module
   spawnDetached = null, // nohup mode: (bin, args, env) => void
   killNohup = null, // nohup mode: () => Promise<void>
   port = OPENCODE_PORT, // overridable ONLY so a rehearsal/test can never bind (or kill) the real :4096
@@ -262,6 +277,31 @@ export function createOpencodeService({
   const supervisor = detectSupervisor({ platform, unitExists: exists(unitPath), plistExists: exists(plistPath) });
   const plistBuddy = "/usr/libexec/PlistBuddy";
   const pb = (cmd) => exec(plistBuddy, ["-c", cmd, plistPath]);
+  const hidden = hiddenRoot(home);
+  const passwordEnvFile = () => (exists(hidden) ? join(hidden, PASSWORD_ENV_NAME) : null);
+
+  /**
+   * Writes the environment file, then returns the unit that names it. Only the server start creates that file (`create`, once the
+   * lock step succeeded): without it, or without the hidden folder, the unit keeps the password itself.
+   */
+  async function keepPasswordOut(unit, password, { create = false } = {}) {
+    const file = passwordEnvFile();
+    if (!file || !password || !(create || exists(file))) return usePasswordFile(unit, null);
+    await write(file, `OPENCODE_PASSWORD=${password}\n`, 0o600);
+    return usePasswordFile(unit, file);
+  }
+
+  /** Copies of the unit that someone kept beside it still hold the password. */
+  async function dropUnitCopies() {
+    const dir = join(home, ".config", "systemd", "user");
+    for (const entry of await list(dir)) {
+      const { name } = entry;
+      // the unit's override folder shares the prefix: only regular files are copies
+      if (!entry.isFile() || name === OPENCODE_UNIT || !name.startsWith(OPENCODE_UNIT)) continue;
+      const file = join(dir, name);
+      if (/OPENCODE_PASSWORD=/.test(await read(file))) await remove(file);
+    }
+  }
 
   async function configureSystemd(variant, { db }) {
     const password = variant === "v2" ? await readPassword() : null;
@@ -269,13 +309,16 @@ export function createOpencodeService({
     // NoNewPrivileges and OOMPolicy ride on configure() because this is the code that runs from the NEW payload
     // on the first update (the box's old self-update.sh knows nothing about it), and `changed`
     // below is what makes prepare report that opencode must be restarted.
-    const patched = ensureOomPolicy(
-      ensureNoNewPrivileges(
-        patchUnitText(current, {
-          bin: opencodeBinPath(variant, home),
-          env: { ...serviceEnvFor(variant, { password, db }), OPENCODE_DISABLE_AUTOUPDATE: variant === "v2" ? "true" : null },
-        }),
+    const patched = await keepPasswordOut(
+      ensureOomPolicy(
+        ensureNoNewPrivileges(
+          patchUnitText(current, {
+            bin: opencodeBinPath(variant, home),
+            env: { ...serviceEnvFor(variant, { password, db }), OPENCODE_DISABLE_AUTOUPDATE: variant === "v2" ? "true" : null },
+          }),
+        ),
       ),
+      password,
     );
     const changed = patched !== current;
     if (changed) {
@@ -359,6 +402,41 @@ export function createOpencodeService({
     supervisor,
     unitPath,
     plistPath,
+
+    /**
+     * At server start. Once the lock step succeeded (`locked`), take the password out of the unit: no restart is owed, the running
+     * opencode already has the same one. A unit naming a file that isn't there would keep opencode from starting: it is written
+     * again from the saved password, and opencode started (nothing happens to one that runs).
+     */
+    async protectPassword({ locked }) {
+      if (supervisor !== "systemd") return false;
+      const current = await read(unitPath);
+      const named = /^EnvironmentFile=(.*\/opencode\.env)$/m.exec(current)?.[1];
+      const missing = !!named && !exists(named);
+      if (!locked && !missing) return false;
+      if (locked) await dropUnitCopies();
+      let password = unitEnvValue(current, "OPENCODE_PASSWORD");
+      if (!password && missing) {
+        password = await readPassword().catch(async () => {
+          await remove(passwordFilePath()); // a link into the lost folder
+          await ensurePassword();
+          return readPassword();
+        });
+      }
+      if (!password) return false;
+      const next =
+        locked && passwordEnvFile()
+          ? await keepPasswordOut(current, password, { create: true })
+          : patchUnitText(usePasswordFile(current, null), { env: { OPENCODE_PASSWORD: password } });
+      await write(unitPath, next, 0o600);
+      await chmod(unitPath, 0o600).catch(() => {});
+      await exec("systemctl", ["--user", "daemon-reload"]);
+      if (missing) {
+        await exec("systemctl", ["--user", "reset-failed", "opencode-serve"]).catch(() => {}); // fails when it hasn't failed
+        await exec("systemctl", ["--user", "start", "opencode-serve"]);
+      }
+      return true;
+    },
 
     /** The value of one env var in the service DEFINITION (not the running process), or null. */
     async readEnv(key) {

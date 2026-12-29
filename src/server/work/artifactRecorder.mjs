@@ -3,7 +3,7 @@
 //
 // Deliberately NOT here: the `deliver` tool and PR artifacts (W6), the context text (W5). `forUserOf` already takes the `deliver` arguments so
 // W6 uses the same rule.
-import { open } from "node:fs/promises";
+import { openSendable } from "../sendableFile.mjs";
 import { basename } from "node:path";
 import { mimeForName } from "../media.mjs";
 
@@ -110,13 +110,15 @@ export function createArtifactRecorder({ book, runs, turnOf, projectOfSession, a
 async function pageTitle(filePath) {
   let head;
   try {
-    const fh = await open(filePath, "r");
+    const opened = await openSendable(filePath);
+    if (!opened) return null;
+    const fh = opened.handle;
     try {
       const buf = Buffer.alloc(TITLE_SCAN_BYTES);
       const { bytesRead } = await fh.read(buf, 0, TITLE_SCAN_BYTES, 0);
       head = buf.subarray(0, bytesRead).toString("utf8");
     } finally { await fh.close(); }
-  } catch (e) { if (e?.code === "ENOENT" || e?.code === "EACCES") return null; throw e; }
+  } catch (e) { if (e?.code === "ENOENT" || e?.code === "EACCES" || e?.name === "RefusedFileError") return null; throw e; }
   const m = /<title[^>]*>([^<]{1,200})<\/title>/i.exec(head);
   const t = m?.[1]?.replace(/\s+/g, " ").trim();
   return t || null;

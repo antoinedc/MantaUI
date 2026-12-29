@@ -34,6 +34,7 @@ import { withInternalMarker, isMarkedInternal } from "./internalSessionMarker.mj
 import { jobStoreFakes, listProjectsFake, windowFakes, sessionReadFakes, sayAndFinish } from "./fixtures/delegateWorldFakes.mjs";
 
 const T0 = 1_700_000_000_000;
+const DEFAULT_MODEL = { providerID: "anthropic", modelID: "claude-haiku-4-5" };
 const PARENT = "ses_parent";
 const CHILD = "ses_child0000000000000000000000000000";
 const REPO = "/repo";
@@ -60,6 +61,7 @@ function world({ jobs: seed = [], paths = [] } = {}) {
   const warnings = [];
 
   const deps = {
+    configGet: async () => ({ defaultModel: DEFAULT_MODEL }),
     getWindowOption: async () => "job", // seeded and launched holders model job ownership
     ...jobStoreFakes({ jobs, state }),
     listProjects: listProjectsFake({ windows, cwd: REPO }),
@@ -260,7 +262,7 @@ test("send: a NEW record on the same session, the old one superseded; worktree r
   assert.match(next.launch.messageId, /^msg_/);
   assert.equal(next.launch.continuation, true);
   assert.equal(next.launch.text, "Now fix the review comments");
-  assert.equal(next.launch.model, null);
+  assert.deepEqual(next.launch.model, DEFAULT_MODEL, "the old record and its session name none");
 
   // re-added from the branch (from the repo of parentDirectory), then a window by stamp, then the send
   // (locked for the round that now runs in it: the id is the new record's own)
@@ -801,7 +803,7 @@ test("observed: never counts toward the cap or the nesting rule", async () => {
   w.deps.createChildSession = async (i) => { w.sessions.set(i.id, { id: i.id, directory: REPO }); return { id: i.id, directory: REPO }; };
   w.deps.moveSession = async () => {};
   w.deps.gitAddWorktree = noWorktree;
-  const ok = await startJob({ prompt: "do the thing", name: "thing", parentSessionID: PARENT, parentDirectory: REPO, actor: "agent" }, w.deps);
+  const ok = await startJob({ prompt: "do the thing", name: "thing", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: PARENT, parentDirectory: REPO, actor: "agent" }, w.deps);
   assert.equal(ok.ok, true, JSON.stringify(ok));
 
   // a caller that IS an observed session may start a job (it is not a background job)
@@ -809,7 +811,7 @@ test("observed: never counts toward the cap or the nesting rule", async () => {
   w2.deps.createChildSession = async (i) => ({ id: i.id, directory: REPO });
   w2.deps.moveSession = async () => {};
   w2.deps.gitAddWorktree = noWorktree;
-  const nested = await startJob({ prompt: "x", name: "x", parentSessionID: PARENT, parentDirectory: REPO, actor: "agent" }, w2.deps);
+  const nested = await startJob({ prompt: "x", name: "x", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: PARENT, parentDirectory: REPO, actor: "agent" }, w2.deps);
   assert.equal(nested.ok, true, JSON.stringify(nested));
 });
 

@@ -20,7 +20,7 @@ export const cases = [
       "rpc:knowledge:settings-get", "rpc:knowledge:changes", "rpc:research:sources-list", "rpc:forge:status", "rpc:forge:probe", "rpc:forge:repos", "rpc:forge:inbox", "rpc:handoff:list", "rpc:handoff:get",
       "rpc:work:counts", "rpc:work:home", "rpc:work:project", "rpc:work:activity", "rpc:work:item", "rpc:artifacts:all", "rpc:artifacts:ready", "rpc:artifacts:get", "rpc:artifacts:feedback-target", "rpc:artifacts:page-changes", "rpc:needs:context", "rpc:agents:tracker-item", "rpc:voice:list-notes", "rpc:claude:login-cancel", "rpc:server:changelog",
       "rpc:agents:change-for", "rpc:agents:changes-for-job", "rpc:agents:task-research", "rpc:agents:trial-transcript", "rpc:accounts:seat-status", "rpc:accounts:resign-status",
-      "rpc:clipboard:write-text", "rpc:clipboard:read-image", "rpc:usage-stopped:stamp-last-looked", "rpc:routing:choose", "rpc:model-prefs:seed", "rpc:providers:order-list",
+      "rpc:clipboard:write-text", "rpc:clipboard:read-image", "rpc:usage-stopped:stamp-last-looked", "rpc:model-prefs:seed", "rpc:providers:order-list",
     ],
     async run(ctx) {
       await fixture(ctx);
@@ -69,7 +69,7 @@ export const cases = [
     title: "write channels, called with arguments the box refuses (or that change nothing): accounts, models, providers, agents, usage, forge, handoff, knowledge",
     surfaces: [
       "rpc:accounts:set-mode", "rpc:accounts:set-active", "rpc:accounts:rename", "rpc:accounts:add-seat", "rpc:accounts:add-seat-confirm", "rpc:accounts:cancel-seat", "rpc:accounts:resign-seat", "rpc:accounts:resign-cancel", "rpc:accounts:remove-seat",
-      "rpc:models:set-default", "rpc:models:set-main", "rpc:models:set-sub", "rpc:models:retry-sub-sync", "rpc:models:opt-in", "rpc:models:set-override", "rpc:models:declare", "rpc:models:set-price", "rpc:model-prefs:set",
+      "rpc:models:set-default", "rpc:models:set-main", "rpc:models:set-sub", "rpc:models:retry-sub-sync", "rpc:models:opt-in", "rpc:models:set-override", "rpc:models:set-price", "rpc:model-prefs:set",
       "rpc:opencode:set-providers", "rpc:opencode:discover-models", "rpc:opencode:set-subagents", "rpc:opencode:sync-subagents", "rpc:opencode:set-references", "rpc:opencode:set-model-cost", "rpc:opencode:provider-auth",
       "rpc:summary-model:set", "rpc:usage-stopped:arm", "rpc:usage-stopped:disarm", "rpc:usage-stopped:apply", "rpc:usage:remind-at-reset", "rpc:agents:autonomy-set", "rpc:agents:settings-set", "rpc:agents:clear-chat",
       "rpc:agents:create", "rpc:agents:delete-conversation", "rpc:agents:dispatch", "rpc:agents:open-chat", "rpc:agents:open-project-chat", "rpc:agents:refresh-set",
@@ -88,7 +88,7 @@ export const cases = [
         ["accounts:add-seat", [{ provider: "no-such" }], refused], ["accounts:add-seat-confirm", [{ seatId: "no-such", newAccount: false }], refused], ["accounts:cancel-seat", [{ seatId: "no-such" }], refused],
         ["accounts:resign-seat", [{ provider: "no-such", seatId: "x" }], refused], ["accounts:resign-cancel", [{ flowId: "no-such" }], refused], ["accounts:remove-seat", [{ provider: "no-such", seatId: "x" }], refused],
         ["models:set-default", [{ key: "no-such/model" }], refused], ["models:set-main", [{ key: "no-such/model" }], refused], ["models:set-sub", [{ key: "no-such/model" }], refused], ["models:retry-sub-sync", [], refused],
-        ["models:opt-in", [{ key: "no-such/model", on: true }], refused], ["models:set-override", [{ key: "no-such/model" }], refused], ["models:declare", [{ key: "no-such/model" }], refused], ["models:set-price", [{ key: "no-such/model" }], refused],
+        ["models:opt-in", [{ key: "no-such/model", on: true }], refused], ["models:set-override", [{ key: "no-such/model" }], refused], ["models:set-price", [{ key: "no-such/model" }], refused],
         ["model-prefs:set", [{ sessionId: sid, selection: { providerID: "anthropic", modelID: "claude-haiku-4-5" } }], { mode: "schema" }],
         ["opencode:set-providers", [[{ op: "no-such-op" }]], refused], ["opencode:discover-models", ["http://127.0.0.1:9/v1", ""], refused], ["opencode:set-subagents", [[{ op: "no-such-op" }]], refused],
         ["opencode:sync-subagents", [{ dryRun: true }], refused], ["opencode:set-references", [[{ op: "no-such-op" }]], refused], ["opencode:set-model-cost", [{ key: "no-such/model" }], refused],

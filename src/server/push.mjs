@@ -952,7 +952,7 @@ export const GATEWAY_BASE = process.env.MANTA_GATEWAY_BASE || "https://gateway.m
 const AUTH_PATH = statePath("auth.json");
 
 export async function readBoxGatewayIdentity() {
-  const parsed = readJsonSync(AUTH_PATH, null);
+  const parsed = readJsonSync(statePath("auth.json"), null);
   if (!parsed) return null;
   const box_id = typeof parsed.box_id === "string" ? parsed.box_id : null;
   const gateway_token =

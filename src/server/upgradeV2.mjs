@@ -131,7 +131,7 @@ export class UpgradeError extends Error {
 
 /**
  * The plain sentence for a test turn that ran to its end without an answer (the model provider's account, not
- * the upgrade, is what failed; the turn runs on whichever approved model the router picked). `result` is `tinyTurn`'s `{ error, errorType?, status? }`.
+ * the upgrade, is what failed; the turn runs on whichever approved model was picked for it). `result` is `tinyTurn`'s `{ error, errorType?, status? }`.
  */
 export function describeTestTurnFailure(result) {
   const { errorType, status } = result ?? {};
@@ -534,7 +534,7 @@ export function createUpgradeV2(deps) {
     },
   };
 
-  // `{ providerID, id }` of the model for the test turn, or null (nothing to run it on, or the router couldn't answer): never throws
+  // `{ providerID, id }` of the model for the test turn, or null (nothing to run it on, or the pick couldn't be made): never throws
   async function verifyModel() {
     if (typeof deps.resolveVerifyModel !== "function") return null;
     try {

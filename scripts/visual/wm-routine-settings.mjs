@@ -18,7 +18,7 @@
  *   loading, loaderr   before the box answered / when it didn't
  *   delete    "Delete Daily ronda pulse?" with Keep it focused
  *   leave     "Leave without saving?" (the Schedules crumb pressed with an edit)
- *   model     the model menu open: Auto and the approved models
+ *   model     the model menu open: the approved models
  *   narrow    ideal at 390 px
  *
  * Checks (per scheme): no Save bar until an edit, and then it is at the bottom of the window whatever the scroll; both dialogs focus their safe answer and Esc takes it; the instructions field grows with

@@ -251,7 +251,7 @@ export function createMachines({
           core.addWorker({ id: workerId, kind, jobId, lostAfterMs: limitMs + 1800000 });
           const { url, code } = await enrol({ workerId, vmId: id });
           signal.throwIfAborted();
-          await provider.start(id, { url, code, workerId }, { timeoutMs: acquireMs });
+          await provider.start(id, { url, code, workerId, login }, { timeoutMs: acquireMs });
           clock.done("started");
           await hello;
           clock.done("engine");

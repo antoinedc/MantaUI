@@ -23,10 +23,11 @@
 // All git goes through an injected runner (`run(args, {cwd, env})`, see
 // gitRunner.mjs; simple-git in production).
 
-import { mkdir, readFile, readdir, stat, writeFile, rm } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
+import * as homeFs from "../homeFs.mjs";
 import { createMutex } from "../jsonStore.mjs";
 import { KnowledgeError } from "./errors.mjs";
 
@@ -144,17 +145,17 @@ export function createKnowledgeStore({ dir, git, scan, now = Date.now, log = con
   }
 
   async function writeBaseline() {
-    await mkdir(dir, { recursive: true });
+    await homeFs.mkdir(dir, { recursive: true });
     let changed = false;
     const ig = join(dir, ".gitignore");
-    const cur = existsSync(ig) ? await readFile(ig, "utf8") : "";
+    const cur = existsSync(ig) ? await homeFs.readFile(ig, "utf8") : "";
     const missing = GITIGNORE.split("\n").filter((l) => l && !cur.split("\n").includes(l));
     if (missing.length) {
-      await writeFile(ig, `${cur}${cur === "" || cur.endsWith("\n") ? "" : "\n"}${missing.join("\n")}\n`);
+      await homeFs.writeFile(ig, `${cur}${cur === "" || cur.endsWith("\n") ? "" : "\n"}${missing.join("\n")}\n`);
       changed = true;
     }
     if (!existsSync(join(dir, "tombstones.json"))) {
-      await writeFile(join(dir, "tombstones.json"), EMPTY_TOMBSTONES);
+      await homeFs.writeFile(join(dir, "tombstones.json"), EMPTY_TOMBSTONES);
       changed = true;
     }
     return changed;
@@ -178,7 +179,7 @@ export function createKnowledgeStore({ dir, git, scan, now = Date.now, log = con
     let text;
     try {
       st = await stat(inside(p));
-      text = await readFile(inside(p), "utf8");
+      text = await homeFs.readFile(inside(p), "utf8");
     } catch {
       return { clean: true }; // deleted (or unreadable as text): nothing to leak
     }
@@ -235,7 +236,7 @@ export function createKnowledgeStore({ dir, git, scan, now = Date.now, log = con
     head,
     userIdentity,
     async init() {
-      await mkdir(dir, { recursive: true });
+      await homeFs.mkdir(dir, { recursive: true });
       if (!existsSync(join(dir, ".git"))) {
         await run(["init"]);
         await tryRun(["symbolic-ref", "HEAD", "refs/heads/main"]);
@@ -264,7 +265,7 @@ export function createKnowledgeStore({ dir, git, scan, now = Date.now, log = con
       }
       if (skipped.has(rel)) return committedVersion(rel);
       try {
-        return await readFile(abs, "utf8");
+        return await homeFs.readFile(abs, "utf8");
       } catch (e) {
         if (e?.code === "ENOENT" || e?.code === "EISDIR") return null;
         throw e;
@@ -331,7 +332,7 @@ export function createKnowledgeStore({ dir, git, scan, now = Date.now, log = con
           reportedSkips.delete(p);
         } else {
           const why = verdict.unavailable ? "the secret scanner is unavailable" : "it contains what looks like a secret";
-          const key = `${why}:${createHash("sha256").update(await readFile(inside(p), "utf8").catch(() => "")).digest("hex")}`;
+          const key = `${why}:${createHash("sha256").update(await homeFs.readFile(inside(p), "utf8").catch(() => "")).digest("hex")}`;
           if (reportedSkips.get(p) !== key) {
             reportedSkips.set(p, key);
             await runHooks(skippedHooks, { path: p, reason: why, unavailable: verdict.unavailable === true });
@@ -368,10 +369,10 @@ export function createKnowledgeStore({ dir, git, scan, now = Date.now, log = con
       await tx.commitDirtyAsUser();
       for (const f of list) {
         const abs = inside(f.path);
-        if (f.delete) await rm(abs, { force: true });
+        if (f.delete) await homeFs.rm(abs, { force: true });
         else {
-          await mkdir(dirname(abs), { recursive: true });
-          await writeFile(abs, f.content ?? "");
+          await homeFs.mkdir(dirname(abs), { recursive: true });
+          await homeFs.writeFile(abs, f.content ?? "");
         }
       }
       await run(["add", "-A", "--", ...list.map((f) => f.path)]);
