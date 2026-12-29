@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import * as oc from "./opencode.mjs";
 import { startPoller } from "./startPoller.mjs";
-import { acquireOcSlot, createCarryOver, currentOcSourceLabel, DEFAULT_POLLER_CAP, mapWithLimit, ocSourceStats, ocSourceWaiting, runAsOcSource } from "./ocSource.mjs";
+import { acquireOcSlot, createCarryOver, currentOcSourceLabel, DEFAULT_POLLER_CAP, mapWithLimit, ocSourceStats, ocSourceWaiting, runAsOcSource, runAsRouteOcSource } from "./ocSource.mjs";
+import { latency } from "./latencyStats.mjs";
 import { createForeignResumeWatch, SESSIONS_PER_SWEEP } from "./foreignResume.mjs";
 import { createStatusReconciler, PERIODIC_SESSIONS_PER_PASS } from "./statusReconcile.mjs";
 import { createStreamInterpreter } from "./streamInterp.mjs";
@@ -318,4 +319,16 @@ test("a person's ask read is let through at once during a capped start-up flood 
     held.splice(0).forEach((release) => release());
     oc._setOcTransport(null);
   }
+});
+
+test("each /api request is counted under its own route name, holding no id, query or name from the path", async () => {
+  latency.drain();
+  const ask = async () => (await acquireOcSlot())();
+  await runAsRouteOcSource("POST", "/api/command-check?sessionID=ses_abc123", ask);
+  await runAsRouteOcSource("GET", "/api/agents/tool-set?x=secret", ask);
+  await runAsRouteOcSource("POST", "/api/routines/ab12cd34/run", ask);
+  await runAsRouteOcSource("POST", "/api/cap/deadbeef/log", ask);
+  await runAsRouteOcSource("GET", "/events", ask);
+  const names = latency.drain()["oc-req"].map((r) => r.name).sort();
+  assert.deepEqual(names, ["(none)", "http:GET /api/agents/tool-set", "http:POST /api/cap/:id", "http:POST /api/command-check", "http:POST /api/routines/:id"]);
 });

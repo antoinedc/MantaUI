@@ -103,7 +103,7 @@ import { createStatusReconciler } from "./statusReconcile.mjs";
 import { createPendingAsks } from "./pendingAsks.mjs";
 import { backoffWhileOcQueued, PRIORITY_QUEUE_THRESHOLD } from "./ocBackoff.mjs";
 import { createLocationUnloader, PASS_MS, UNLOAD_SOURCE } from "./locationUnload.mjs";
-import { runAsOcSource, DEFAULT_POLLER_CAP, ocSourceWaiting, currentOcSourceLabel } from "./ocSource.mjs";
+import { runAsOcSource, runAsRouteOcSource, DEFAULT_POLLER_CAP, ocSourceWaiting, currentOcSourceLabel } from "./ocSource.mjs";
 import { createSyncState } from "./syncState.mjs";
 import { createTopologyPersister } from "./topology.mjs";
 import { createStreamInterpreter } from "./streamInterp.mjs";
@@ -7441,7 +7441,9 @@ historyShrink
 
 // The stop is graceful (drain.mjs): the listeners below are registered with the drain, and every request goes through its wrapper.
 httpDrain = createDrain({ wsClients: () => wss.clients });
-const server = httpDrain.attach(createServer(httpDrain.wrap(handleRequest)));
+// opencode requests made for an /api request are counted under its route in `[latency] oc-req` (ocSource.mjs).
+const handleRouted = (req, res) => runAsRouteOcSource(req.method, req.url, () => handleRequest(req, res));
+const server = httpDrain.attach(createServer(httpDrain.wrap(handleRouted)));
 
 // ---------- WebSocket: /events live stream + /pty terminal bridge ----------
 //
@@ -7552,7 +7554,7 @@ server.listen(PORT, HOST, () => {
 // bound (a tailnet without IPv6, a host with it disabled) must never take the
 // working IPv4 listener down with it.
 for (const tailnetHost of parseTailnetHosts(TAILNET_HOST)) {
-  const tailnetServer = httpDrain.attach(createServer(httpDrain.wrap(handleRequest)));
+  const tailnetServer = httpDrain.attach(createServer(httpDrain.wrap(handleRouted)));
   tailnetServer.on("upgrade", handleUpgrade);
   // IPv6 literals need brackets in a URL, but NOT when handed to listen().
   const display = tailnetHost.includes(":") ? `[${tailnetHost}]` : tailnetHost;

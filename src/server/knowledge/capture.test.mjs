@@ -1044,3 +1044,50 @@ for (const budgetOk of [true, false]) {
     assert.equal(reads.n, 1);
   });
 }
+
+// ---- a refused budget asks OpenCode nothing about conversations already in catch-up (server-load fix 2) --------
+
+test("a refusing budget: a tick over 100 conversations in catch-up reads no session record; all are captured once it allows again", async () => {
+  const ids = Array.from({ length: 100 }, (_, i) => `ses_w${i}`);
+  let sessionReads = 0;
+  const r = await rig({ messages: four(), answer: JSON.stringify({ notes: [] }), over: { getSession: async () => (sessionReads++, { title: "x" }) } });
+  for (const id of ids) r.mapped[id] = { slug: SLUG };
+  r.setBudget(false);
+  for (const id of ids) r.cap.observeRaw(ev("session.execution.started", id));
+  r.advance(11 * MIN);
+  await r.cap.tick(); // the first refusal: every one of them enters catch-up
+  sessionReads = 0;
+  r.advance(MIN);
+  await r.cap.tick();
+  assert.equal(sessionReads, 0);
+  assert.equal(r.runs.length, 0);
+  r.setBudget(true);
+  for (let i = 0; i < 60 && new Set(r.marked).size < ids.length; i++) {
+    r.advance(MIN);
+    await r.cap.tick();
+  }
+  assert.deepEqual([...new Set(r.marked)].sort(), [...ids].sort(), "they stayed queued");
+});
+
+test("an excluded conversation is never read for content, whatever the budget says, in catch-up or not", async () => {
+  for (const budgetOk of [true, false]) {
+    for (const inCatchup of [true, false]) {
+      let session = { title: "x" };
+      let contentReads = 0;
+      const r = await rig({ answer: ANSWER, over: { getSession: async () => session, readSince: async () => (contentReads++, four()) } });
+      r.setBudget(false);
+      r.cap.observeRaw(ev("session.execution.started"));
+      r.advance(11 * MIN);
+      if (inCatchup) await r.cap.tick();
+      contentReads = 0;
+      session = { title: "x", metadata: { manta: { internal: true } } };
+      r.setBudget(budgetOk);
+      r.advance(MIN);
+      await r.cap.tick();
+      await r.cap.captureSession("ses_1", { backlogStep: true });
+      const label = JSON.stringify({ budgetOk, inCatchup });
+      assert.equal(contentReads, 0, label);
+      assert.equal(r.runs.length, 0, label);
+    }
+  }
+});
