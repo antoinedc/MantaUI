@@ -60,6 +60,7 @@ import { extractSubagentInfo } from "../shared/streamInterpretation.mjs";
 import { fuzzyMatchModel, suggestModels } from "../shared/modelGuide.mjs";
 import { jobModelOf } from "./jobModel.mjs";
 import { keptFilesPattern } from "./keptFilesAccess.mjs";
+import { attachedAndNamed } from "./attachedInChat.mjs";
 import { backgroundResultText, isBackgroundSubagent } from "../shared/opencodeV2.mjs";
 import { chooseModel, describeDecision } from "../shared/modelRouter.mjs";
 import { listRoutableModels } from "./opencode.mjs";
@@ -7483,6 +7484,9 @@ function continueRefusal(jobs, id, { prompt, sessionID }, deps) {
  * @returns {Promise<{ok:true, job:object, uncertain?:true}|{ok:false, status:number, error:string}>}
  */
 export async function continueJob(id, input, deps = {}) {
+  // files the new text names that were attached in the conversation sending it
+  const named = await attachedInChat(input?.prompt, input?.sessionID, deps);
+  if (named.length) input = { ...input, attachedFiles: named };
   const ticket = currentRequestLaunch();
   if (!ticket) return wireResult(await continueJobRecord(id, input, deps));
   // A tracked call. A continuation is the same task (session, branch, item), as Resume is: its round takes the job id the call reserved, so
@@ -7499,6 +7503,15 @@ export async function continueJob(id, input, deps = {}) {
   return wireResult(await outsideRequestLaunch(() => continueJobRecord(id, input, deps, { jobId: ticket.operation.jobId })));
 }
 
+/** The files `text` names among those the user attached in `sessionID`'s conversation (every part the server links to it). */
+async function attachedInChat(text, sessionID, deps) {
+  if (typeof text !== "string" || !sessionID) return [];
+  return attachedAndNamed(text, [...new Set([sessionID, ...(deps.replacementChain?.(sessionID) ?? [])])]);
+}
+
+// a task keeps the files it had and gets the ones this round adds
+const attachedUnion = (old, input) => (old.attachedFiles || input?.attachedFiles ? { attachedFiles: [...new Set([...(old.attachedFiles ?? []), ...(input?.attachedFiles ?? [])])] } : {});
+
 // Does a tracked continuation name other work than its task's: a code version to start from, or (by `requestId` / `source`) another request?
 function namesOtherWork(old, ticket) {
   const named = ticket.input ?? {};
@@ -7511,7 +7524,7 @@ function namesOtherWork(old, ticket) {
 function startAfresh(old, input, deps) {
   const itemRef = input.itemRef ?? (old.item ? { item: old.item.id, project: old.item.project } : old.itemRef);
   const askRef = { ...input.askRef, continues: old.id }; // a new record, still the same work
-  return startJob({ ...old, ...input, itemRef, askRef, parentSessionID: input.sessionID, parentDirectory: old.parentDirectory,
+  return startJob({ ...old, ...input, ...attachedUnion(old, input), itemRef, askRef, parentSessionID: input.sessionID, parentDirectory: old.parentDirectory,
     prompt: input.prompt, permission: old.basePermission ?? permissionBeforeNever(old), model: input.model ?? old.launch?.model,
     effort: input.effort, inheritedEffort: input.effort ? undefined : old.effort, keepsEffort: true,
     ...(old.specialist ? { autonomy: continuationAutonomy(deps, { autonomyKey: old.autonomyKey, writer: isWriterJob(old) }), continuationAutonomy: { autonomyKey: old.autonomyKey, writer: isWriterJob(old) } } : {}),
@@ -7692,6 +7705,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       const job = {
         ...inherited,
         ...rebuilt?.fields,
+        ...attachedUnion(old, input),
         // A round on a machine that was cut off before it reported has no branch on its record: keep the one it was given (`branchOf`,
         // runs/remoteJobs.mjs), so a follow-up under another title doesn't name a new one
         ...(offBox(old) && !old.branch ? { branch: `${old.name}-${rootJobOf(old)}` } : {}),
@@ -8686,7 +8700,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     const withResearch = specialist && !architect && baseChosen ? withResearchToolAllows(baseChosen) : baseChosen;
     // a job in its own worktree publishes and fetches through Manta (also under a grant list edited on the approval card)
     const withGit = !architect && !readOnly && input?.isolation === "worktree" && withResearch ? withGitToolAllows(withResearch) : withResearch;
-    // (not a task started with explicit tool grants: those keep what they were granted. `input.secretTools`: a relaunch of a task that had them)
+    // (not a task started with explicit tool grants: those keep what they were granted. `input.secretTools`: a specialist's task
+    // started with the standard grants (agents.mjs `startSpecialistTask`), or a relaunch of a task that had the tools)
     const secretTools = specialist && !architect && !readOnly && input?.isolation === "worktree" && (!input?.permission || input?.secretTools === true) && !!withGit && hasShell(withGit);
     const basePermission = secretTools ? withToolAllows(withGit, SECRET_TOOLS) : withGit;
     // A specialist's autonomy denies are appended ONCE, last, after the base selection (caller ruleset → approval-resolved
@@ -11207,6 +11222,8 @@ export function createDelegateEngine(baseDeps) {
     steerOwnedJob: (id, input) => steerOwnedJob(id, input, deps),
     /** May `sessionID` act on this job (stop, steer, continue)? The session that started it, or any part of the same conversation. */
     ownsJob: (job, sessionID) => callerOwnsJob(job, sessionID, deps),
+    /** The files `text` names among those attached in `sessionID`'s conversation (attachedInChat.mjs). */
+    attachedInChat: (text, sessionID) => attachedInChat(text, sessionID, deps),
     deleteJob: (id, opts) => deleteJob(id, deps, opts),
     pauseJob: (id) => pauseJob(id, deps),
     resumeJob: (id) => resumeJob(id, deps),

@@ -13,18 +13,18 @@ export const PACK_LIMITS = Object.freeze({ fileBytes: 1048576, totalBytes: 16 * 
 export const PACK_ROOTS = Object.freeze([".config/opencode", ".agents", ".manta/agents", ".claude/skills"]);
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
 
+const SHARED_SKILLS = [".config/opencode/skills", ".agents/skills", ".claude/skills"];
+
 /** What one agent's task takes along. `seat`: the file name of the project's brief in the agent's `seats/`. */
 export function packSources({ agent, seat }) {
   if (!NAME.test(agent ?? "") || (seat !== undefined && !NAME.test(seat))) throw new Error("pack: that is not an agent or brief name");
   const own = `.manta/agents/${agent}`;
   return [
     `${own}/agent.md`,
-    `${own}/skills`,
     ...(seat ? [`${own}/seats/${seat}`] : []),
+    `${own}/skills`,
     ".config/opencode/AGENTS.md",
-    ".config/opencode/skills",
-    ".agents/skills",
-    ".claude/skills",
+    ...SHARED_SKILLS,
   ];
 }
 
@@ -131,7 +131,11 @@ export async function buildPack({ home, agent, seat, definition, store, scanner 
     const why = keep(`.config/opencode/agents/${definition.name}.md`, await check(Buffer.from(definition.text)));
     if (why) throw new Error(`pack: the definition of "${definition.name}" is not sent (${why})`);
   }
-  for (const source of sources) await take(source, 0);
+  // What the task can't do without goes first, so that only skills are left out of a full pack: the agent's own folder and
+  // brief and the instructions, then the attached files and the scripts, and the shared skills folders last.
+  const skills = sources.filter((s) => SHARED_SKILLS.includes(s));
+  for (const source of sources) if (!skills.includes(source)) await take(source, 0);
+  for (const file of attached) await takeAttached(file);
   if (commands) {
     if (!checked.programs) checked.programs = new Map();
     const found = await surveyCommands({ home, values: secretValues(), cache: checked.programs });
@@ -141,7 +145,7 @@ export async function buildPack({ home, agent, seat, definition, store, scanner 
       if (why) skip(path, why);
     }
   }
-  for (const file of attached) await takeAttached(file);
+  for (const source of skills) await take(source, 0);
   const left = skipped.filter((s) => s.reason === FULL).length;
   if (left) log("warn", `pack: ${left} files are left out (${FULL})`);
   store.tx(() => {
