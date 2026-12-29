@@ -12,7 +12,8 @@
 // REUSE ONLY — no second registry, no new store, no duplicated confinement or
 // URL building. The URL always comes from `registerPage`.
 
-import { readFile as readFileImpl, mkdir as mkdirImpl, writeFile as writeFileImpl } from "node:fs/promises";
+import { openSendable } from "./sendableFile.mjs";
+import { mkdir as mkdirImpl, writeFile as writeFileImpl } from "node:fs/promises";
 import { join, dirname, resolve, sep } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 import { parsePlanBundle, renderPlanDoc } from "./planDoc.mjs";
@@ -23,6 +24,13 @@ import { registerPage } from "./servePage.mjs";
 // it into the durable pages tree. Goes through statePath() (state-file rule).
 function planSrcDir() {
   return statePath("plan-pages");
+}
+
+/** The plan's text, from a file that isn't one of Manta's secret files. */
+async function readSendable(path) {
+  const opened = await openSendable(path);
+  if (!opened) throw new Error(`"${path}" not found or not a readable file`);
+  try { return await opened.handle.readFile("utf8"); } finally { await opened.handle.close(); }
 }
 
 /**
@@ -63,7 +71,7 @@ function confineToSession({ file, sessionDir }) {
  * @param {string} [deps.baseUrl]     - the box's published base URL (from
  *                                      publicBaseUrl()); required or the call
  *                                      refuses (no silent-404 URL).
- * @param {Function} [deps.readFile]  - defaults to node:fs/promises readFile.
+ * @param {Function} [deps.readFile]  - defaults to a read that refuses Manta's secret files.
  * @param {Function} [deps.writeFile] - defaults to node:fs/promises writeFile.
  * @param {Function} [deps.mkdir]     - defaults to node:fs/promises mkdir.
  * @param {Function} [deps.srcDir]    - where the staged HTML is written;
@@ -74,7 +82,7 @@ export async function publishPlanBundle(
   { sessionID, file, sessionDir, ref },
   {
     baseUrl,
-    readFile = readFileImpl,
+    readFile = readSendable,
     writeFile = writeFileImpl,
     mkdir = mkdirImpl,
     srcDir = planSrcDir,

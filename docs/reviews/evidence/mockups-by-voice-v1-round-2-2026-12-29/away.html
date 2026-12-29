@@ -1,0 +1,6 @@
+<!doctype html><html><meta charset=utf-8><title>Away</title><style>body{margin:0;padding:16px}.row{display:flex;gap:40px}section{width:520px;height:420px;border:1px solid;box-sizing:border-box}</style><body>
+<select data-manta-control="state"><option value="a" data-manta-shows="s-a">A</option><option value="b" data-manta-shows="s-b">B</option></select>
+<div data-manta-canvas><div class="row">
+<section data-manta-board="One"><button data-manta-control="go" data-manta-shows="r-go" >go</button><p data-result="s-a">A here</p><p data-result="s-b" hidden>B here</p><div style="height:0;overflow:hidden"><p data-result="r-go">Folded</p></div></section>
+<section data-manta-board="Two"><p>Two</p></section></div></div>
+<script>window.hits=[];document.querySelector("button").onclick=()=>hits.push("go");document.querySelector("select").onchange=(e)=>{hits.push(e.target.value);for(const p of document.querySelectorAll('[data-result^="s-"]'))p.hidden=p.dataset.result!=="s-"+e.target.value}</script></body></html>

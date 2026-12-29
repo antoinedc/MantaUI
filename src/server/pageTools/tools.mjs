@@ -11,7 +11,7 @@
 
 /* eslint-disable */
 export function toolsKit(window, document, parent, canvas) {
-  var off = { start: function () {} };
+  var off = { start: function () {}, typing: function () { return false; } };
   if (parent === window) return off;
 
   var TOOLS = ["use", "move", "hand", "text", "comment", "pen", "arrow", "box"];
@@ -1116,6 +1116,8 @@ export function toolsKit(window, document, parent, canvas) {
   });
 
   return {
+    /** A text is being typed in place. */
+    typing: function () { return !!edit; },
     start: function (pins, locate, layer, parts, inking) {
       deps = { pins: pins, locate: locate, layer: layer, parts: parts, ink: inking };
       layer.onFault(function () { say({ fault: "redraws" }); });

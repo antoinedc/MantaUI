@@ -62,12 +62,12 @@ function gen() {
 
 // Load the persisted registry { devices: [...] } from disk. Returns null on a
 // missing/corrupt file (caller then starts from an empty registry).
-export function loadDevicesRaw(path = DEVICES_STORE_PATH) {
+export function loadDevicesRaw(path = statePath("devices.json")) {
   return readJsonSync(path, null);
 }
 
 // Atomic 0600 writer (same store discipline as auth.json).
-export async function saveDevicesRaw(state, path = DEVICES_STORE_PATH) {
+export async function saveDevicesRaw(state, path = statePath("devices.json")) {
   await writeJsonAtomic(path, JSON.stringify(state, null, 2), { mode: 0o600 });
 }
 

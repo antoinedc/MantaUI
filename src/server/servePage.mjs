@@ -12,7 +12,8 @@
 // Pages expire after a configurable TTL (default 24h). A cleanup sweep
 // removes expired entries every 5 minutes.
 
-import { readFile, mkdir, copyFile, stat, rm } from "node:fs/promises";
+import { copyOpened, openSendable } from "./sendableFile.mjs";
+import { mkdir, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join, dirname } from "node:path";
@@ -136,20 +137,24 @@ export async function registerPage(
     };
   }
 
+  // checked before anything is copied, the request's own snapshot included
+  let source;
+  try {
+    source = await openSendable(readFrom ?? filePath);
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+  // without a readable file, a tracked delivery still goes to the capture, which says why
+  const unreadable = { ok: false, error: `Source file "${filePath}" not found or not readable as a regular file` };
+  if (!source && !deliveryCapture) return unreadable;
+  await source?.handle.close();
+
   const capture = deliveryCapture ? await deliveryCapture.prepare({
     tool: "serve_page", input: { subdomain, filePath, ttlHours },
     filePath: readFrom ?? filePath, sessionID, messageID, callID,
   }) : null;
+  if (!source && !capture) return unreadable;
   const sourcePath = capture?.path ?? readFrom ?? filePath;
-  // Source file must exist and be a regular file.
-  try {
-    const s = await stat(sourcePath);
-    if (!s.isFile()) {
-      return { ok: false, error: `"${filePath}" is not a regular file` };
-    }
-  } catch {
-    return { ok: false, error: `Source file "${filePath}" not found or not readable` };
-  }
 
   // Validate ttlHours before any file is written. `0` means "never expires"
   // (stored as `expiresAt: null`); anything else present must be a finite
@@ -172,7 +177,14 @@ export async function registerPage(
 
   // Copy source into stable directory.
   await mkdir(dirname(pageFile), { recursive: true });
-  await copyFile(sourcePath, pageFile);
+  try {
+    const opened = await openSendable(sourcePath);
+    if (!opened) return { ok: false, error: `Source file "${filePath}" not found or not readable` };
+    try { await copyOpened(opened, pageFile); } finally { await opened.handle.close(); }
+  } catch (e) {
+    if (e?.name !== "RefusedFileError") throw e;
+    return { ok: false, error: e.message };
+  }
 
   // Update registry: replace existing entry for this subdomain.
   const entry = {
@@ -266,8 +278,9 @@ export async function readPage(
     return { ok: false };
   }
   try {
-    const html = await readFile(pageFile);
-    return { ok: true, html };
+    const opened = await openSendable(pageFile);
+    if (!opened) return { ok: false };
+    try { return { ok: true, html: await opened.handle.readFile() }; } finally { await opened.handle.close(); }
   } catch {
     return { ok: false };
   }

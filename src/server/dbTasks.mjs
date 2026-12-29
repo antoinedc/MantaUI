@@ -16,7 +16,7 @@
 // server".
 
 import { isPauseGap } from "../shared/cacheTtlPolicy.mjs";
-import { aggregate, aggregateEndpointStats, extractEndpointRow, ledgerRowsBetween, readAllSessionMeta, scanSessionSync, readSessionList, latestRowsForSessions } from "./modelLedger.mjs";
+import { aggregate, ledgerRowsBetween, readAllSessionMeta, scanSessionSync, readSessionList, latestRowsForSessions } from "./modelLedger.mjs";
 import { PART_SQL, MESSAGE_SQL } from "./opencodeDb.mjs";
 import { aroundAnswer } from "./boxReadAnswer.mjs";
 import { mapProjects, openStoreReader } from "../coordinator/store/readers.mjs";
@@ -166,48 +166,6 @@ function messagesAround(db, args) {
 /** The generic worker entry: a plain `sql` over time windows (contextSearch, tool scan, message search). */
 function windowedRows(db, args) {
   return scanWindows(db, { ...args, deadlineAt: Date.now() + intOr(args.budgetMs, 15_000) });
-}
-
-/**
- * Per-endpoint measurement over assistant messages created >= sinceMs, newest
- * first, window by window. The JSON walk (tool calls) and the aggregation both
- * happen HERE, off the main thread; only the small result crosses back.
- * `complete:false` → the deadline hit: the figures cover the NEWEST part of the
- * window only (`coveredFromMs` says how far back).
- * `storePath`: tasks on machines are measured too (the figures are aggregates, so both files' rows are folded together here
- * rather than merged afterwards). That read takes at most half the budget and a failure leaves this box's figures as they are.
- */
-function endpointStats(db, { sinceMs = 0, budgetMs = 60_000, windowMessages = 400, storePath = null } = {}) {
-  const startedAt = Date.now();
-  const budget = intOr(budgetMs, 60_000);
-  const since = Math.max(0, intOr(sinceMs, 0));
-  const rows = new Map(); // message id → row: one both files hold counts once
-  const read = (handle, deadlineAt) => {
-    let coveredFromMs = null;
-    for (const w of windowRanges(handle, { dir: "desc", to: since, windowMessages })) {
-      if (Date.now() >= deadlineAt) return { complete: false, coveredFromMs };
-      const sql = `SELECT m.id AS id, m.data AS data FROM session_message m WHERE m.type = 'assistant' AND m.time_created >= ${w.lo} AND m.time_created <= ${w.hi}`;
-      for (const { id, data } of handle.prepare(sql).all()) {
-        const row = extractEndpointRow(data);
-        if (row) rows.set(id, row);
-      }
-      coveredFromMs = w.lo;
-    }
-    return { complete: true, coveredFromMs };
-  };
-  if (storePath) {
-    let store;
-    try {
-      store = openStoreReader(storePath, { abandoned: true });
-      read(store, startedAt + Math.ceil(budget / 2));
-    } catch (e) {
-      console.warn("[dbTasks] endpointStats: the coordinator history can't be read:", e?.message ?? e);
-    } finally {
-      store?.close();
-    }
-  }
-  const { complete, coveredFromMs } = read(db, startedAt + budget);
-  return { endpoints: aggregateEndpointStats([...rows.values()]), complete, coveredFromMs };
 }
 
 /**
@@ -387,8 +345,8 @@ const SESSION_RECORD_COLUMNS = ["parent_id", "directory", "agent", "metadata", "
  * omitted when null or unreadable; `parentID` is omitted for a top-level session; `title` is there only when asked for (`withTitle`).
  * @returns {Record<string, { id: string, parentID?: string, directory?: string, agent?: string, title?: string, metadata?: object, time: { created?: number, updated?: number } }>}
  */
-function sessionsById(db, { ids = [], withTitle = false } = {}) {
-  const cols = sessionRecordColumns(db, withTitle === true);
+function sessionsById(db, { ids = [], withTitle = false, withModel = false } = {}) {
+  const cols = sessionRecordColumns(db, withTitle === true, withModel === true);
   const unique = [...new Set((Array.isArray(ids) ? ids : []).filter((x) => typeof x === "string" && x))];
   const out = {};
   for (let i = 0; i < unique.length; i += SESSION_RECORD_CHUNK) {
@@ -399,10 +357,10 @@ function sessionsById(db, { ids = [], withTitle = false } = {}) {
   return out;
 }
 
-/** The record columns this store has (`title` too when `withTitle`): a column the schema lacks leaves that field out, never a throw. */
-function sessionRecordColumns(db, withTitle) {
+/** The record columns this store has (`title` / `model` too when asked): a column the schema lacks leaves that field out, never a throw. */
+function sessionRecordColumns(db, withTitle, withModel = false) {
   const have = new Set(db.prepare("PRAGMA table_info(session_v2)").all().map((c) => c.name));
-  return (withTitle ? [...SESSION_RECORD_COLUMNS, "title"] : SESSION_RECORD_COLUMNS).filter((c) => have.has(c));
+  return [...SESSION_RECORD_COLUMNS, ...(withTitle ? ["title"] : []), ...(withModel ? ["model"] : [])].filter((c) => have.has(c));
 }
 
 /** One `session_v2` row as the record `oc.readSession` gives (see `sessionsById`); `title` only when the row was read with it (as `sessionFromV2` gives it: a string, "" when unset). */
@@ -418,6 +376,14 @@ function sessionRecord(r) {
       if (md && typeof md === "object" && !Array.isArray(md)) rec.metadata = md;
     } catch {
       /* unreadable metadata: left out, as a marker nobody can read marks nothing */
+    }
+  }
+  if (typeof r.model === "string" && r.model) {
+    try {
+      const m = JSON.parse(r.model);
+      if (m?.providerID && m?.id) rec.model = { providerID: m.providerID, modelID: m.id };
+    } catch {
+      /* unreadable: the session says nothing about its model */
     }
   }
   const time = {};
@@ -913,4 +879,4 @@ function attachedPaths(db, { sessionIds = [], root, budgetMs = 2_000 }) {
   return { paths: [...paths], complete: true };
 }
 
-export const TASKS = { attachedPaths, forkUsesKeptFiles, sessionLastLines, ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerSessions, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, projectWindow, topicSessionFacts, topicUnitMessages, topicHistory, sandboxTime: sandboxTimeSummary, sandboxTimeSteps, ...ARCHIVE_TASKS };
+export const TASKS = { attachedPaths, forkUsesKeptFiles, sessionLastLines, ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, ledgerSummary, sessionSearch, ledgerSessions, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, projectWindow, topicSessionFacts, topicUnitMessages, topicHistory, sandboxTime: sandboxTimeSummary, sandboxTimeSteps, ...ARCHIVE_TASKS };

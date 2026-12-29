@@ -162,8 +162,9 @@ to the raw message.
 V2 pushes no per-chunk shell event. When a `session.tool.progress` event names
 `metadata.shellID`, `streamInterp.mjs` polls `GET
 /api/shell/{id}/output?cursor=<n>` (`readShellOutput` in `opencode.mjs`, with
-`location[directory]=` from the event) every `SHELL_POLL_MS` = 250 ms until the
-tool ends, and emits **`toolOutput`** frames carrying only the NEW chunk
+`location[directory]=` from the event) until the tool ends: the first 4 reads are
+`SHELL_POLL_MS` = 250 ms apart, then 1 s while output arrives, and 3 s after an
+empty read or once the display cap is reached. It emits **`toolOutput`** frames carrying only the NEW chunk
 (`{sessionId, idx, text}`; cursor-based, never the full output). Each tool is
 capped at `MAX_TOOL_OUTPUT_CHARS` = 20 000 characters, after which one
 `… [output truncated]` marker is sent and the rest is dropped (an endless

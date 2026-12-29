@@ -52,6 +52,7 @@ Never switch. Check at start with the same `modelUsability`.
 - **At its limit**: existing limit handling (`providerLimits`, recovery card with reset time) applies. A queued task keeps its place and model.
 - **Chats**: the send is refused with that sentence in the existing send-error banner; the draft stays; the existing picker is the remedy.
 - Settings pages show the saved name even when unavailable, not blank.
+- **Which ticks:** a model is held to the ticks of the place it was chosen in. The chat's own model (a message, a command, the Inbox row, a forge rule) is held to the chat ticks, and stays so while the task waits and in its later rounds until a round names a model. Everything else is held to the background ticks. In an agent's own chat, the message, the command and any task on that chat's model pass on either.
 - A box-made failure keeps the routine enabled.
 
 ## 4. Chats and the default
@@ -175,11 +176,18 @@ A row is computed with the largest context of its classes. `upgrade-verify` runs
 - **Existing Auto chats (decided)** stay on the model that last answered (§4).
 - A past model is used only if still in the approved list; at its limit is fine.
 - Partial failure: each item is separate, logged, and retried next boot. A run that starts before its item is filled resolves through the same list and saves the result. If the list gives nothing, it fails by §3.
+- **The default's stand-in:** when there is no default, or it is turned off for background work or comes from a provider the user never set up, "default" above means the first model that is on for background work, from the default's own provider if possible, always from a provider the user set up. A default that isn't listed at all gets no stand-in: its provider may be back in a minute, and what is saved stays. An older client's new routine follows the same rule. The default itself is never changed by this.
+- **Plain tasks** are stored under OpenCode's `build` agent; that counts as no agent here.
+- **A change waiting for a click:** that agent's file is left alone until the change is decided or expires (its card applies only to the file it was made from), and filled at the next pass. Its launches get a model meanwhile.
+- **A queued task** whose model can't be told yet (the list or sign-ins still loading) keeps its place and is asked again.
 - Downgrade: older servers already read these fields. The missing `modelRouting` returns to its default.
 - Agent files go through the agents engine's write path, not raw edits, so user text is preserved.
 
+- **Once only** (a marker, `named-models.json`): an open chat with no saved model gets its last reply's model, on every box, so a choice cleared later isn't refilled; agent routines are filled from their runs once, so their later runs don't pin them.
+- **While the model list is still loading** after a start nothing is saved: a launch of an unfilled item uses the same order without it.
+
 **Old clients** (server, desktop and iPhone update separately):
-- `routines:update` / agent settings with `model:null`: value kept, reply shows the real model. Create with null: `defaultModel` saved.
+- `routines:update` / agent settings with `model:null`: value kept, reply shows the real model. A routine with an agent is the exception: null returns it to its agent's model (the routine page's "{agent}'s model" row, approved by the user). Create with null: `defaultModel` saved.
 - `routing:choose` stays as a stub: `{kind:"unrouted", model: incumbent ?? defaultModel, changed:false, alternatives:[], incumbentHealthy:true, incumbentStillEligible:true}`. `routing:usable-models` stays.
 - `modelAuto` is no longer sent. Old runs keep their model name without "(auto)".
 - Old iPhone prints "Auto" only for a null model, which no longer occurs.

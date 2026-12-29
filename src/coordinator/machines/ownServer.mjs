@@ -3,12 +3,16 @@
 // then `get` and `list` throw, and never answer "none". Ours = made from an image with this box's prefix.
 //
 //   call(argv, stdin?, { file }?) → the verb's answer `{ ok, … }`
+//
+// A `login` is Claude's `{ token }`, or a model route `{ domain, path, headers, config }` (src/server/modelRoute.mjs), which a server
+// takes only once its release says it knows routes.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { parseLogin } from "../../../scripts/worker/server/workspace.mjs";
 import { hardenGitArgs } from "../../server/gitHardening.mjs";
 
 const run = promisify(execFile);
@@ -22,6 +26,31 @@ const KEEP_MS = 7 * 86_400_000;
 const TIMEOUT_MS = { prepare: 15 * 60_000, make: 10 * 60_000, wake: 5 * 60_000, rest: 5 * 60_000, remove: 5 * 60_000, start: 60_000, login: 60_000, room: 5000, readings: 5000 };
 
 const hash = (s) => createHash("sha256").update(s).digest("hex");
+/** What `manta-workspace` takes on its standard input. */
+const MAX_LOGIN_BYTES = 16384;
+
+/**
+ * → what `manta-workspace login` reads on its standard input. A route passes the server's own check here, before a workspace is
+ * made for it. Its error names no value.
+ */
+function loginInput(login) {
+  if (/^[\x21-\x7e]{1,4096}$/.test(login?.token ?? "")) return `${login.token}\n`;
+  const unusable = () => new Error("no usable model login for this task");
+  if (login?.token || !login?.config) throw unusable();
+  // a route the server would refuse says nothing against the server: it is not a start that failed there
+  const refused = () => Object.assign(unusable(), { routeRefused: true });
+  let input;
+  try {
+    const [provider, block] = Object.entries(login.config.providers)[0];
+    const base = new URL(block.settings.baseURL).pathname.replace(/\/+$/, "");
+    input = JSON.stringify({ domain: login.domain, path: login.path, headers: login.headers, provider, base });
+    parseLogin(input);
+  } catch {
+    throw refused();
+  }
+  if (Buffer.byteLength(input) > MAX_LOGIN_BYTES) throw refused();
+  return input;
+}
 
 /** `dir/project.bundle` with the commands beside it → one tar. */
 async function packCommands(dir, script, programs) {
@@ -46,14 +75,18 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
     if (!answer?.ok) throw new Error(answer?.error ?? "the server gave no answer");
     return answer;
   }
-  const checkLogin = (login) => {
-    if (!/^[\x21-\x7e]{1,4096}$/.test(login?.token ?? "")) throw new Error("no usable model login for this task");
+  const checkLogin = (login) => void loginInput(login);
+  const knowsRoutes = async () => (await verb(["list"])).knows?.includes("routes") === true;
+  /** An older release could read a route as a Claude token, and send its key to Anthropic: it is never given one. */
+  const checkTaken = async (login) => {
+    checkLogin(login);
+    if (!login.token && !(await knowsRoutes())) throw new Error("the server's release takes Claude only until it updates itself");
   };
   const view = (w) => ({ id: w.name, name: w.name, state: w.state === "resting" ? "paused" : "running", cpu: 2, memoryGiB: 4, storageGiB: STORAGE_GIB });
   const workspace = async (ref) => (await verb(["get", ref])).workspace;
   const loginTo = async (id, login) => {
-    checkLogin(login);
-    await verb(["login", id], `${login.token}\n`);
+    await checkTaken(login);
+    await verb(["login", id], loginInput(login));
   };
   const lifetime = (limitMs) => ["--limit-ms", String(Math.ceil(limitMs)), "--keep-ms", String(KEEP_MS)];
   const images = async () => (await verb(["list"])).images;
@@ -70,9 +103,11 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
     refusal(error) {
       if (/there is no such server|the server was removed/.test(error?.message)) return "refused";
       // a server's room comes back by itself: not the full account `machines.mjs` frees a resting machine for and pauses over
-      return /has no room/.test(error?.message) ? "busy" : null;
+      // ("busy" turns the run down without counting against the server, as a full one does)
+      return error?.routeRefused || /has no room/.test(error?.message) ? "busy" : null;
     },
     checkLogin,
+    knowsRoutes,
     /** → the server's own readings, `walls` (its safety check since it started) among them. */
     readings: () => verb(["readings"]),
     sizes: ({ cpu, memoryGiB }) => ({ cpu, memoryGiB, storageGiB: STORAGE_GIB }),
@@ -113,7 +148,7 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
     },
 
     async make({ name, image, limitMs, login, made }) {
-      checkLogin(login);
+      await checkTaken(login);
       await verb(["make", name, "--image", image, ...lifetime(limitMs)]);
       made(name);
       await loginTo(name, login);

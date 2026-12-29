@@ -70,8 +70,8 @@ export function resultLineOf(text) {
 const liveStatusOf = (job) => (job?.status === "queued" ? "queued" : "running");
 
 /**
- * Did Auto choose this run's model? `1`: the launch named none (a hint is only a suggestion), so the box's routing or its default decided; `0`: the caller named it;
- * `null`: a record that isn't a delegate launch says nothing. (A named model is `requestedModel`, set only by a caller that named one.)
+ * Did this run's launch name its model? `0`: it did (`requestedModel`, which every launch sets now); `1`: it named none (only records from before that);
+ * `null`: a record that isn't a delegate launch says nothing.
  */
 const autoRoutedOf = (job) => (job?.origin !== "delegate" ? null : typeof job.requestedModel === "string" && job.requestedModel.includes("/") ? 0 : 1);
 
@@ -281,7 +281,7 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
       if (!job) { settleGone(live.job_id); continue; }
       if (ENDED.has(job.status)) { runEnded(job); continue; }
       if (liveStatusOf(job) !== live.status) seam.tx(() => run(SQL.refreshRun, liveStatusOf(job), Number(job.startedAt) || now(), jobModelOf(job), job.childSessionID ?? null, job.branch ?? null, job.id), { projects: [live.project_slug] });
-      else if (live.model == null && jobModelOf(job)) seam.tx(() => run(SQL.learnModel, jobModelOf(job), job.id), { projects: [live.project_slug] }); // Auto's run turned out to run on this
+      else if (live.model == null && jobModelOf(job)) seam.tx(() => run(SQL.learnModel, jobModelOf(job), job.id), { projects: [live.project_slug] }); // none was recorded at launch: this is what it ran on
     }
     let bound = 0;
     for (const job of records) {

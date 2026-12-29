@@ -195,11 +195,13 @@ export function usePageTools({ frameRef, loaded, src, page, shownId, foot }: { f
 
   const live = useRef({ tool, old, sending, page, shownId, toolbar });
   live.current = { tool, old, sending, page, shownId, toolbar };
-  const { settled } = boards;
+  const { settled, pressed } = boards;
   const unkept = useRef(-Infinity);
 
   const onTool = useCallback(
     (m: Exclude<ToolMessage, { kind: "note" }>) => {
+      // a voice press's verdict: whatever the tools' state
+      if (m.kind === "pressed") return pressed(m.seq, { verdict: m.verdict, ...(m.choice ? { choice: m.choice } : {}) });
       const now = live.current;
       if (!pageToolsOn() || !now.page) return;
       const line = now.page.lineage;
@@ -244,7 +246,7 @@ export function usePageTools({ frameRef, loaded, src, page, shownId, foot }: { f
         else if (had) removeNote(line, had.n);
       });
     },
-    [choose, settled],
+    [choose, settled, pressed],
   );
 
   // null: nothing can be being typed, so there is nothing to wait for. False: the words could not be kept, and the panel says why.

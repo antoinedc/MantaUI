@@ -2980,9 +2980,9 @@ export async function listModels(overrides = {}, { strict = false } = {}) {
 }
 
 /**
- * The models Auto is allowed to choose from, for a given surface.
+ * The models the user has ticked for a given surface.
  *
- * A model is routable when ALL of these hold (checked in this order):
+ * A model is listed when ALL of these hold (checked in this order):
  *   1. it is in `listModels()` (i.e. its provider is connected);
  *   2. `status` is absent or `"active"`;
  *   3. `enabled` is not `false`;
@@ -2991,13 +2991,10 @@ export async function listModels(overrides = {}, { strict = false } = {}) {
  *   5. if it is deprecated (`isDeprecated` — BET-1139), its key IS in
  *      `optInModels`.
  *
- * The user's ticks are the only expression of "models I consent to run", so
- * routing must be a choice *within* this set — never over the raw connected
- * catalogue (which includes every model the user unticked).
- *
- * NOTE for future main-conversation routing: use `listRoutableModels("main",
- * cfg)` here too — the RPC issue in this epic will call it. Do NOT add a
- * second filter; this is the one place routing consent is computed.
+ * The user's ticks are the only expression of "models I consent to run", so a
+ * launch must name a model *within* this set, never one from the raw connected
+ * catalogue (which includes every model the user unticked). This is the one
+ * place that consent is computed: do NOT add a second filter.
  *
  * @param {"main"|"sub"} surface
  * @param {object} cfg  AppConfig (deactivatedMainModels, deactivatedSubagents, optInModels)
@@ -3060,7 +3057,7 @@ export function applyModelOverride(m, override) {
 // Canonicalize a model's `cost` (opencode reports `cost: { input, output,
 // cache: { read, write } }`). Keep only finite, non-negative numbers; a
 // missing/NaN/negative value becomes `undefined`, NEVER `0` — the difference
-// between "free" and "unknown" is load-bearing for the router (BET-1228).
+// between "free" and "unknown" is load-bearing (BET-1228).
 // opencode's `cost.tiers`/`experimentalOver200K` are context-tiered pricing,
 // deliberately not modelled here.
 function _normalizePrice(raw) {

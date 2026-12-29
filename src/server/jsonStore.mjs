@@ -15,9 +15,10 @@
 // creates the parent directory if missing (matching what the existing copies
 // did before each write).
 
-import { readFileSync, existsSync } from "node:fs";
-import { writeFile, rename, chmod, mkdir, readdir, stat, unlink, copyFile, statfs, open } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { readdir, stat, statfs } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import * as homeFs from "./homeFs.mjs";
 
 // A FIFO single-writer mutex (a promise tail). `runExclusive(fn)` guarantees
 // that `fn` never overlaps another `fn` on the same mutex, in call order. Stores
@@ -50,7 +51,7 @@ let tmpSeq = 0;
 export function readJsonSync(path, fallback) {
   try {
     if (!existsSync(path)) return fallback;
-    return JSON.parse(readFileSync(path, "utf-8"));
+    return JSON.parse(homeFs.readFileSync(path, "utf-8"));
   } catch {
     return fallback;
   }
@@ -99,28 +100,29 @@ export async function settleJsonWrites() {
 
 async function writeJsonAtomicNow(path, data, { mode, flush = false } = {}) {
   await lockForPath(path).runExclusive(async () => {
-    await mkdir(dirname(path), { recursive: true });
+    path = homeFs.throughLink(path); // a link stays a link: its target is what gets replaced
+    await homeFs.mkdir(dirname(path), { recursive: true });
     const tmp = `${path}.tmp-${process.pid}-${Date.now()}-${(tmpSeq++).toString(36)}`;
     try {
       if (flush) {
-        const handle = await open(tmp, "w", mode);
+        const handle = await homeFs.open(tmp, "wx", mode);
         try {
           await handle.writeFile(data);
           await handle.sync(); // on disk before the file appears under its name
         } finally {
           await handle.close();
         }
-        if (mode !== undefined) await chmod(tmp, mode).catch(() => {});
+        if (mode !== undefined) await homeFs.chmod(tmp, mode).catch(() => {});
       } else if (mode !== undefined) {
-        await writeFile(tmp, data, { mode });
-        await chmod(tmp, mode).catch(() => {});
+        await homeFs.writeFile(tmp, data, { mode, flag: "wx" });
+        await homeFs.chmod(tmp, mode).catch(() => {});
       } else {
-        await writeFile(tmp, data);
+        await homeFs.writeFile(tmp, data, { flag: "wx" });
       }
-      await rename(tmp, path);
+      await homeFs.rename(tmp, path);
     } catch (e) {
       // A failed write (a full disk above all) must not leave its temp file: each attempt left one, for ever. The caller still gets the error.
-      await unlink(tmp).catch(() => {});
+      await homeFs.unlink(tmp).catch(() => {});
       throw e;
     }
   });
@@ -133,6 +135,7 @@ async function writeJsonAtomicNow(path, data, { mode, flush = false } = {}) {
  * Returns how many were removed; never throws.
  */
 export async function removeStaleTempFiles(path, opts) {
+  path = homeFs.throughLink(path); // writeJsonAtomic leaves them beside the link's target
   const prefix = `${basename(path)}.tmp-`;
   return sweepStaleTempFiles(dirname(path), (name) => name.startsWith(prefix), opts);
 }
@@ -155,7 +158,7 @@ async function sweepStaleTempFiles(dir, matches, { olderThanMs = 10 * 60_000, no
       const st = await stat(file);
       // Whole ms, like `now`: a file written this very ms would otherwise look like it comes from the future.
       if (!st.isFile() || now() - Math.floor(st.mtimeMs) < olderThanMs) continue;
-      await unlink(file);
+      await homeFs.unlink(file);
       removed++;
     } catch (e) {
       if (e?.code !== "ENOENT") console.warn(`[jsonStore] couldn't remove the leftover temp file ${file}:`, e?.message ?? e);
@@ -223,9 +226,9 @@ export function createStoreBackup(path, { now = Date.now, freeBytes = defaultFre
         try {
           await copy(path, tmp);
           if ((await stat(tmp)).size !== size) throw new Error("the copy is not the size of the original");
-          await rename(tmp, backup);
+          await homeFs.rename(tmp, backup);
         } catch (e) {
-          await unlink(tmp).catch(() => {}); // a partial copy is never left behind (the temp name is swept at boot too)
+          await homeFs.unlink(tmp).catch(() => {}); // a partial copy is never left behind (the temp name is swept at boot too)
           throw e;
         }
         done = true;
@@ -244,9 +247,10 @@ export async function defaultFreeBytes(dir) {
 }
 
 async function copyDurably(from, to) {
-  await copyFile(from, to);
-  const fh = await open(to, "r+");
+  const data = await homeFs.readFile(from);
+  const fh = await homeFs.open(to, "wx", 0o600);
   try {
+    await fh.writeFile(data);
     await fh.sync(); // on disk, not just in the page cache, before the original is rewritten
   } finally {
     await fh.close();

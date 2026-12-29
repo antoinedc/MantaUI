@@ -606,12 +606,12 @@ test("message-data edits refresh role enrichment; identity filters constrain hit
   });
 });
 
-test("deletion verification ROTATES: a part deleted past the first 64 is eventually absent (documented cycles)", async (t) => {
+test("deletion verification ROTATES: a part deleted past the first 160 is eventually absent (documented cycles)", async (t) => {
   if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
-  const seed = { sessions: [...BASE_SEED.sessions.slice(0, 1), { id: "sGone", directory: "/repo-a", projectId: "proj-a", timeCreated: 100, timeUpdated: 100 }], messages: BASE_SEED.messages.slice(0, 1), parts: linearParts("p", 100, (i) => `term${i} filler text`) };
+  const seed = { sessions: [...BASE_SEED.sessions.slice(0, 1), { id: "sGone", directory: "/repo-a", projectId: "proj-a", timeCreated: 100, timeUpdated: 100 }], messages: BASE_SEED.messages.slice(0, 1), parts: linearParts("p", 220, (i) => `term${i} filler text`) };
   await withIndexSource(seed, async (fixture, idx) => {
-    assert.equal((await idx.sync({ limit: 500, provenanceFilter: NO_FILTER })).coverage.indexedParts, 100);
-    // Delete two rows BEYOND the 64-row verification batch (p98, p99 — V2
+    assert.equal((await idx.sync({ limit: 500, provenanceFilter: NO_FILTER })).coverage.indexedParts, 220);
+    // Delete two rows BEYOND the 160-row verification batch (the last two — V2
     // content is append-only, so what can vanish from a message is its tail).
     const db = editSource(fixture);
     try {
@@ -620,16 +620,16 @@ test("deletion verification ROTATES: a part deleted past the first 64 is eventua
     } finally {
       db.close();
     }
-    // Verified budget per sync: 64 parts + 16 sessions. 100 indexed parts
-    // ⇒ full coverage within ceil(100/64) = 2 cycles; 3 syncs is the
+    // Verified budget per sync: 160 parts + 16 sessions. 220 indexed parts
+    // ⇒ full coverage within ceil(220/160) = 2 cycles; 3 syncs is the
     // documented bound with margin.
     for (let i = 0; i < 3; i++) {
       assert.equal((await idx.sync({ limit: 500, provenanceFilter: NO_FILTER })).status, "ok");
     }
     const status = await idx.status();
-    assert.equal(status.counts.parts, 98, "both late-orphan parts reconciled");
+    assert.equal(status.counts.parts, 218, "both late-orphan parts reconciled");
     assert.equal(status.counts.sessions, 1, "the deleted session mirror reconciled too");
-    // linearParts timestamps descend with i, so content order is p99…p0: the tail is p1, p0.
+    // linearParts timestamps descend with i, so content order is p219…p0: the tail is p1, p0.
     assert.equal((await idx.search({ query: "term1" })).hits.length, 0);
     assert.equal((await idx.search({ query: "term0" })).hits.length, 0);
     assert.equal((await idx.search({ query: "term42" })).hits.length, 1, "survivors untouched");

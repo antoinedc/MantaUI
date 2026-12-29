@@ -21,7 +21,7 @@
 // the old 24 h default. A cleanup sweep removes expired entries every 5 minutes
 // (the same startPoller shape the neighbouring stores use).
 
-import { readFile, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdir, writeFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join, dirname } from "node:path";
@@ -30,6 +30,7 @@ import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { sandboxedHtmlHeaders } from "./htmlHeaders.mjs";
 import { withFrameScripts } from "./framedHtml.mjs";
+import { openSendable } from "./sendableFile.mjs";
 
 const STORE_PATH = statePath("widgets.json");
 const WIDGETS_DIR = statePath("widgets");
@@ -260,8 +261,9 @@ export async function readWidget(id, { load = loadWidgets, save = saveWidgets } 
     return { ok: false };
   }
   try {
-    const html = await readFile(widgetFile);
-    return { ok: true, html };
+    const opened = await openSendable(widgetFile);
+    if (!opened) return { ok: false };
+    try { return { ok: true, html: await opened.handle.readFile() }; } finally { await opened.handle.close(); }
   } catch {
     return { ok: false };
   }

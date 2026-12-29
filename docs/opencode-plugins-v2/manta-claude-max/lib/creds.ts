@@ -7,8 +7,14 @@
 // symlink — inside `<state>/.manta-secrets/accounts/`.
 
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { isAbsolute, join, sep } from "node:path";
+import { homedir, userInfo } from "node:os";
+import { isAbsolute, join, sep, dirname } from "node:path";
+
+/** The home, or once the lock is installed the folder the secret files moved to: never through the link left in the home. */
+function movedHome(home: string): string {
+  const hidden = join(dirname(home), `.manta-${userInfo().username}`);
+  return existsSync(join(hidden, "bin", "manta-lock")) ? hidden : home;
+}
 
 export type Provider = "claude" | "codex";
 
@@ -27,7 +33,7 @@ const MAX_CACHE_ENTRIES = 500;
 export function seatsRootDir(env: Record<string, string | undefined> = process.env): string {
   const override = env.MANTA_STATE_HOME;
   const home = typeof override === "string" && override.trim() !== "" ? override : homedir();
-  return join(home, ".manta-secrets", "accounts");
+  return join(movedHome(home), ".manta-secrets", "accounts");
 }
 
 /** The user's single Claude login (`CLAUDE_CONFIG_DIR` honoured, like the CLI). */

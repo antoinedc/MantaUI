@@ -1,10 +1,10 @@
 // What the panel holds about the page's mockup boards: tells the frame the app's state (`mantaTools`, once loaded and on every change), keeps its `canvas` answer, and presses Full size.
-// An old box's page never answers, so there is no canvas and the panel is as it was.
+// An old box's page never answers, so there is no canvas and the panel is as it was. It also asks the page for the one press a voice call wants, and waits for the verdict.
 
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useResolvedTheme } from "../theme";
 import type { PageFrameHandle } from "./PageFrame";
-import { FULL_ANSWER_MS, SETTLE_MS, toolsMessage, type FrameCanvas, type ToolState } from "./pageTools";
+import { FULL_ANSWER_MS, PRESS_ANSWER_MS, SETTLE_MS, toolsMessage, type FrameCanvas, type FramePressMessage, type Pressed, type ToolState } from "./pageTools";
 
 export function usePageCanvas({ frameRef, loaded, src, latest, foot, state }: { frameRef: RefObject<PageFrameHandle>; loaded: boolean; src: string | null; /** the latest version's number */ latest: number | null; /** how much of the frame's foot the app covers */ foot: number; state: ToolState }) {
   const stateRef = useRef(state);
@@ -62,6 +62,26 @@ export function usePageCanvas({ frameRef, loaded, src, latest, foot, state }: { 
     [frameRef],
   );
 
+  // one press of a declared control, asked by voice: the page's verdict, or null when it gives none in time
+  const presses = useRef(new Map<number, (answer: Pressed) => void>());
+  const pressed = useCallback((n: number, answer: Pressed) => presses.current.get(n)?.(answer), []);
+  const press = useCallback(
+    (ask: Omit<FramePressMessage["mantaPress"], "v" | "seq">) =>
+      new Promise<Pressed | null>((resolve) => {
+        if (!frameRef.current) return resolve(null);
+        const n = ++seq.current;
+        const done = (answer: Pressed | null) => {
+          clearTimeout(timer);
+          presses.current.delete(n);
+          resolve(answer);
+        };
+        const timer = setTimeout(() => done(null), PRESS_ANSWER_MS);
+        presses.current.set(n, done);
+        frameRef.current.post({ mantaPress: { v: 1, seq: n, ...ask } });
+      }),
+    [frameRef],
+  );
+
   const toggleFull = () => {
     if (!canvas || !src || latest === null) return;
     setFailed(null);
@@ -78,5 +98,5 @@ export function usePageCanvas({ frameRef, loaded, src, latest, foot, state }: { 
     };
   };
 
-  return { canvas, onCanvas, toggleFull, unanswered, settle, settled };
+  return { canvas, onCanvas, toggleFull, unanswered, settle, settled, press, pressed };
 }

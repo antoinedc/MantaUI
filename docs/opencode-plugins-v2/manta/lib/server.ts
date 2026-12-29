@@ -11,20 +11,26 @@
 //   - non-2xx → throw Error(json.error || `manta-server <status>`)
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
+import { dirname, join } from "node:path";
 
 /** Read per call (not at import) so tests / a changed env take effect. */
 export function serverUrl(): string {
   return process.env.MANTA_SERVER_URL || "http://127.0.0.1:8787";
 }
 
+/** The home, or once the lock is installed the folder the secret files moved to: never through the link left in the home. */
+function movedHome(home: string): string {
+  const hidden = join(dirname(home), `.manta-${userInfo().username}`);
+  return existsSync(join(hidden, "bin", "manta-lock")) ? hidden : home;
+}
+
 export function boxToken(): string | null {
   const fromEnv = process.env.MANTA_BOX_TOKEN;
   if (fromEnv) return fromEnv;
   try {
-    const raw = readFileSync(join(homedir(), ".manta", "auth.json"), "utf-8");
+    const raw = readFileSync(join(movedHome(homedir()), ".manta", "auth.json"), "utf-8");
     const tok = JSON.parse(raw)?.box_token;
     return typeof tok === "string" && /^[0-9a-f]{32}$/.test(tok) ? tok : null;
   } catch {

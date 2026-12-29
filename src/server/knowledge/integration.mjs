@@ -109,7 +109,7 @@ export function createForgeAdapters({ forgeRepoAccess, resolveToken }) {
   };
 }
 
-/** `bandOf(providerID, modelID)` for pricing an unpriced model: the family's router band, else null. */
+/** `bandOf(providerID, modelID)` for pricing an unpriced model: the family's band, else null. */
 export const createBandOf = (describeModel) => (providerID, modelID) => describeModel(providerID, modelID)?.tier ?? null;
 
 /** opencode's config folder: `OPENCODE_CONFIG_DIR` when set, else `~/.config/opencode`. */

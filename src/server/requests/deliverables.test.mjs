@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, rm, stat, readFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdtemp, mkdir, writeFile, rm, stat, readFile, symlink } from "node:fs/promises";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { createDeliverables } from "./deliverables.mjs";
 import { DatabaseSync } from "node:sqlite";
@@ -98,4 +98,22 @@ test("permission refusal is explicit for both capture and content; no alternate 
   t.after(() => denied.close());
   await assert.rejects(denied.capture({ tool: "send_file", input: { path }, filePath: path, producer: { ...producer, callId: "call_denied" } }), (e) => e.code === "permission" && e.status === 403);
   await assert.rejects(denied.read(r.id), (e) => e.code === "permission" && e.status === 403);
+});
+
+test("a link to a file in the hidden folder is not captured", async (t) => {
+  const { store, path } = await world(t);
+  const top = await mkdtemp(join(tmpdir(), "deliverables-hidden-"));
+  const before = process.env.MANTA_STATE_HOME;
+  t.after(async () => {
+    process.env.MANTA_STATE_HOME = before;
+    await rm(top, { recursive: true, force: true });
+  });
+  process.env.MANTA_STATE_HOME = join(top, "home");
+  const hidden = join(top, `.manta-${userInfo().username}`);
+  await mkdir(join(hidden, "bin"), { recursive: true });
+  await writeFile(join(hidden, "bin", "manta-lock"), "launcher");
+  await writeFile(join(hidden, "kept.txt"), "invented-secret-value");
+  const linked = `${path}.link`;
+  await symlink(join(hidden, "kept.txt"), linked);
+  await assert.rejects(store.capture({ tool: "send_file", input: { path: linked }, filePath: linked, producer }), { code: "invalid_input", message: /secret files/ });
 });

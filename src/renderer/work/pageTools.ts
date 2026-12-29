@@ -4,6 +4,7 @@
 // these keys and within these caps; anything else is dropped. A faked message can only mislead the person's own view of that page.
 
 import { CHANGE_CAPS, checkDraw, checkEdits, checkFound, checkTarget, type Draw, type Edits, type Found, type Target } from "../../shared/pageChanges.mjs";
+import { VIEW_VERDICTS, type ViewPress, type ViewVerdict } from "../../shared/voiceWire.mjs";
 import type { FrameViews } from "./pagePins";
 
 /** The editing tools of a mockup are on. Off (tests only), the frame draws no toolbar and no tool can be on. */
@@ -18,6 +19,8 @@ export type Tool = "use" | "move" | "hand" | "text" | "comment" | "pen" | "arrow
 export const FULL_ANSWER_MS = 1500;
 /** How long Send and close wait for the page to submit what is being typed. */
 export const SETTLE_MS = 1000;
+/** How long a press asked by voice waits for the page's verdict (the page looks for up to 600 ms). */
+export const PRESS_ANSWER_MS = 2000;
 export const FOOT_MAX = 1000;
 export const BOARDS_MAX = 1000;
 
@@ -58,6 +61,11 @@ export function toolsMessage({ latest, dark, foot, act, state = IDLE }: { latest
     },
   };
 }
+
+// ---- one press asked by voice (2026-12-29-mockups-by-voice-technical.md §2.5): app → frame; its answer is `{ pressed }`, below ---------------------------------------
+export type FrameAction = { name: string; shows: string; when: Array<[string, string]> };
+export type FramePressMessage = { mantaPress: { v: 1; seq: number; ageMs: number; views: FrameViews; actions: FrameAction[]; press: ViewPress } };
+export type Pressed = { verdict: ViewVerdict; /** with "needs" only: the choice to set first */ choice?: string };
 
 // ---- the next version's check (P1.6): app → hidden frame, and its answer ------------------------------------------------------------------------------------------
 /** How long the hidden frame has to load and answer. */
@@ -106,8 +114,10 @@ export type ToolMessage =
   | { kind: "note"; key?: string; target: Target | null; x: number; y: number }
   | { kind: "step"; step: "undo" | "redo" }
   | { kind: "fault" }
-  | { kind: "settled"; seq: number };
+  | { kind: "settled"; seq: number }
+  | ({ kind: "pressed"; seq: number } & Pressed);
 
+const CHOICE_NAME = /^[a-z][a-z0-9-]{0,39}$/;
 const TOOLS: readonly string[] = ["use", "move", "hand", "text", "comment", "pen", "arrow", "box"];
 const has = (v: unknown, required: string[], optional: string[] = []): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v) && required.every((k) => Object.prototype.hasOwnProperty.call(v, k)) && Object.keys(v).every((k) => required.includes(k) || optional.includes(k));
@@ -135,6 +145,12 @@ export function toolFromFrame(data: unknown): ToolMessage | null {
   const [kind, m] = Object.entries(data)[0] as [string, unknown];
   if (kind === "step") return m === "undo" || m === "redo" ? { kind, step: m } : null;
   if (kind === "settled") return isSeq(m) ? { kind, seq: m } : null;
+  if (kind === "pressed") {
+    if (!has(m, ["seq", "verdict"], ["choice"]) || !isSeq(m.seq) || !VIEW_VERDICTS.includes(m.verdict as ViewVerdict)) return null;
+    const verdict = m.verdict as ViewVerdict;
+    if (verdict !== "needs") return "choice" in m ? null : { kind, seq: m.seq, verdict };
+    return typeof m.choice === "string" && CHOICE_NAME.test(m.choice) ? { kind, seq: m.seq, verdict, choice: m.choice } : null;
+  }
   if (kind === "fault") return m === "redraws" ? { kind } : null;
   if (kind === "tool") return has(m, ["ask"]) && TOOLS.includes(m.ask as string) ? { kind, ask: m.ask as Tool } : null;
   if (kind === "drop") return has(m, ["key"]) && isKey(m.key) ? { kind, key: m.key } : null;

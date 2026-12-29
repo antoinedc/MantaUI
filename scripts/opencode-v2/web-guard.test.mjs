@@ -159,8 +159,9 @@ describe("plugin entry: the execute.before hook", () => {
     for (const toolHook of [null, async () => { throw new Error("no such hook"); }]) {
       const { ctx, updates } = editorCtx(toolHook);
       await pluginDef.setup(ctx);
-      assert.deepEqual(Object.keys(updates).sort(), ["apply_patch", "edit", "patch", "question", "webfetch", "websearch", "write"]); // (`question` only gets Manta's description)
+      assert.deepEqual(Object.keys(updates).sort(), ["apply_patch", "edit", "grep", "patch", "question", "read", "webfetch", "websearch", "write"]); // (`question` only gets Manta's description)
       await assert.rejects(updates.write.execute({ path: "a" }, {}), { message: /couldn't check which project/ });
+      await assert.rejects(updates.read.execute({ path: "a" }, {}), { message: /secret files can't be opened/ });
       for (const id of ["websearch", "webfetch"]) await assert.rejects(updates[id].execute({ query: "x", url: "https://example.com/" }, {}), { message: CHECK_UNAVAILABLE }, id);
     }
   });

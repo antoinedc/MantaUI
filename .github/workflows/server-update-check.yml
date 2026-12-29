@@ -15,6 +15,8 @@ on:
       - "scripts/release/bundle-libatomic.mjs"
       - "scripts/release/glibc-floor.mjs"
       - "scripts/release/check-bare-node.sh"
+      - "scripts/release/stage-launcher.mjs"
+      - "launcher/**"
       # This check itself.
       - ".github/workflows/server-update-check.yml"
       - "scripts/smoke/box-update*"
@@ -45,13 +47,35 @@ jobs:
         with:
           node-version: 20
 
+      # pack.mjs builds launcher/ with it (Linux tarballs only).
+      - uses: actions/setup-go@v5
+        if: runner.os == 'Linux'
+        with:
+          go-version-file: launcher/go.mod
+          cache-dependency-path: launcher/go.sum
+
       # pack.mjs uses it to make the vendored Node load its own libatomic.
       - name: Install patchelf
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y patchelf
 
       - name: Pack ${{ matrix.arch }}
+        env:
+          MANTA_BUILD_LAUNCHER: "1"
         run: node scripts/release/pack.mjs --arch ${{ matrix.arch }}
+
+      # A pack without the launcher only warns, and its tests skip on a runner that can't run them: fail on both.
+      - name: check the packed launcher
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/launcher-check
+          tar -xzf dist/manta-*.tar.gz -C /tmp/launcher-check
+          bin="$(find /tmp/launcher-check -path '*/vendor/opencode/manta-lock' -type f)"
+          test -n "$bin" || { echo "::error::the tarball has no vendor/opencode/manta-lock"; exit 1; }
+          abi="$("$bin" --abi)"
+          [ "$abi" -ge 2 ] || { echo "::error::this runner reports $abi, the launcher tests need 2"; exit 1; }
+          cd launcher && go test ./...
 
       # The runner has libatomic (and more), so the update below cannot tell whether a stock box can start the pack (#240).
       - name: Check the packed Node starts on stock distros

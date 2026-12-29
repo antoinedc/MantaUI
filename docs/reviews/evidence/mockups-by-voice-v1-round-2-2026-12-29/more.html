@@ -1,0 +1,17 @@
+<!doctype html><html style="scroll-behavior:smooth"><meta charset=utf-8><title>More</title><style>body{margin:0;padding:16px;overflow-x:hidden}
+.car{width:400px;height:80px;overflow:hidden;scroll-behavior:smooth;border:1px solid}.track{display:flex;width:800px}.slide{flex:0 0 400px;height:80px}
+.car2{width:400px;height:80px;overflow:hidden;border:1px solid}.car2 .track{transition:transform .3s}.car2.on .track{transform:translateX(-400px)}
+.grid{display:grid;grid-template-rows:0fr;transition:grid-template-rows .3s}.grid>div{overflow:hidden;min-height:0}.grid.on{grid-template-rows:1fr}
+.side{position:absolute;top:0;left:100%;width:200px;height:200px;background:#eef}.side.on{left:calc(100% - 200px)}
+</style><body>
+<button data-manta-control="slide" data-manta-shows="r-slide">slide</button><button data-manta-control="move" data-manta-shows="r-move">move</button><button data-manta-control="grid" data-manta-shows="r-grid">grid</button><button data-manta-control="side" data-manta-shows="r-side">side</button><button data-manta-control="modal" data-manta-shows="r-modal">modal</button><button data-manta-control="dead" data-manta-shows="r-dead">dead</button><button data-manta-control="top" data-manta-shows="r-top">top</button>
+<p data-result="r-top">At the top</p>
+<div class="car" id="car"><div class="track"><div class="slide">One</div><div class="slide" data-result="r-slide">Two</div></div></div>
+<div class="car2" id="car2"><div class="track"><div class="slide">One</div><div class="slide" data-result="r-move">Two</div></div></div>
+<div class="grid" id="grid"><div><p data-result="r-grid">Grid details</p></div></div>
+<div style="height:0;overflow:hidden"><p data-result="r-dead">Dead</p></div>
+<div class="side" id="side" data-result="r-side">Side</div>
+<dialog id="modal"><p data-result="r-modal">Modal</p></dialog>
+<div style="height:1500px">long</div>
+<script>window.hits=[];const $=(i)=>document.getElementById(i);const go={slide:()=>$("car").scrollTo({left:400}),move:()=>$("car2").classList.add("on"),grid:()=>$("grid").classList.add("on"),side:()=>$("side").classList.add("on"),modal:()=>$("modal").showModal(),dead(){},top(){}};
+for(const b of document.querySelectorAll("button"))b.onclick=()=>{hits.push(b.dataset.mantaControl);go[b.dataset.mantaControl]()};</script></body></html>

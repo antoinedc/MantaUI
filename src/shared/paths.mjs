@@ -11,8 +11,9 @@
 // three call sites that historically had their own top-level dir; those keep
 // separate names for now to minimize churn, but still route through here.
 
-import { homedir } from "node:os";
-import { delimiter, isAbsolute, join } from "node:path";
+import { existsSync, readlinkSync, realpathSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 export const STATE_DIRNAME = ".manta";
 export const UPLOAD_DIRNAME = ".manta-uploads";
@@ -78,9 +79,19 @@ export function stateHome() {
   return homedir();
 }
 
+// Once the launcher is installed (secretsMove.mjs), Manta's code reaches a moved file by its real place, not through the link
+// left in the home. Ask at each use, not at import: the launcher is installed during start-up.
+export function movedHome(home = stateHome()) {
+  const hidden = hiddenRoot(home);
+  return existsSync(join(hidden, "bin", "manta-lock")) ? hidden : home;
+}
+
+const MOVED_STATE_FILES = new Set(["secrets.json", "auth.json", "opencode-password", "devices.json"]);
+
 // `<stateHome>/.manta/<...parts>` — the box's own state files.
 export function statePath(...parts) {
-  return join(stateHome(), STATE_DIRNAME, ...parts);
+  const base = parts.length === 1 && MOVED_STATE_FILES.has(parts[0]) ? movedHome() : stateHome();
+  return join(base, STATE_DIRNAME, ...parts);
 }
 
 // The three dirs that historically sat next to `.manta` rather than inside it.
@@ -93,7 +104,26 @@ export function outboxRoot() {
 }
 
 export function secretsRoot() {
-  return join(stateHome(), SECRETS_DIRNAME);
+  return join(movedHome(), SECRETS_DIRNAME);
+}
+
+/** A stored path under the home's secrets folder, by its real place. */
+export function movedPath(path) {
+  const named = join(stateHome(), SECRETS_DIRNAME);
+  return typeof path === "string" && path.startsWith(`${named}${sep}`) ? `${secretsRoot()}${path.slice(named.length)}` : path;
+}
+
+/** The path of a secret file to give an agent: the one in the home while it still leads there (scripts and task rules name it). */
+export function handedPath(path) {
+  const real = secretsRoot();
+  const named = join(stateHome(), SECRETS_DIRNAME);
+  if (real === named || !path.startsWith(`${real}${sep}`)) return path;
+  const there = `${named}${path.slice(real.length)}`;
+  try {
+    return realpathSync(there) === realpathSync(path) ? there : path;
+  } catch {
+    return path;
+  }
 }
 
 // Voice-note audio root (BET-834). Deliberately a SEPARATE top-level dir from
@@ -118,7 +148,29 @@ export function agentReposRoot() {
 // agent's reach can't sit in `~/.manta`. Layer 1 never grants this folder, and no tool, listing or RPC of Manta's reads it. The owner-only
 // (0700) mode is the writer's job (src/server/forge/signIn.mjs). The next server-only credential goes here too, not into the state folder.
 export function serverOnlyRoot() {
-  return join(stateHome(), SERVER_ONLY_DIRNAME);
+  return join(movedHome(), SERVER_ONLY_DIRNAME);
+}
+
+// The folder beside the home (same disk, and its parent is not the user's) that Manta's secret files live in, each leaving a
+// link at its old path. The one place that names it.
+export function hiddenRoot(home = stateHome(), user = userInfo().username) {
+  return join(dirname(home), `.manta-${user}`);
+}
+
+// The file a write to `path` must replace: the end of its chain of links, which need not exist yet. A temp-file-then-rename
+// onto a link would replace the link with a regular file.
+export function throughLink(path) {
+  let at = path;
+  for (let hop = 0; hop < 16; hop += 1) {
+    try {
+      at = resolve(dirname(at), readlinkSync(at));
+    } catch (e) {
+      // EINVAL: not a link. ENOENT, ENOTDIR: nothing there to follow (the write itself says why it fails).
+      if (e?.code === "EINVAL" || e?.code === "ENOENT" || e?.code === "ENOTDIR") return at;
+      throw e;
+    }
+  }
+  throw new Error(`too many links at ${path}`);
 }
 
 // Leading `~` → os.homedir(); `~/foo` → `<homedir>/foo`. Other strings pass

@@ -354,6 +354,13 @@ test("a task is held to the project on its job record, whatever its folder", () 
     assert.equal(await routine(f, { sessionID: task, id: "bbbbbbbb" }), null);
   }));
 
+test("a task's scope is its own project, before the folder it was asked from (#997)", () =>
+  withFixture(async (f) => {
+    const scope = async (project) => (await f.engine.taskScope({ project, parentDirectory: f.folders.ronda })).project;
+    assert.equal(await scope({ slug: f.MANTAUI_ID, name: "mantaui" }), f.MANTAUI_ID);
+    assert.equal(await scope(undefined), f.RONDA_ID);
+  }));
+
 // ---- the folder moved, not the chat --------------------------------------------------------------------------------------------
 
 /** A project with no git remote (a repository, or a plain folder): its identity IS its folder's real path. */

@@ -1727,341 +1727,41 @@ test("opencode:provider-auth start does NOT fire the detached callback for claud
   assert.equal(called, 0, "api-key (kimi) must NOT fire the callback");
 });
 
-// ---- BET-1244: routing:choose / accounts:retry channels ----
+// ---- routing:choose (older apps) / accounts:retry channels ----
 
-// Shared deps for the routing:choose tests (BET-1459): turning routing ON is
-// one configGet override (preset + optional declaredModels); routable models
-// and the health-state fn are the other per-test knobs. Omitting `preset`
-// keeps the makeDeps default configGet ({ projects } only → routing off).
-// Tests needing exotic stubs (throwing deps, recording wrappers) mutate the
-// returned deps BEFORE buildHandlers, exactly as before. `catalogIndex` is
-// folded into the returned deps object so callers can buildHandlers it
-// directly.
-function makeRoutingDeps({ preset, declaredModels, routableModels, healthState, catalogIndex } = {}) {
+// Apps installed before every launch named its model still call routing:choose. It chooses nothing: the caller's own
+// model comes back, in the shape they read.
+const CHOSEN_NOTHING = {
+  kind: "unrouted",
+  reason: "",
+  alternatives: [],
+  changed: false,
+  incumbentHealthy: true,
+  incumbentStillEligible: true,
+  trace: null,
+  savingsPerTurn: null,
+  rewarmCost: null,
+};
+const chooseWith = (configGet, incumbent) => {
   const { deps } = makeDeps([]);
-  if (preset !== undefined) {
-    const modelRouting = { preset };
-    if (declaredModels) modelRouting.declaredModels = declaredModels;
-    deps.local.configGet = async () => ({ projects: [], modelRouting });
-  }
-  if (routableModels) deps.routingListRoutableModels = async () => routableModels;
-  if (healthState) deps.routingProviderHealthState = healthState;
-  return catalogIndex ? { ...deps, routingCatalogIndex: catalogIndex } : deps;
-}
+  deps.local.configGet = configGet;
+  return buildHandlers(deps)["routing:choose"]({ sessionId: "ses_1", directory: "/w", agent: "build", surface: "main", contextTokens: 0, needs: {}, incumbent });
+};
+const withDefault = async () => ({ projects: [], defaultModel: { providerID: "openai", modelID: "gpt-5" }, modelRouting: { preset: "economy" } });
 
-// The seven-field routing:choose envelope, with the defaults every test here
-// repeats (ses_1 / /w / build / main / 0 tokens / no needs / the opus
-// incumbent). Per-test knobs — surface, incumbent, overrides — override them.
-function chooseRouting(handlers, { surface = "main", incumbent = { providerID: "anthropic", modelID: "claude-opus-4" }, overrides } = {}) {
-  return handlers["routing:choose"]({
-    sessionId: "ses_1",
-    directory: "/w",
-    agent: "build",
-    surface,
-    contextTokens: 0,
-    needs: {},
-    incumbent,
-    ...(overrides && { overrides }),
-  });
-}
-
-// A catalogue index so buildRoutingServices resolves identity + quality (the
-// SAME seam the BET-1265 log test and the 6e Block regression use).
-const routingFakeCatalog = (entries) => ({
-  matchModel: (id) => ({ kind: "exact", candidates: [{ id, name: id }] }),
-  lookupModel: (id) => ({ id }),
-  allModels: () => entries,
-});
-
-// The sonnet fixture shared by the [router]-log test and the 6e Block
-// regression: declared in config, priced in the catalogue, benchmarked at 0.8.
-const SONNET_DECLARED = { "anthropic/claude-sonnet-4": { catalogId: "claude-sonnet-4" } };
-const SONNET_ROUTABLE = [{
-  providerID: "anthropic",
-  id: "claude-sonnet-4",
-  status: "active",
-  cost: { input: 1, output: 2, cacheRead: 0.5, cacheWrite: 0.5 },
-}];
-const SONNET_CATALOG = [{ id: "claude-sonnet-4", benchmarks: [{ name: "SWE-Bench Verified", score: 0.8 }] }];
-
-// The bare opus catalog row the incumbent-health tests route against.
-const OPUS_ROUTABLE = [{ providerID: "anthropic", id: "claude-opus-4", status: "active" }];
-
-// routing:choose is read-only and never throws. A policy with no routing
-// directive (no preset / no perAgent) resolves to routing being unusable, and
-// the decision returns the incumbent unchanged — never a hidden switch and
-// never a throw.
-test("routing:choose returns the incumbent unchanged when routing is not activated", async () => {
-  // No preset → local.configGet returns { projects } only — no modelRouting →
-  // routing off.
-  const deps = makeRoutingDeps({
-    routableModels: [{ providerID: "anthropic", id: "claude-sonnet-4", status: "active" }],
-  });
-  const handlers = buildHandlers(deps);
+test("routing:choose hands the caller's model back unchanged, whatever an old routing setting says", async () => {
   const incumbent = { providerID: "anthropic", modelID: "claude-opus-4" };
-  const out = await chooseRouting(handlers, { incumbent });
-  assert.deepEqual(out.model, incumbent, "off-path keeps the incumbent");
-  assert.equal(out.changed, false);
-  assert.deepEqual(out.alternatives, []);
-  assert.equal(out.reason, "routing not activated for this conversation");
+  assert.deepEqual(await chooseWith(withDefault, incumbent), { ...CHOSEN_NOTHING, model: incumbent });
 });
 
-// routing:choose must NEVER throw — even when every dependency rejects. It
-// degrades to the incumbent unchanged rather than propagating the failure.
-test("routing:choose never throws when its dependencies reject", async () => {
-  const deps = makeRoutingDeps({});
-  deps.local.configGet = async () => { throw new Error("config down"); };
-  deps.routingListRoutableModels = async () => { throw new Error("catalogue down"); };
-  const handlers = buildHandlers(deps);
-  const incumbent = { providerID: "anthropic", modelID: "claude-opus-4" };
-  // Must RESOLVE (not reject) with the incumbent unchanged, never a throw.
-  const out = await chooseRouting(handlers, { incumbent });
-  assert.deepEqual(out.model, incumbent);
-  assert.equal(out.changed, false);
-  assert.deepEqual(out.alternatives, []);
-  assert.ok(typeof out.reason === "string" && out.reason.length > 0);
+test("routing:choose with no model of the caller's answers the default", async () => {
+  assert.deepEqual((await chooseWith(withDefault, null)).model, { providerID: "openai", modelID: "gpt-5" });
 });
 
-// routing:choose must be handed the FILTERED catalogue — listRoutableModels
-// with the right surface — never a second filter and never raw listModels.
-test("routing:choose is handed the filtered catalogue for the requested surface (not listModels)", async () => {
-  // Config that ACTIVATES routing so the decision core actually runs against
-  // the returned catalogue.
-  const deps = makeRoutingDeps({ preset: "economy" });
-  let surfaceSeen = null;
-  let calls = 0;
-  deps.routingListRoutableModels = async (surface) => {
-    surfaceSeen = surface;
-    calls++;
-    return [
-      { providerID: "anthropic", id: "claude-opus-4", status: "active" },
-      { providerID: "anthropic", id: "claude-sonnet-4", status: "active" },
-      { providerID: "anthropic", id: "claude-haiku-4", status: "active" },
-    ];
-  };
-  const handlers = buildHandlers(deps);
-  const out = await chooseRouting(handlers, { surface: "sub" });
-  assert.equal(calls, 1);
-  assert.equal(surfaceSeen, "sub", "listRoutableModels must be called with the requested surface");
-  // A real decision was produced from the injected (filtered) catalogue — a
-  // selected model normalised into {providerID, modelID}.
-  assert.equal(out.model?.providerID, "anthropic");
-  assert.ok(typeof out.model?.modelID === "string" && out.model.modelID.length > 0);
-  assert.equal("id" in (out.model ?? {}), false, "the routed model carries modelID, not the catalog's id");
-  assert.deepEqual(out.alternatives, out.alternatives.filter((a) => a && a.modelID), "alternatives are well-formed {providerID, modelID}");
+test("routing:choose never throws when the config can't be read", async () => {
+  const down = async () => { throw new Error("config down"); };
+  assert.deepEqual(await chooseWith(down, null), { ...CHOSEN_NOTHING, model: null });
 });
-
-// BET-1265: routing:choose emits exactly one `[router]` line (the box-side
-// signal that routing ran) whenever an activated routing decision is made.
-// Format: [router] <surface>/<agent> → <provider>/<model> · <basis> ·
-// considered=<n> dropped=<n> mix=<measured|default>. Gated on nothing.
-test("routing:choose logs exactly one well-formed [router] line on a routed decision", async () => {
-  const deps = makeRoutingDeps({
-    preset: "economy",
-    declaredModels: SONNET_DECLARED,
-    routableModels: SONNET_ROUTABLE,
-    catalogIndex: routingFakeCatalog(SONNET_CATALOG),
-  });
-  const handlers = buildHandlers(deps);
-  const lines = [];
-  const orig = console.log;
-  console.log = (...a) => lines.push(a.join(" "));
-  try {
-    await chooseRouting(handlers);
-  } finally {
-    console.log = orig;
-  }
-  assert.equal(lines.length, 1, "exactly one [router] line, no debug flag");
-  // BET-1301: the decision line now carries the decision's INPUTS — the real
-  // conversation size (ctx=0, verbatim — a caller bug stays visible) and what
-  // the turn needed (needs=none) — alongside its outputs. Deterministic for
-  // this injected catalogue: a real winner (sonnet, no account → cost basis
-  // "unknown"), zero drops, mix=default (no measured ledger mix on today's
-  // wiring — the evidence BET-1265 exists to surface).
-  assert.ok(
-    lines[0].startsWith(
-      "[router] main/build → anthropic/claude-sonnet-4 · ctx=0 needs=none · considered=1 dropped=0 · unknown mix=default ·",
-    ),
-    `expected the BET-1301 input-carrying format; got: ${lines[0]}`,
-  );
-  assert.ok(/ · [^·]+$/.test(lines[0]), "reason is present and the final field");
-});
-
-// BET-1270 6e: routing:choose reports the box's facts about the incumbent it
-// was handed — `incumbentHealthy` (its provider not excluded/failing) and
-// `incumbentStillEligible` (the same autoEligibility gate the router uses) — so
-// the renderer's shouldSwitch can force an ineligible/unhealthy incumbent out
-// on the SAME round trip, without holding health state of its own.
-test("routing:choose reports incumbentHealthy=false when the incumbent's provider is failing (6e)", async () => {
-  const deps = makeRoutingDeps({
-    preset: "economy",
-    routableModels: OPUS_ROUTABLE,
-    healthState: (pid) => (pid === "anthropic" ? "failing" : null),
-  });
-  const handlers = buildHandlers(deps);
-  const out = await chooseRouting(handlers);
-  assert.equal(out.incumbentHealthy, false, "failing provider ⇒ incumbent unhealthy");
-  assert.equal(
-    typeof out.incumbentStillEligible,
-    "boolean",
-    "incumbentStillEligible is reported as a boolean",
-  );
-});
-
-test("routing:choose reports incumbentHealthy=true for a healthy incumbent (6e)", async () => {
-  const deps = makeRoutingDeps({
-    preset: "economy",
-    routableModels: OPUS_ROUTABLE,
-    healthState: () => null, // provider healthy (absent state)
-  });
-  const handlers = buildHandlers(deps);
-  const out = await chooseRouting(handlers);
-  assert.equal(out.incumbentHealthy, true);
-});
-
-// BET-1535 (S3): when routing is active and health excludes every candidate,
-// the response carries the TYPED verdict with NO model — never a substitution
-// of the (possibly excluded) incumbent, never a silent fall-through to the box
-// default. Well-formed for the renderer: every field the decision UI reads is
-// present, changed:false, no alternatives.
-test("routing:choose returns the no-healthy-endpoint verdict with model:null when every candidate is excluded (BET-1535)", async () => {
-  const deps = makeRoutingDeps({
-    preset: "economy",
-    declaredModels: {
-      "anthropic/claude-opus-4": { catalogId: "claude-opus-4" },
-      "openai/gpt-5": { catalogId: "gpt-5" },
-    },
-    routableModels: [
-      { providerID: "anthropic", id: "claude-opus-4", status: "active", cost: { input: 15, output: 75, cacheRead: 1.5, cacheWrite: 15 } },
-      { providerID: "openai", id: "gpt-5", status: "active", cost: { input: 1, output: 2, cacheRead: 0.5, cacheWrite: 0.5 } },
-    ],
-    catalogIndex: routingFakeCatalog([
-      { id: "claude-opus-4", benchmarks: [{ name: "SWE-Bench Verified", score: 0.95 }] },
-      { id: "gpt-5", benchmarks: [{ name: "SWE-Bench Verified", score: 0.9 }] },
-    ]),
-    healthState: (pid) => (pid === "anthropic" ? "out-of-credit" : pid === "openai" ? "rate-limited" : null),
-  });
-  const handlers = buildHandlers(deps);
-  const incumbent = { providerID: "anthropic", modelID: "claude-opus-4" };
-  const out = await chooseRouting(handlers, { incumbent });
-  assert.equal(out.kind, "no-healthy-endpoint");
-  assert.equal(out.model, null, "no model may be substituted on the verdict");
-  assert.equal(out.changed, false);
-  assert.deepEqual(out.alternatives, []);
-  assert.ok(out.reason.includes("no healthy build endpoint available"), `reason names the verdict: ${out.reason}`);
-  assert.ok(
-    Array.isArray(out.excluded) && out.excluded.includes("anthropic/claude-opus-4") && out.excluded.includes("openai/gpt-5"),
-    `the excluded endpoints are named: ${JSON.stringify(out.excluded)}`,
-  );
-  assert.equal(typeof out.incumbentHealthy, "boolean", "the envelope stays well-formed");
-  assert.equal(out.trace.winner, null);
-});
-
-test("routing:choose carries kind on the normal paths (BET-1535)", async () => {
-  // Off-path: routing not activated → unrouted with the incumbent.
-  const off = await chooseRouting(buildHandlers(makeRoutingDeps({})));
-  assert.equal(off.kind, "unrouted");
-  assert.ok(off.model, "the off-path keeps the incumbent model");
-  // Selected: a healthy catalogue produces a decided winner.
-  const deps = makeRoutingDeps({
-    preset: "economy",
-    declaredModels: SONNET_DECLARED,
-    routableModels: SONNET_ROUTABLE,
-    catalogIndex: routingFakeCatalog(SONNET_CATALOG),
-  });
-  const on = await chooseRouting(buildHandlers(deps));
-  assert.equal(on.kind, "selected");
-  assert.ok(on.model);
-});
-
-// 6e reviewer Block regression: incumbentStillEligible must be computed from the
-// incumbent's FULL catalog endpoint (cost/capabilities/catalogue identity), not
-// a price-less {providerID,id} stub — otherwise a perfectly describable incumbent
-// reads ineligible and shouldSwitch force-switches every boundary-crossing turn.
-test("routing:choose reports incumbentStillEligible=true for a describable incumbent (6e Block regression)", async () => {
-  const handlers = buildHandlers(makeRoutingDeps({
-    preset: "economy",
-    declaredModels: SONNET_DECLARED,
-    routableModels: SONNET_ROUTABLE,
-    catalogIndex: routingFakeCatalog(SONNET_CATALOG),
-  }));
-  const out = await chooseRouting(handlers, { incumbent: { providerID: "anthropic", modelID: "claude-sonnet-4" } });
-  assert.equal(out.incumbentStillEligible, true, "a describable incumbent must read eligible");
-});
-
-// BET-1276 12a: the dev-only overrides bag on routing:choose. When NODE_ENV is
-// not "production" (the harness / local box), enabledMain restricts the
-// candidate pool to the listed endpoint keys, and accounts/health replace their
-// services keys for ONE call — read-only, side-effect-free.
-
-test("routing:choose honours enabledMain by restricting the candidate pool (12a)", async () => {
-  const handlers = buildHandlers(makeRoutingDeps({
-    preset: "balanced",
-    declaredModels: {
-      "anthropic/claude-opus-4": { catalogId: "claude-opus-4" },
-      "anthropic/claude-sonnet-4": { catalogId: "claude-sonnet-4" },
-    },
-    routableModels: [
-      { providerID: "anthropic", id: "claude-opus-4", status: "active", cost: { input: 15, output: 75, cacheRead: 1.5, cacheWrite: 15 } },
-      { providerID: "anthropic", id: "claude-sonnet-4", status: "active", cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3 } },
-    ],
-    catalogIndex: routingFakeCatalog([
-      { id: "claude-opus-4", benchmarks: [{ name: "SWE-Bench Verified", score: 0.95 }] },
-      { id: "claude-sonnet-4", benchmarks: [{ name: "SWE-Bench Verified", score: 0.8 }] },
-    ]),
-  }));
-  // Both are build-qualified (deep); unfiltered the higher-quality opus wins.
-  // Restricting the pool to sonnet proves the decision saw ONLY sonnet.
-  const out = await chooseRouting(handlers, { overrides: { enabledMain: ["anthropic/claude-sonnet-4"] } });
-  assert.equal(out.changed, true, "switching off the restricted-out incumbent");
-  assert.equal(out.model?.modelID, "claude-sonnet-4", "winner must come from the enabledMain pool");
-});
-
-// 12a: a health override replaces services.health for one call, so an
-// excluded/failing provider reads unhealthy on the SAME round trip the decision
-// core responds to the override.
-test("routing:choose applies a health override to the incumbent-health report (12a)", async () => {
-  const deps = makeRoutingDeps({
-    preset: "economy",
-    routableModels: OPUS_ROUTABLE,
-    healthState: () => null, // real health: ok
-  });
-  const handlers = buildHandlers(deps);
-  const out = await chooseRouting(handlers, { overrides: { health: { anthropic: "failing" } } });
-  assert.equal(out.incumbentHealthy, false, "health override must flip the incumbent-health report");
-});
-
-// 12a gate: in production the overrides bag is IGNORED silently — a stale
-// client reaching prod must not change a real turn. Neither the candidate pool
-// nor the incumbent-health report may react to it.
-test("routing:choose ignores the overrides bag when NODE_ENV is production (12a gate)", async () => {
-  const handlers = buildHandlers(makeRoutingDeps({
-    preset: "balanced",
-    routableModels: [
-      { providerID: "anthropic", id: "claude-opus-4", status: "active", cost: { input: 15, output: 75 } },
-      { providerID: "anthropic", id: "claude-haiku-4", status: "active", cost: { input: 1, output: 5 } },
-    ],
-    catalogIndex: routingFakeCatalog([
-      { id: "claude-opus-4", benchmarks: [{ name: "SWE-Bench Verified", score: 0.9 }] },
-    ]),
-  }));
-  const prev = process.env.NODE_ENV;
-  process.env.NODE_ENV = "production";
-  try {
-    const out = await chooseRouting(handlers, {
-      overrides: {
-        enabledMain: ["anthropic/claude-haiku-4"],
-        health: { anthropic: "failing" },
-      },
-    });
-    // build wants deep → opus stays (the pool was NOT restricted to haiku).
-    assert.equal(out.model?.modelID, "claude-opus-4", "overrides must be inert in production");
-    assert.equal(out.incumbentHealthy, true, "health override must be inert in production");
-  } finally {
-    process.env.NODE_ENV = prev;
-  }
-});
-
 
 // accounts:retry always reports an outcome — a non-empty message in BOTH the
 // cleared and not-cleared cases (AGENTS.md: it does the thing and says so,

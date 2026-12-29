@@ -96,7 +96,7 @@ export const KNOWLEDGE_WORK_TYPES = Object.freeze([
   "curator-rules",
   "curator-skills",
 ]);
-/** Router band that prices a model with no price of its own (§5.5). */
+/** Model band that prices a model with no price of its own (§5.5). */
 export const WORK_BANDS = Object.freeze({
   "knowledge-capture": "fast",
   "knowledge-corrections": "fast",

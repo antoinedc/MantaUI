@@ -39,6 +39,7 @@ import { buildReport, bytesOf, instructionFiles, withPart } from "./contextRepor
 import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
 import { countGrades } from "./agentTrialGrader.mjs";
 import { jobModelOf } from "./jobModel.mjs";
+import { goneModel } from "./modelGone.mjs";
 
 /**
  * The hash of a draft's complete resulting file set: `{ "agent.md": <text>, "skills/<name>/<path>": <text>, … }`. ONE function,
@@ -302,6 +303,7 @@ export function createAgentTrials({
   projectOf = async () => null,
   projectPatterns = async () => [],
   scanSymlinks = () => ({ ok: true }),
+  modelUnavailable = null, // (model) → its name when it is gone, unticked or signed out
   redact = async (t) => ({ text: t, unavailable: false }),
   runsPerCase = RUNS_PER_CASE,
   knowledge = null,
@@ -725,7 +727,11 @@ export function createAgentTrials({
     try {
       if (t.aborted) return await finish("aborted", { durationMs: null });
       const arm = armOf(t, c);
+      // the arm runs on its agent's model, which every agent but a not-yet-migrated one names
       const model = parseModel(arm.meta?.model);
+      if (!model) return await finish("failed", { error: "Not run: this agent names no model. Name one in the draft." });
+      const gone = modelUnavailable ? await modelUnavailable(model) : null;
+      if (gone) return await finish("failed", { error: goneModel(gone, t.agentSlug ?? "this agent") });
       // No budget gate: a trial is part of a task the user asked for, not optional background work, so the background budget's level
       // never refuses it. What it spends is still counted (`budget.book`, below); the hard limits (15-minute ceiling, cases and
       // trials per task) are the ones that bound it.
@@ -766,11 +772,11 @@ export function createAgentTrials({
           directory: ws.dir,
           title: `agent:trial · ${t.agentSlug ?? "agent"} · ${c.name}`,
           agent: arm.key,
-          ...(model ? { model } : {}),
+          model,
           permission: buildTrialRuleset({ isolation: arm.meta?.isolation === "worktree" ? "worktree" : "none", dir: arm.dir, home, policy: policyNow, sessionID: sessionId, projectPatterns: patterns }),
           metadata: withInternalMarker({ manta: { agentTrial: t.id, agentTrialCase: c.name } }),
         });
-        await oc.sendPrompt({ sessionId, text: given.text, agent: arm.key, ...(model ? { model } : {}) });
+        await oc.sendPrompt({ sessionId, text: given.text, agent: arm.key, model });
       } catch (e) {
         return await finish("failed", { error: `The test run couldn't start: ${String(e?.message ?? e).slice(0, 160)}` });
       }

@@ -6,8 +6,7 @@ Notes for `src/server/optimizer/`, moved out of the root AGENTS.md with the text
 
 The optimizer makes a paid plan last longer: it trims dead weight out of a
 conversation's history, paces spending against the quota windows that actually
-reset, compacts long-idle conversations before the user comes back to them, and
-folds all of that into the model router's existing cost stage. **Phase 1
+reset, and compacts long-idle conversations before the user comes back to them. **Phase 1
 (BET-1332, merged) is OBSERVE-ONLY and always on**; phase 2 (BET-1346) is what
 actuates, and it is gated behind ONE user-facing switch.
 
@@ -49,20 +48,11 @@ earns the trust.
   against, not a screenshot taken afterwards.
 
 **The switch (phase 2): "Manta optimized token usage", Settings → Models,
-DEFAULT OFF.** It replaces the three-way routing-preset control, and it gates
-ONLY the phase-2 behaviours. **It does NOT gate Auto routing.** Routing
-activation is `modelRouting.preset`, which the server defaults to `"balanced"`
-(`src/server/local.mjs`), so every box has routing active today; wiring the new
-switch into `routingActive()` would silently turn Auto OFF for everyone the
-moment the default-off switch shipped. The preset config key is retained and
-pinned at `"balanced"` precisely so that cannot happen — what used to be the
-`economy` preset is now reached dynamically through the eco level below.
+DEFAULT OFF.** It gates ONLY the phase-2 behaviours.
 
-**The one user override is the model pick.** The existing manual-pick-beats-Auto
-contract is the whole override surface: no per-knob editing, no reset buttons,
-no approval queue. Changes that could affect answer quality ship inside their
-own guardrails (constraint-retention checks) rather than behind a human
-confirmation, and the activity log is the trust surface.
+**The user's model pick is never changed.** Changes that could affect answer
+quality ship inside their own guardrails (constraint-retention checks) rather
+than behind a human confirmation, and the activity log is the trust surface.
 
 **Nothing phones home.** There are no fleet priors and no shared telemetry of
 any kind; everything the optimizer measures comes from this box's own history

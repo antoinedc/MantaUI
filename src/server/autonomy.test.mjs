@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { hiddenRoot } from "../shared/paths.mjs";
 import assert from "node:assert/strict";
 import {
   ACTION_KINDS,
@@ -219,6 +220,17 @@ test("matchKinds: commands (compound too), tools and protected paths; the allowe
 });
 
 // Tracker #132 (isolation spec FR-002a): Manta's GitHub sign-in lives in the server-only folder, which no task may read, search or write.
+test("the moved secret files are protected by their real place too, beside the home (#997)", () => {
+  const real = hiddenRoot(HOME);
+  const rules = jobRules(MODES.balanced, { home: HOME, sessionID: "ses_own" });
+  for (const tool of ["read", "grep", "edit"]) {
+    for (const path of [`${real}/.manta-secrets/SHARED`, `${real}/.manta/auth.json`, `${real}/.manta-server/forge-signin.json`]) {
+      assert.ok(matchKinds({ tool, state: { input: { path } } }, { home: HOME }).some((k) => k.kind === "protected"), `${tool} ${path}`);
+      assert.equal(verdict(rules, tool, path), "deny", `${tool} ${path}`);
+    }
+  }
+});
+
 test("the server-only folder (Manta's GitHub sign-in) is protected for every file tool and every shell command that names it", () => {
   const PROT = [{ kind: "protected", summary: "Manta settings or credentials" }];
   for (const tool of ["read", "glob", "grep", "list", "edit", "write", "apply_patch"]) {

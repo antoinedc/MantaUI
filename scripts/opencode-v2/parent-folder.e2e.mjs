@@ -87,7 +87,7 @@ try {
 
   const jobs = [];
   const res = await startJob(
-    { prompt: "Say done", name: "handed off", parentSessionID: parent, parentDirectory: main },
+    { prompt: "Say done", model: "anthropic/claude-haiku-4-5", name: "handed off", parentSessionID: parent, parentDirectory: main },
     {
       load: async () => jobs.map((j) => ({ ...j })),
       save: async (next) => void jobs.splice(0, jobs.length, ...next.map((j) => ({ ...j }))),

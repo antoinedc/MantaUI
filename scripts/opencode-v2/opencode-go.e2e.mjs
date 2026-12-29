@@ -7,7 +7,7 @@
 // :4096 and manta-server on :8787 are never touched) with a local MOCK Go server standing in for opencode.ai. A
 // harness-only plugin (harness-go-redirect-plugin.ts) re-points opencode's Go requests at the mock. Manta's own code
 // runs for real against the sandbox (the provider-auth channel, the credential reader, the usage adapter, the stop
-// classifier fed by the real event stream, the resume engine, the routing exhaustion rule). The Go key is FAKE; the
+// classifier fed by the real event stream, the resume engine, the plan exhaustion rule). The Go key is FAKE; the
 // real service is never contacted, and no real key is read, copied or sent.
 //
 // The usage and error payloads the mock serves are the ones captured from the real Go API (fixtures in
@@ -32,11 +32,9 @@ import { createEndpointHealth, createEndpointHealthStore } from "../../src/serve
 import { createEndpointAttemptRecorder, createEndpointAttemptsStore } from "../../src/server/endpointAttempts.mjs";
 import { createProviderHealth } from "../../src/server/providerHealth.mjs";
 import { buildAccountRowStates } from "../../src/server/accountsRowState.mjs";
-import { modelUsability } from "../../src/shared/modelUsability.mjs";
+import { accountsFromSnapshots, modelUsability } from "../../src/shared/modelUsability.mjs";
 import { createUsageStopEngine } from "../../src/server/usageStopEnroll.mjs";
 import { createUsageResumeEngine, KEEP_GOING_PROMPT } from "../../src/server/usageResume.mjs";
-import { accountsFromSnapshots } from "../../src/server/routingServices.mjs";
-import { marginalCost } from "../../src/shared/marginalCost.mjs";
 import { createLifecycleAdapter } from "../../src/shared/opencodeV2.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -357,7 +355,7 @@ try {
   const e503 = await opencodeGoAdapter.fetch({ readKey, fetchImpl: toMock }).catch((e) => e);
   check("AC5: a failed read throws (the poller then keeps the last reading, never 0%)", e503?.status === 503);
 
-  // ---- a key the usage read refuses reaches the row and Auto (AC6) ----
+  // ---- a key the usage read refuses reaches the row and launches (AC6) ----
   const healthDir = await mkdtemp(join(tmpdir(), "go-health-"));
   const healthClock = () => Date.now();
   const attempts = createEndpointAttemptRecorder({
@@ -383,37 +381,37 @@ try {
   try {
     mock.setUsage(200, usageBody());
     await healthPoller.tick();
-    // The poller reports a reading's health without holding the tick, so wait for the row / Auto to follow.
+    // The poller reports a reading's health without holding the tick, so wait for the row and the usability answer to follow.
     const settles = (what, ok) => until(what, async () => ok(await goRow(), await goUsable()), 10_000, 200).then(() => true, () => false);
-    check("AC6: a good usage read leaves the row on its reading and Auto free to use Go", await settles("the reading", (r, usable) => r.text === "5h 30%" && usable), JSON.stringify(await goRow()));
+    check("AC6: a good usage read leaves the row on its reading and Go usable", await settles("the reading", (r, usable) => r.text === "5h 30%" && usable), JSON.stringify(await goRow()));
     mock.setUsage(401, UNAUTHORIZED_FIXTURE);
     await healthPoller.tick();
-    check("AC6: a usage 401 shows the reconnect state on the row (Disconnect, with the key hint) and Auto skips every Go model", await settles("the 401 state", (r, usable) => r.text === "Sign-in expired" && r.control === "disconnect" && !usable), JSON.stringify(await goRow()));
+    check("AC6: a usage 401 shows the reconnect state on the row (Disconnect, with the key hint) and every Go model is unusable", await settles("the 401 state", (r, usable) => r.text === "Sign-in expired" && r.control === "disconnect" && !usable), JSON.stringify(await goRow()));
     mock.setUsage(403, { type: "error", error: { type: "EntitlementError", message: "OpenCode Go subscription required." } });
     await healthPoller.tick();
-    check("AC6: a usage 403 shows the provider's message on the row and Auto skips every Go model", await settles("the 403 state", (r, usable) => r.text === "OpenCode Go subscription required." && !usable), JSON.stringify(await goRow()));
+    check("AC6: a usage 403 shows the provider's message on the row and every Go model is unusable", await settles("the 403 state", (r, usable) => r.text === "OpenCode Go subscription required." && !usable), JSON.stringify(await goRow()));
     mock.setUsage(503, { error: "down" });
     await healthPoller.tick();
     await sleep(1000);
     check("AC6: a failed read that is neither 401 nor 403 changes nothing", (await goRow()).text === "OpenCode Go subscription required.");
     mock.setUsage(200, usageBody());
     await healthPoller.tick();
-    check("AC6: the next good read clears it: the row reads the meters again and Auto may use Go", await settles("the recovery", (r, usable) => r.text === "5h 30%" && usable), JSON.stringify(await goRow()));
+    check("AC6: the next good read clears it: the row reads the meters again and Go is usable again", await settles("the recovery", (r, usable) => r.text === "5h 30%" && usable), JSON.stringify(await goRow()));
   } finally {
     console.warn = noWarn;
     await rm(healthDir, { recursive: true, force: true });
   }
 
-  // ---- exhaustion excludes Go from Auto (AC8) ----
+  // ---- exhaustion makes Go unusable (AC8) ----
   const goModel = listed.find((m) => idOf(m) === idOf(openaiModel));
-  const accountFor = (s) => accountsFromSnapshots([{ ...s, providerIDs: ["opencode-go"] }])["opencode-go"];
+  const usableOn = (s) => modelUsability(goModel, { accounts: accountsFromSnapshots([{ ...s, providerIDs: ["opencode-go"] }]) }, Date.now()).usable;
   mock.setUsage(200, usageBody({ weekly: { status: "rate-limited", percent: 62, resetsAt: "2026-12-21T00:00:00.000Z" } }));
   const blocked = await opencodeGoAdapter.fetch({ readKey, fetchImpl: toMock });
   check("AC8: a rate-limited Go window reads exhausted", blocked.exhausted === true);
-  check("AC8: the routing rule excludes a real Go model while a window is exhausted", marginalCost({ model: goModel, account: accountFor(blocked), nowMs: Date.now() }).exhausted === true);
+  check("AC8: a real Go model is unusable while a window is exhausted", usableOn(blocked) === false);
   mock.setUsage(200, usageBody());
   const roomy = await opencodeGoAdapter.fetch({ readKey, fetchImpl: toMock });
-  check("AC8: with room in every window the same model is not excluded", marginalCost({ model: goModel, account: accountFor(roomy), nowMs: Date.now() }).exhausted === false);
+  check("AC8: with room in every window the same model is usable", usableOn(roomy) === true);
 
   // ---- the cap: enrol, then resume (AC7) ----
   // A conversation that has already run on the Go model (the engine learns a conversation's provider from its steps), then hits the cap.

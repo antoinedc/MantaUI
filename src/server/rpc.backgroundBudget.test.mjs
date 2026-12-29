@@ -91,3 +91,10 @@ test("background:status reaches the budget; an unwired box answers 503", async (
   const bare = rig();
   await assert.rejects(dispatch(bare.handlers, "background:status", []), (e) => e.rpcStatus === 503);
 });
+
+test("config:update drops an older app's modelRouting (whole or dotted) and keeps the rest of the save", async () => {
+  const { handlers, updates } = rig();
+  await dispatch(handlers, "config:update", [{ modelRouting: { preset: "economy" }, handoffMode: "off" }]);
+  await dispatch(handlers, "config:update", [{ "modelRouting.preset": "economy" }]);
+  assert.deepEqual(updates, [{ handoffMode: "off" }, {}]);
+});

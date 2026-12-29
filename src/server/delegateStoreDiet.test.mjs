@@ -192,7 +192,7 @@ test("admitted launches parse the store only when it changed, and each still see
   const reads0 = jobsSnapshotStats().reads;
   const seen = [];
   const wired = Object.fromEntries(["createChildSession", "moveSession", "sendChildPrompt", "newWindow", "listProjects"].map((k) => [k, async () => assert.fail(`${k}: a refused launch makes nothing`)]));
-  const launch = () => startJob({ parentSessionID: "ses_p", parentDirectory: d, prompt: "do it", admit: (jobs) => (seen.push(jobs.map((j) => j.id).join()), "not now") }, wired);
+  const launch = () => startJob({ model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, parentSessionID: "ses_p", parentDirectory: d, prompt: "do it", admit: (jobs) => (seen.push(jobs.map((j) => j.id).join()), "not now") }, wired);
   JSON.parse = (text, ...r) => (String(text).startsWith('{"jobs":') && parses++, parse(text, ...r));
   try {
     for (let i = 0; i < 20; i++) assert.equal((await launch()).error, "not now");

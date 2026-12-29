@@ -34,7 +34,7 @@
 import { createHash } from "node:crypto";
 import { chmod, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve as resolvePath, sep } from "node:path";
-import { secretsRoot, statePath } from "../shared/paths.mjs";
+import { movedPath, secretsRoot, statePath } from "../shared/paths.mjs";
 import { writeJsonAtomic, createMutex } from "./jsonStore.mjs";
 import { CREDENTIALS_PATH, parseCredentials } from "./claudeAuth.mjs";
 import { readLiveCodexEntry } from "./opencode.mjs";
@@ -121,7 +121,7 @@ export function normalizeStore(raw) {
           label: str(s.label) ?? sid,
           email: str(s.email),
           accountUuid: str(s.accountUuid),
-          credentialDir: str(s.credentialDir),
+          credentialDir: movedPath(str(s.credentialDir)),
           status: str(s.status) ?? "unknown",
         });
       }

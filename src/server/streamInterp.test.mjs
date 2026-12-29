@@ -486,7 +486,7 @@ test("an unnamed tool event (e.g. after a reconnect) does not start a nameless t
   assert.equal(subs(events, "toolEnded").length, 1);
 });
 
-test("live shell output: polled by cursor every 250 ms until the tool ends, only deltas are sent", async () => {
+test("live shell output: polled by cursor, every 250 ms at first, until the tool ends, only deltas are sent", async () => {
   let produced = "";
   const reads = [];
   const { interp, events, advance, pending } = makeTimed({
@@ -1005,4 +1005,68 @@ test("a replaced session stops asking for the user; its open card is still sent,
   const snap = interp.snapshotState();
   assert.equal(snap.some((e) => e.sub === "attention"), false);
   assert.equal(snap.find((e) => e.sub === "permissions").payload.permissions[0].id, "per_1");
+});
+
+// ---- the pace of the live shell tail (server-load fix 2) ----
+
+const tail = (interp) => {
+  for (const e of called("toolu_1", "shell", {})) interp.interpret(e);
+  interp.interpret(ev("session.tool.progress", { assistantMessageID: MID, id: "toolu_1", metadata: { shellID: "sh_1" } }));
+};
+
+test("a command silent for 60 s is read at most 25 times; one with steady output at most 65", async () => {
+  let reads = 0;
+  const silent = makeTimed({ fetchShellOutput: async ({ cursor }) => (reads++, { output: "", cursor }) });
+  tail(silent.interp);
+  await silent.advance(60_000);
+  assert.ok(reads <= 25, `silent: ${reads}`);
+  assert.ok(reads >= 20, `silent, still read every 3 s: ${reads}`);
+
+  reads = 0;
+  const steady = makeTimed({ fetchShellOutput: async ({ cursor }) => (reads++, { output: "x", cursor: cursor + 1 }) });
+  tail(steady.interp);
+  await steady.advance(60_000);
+  assert.ok(reads <= 65, `steady: ${reads}`);
+  assert.ok(reads >= 60, `steady, still read every second: ${reads}`);
+});
+
+test("live shell tail: 4 quick reads, then 3 s while quiet and 1 s after new output; no byte lost or repeated; stops with the tool", async () => {
+  let produced = "";
+  let reads = 0;
+  const { interp, events, advance } = makeTimed({
+    fetchShellOutput: async ({ cursor }) => (reads++, { output: produced.slice(cursor), cursor: produced.length }),
+  });
+  const sent = () => subs(events, "toolOutput").map((e) => e.payload.text).join("");
+  tail(interp);
+  for (let i = 0; i < 4; i++) {
+    produced += `q${i}\n`;
+    await advance(SHELL_POLL_MS);
+    assert.equal(reads, i + 1);
+  }
+  assert.equal(sent(), produced, "a 1 s command streams as before");
+  await advance(1000); // read 5: nothing new, so the pace drops to 3 s
+  assert.equal(reads, 5);
+  produced += "late\n";
+  await advance(2999);
+  assert.equal(reads, 5);
+  await advance(1);
+  assert.equal(reads, 6);
+  produced += "more\n";
+  await advance(1000); // new output brought it back to 1 s
+  assert.equal(reads, 7);
+  assert.equal(sent(), produced);
+  interp.interpret(success("toolu_1", `${produced}end\n`));
+  assert.equal(sent(), `${produced}end\n`);
+  await advance(10_000);
+  assert.equal(reads, 7);
+});
+
+test("live shell tail: once the display cap is reached the command is read every 3 s", async () => {
+  let reads = 0;
+  const { interp, advance } = makeTimed({ fetchShellOutput: async ({ cursor }) => (reads++, { output: "x".repeat(10_000), cursor: cursor + 10_000 }) });
+  tail(interp);
+  await advance(4 * SHELL_POLL_MS); // 40 000 chars: over the cap
+  assert.equal(reads, 4);
+  await advance(30_000);
+  assert.equal(reads, 14);
 });
