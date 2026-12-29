@@ -4,7 +4,7 @@
 // both "a way to reach a model that costs something and can run out", so they
 // live in a single list with a single row renderer — two separate cards is the
 // defect this replaces. Supported rows (subscriptions) show real usage
-// readings; custom rows show none, only a declared price when there is one.
+// readings; custom rows show none.
 //
 // One list component (AccountsCard) + one row component (AccountRow). The
 // connect/disconnect (subscription) and refresh/remove + model toggles (custom)
@@ -21,8 +21,7 @@
 //
 // Freshness is refetch-driven (no poll, no bus subscription) — the standing
 // desktop-renderer precedent (see the retired SubscriptionsCard). The pure
-// helpers here (declaredPriceLabel, helpText)
-// are unit-tested.
+// helpers here (helpText) are unit-tested.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
@@ -51,12 +50,6 @@ export type AccountStatus = "ok" | "warn" | "danger" | "quiet";
 
 export type AccountState = { text: string; tone: AccountStatus };
 
-export type DeclaredModel = {
-  catalogId?: string;
-  price?: { input?: number; output?: number } | "free";
-  caches?: boolean | { read?: boolean; write?: boolean };
-};
-
 export type AccountRowModel = {
   /** opencode providerID — the key accounts:health and usage match on. */
   id: string;
@@ -71,8 +64,6 @@ export type AccountRowModel = {
   managedExternally?: boolean;
   /** Who owns the credential, e.g. "the Claude CLI on this box". */
   managedBy?: string | null;
-  /** Declared price sentence for a custom row that has one. */
-  declaredPrice?: string;
 };
 
 export const STATE_TONE_CLASS: Record<AccountStatus, string> = {
@@ -84,9 +75,7 @@ export const STATE_TONE_CLASS: Record<AccountStatus, string> = {
 
 /** The row's help line: "Supported · subscription · Max 20x" or the custom form. */
 export function helpText(r: AccountRowModel): string {
-  if (r.className === "Custom") {
-    return `Custom${r.declaredPrice ? ` · declared · ${r.declaredPrice}` : ""}`;
-  }
+  if (r.className === "Custom") return "Custom";
   return `Supported · subscription${r.plan ? ` · ${r.plan}` : ""}`;
 }
 
@@ -124,19 +113,6 @@ type AccountsHealth = {
 
 const isSubscriptionId = (id: string, statuses: SubscriptionStatus[]) =>
   statuses.some((s) => s.id === id);
-
-/** The price declared for one of this endpoint's enabled models, as a sentence. */
-export function declaredPriceLabel(
-  ep: ProviderEndpoint,
-  declared: Record<string, DeclaredModel> | undefined,
-): string | undefined {
-  for (const modelId of ep.enabledModels ?? []) {
-    const price = declared?.[`${ep.id}/${modelId}`]?.price;
-    if (!price || price === "free") continue;
-    return `$${(price.input ?? 0).toFixed(2)} / $${(price.output ?? 0).toFixed(2)} per M`;
-  }
-  return undefined;
-}
 
 // The control an older box (or a not-yet-read one) leaves a row with, from fields the card already reads. The one
 // deliberate exception to "the box decides": a degraded fallback, replaced by `accounts:row-states` whenever it answers.
@@ -408,7 +384,6 @@ type AccountsData = {
   statuses: SubscriptionStatus[];
   providers: ProviderEndpoint[];
   health: AccountsHealth;
-  declared: Record<string, DeclaredModel> | undefined;
 };
 
 export function AccountsCard() {
@@ -446,10 +421,7 @@ export function AccountsCard() {
     if (res.action !== "status") throw new Error("Unexpected response from the box.");
     const providers = await window.api.opencodeGetProviders().catch(() => []);
     const health = await window.api.accountHealth().catch(() => null);
-    const cfg = await window.api.configGet().catch(() => null);
-    const declared = (cfg as { modelRouting?: { declaredModels?: Record<string, DeclaredModel> } } | null)
-      ?.modelRouting?.declaredModels;
-    return { statuses: res.providers, providers, health, declared };
+    return { statuses: res.providers, providers, health };
   });
 
   // The row words/tones/controls are the box's (`accounts:row-states`), read on their own so a FAILED read keeps the
@@ -520,7 +492,6 @@ export function AccountsCard() {
         kind: "declared" as const,
         name: ep.name,
         connected: ep.hasApiKey,
-        declaredPrice: declaredPriceLabel(ep, data.declared),
       }));
 
     return [...supported, ...custom];

@@ -287,31 +287,9 @@ export type AppConfig = {
   boxTimeZone?: string | null;
   // ----- Manta Optimizer (BET-1342 / Phase 2) -----
   // Master switch for the optimizer. DEFAULT FALSE. Opt-in: with it OFF the
-  // optimizer changes nothing. It does NOT gate Automatic Manta Routing —
-  // routing is gated per-conversation by the composer's model picker
-  // (modelRouting.preset stays pinned at "balanced" regardless of this flag).
+  // optimizer changes nothing.
   // The switch being ON changes NO behaviour until the actuation stages land.
   optimizerEnabled?: boolean;
-  // ----- Model routing (BET-1215) -----
-  // Manta picks the model for a conversation while Auto is on (the per-session
-  // gate). Config carries the balance dial; the Auto on/off switch is the
-  // composer's model picker, never this block.
-  modelRouting?: {
-    // Three-way balance dial. Default "balanced".
-    preset: "economy" | "balanced" | "performance";
-    // Per-agent tier override (config-only — no UI builds this). Absent /
-    // partial = fall back to the preset's tier table.
-    perAgent?: Record<string, "fast" | "balanced" | "deep">;
-    // Per-endpoint identity + price declared by the user. Key: "providerID/modelID".
-    declaredModels?: Record<
-      string,
-      {
-        catalogId?: string;
-        price?: { input: number; output: number } | "free";
-        caches?: false | { read?: boolean; write?: boolean };
-      }
-    >;
-  };
 };
 
 // ----- Live tmux state -----
@@ -1673,8 +1651,6 @@ export const IPC = {
   // Model picker: list available models on the remote opencode server (with
   // provider secrets stripped before forwarding).
   opencodeModels: "opencode:models",
-  // BET-1244: generic read-only routing decision for either surface (main|sub).
-  routingChoose: "routing:choose",
   // BET-1244: Accounts "Try again" — clear a provider's out-of-credit flag.
   accountsRetry: "accounts:retry",
   // BET-1250: per-provider health snapshot for the merged Accounts list.
@@ -1700,9 +1676,7 @@ export const IPC = {
   accountsResignCancel: "accounts:resign-cancel", // ({flowId}) → {ok:true}
   accountsRemoveSeat: "accounts:remove-seat", // ({provider, seatId}) → ProviderView | {error}
   accountsSessionSeat: "accounts:session-seat", // ({sessionId}) → SessionSeat | null
-  // BET-1249: the provider-agnostic model catalogue (models.dev) for the
-  // renderer's "Models we couldn't identify" block — resolve opaque endpoint
-  // ids and typeahead over every known model. Read-only; entry-level data.
+  // BET-1249: the provider-agnostic model catalogue (models.dev). Read-only; entry-level data.
   opencodeModelCatalog: "opencode:model-catalog",
   // Provider management: list/set custom providers + discover models.
   opencodeGetProviders: "opencode:get-providers",
@@ -1914,8 +1888,6 @@ export const IPC = {
   modelsRetrySubSync: "models:retry-sub-sync", // () → ModelsWriteReply
   modelsOptIn: "models:opt-in", // ({keys}) → ModelsWriteReply
   modelsSetOverride: "models:set-override", // ({key,fields}) → ModelsWriteReply
-  modelsUnidentified: "models:unidentified", // () → UnidentifiedList
-  modelsDeclare: "models:declare", // ({key,catalogId}|{key,form}) → ModelsDeclareReply
   modelsSetPrice: "models:set-price", // ({providerID,modelID,draft}) → ModelsSetPriceReply
 
   // ---- per-session model prefs (manta-server owned; BET-1279) ----
@@ -4389,51 +4361,6 @@ export type ModelsPickerResult = {
   delegateGroups: { provider: string; keys: string[] }[];
   recents: { providerID: string; modelID: string; variant?: string; fast?: boolean; key: string }[];
 };
-
-export type UnidentifiedRow = {
-  key: string;
-  label: string;
-  providerID: string;
-  modelID: string;
-  state: "exact" | "ambiguous" | "none";
-  confidence?: "certain" | "probable";
-  evidence?: string;
-  catalogId: string | null;
-  match?: { id: string; name: string; tier?: "fast" | "balanced" | "deep"; context?: number; description?: string };
-  candidates: { id: string; name: string }[];
-  missing: ("identity" | "price" | "caching" | "quality")[];
-  help: string;
-  actions: ("confirm" | "change" | "pick" | "identify")[];
-  chips?: boolean;
-};
-export type UnidentifiedList = {
-  supported: boolean;
-  intro: string;
-  footer: string;
-  unavailableText?: string;
-  rows: UnidentifiedRow[];
-};
-export type ModelsDeclareForm = {
-  catalogId: string;
-  price: "free" | "custom" | null;
-  costIn: string;
-  costOut: string;
-  caching: "none" | "custom";
-  reads: boolean;
-  writes: boolean;
-};
-export type ModelsDeclareInput =
-  | { key: string; catalogId: string }
-  | { key: string; form: ModelsDeclareForm };
-export type ModelsDeclareReply =
-  | {
-      ok: true;
-      outcome: "resolved" | "still-needs" | "catalogue-unavailable";
-      row: UnidentifiedRow | null;
-      list: UnidentifiedList;
-      message: string;
-    }
-  | { ok: false; field?: string; code?: string; message: string };
 
 export type ModelsSetPriceInput = {
   providerID: string;

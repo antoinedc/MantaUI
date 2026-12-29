@@ -1234,7 +1234,6 @@ export const httpApi: Api = {
 
   // -- model picker --
   opencodeModels: () => rpc(IPC.opencodeModels),
-  routingChoose: (input) => rpc(IPC.routingChoose, input),
   accountsRetry: (providerID) => rpc(IPC.accountsRetry, { providerID }),
   accountHealth: () => rpc(IPC.accountsHealth),
   accountsRowStates: () => rpc(IPC.accountsRowStates),
@@ -1329,8 +1328,6 @@ export const httpApi: Api = {
   modelsRetrySubSync: () => rpc(IPC.modelsRetrySubSync),
   modelsOptIn: (input) => rpc(IPC.modelsOptIn, input),
   modelsSetOverride: (input) => rpc(IPC.modelsSetOverride, input),
-  modelsUnidentified: () => rpc(IPC.modelsUnidentified),
-  modelsDeclare: (input) => rpc(IPC.modelsDeclare, input),
   modelsSetPrice: (input) => rpc(IPC.modelsSetPrice, input),
 
   // -- per-session model prefs (manta-server owned; BET-1279) --

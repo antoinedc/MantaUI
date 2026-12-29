@@ -83,12 +83,6 @@ const DEFAULT_CONFIG = {
   // Lets a self-hosted GitHub/GitLab instance (which `detectForge` deliberately
   // rejects) resolve to its forge + API root. `kind` is "github" | "gitlab".
   forgeHosts: [],
-  // Model routing (BET-1215): the balance dial for Automatic Manta Routing.
-  // Auto's on/off switch is the composer's per-conversation model picker, not
-  // this block — there is no config gate that turns routing on/off globally.
-  modelRouting: {
-    preset: "balanced",
-  },
   // Background work budget (spec 2026-11-17): ONE budget for shared knowledge.
   // `level` (off | light | normal) is the share of a subscription plan's quota windows it may use;
   // `dailyCapUsd` is the cap per local day on pay-per-token keys. Written only through
