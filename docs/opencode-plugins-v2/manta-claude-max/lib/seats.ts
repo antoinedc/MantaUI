@@ -12,10 +12,16 @@
 // and `/limit` (10 s) are single-purpose round trips; refresh is also
 // single-flight per seat.
 
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { readFileSync, existsSync as movedExists } from "node:fs";
+import { homedir, userInfo } from "node:os";
+import { join, dirname } from "node:path";
 import type { Provider } from "./creds.ts";
+
+/** The home, or once the lock is installed the folder the secret files moved to: never through the link left in the home. */
+function movedHome(home: string): string {
+  const hidden = join(dirname(home), `.manta-${userInfo().username}`);
+  return movedExists(join(hidden, "bin", "manta-lock")) ? hidden : home;
+}
 
 export const DEFAULT_SERVER = "http://127.0.0.1:8787";
 export const RESOLVE_CACHE_MS = 30_000;
@@ -103,7 +109,7 @@ export function serverBase(env: Record<string, string | undefined> = process.env
 export function boxToken(env: Record<string, string | undefined> = process.env): string | null {
   if (env.MANTA_BOX_TOKEN) return env.MANTA_BOX_TOKEN;
   try {
-    const tok = JSON.parse(readFileSync(join(homedir(), ".manta", "auth.json"), "utf-8"))?.box_token;
+    const tok = JSON.parse(readFileSync(join(movedHome(homedir()), ".manta", "auth.json"), "utf-8"))?.box_token;
     return typeof tok === "string" && /^[0-9a-f]{32}$/.test(tok) ? tok : null;
   } catch {
     return null;

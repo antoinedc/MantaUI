@@ -21,6 +21,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { lockShell } from "./shellLock.ts";
 
 /** The temp folder for a command run in `cwd`, made if missing; null when `cwd` is not inside a task's worktree. */
 export function taskScratchFor(cwd: string, root = join(tmpdir(), "opencode")): string | null {
@@ -79,11 +80,12 @@ export function stripShellEnv(event: ShellCreateEvent): string[] {
  */
 export async function registerShellEnvStrip(ctx: any, log: (line: string) => void = (l) => console.log(l)): Promise<boolean> {
   if (typeof ctx?.shell?.hook !== "function") {
-    log("[manta] shell_env_strip_unavailable this OpenCode has no shell.hook: agent shells keep OPENCODE_DB and OPENCODE_PASSWORD");
+    log("[manta] shell_env_strip_unavailable this OpenCode has no shell.hook: agent shells keep OPENCODE_DB and OPENCODE_PASSWORD, and the secrets lock is off (commands can read every secret)");
     return false;
   }
   await ctx.shell.hook("create.before", (event: ShellCreateEvent) => {
     stripShellEnv(event);
+    lockShell(event); // only the secrets this conversation was given (lib/shellLock.ts)
     if (!event?.env || !event.cwd) return;
     // a scratch folder that can't be set up is said, and the command runs with the default temp folder rather than not at all
     try {

@@ -7925,6 +7925,12 @@ test("secrets: a refused resume leaves the paused task the project files it had 
   assert.deepEqual(w.job(id).projectSecrets, ["projects/alpha/GH_TOKEN"]);
 });
 
+test("secrets: the list of a task's secret files never leaves the server (#997)", async () => {
+  const [job] = await listJobs({}, { load: async () => [{ id: "j", status: "done", projectSecrets: ["projects/alpha/GH_TOKEN"] }], readAllProgress: async () => ({}) });
+  assert.equal(job.id, "j");
+  assert.equal("projectSecrets" in job, false);
+});
+
 test("secrets: a handed-off task is given copies, so no project file is opened to it, at launch or on resume", async () => {
   const w = specialistWorld();
   w.deps.projectSecretFiles = async () => ["projects/alpha/GH_TOKEN"];

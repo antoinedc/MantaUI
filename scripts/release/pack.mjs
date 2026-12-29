@@ -70,6 +70,7 @@ import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stageOpencodeBinary } from "./stage-opencode.mjs";
+import { stageLauncher } from "./stage-launcher.mjs";
 import { runPrebuiltDeps } from "./prebuilt-deps.mjs";
 import { bundleLibatomic } from "./bundle-libatomic.mjs";
 import { OPENCODE_V2_VERSION } from "../opencode-v2/version.mjs";
@@ -367,6 +368,15 @@ async function main() {
   log(`Staging pinned OpenCode V2 ${OPENCODE_V2_VERSION}…`);
   const oc = await stageOpencodeBinary(stageDir, args.arch).catch((e) => die(String(e?.message ?? e)));
   ok(`opencode ${oc.version} (${oc.platform}) sha256 ${oc.sha256.slice(0, 12)}…`);
+
+  // The per-command launcher (launcher/), Linux only. Built where the pack host is set up for it (MANTA_BUILD_LAUNCHER=1, with
+  // Go); a release without it leaves boxes running commands as before.
+  if (args.arch !== "darwin-arm64" && process.env.MANTA_BUILD_LAUNCHER === "1") {
+    await stageLauncher(stageDir, args.arch, { sourceDir: join(REPO_ROOT, "launcher") }).catch((e) => die(String(e?.message ?? e)));
+    ok("launcher built.");
+  } else if (args.arch !== "darwin-arm64") {
+    log("⚠ this release carries no launcher (MANTA_BUILD_LAUNCHER is not 1)");
+  }
 
   // 3. Vendored Node (NODE_VERSION) — downloaded + sha256-verified + extracted under
   //    stage/runtime/node. Tarball is cached under .cache/ so re-packs skip the

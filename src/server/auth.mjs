@@ -290,7 +290,7 @@ function genPairingCode() {
 
 // Load the persisted { box_id, box_token, created_at }. Returns null if the
 // file is missing or corrupt (caller then generates a fresh identity).
-export function loadAuth(path = STORE_PATH) {
+export function loadAuth(path = statePath("auth.json")) {
   const parsed = readJsonSync(path, null);
   if (
     parsed &&
@@ -306,7 +306,7 @@ export function loadAuth(path = STORE_PATH) {
   return null;
 }
 
-export async function saveAuth(auth, path = STORE_PATH) {
+export async function saveAuth(auth, path = statePath("auth.json")) {
   await writeJsonAtomic(path, JSON.stringify(auth, null, 2), { mode: 0o600 });
 }
 

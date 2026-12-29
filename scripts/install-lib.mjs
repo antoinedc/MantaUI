@@ -19,7 +19,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
-import { STATE_DIRNAME } from "../src/shared/paths.mjs";
+import { STATE_DIRNAME, throughLink } from "../src/shared/paths.mjs";
 import { loadAuth } from "../src/server/auth.mjs";
 import { isPrivateServerUrl } from "../src/shared/transport.mjs";
 import { channelConfig } from "../src/shared/channel.mjs";
@@ -1296,9 +1296,10 @@ async function cliMain(argv) {
       return 1;
     }
     try {
-      mkdirSync(dirname(filePath), { recursive: true });
-      writeFileSync(`${filePath}.tmp`, res.text);
-      renameSync(`${filePath}.tmp`, filePath);
+      const target = throughLink(filePath); // a moved auth.json is a link, and stays one
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(`${target}.tmp`, res.text);
+      renameSync(`${target}.tmp`, target);
     } catch (e) {
       process.stderr.write(`merge-gateway: write failed: ${e?.message ?? e}\n`);
       return 1;

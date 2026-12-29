@@ -70,12 +70,13 @@ export function loadAuthFile(path) {
 // stale values. Reuses loadAuthFile (a plain JSON reader, not auth-specific)
 // rather than auth.mjs's loadAuth() because the latter deliberately drops
 // gateway_host (only returns {box_id, box_token, created_at}).
-export function publicBaseUrl(path = DEFAULT_AUTH_PATH) {
-  const ingress = loadAuthFile(join(dirname(path), "ingress.json"));
+export function publicBaseUrl(path) {
+  // ingress.json is found by its own name: auth.json may live elsewhere (secretsMove.mjs). An injected path keeps them together.
+  const ingress = loadAuthFile(path === undefined ? statePath("ingress.json") : join(dirname(path), "ingress.json"));
   if (ingress?.mode === "tailscale" && typeof ingress.serverUrl === "string" && ingress.serverUrl) {
     return ingress.serverUrl;
   }
-  const host = loadAuthFile(path)?.gateway_host;
+  const host = loadAuthFile(path ?? statePath("auth.json"))?.gateway_host;
   if (typeof host === "string" && host) return `https://${host}`;
   return "";
 }
@@ -94,7 +95,7 @@ export function publicBaseUrl(path = DEFAULT_AUTH_PATH) {
  * @returns {Promise<{ok:boolean,skipped?:string,status?:number,host?:string|null,registered?:boolean}>}
  */
 export async function registerWithGateway({
-  authPath = DEFAULT_AUTH_PATH,
+  authPath = statePath("auth.json"),
   fetchImpl,
   env = process.env,
   gatewayBase,
