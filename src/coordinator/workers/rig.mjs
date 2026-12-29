@@ -131,9 +131,9 @@ export async function createRig(t, { limits = {}, forward, fetchForge, logLimit,
   }
 
   /** A task offered to and accepted by an enrolled worker, as the job engine and the daemon would. */
-  async function task(workerId, jobId, { branch = `task/${jobId}`, pack, accept = true } = {}) {
+  async function task(workerId, jobId, { branch = `task/${jobId}`, pack, skills, accept = true } = {}) {
     const creds = await enrol(workerId, "freestyle-task", jobId);
-    const params = { kind: "job", convId: `conv-${jobId}`, projectId: "proj-1", workdir: { source: "bundle", branch, baseSha, localPath: repo }, credMode: "edge", pack,
+    const params = { kind: "job", convId: `conv-${jobId}`, projectId: "proj-1", workdir: { source: "bundle", branch, baseSha, localPath: repo }, credMode: "edge", pack, ...(skills ? { skills } : {}),
       session: { id: `ses_${jobId}`, agent: "dev", model: "m", ruleset: "job", title: jobId, prompt: { messageId: `msg_${jobId}`, text: "go" } }, limits: { ceilingMs: 600000, stallMs: 60000 } };
     const key = core.submit({ jobId, attempt: 1, params });
     const worker = link(creds.credential);

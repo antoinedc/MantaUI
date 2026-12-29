@@ -6,6 +6,7 @@ import { BadInput } from "../../shared/workerProtocol/frames.mjs";
 import { createUlid } from "../../shared/workerProtocol/ids.mjs";
 import { initialRun } from "../../shared/workerProtocol/runReducer.mjs";
 import { LINK_HEADER, MAX_SUBMIT_BYTES, readJson } from "./common.mjs";
+import { notSentNote } from "../workers/commands.mjs";
 
 const RESEND_MS = 5000;
 const FORGE_WAIT_MS = 90_000;
@@ -14,7 +15,7 @@ const digest = (s) => createHash("sha256").update(String(s ?? "")).digest();
 /** A run for the worker beside the server: it takes a folder that is there, and no machine is ever made for it. */
 export const forFolder = (params) => params?.workdir?.source === "local";
 
-export function createLinkServer({ secret, store, core: coreOf, gateway: gatewayOf, plugin: pluginOf = () => ({}), log }) {
+export function createLinkServer({ secret, store, core: coreOf, gateway: gatewayOf, plugin: pluginOf = () => ({}), skills = null, pathFirst = null, log }) {
   let stream = null;
   let seq = 0;
   const waiting = new Map(); // result key → { row, resolve }
@@ -121,10 +122,26 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
   };
 
   async function submit(req, res) {
-    const { jobId, attempt, params, blobs = {}, login, server, notSent } = await readJson(req, MAX_SUBMIT_BYTES);
-    const here = forFolder(params);
-    const refused = here ? null : pluginOf().admit?.({ jobId, attempt, params, server });
+    const { jobId, attempt, params: asked, blobs = {}, login, server, skipped = [] } = await readJson(req, MAX_SUBMIT_BYTES);
+    const here = forFolder(asked);
+    const refused = here ? null : pluginOf().admit?.({ jobId, attempt, params: asked, server });
     if (refused) return send(res, 200, { ok: false, ...refused });
+    let params = asked;
+    let left = [];
+    if (!here && skills) {
+      try {
+        const from = Date.now();
+        const own = await skills.current();
+        log("info", `run ${jobId}:${attempt}: skills ready in ${Date.now() - from} ms`);
+        params = { ...asked, skills: own.commit };
+        left = own.left;
+      } catch (e) {
+        log("error", `run ${jobId}:${attempt}: its skills can't be prepared: ${e.message}`);
+        return send(res, 200, { ok: false, code: "skills", error: e.message });
+      }
+    }
+    if (!here && pathFirst) params = { ...params, pathFirst };
+    const notSent = notSentNote([...skipped, ...left]);
     try {
       store.tx(() => {
         for (const [sha, data] of Object.entries(blobs)) store.putBlob(sha, Buffer.from(data, "base64"));

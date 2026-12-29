@@ -5,9 +5,10 @@
 // `plugin`: a module path; its `createPlugin({ core, store, gateway, events, config })` is where the machines (unit D) join: any of
 // submitted(key, login), result(row) → { note }, remove(key), settings(s), login(l), worker(name, workerId). The session answers (unit E,
 // `/engine/*`) are loaded beside it, unless it has an engine route of its own.
-import { withNotTaken } from "./workers/commands.mjs";
+import { COMMAND_FOLDERS, withNotTaken } from "./workers/commands.mjs";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
+import { join } from "node:path";
 import { createCoordinatorCore } from "../shared/workerProtocol/coordinatorCore.mjs";
 import { createSqliteStore } from "./store/sqliteStore.mjs";
 import { GATEWAY_LIMITS, createWorkerGateway } from "./workers/gateway.mjs";
@@ -16,6 +17,8 @@ import { createBundles } from "./workers/bundles.mjs";
 import { createToolHost } from "./workers/tools.mjs";
 import { createRemoteHost } from "./sessions/remoteHost.mjs";
 import { createLinkServer, forFolder } from "./link/serve.mjs";
+import { createMachineValues } from "./workers/publicText.mjs";
+import { createSkills } from "./workers/skills.mjs";
 import { FILE_HEADER, SESSIONS_HEADER } from "./link/common.mjs";
 import { createRunFiles } from "./workers/files.mjs";
 
@@ -30,7 +33,12 @@ export async function run(config) {
   const store = createSqliteStore(dbPath);
   let core, gateway, sessions;
   let plugin = {};
-  const link = createLinkServer({ secret, store, core: () => core, gateway: () => gateway, plugin: () => plugin, log });
+  const machine = createMachineValues({ log });
+  const skills = config.machines?.home ? createSkills({ home: config.machines.home, secretValues: machine.values, ready: machine.ready, log }) : null;
+  // which personal command folders the box's own PATH has (this process has the server's)
+  const own = (process.env.PATH ?? "").split(":");
+  const pathFirst = config.machines?.home ? COMMAND_FOLDERS.filter((folder) => own.includes(join(config.machines.home, folder))) : null;
+  const link = createLinkServer({ secret, store, core: () => core, gateway: () => gateway, plugin: () => plugin, skills, pathFirst, log });
 
   const files = createRunFiles(filesDir ? { dir: filesDir } : {});
   const tools = createToolHost({
@@ -97,11 +105,11 @@ export async function run(config) {
     store,
     log,
     ...(limits ? { limits: { ...GATEWAY_LIMITS, ...limits } } : {}),
-    host: { repoDir, fetchForge: link.fetchForge, boxSession: link.boxSession, secrets: link.runSecrets, enrolled: (workerId) => store.getWorker(workerId)?.link.kind === "local" || plugin.worker?.("enrolled", workerId), fatal: die },
+    host: { repoDir, fetchForge: link.fetchForge, boxSession: link.boxSession, secrets: link.runSecrets, ...(skills ? { skills: skills.bundle } : {}), enrolled: (workerId) => store.getWorker(workerId)?.link.kind === "local" || plugin.worker?.("enrolled", workerId), fatal: die },
     bundles: createBundles({ store, repoDir, fetchForge: link.fetchForge, log, ...(tmpDir ? { tmpRoot: () => tmpDir } : {}) }),
     logs: createEngineLogs({ store, log, ...(logDir ? { dir: () => logDir } : {}) }),
   });
-  if (config.plugin) plugin = await (await import(pathToFileURL(config.plugin).href)).createPlugin({ core, store: elsewhere, gateway, events: link, config });
+  if (config.plugin) plugin = await (await import(pathToFileURL(config.plugin).href)).createPlugin({ core, store: elsewhere, gateway, events: link, config, skills, machine });
   sessions = createRemoteHost({ store: elsewhere, core, events: link, log });
   plugin = { engine: sessions.engine, ...plugin }; // the machines have no engine route; a plugin that has one stands in for the answers
 

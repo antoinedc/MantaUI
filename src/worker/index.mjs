@@ -35,6 +35,7 @@ import { createFolderGit } from "./folderGit.mjs";
 import { createHealthReader } from "./health.mjs";
 import { installPack } from "./pack.mjs";
 import { createSecretFiles } from "./secrets.mjs";
+import { installSkills } from "./skills.mjs";
 
 const LOOPBACK_PORT = 8787; // the add-ons' default; fixed, because an engine that outlives the daemon keeps its address
 const ENROL_POLL_MS = 200;
@@ -69,6 +70,17 @@ export function ownPath(env, home) {
   const personal = [".local/bin", "bin"].map((folder) => join(home, folder));
   env.PATH = task.split(":").filter((dir) => !personal.includes(dir)).join(":");
   return task;
+}
+
+/**
+ * A personal folder stays in front only when the box's own PATH has it (`first`); else it goes to the very end, so a system program of
+ * the same name wins and a command that is only there is still found. A box that didn't say: as it is.
+ */
+export function orderPath(path, home, first) {
+  if (!first) return path;
+  const last = [".local/bin", "bin"].filter((folder) => !first.includes(folder)).map((folder) => join(home, folder));
+  const parts = path.split(":");
+  return [...parts.filter((dir) => !last.includes(dir)), ...parts.filter((dir) => last.includes(dir))].join(":");
 }
 
 /** The loopback listener's token: made once, then the same for as long as the profile folder lives. */
@@ -201,8 +213,11 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
     const attached = cred.kind === "local"; // its engine already runs
     const colocated = cred.kind === "local"; // on the same server as Manta
     // (beside Manta there is one PATH, the box's own)
-    const taskPath = colocated ? env.PATH : ownPath(env, home);
+    const ownTaskPath = colocated ? env.PATH : ownPath(env, home);
+    // (kept, so a restarted daemon has the order its run came with)
+    const taskPath = colocated ? ownTaskPath : orderPath(ownTaskPath, home, (await readJson(file("path.json")))?.first);
     if (!colocated) env.MANTA_WORKER_TASK_PATH = taskPath;
+    let engineEnv = null;
 
     journal = createJournal({ fs: nodeFs(), dir: file(`journal-${workerId}`) });
     await journal.load();
@@ -262,7 +277,7 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
     // (an engine that already runs has its own environment)
     if (attached) engine = createAttached({ env: { ...env, HOME: home }, log: (m) => say("warn", m) });
     else {
-      const engineEnv = { ...env, PATH: taskPath, HOME: home, ...(address ? { MANTA_SERVER_URL: address } : {}) };
+      engineEnv = { ...env, PATH: taskPath, HOME: home, ...(address ? { MANTA_SERVER_URL: address } : {}) };
       delete engineEnv.MANTA_BOX_TOKEN;
       for (const name of ["LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"]) delete engineEnv[name];
       if (token) engineEnv.MANTA_BOX_TOKEN = token;
@@ -294,12 +309,48 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
     else await launchEngine();
     if (stopping.signal.aborted) return;
 
+    /** Before the task opens: the engine and the setup commands get the order this run came with. */
+    async function takeOrder(first) {
+      const PATH = orderPath(ownTaskPath, home, first);
+      await writeJson(file("path.json"), { first });
+      env.MANTA_WORKER_TASK_PATH = PATH;
+      if (engineEnv.PATH === PATH) return;
+      engineEnv.PATH = PATH;
+      await engine.stop();
+      await startEngine();
+    }
+
     async function perform(action) {
-      // (never into the home of an engine that isn't this daemon's)
-      if (!attached && action.step === "prepare" && action.params?.pack?.length) {
+      if (!attached && !colocated && action.step === "prepare" && action.params?.pathFirst) {
         try {
+          await takeOrder(action.params.pathFirst);
+        } catch (e) {
+          say("error", `prepare: ${e.message}`);
+          return void (await core.job(jobKey(action), "outcome", { outcome: "failed", endCode: "prepare-failed", endReason: e.message }));
+        }
+      }
+      // (never into the home of an engine that isn't this daemon's)
+      if (!attached && action.step === "prepare" && (action.params?.pack?.length || action.params?.skills)) {
+        try {
+          // the box's skills: all there before the engine opens the task
+          if (action.params.skills) {
+            const from = now();
+            await installSkills({
+              commit: action.params.skills,
+              home,
+              signal: action.signal,
+              async fetchBundle(have, { signal }) {
+                const res = await api(`${runPath(HTTP.skills, action)}${have ? `?have=${have}` : ""}`, { signal });
+                if (res.status === 204) return null;
+                if (res.status === 409) throw new Error((await res.json()).error);
+                if (!res.ok) throw new Error(`the skills could not be fetched (HTTP ${res.status})`);
+                return res.body;
+              },
+            });
+            say("info", `prepare: skills in place in ${now() - from} ms`);
+          }
           await installPack({
-            files: action.params.pack,
+            files: action.params.pack ?? [],
             home,
             signal: action.signal,
             async fetchFile(sha, { signal }) {

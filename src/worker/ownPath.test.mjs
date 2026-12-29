@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ownPath } from "./index.mjs";
+import { orderPath, ownPath } from "./index.mjs";
 
 test("a personal script named git: the task's PATH runs it, the daemon's own calls don't", (t) => {
   const home = mkdtempSync(join(tmpdir(), "manta-path-"));
@@ -20,3 +20,19 @@ test("a personal script named git: the task's PATH runs it, the daemon's own cal
   assert.equal(git(taskPath), "personal");
   assert.match(git(env.PATH), /^git version /);
 });
+
+for (const [box, first, wins] of [
+  ["has the personal folders", [".local/bin", "bin"], "personal"],
+  ["has neither", [], "system"],
+]) {
+  test(`the box's PATH ${box}: a personal script named as a system program ${wins === "personal" ? "wins" : "loses"}, one of its own is found`, (t) => {
+    const home = mkdtempSync(join(tmpdir(), "manta-order-"));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    mkdirSync(join(home, ".local/bin"), { recursive: true });
+    for (const name of ["id", "mk-only-personal"]) writeFileSync(join(home, ".local/bin", name), "#!/bin/sh\necho personal\n", { mode: 0o755 });
+    const PATH = orderPath(`${home}/.local/bin:${home}/bin:/usr/bin:/bin`, home, first);
+    const run = (command) => execFileSync("/bin/sh", ["-c", command], { env: { PATH }, encoding: "utf8" }).trim();
+    assert.equal(run("id") === "personal" ? "personal" : "system", wins);
+    assert.equal(run("mk-only-personal"), "personal");
+  });
+}

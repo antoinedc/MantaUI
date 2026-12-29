@@ -1,4 +1,5 @@
-// `params.pack`: the files an agent needs in the machine's home (its definition, brief, skills, the global instructions), by hash.
+// `params.pack`: the files an agent needs in the machine's home (its definition, brief, own skills, the global instructions), by
+// hash. The box's shared skill folders travel apart (`skills.mjs`).
 // Only the folders listed here are read; the server's secret scanner runs over each file and a hit leaves the file out. The bytes that
 // were scanned are the bytes kept and served.
 import { createHash } from "node:crypto";
@@ -13,8 +14,6 @@ export const PACK_LIMITS = Object.freeze({ fileBytes: 1048576, totalBytes: 16 * 
 export const PACK_ROOTS = Object.freeze([".config/opencode", ".agents", ".manta/agents", ".claude/skills"]);
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
 
-const SHARED_SKILLS = [".config/opencode/skills", ".agents/skills", ".claude/skills"];
-
 /** What one agent's task takes along. `seat`: the file name of the project's brief in the agent's `seats/`. */
 export function packSources({ agent, seat }) {
   if (!NAME.test(agent ?? "") || (seat !== undefined && !NAME.test(seat))) throw new Error("pack: that is not an agent or brief name");
@@ -24,7 +23,6 @@ export function packSources({ agent, seat }) {
     ...(seat ? [`${own}/seats/${seat}`] : []),
     `${own}/skills`,
     ".config/opencode/AGENTS.md",
-    ...SHARED_SKILLS,
   ];
 }
 
@@ -84,7 +82,7 @@ export async function buildPack({ home, agent, seat, definition, store, scanner 
       file = { stamp, ...(await check(await readFile(real))) };
       if (scan.valuesId && checked.valuesId === scan.valuesId) checked.set(real, file);
     }
-    const why = keep(path, file);
+    const why = keep(path, file, (info.mode & 0o100) !== 0);
     if (why) skip(path, why);
   }
 
@@ -117,12 +115,12 @@ export async function buildPack({ home, agent, seat, definition, store, scanner 
   }
 
   /** Kept, or the reason it isn't. */
-  function keep(path, { why, data, sha256 }) {
+  function keep(path, { why, data, sha256 }, exec) {
     if (why) return why;
     if (full(data.length)) return FULL;
     total += data.length;
     blobs.set(sha256, data);
-    pack.push({ path, sha256, bytes: data.length });
+    pack.push({ path, sha256, bytes: data.length, ...(exec ? { exec } : {}) });
   }
 
   const sources = packSources({ agent, seat });
@@ -131,10 +129,8 @@ export async function buildPack({ home, agent, seat, definition, store, scanner 
     const why = keep(`.config/opencode/agents/${definition.name}.md`, await check(Buffer.from(definition.text)));
     if (why) throw new Error(`pack: the definition of "${definition.name}" is not sent (${why})`);
   }
-  // What the task can't do without goes first, so that only skills are left out of a full pack: the agent's own folder and
-  // brief and the instructions, then the attached files and the scripts, and the shared skills folders last.
-  const skills = sources.filter((s) => SHARED_SKILLS.includes(s));
-  for (const source of sources) if (!skills.includes(source)) await take(source, 0);
+  // the agent's own folder and brief and the instructions, then the attached files and the scripts
+  for (const source of sources) await take(source, 0);
   for (const file of attached) await takeAttached(file);
   if (commands) {
     if (!checked.programs) checked.programs = new Map();
@@ -145,7 +141,6 @@ export async function buildPack({ home, agent, seat, definition, store, scanner 
       if (why) skip(path, why);
     }
   }
-  for (const source of skills) await take(source, 0);
   const left = skipped.filter((s) => s.reason === FULL).length;
   if (left) log("warn", `pack: ${left} files are left out (${FULL})`);
   store.tx(() => {

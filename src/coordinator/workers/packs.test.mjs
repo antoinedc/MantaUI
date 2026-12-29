@@ -19,13 +19,13 @@ function home(t) {
   return { dir, put };
 }
 
-test("a pack holds the agent's folder, the project's brief, the skills and the global instructions, and nothing else", async (t) => {
+test("a pack holds the agent's folder, the project's brief and the global instructions, and nothing else: the shared skills travel apart", async (t) => {
   const { dir, put } = home(t);
-  for (const p of [".manta/agents/dev/agent.md", ".manta/agents/dev/skills/testing/SKILL.md", ".manta/agents/dev/seats/proj-1.md", ".config/opencode/AGENTS.md", ".config/opencode/skills/a/SKILL.md", ".agents/skills/b/SKILL.md"]) put(p, `text of ${p}`);
-  for (const p of [".manta/agents/dev/seats/other.md", ".manta/agents/dev/home/report.md", ".manta/agents/dev/.chat.json", ".manta/agents/other/agent.md", ".manta/auth.json", ".config/opencode/opencode.jsonc", ".agents/skills/b/.env", ".agents/skills/b/node_modules/x.js", ".ssh/id_ed25519"]) put(p, "not for a machine");
+  for (const p of [".manta/agents/dev/agent.md", ".manta/agents/dev/skills/testing/SKILL.md", ".manta/agents/dev/seats/proj-1.md", ".config/opencode/AGENTS.md", ".manta/agents/dev/skills/b/SKILL.md"]) put(p, `text of ${p}`);
+  for (const p of [".config/opencode/skills/a/SKILL.md", ".agents/skills/a/SKILL.md", ".claude/skills/a/SKILL.md", ".manta/agents/dev/seats/other.md", ".manta/agents/dev/home/report.md", ".manta/agents/dev/.chat.json", ".manta/agents/other/agent.md", ".manta/auth.json", ".config/opencode/opencode.jsonc", ".manta/agents/dev/skills/b/.env", ".manta/agents/dev/skills/b/node_modules/x.js", ".ssh/id_ed25519"]) put(p, "not for a machine");
   const store = createSqliteStore(":memory:");
   const { pack, skipped } = await buildPack({ home: dir, agent: "dev", seat: "proj-1.md", store, scanner: createSecretScanner({ secretValues: () => [] }) });
-  assert.deepEqual(pack.map((f) => f.path).sort(), [".agents/skills/b/SKILL.md", ".config/opencode/AGENTS.md", ".config/opencode/skills/a/SKILL.md", ".manta/agents/dev/agent.md", ".manta/agents/dev/seats/proj-1.md", ".manta/agents/dev/skills/testing/SKILL.md"]);
+  assert.deepEqual(pack.map((f) => f.path).sort(), [".manta/agents/dev/skills/b/SKILL.md", ".config/opencode/AGENTS.md", ".manta/agents/dev/agent.md", ".manta/agents/dev/seats/proj-1.md", ".manta/agents/dev/skills/testing/SKILL.md"].sort());
   assert.deepEqual(skipped, []);
   for (const f of pack) {
     assert.ok(PACK_ROOTS.some((r) => f.path.startsWith(`${r}/`)));
@@ -40,14 +40,14 @@ test("a pack holds the agent's folder, the project's brief, the skills and the g
 test("a file with a secret is left out and its name logged, never the secret", async (t) => {
   const { dir, put } = home(t);
   put(".manta/agents/dev/agent.md", "fine");
-  put(".agents/skills/a/SKILL.md", `use ${STORED} here`);
-  put(".agents/skills/b/SKILL.md", `token ghp_${"a1B2".repeat(9)}`);
+  put(".manta/agents/dev/skills/a/SKILL.md", `use ${STORED} here`);
+  put(".manta/agents/dev/skills/b/SKILL.md", `token ghp_${"a1B2".repeat(9)}`);
   const store = createSqliteStore(":memory:");
   const logs = [];
   const { pack, skipped } = await buildPack({ home: dir, agent: "dev", store, scanner: createSecretScanner({ secretValues: () => [STORED] }), log: (_l, m) => logs.push(m) });
   assert.deepEqual(pack.map((f) => f.path), [".manta/agents/dev/agent.md"]);
-  assert.deepEqual(skipped.map((s) => s.path), [".agents/skills/a/SKILL.md", ".agents/skills/b/SKILL.md"]);
-  assert.match(logs.join("\n"), /\.agents\/skills\/a\/SKILL\.md/);
+  assert.deepEqual(skipped.map((s) => s.path), [".manta/agents/dev/skills/a/SKILL.md", ".manta/agents/dev/skills/b/SKILL.md"]);
+  assert.match(logs.join("\n"), /dev\/skills\/a\/SKILL\.md/);
   assert.ok(!logs.join("\n").includes(STORED) && !logs.join("\n").includes("ghp_"));
   assert.ok(!JSON.stringify(store.dump()).includes(Buffer.from(STORED).toString("base64")));
   assert.equal(store.db.prepare("SELECT count(*) AS n FROM blob").get().n, 1);
@@ -57,16 +57,16 @@ test("a file with a secret is left out and its name logged, never the secret", a
 test("a link out of the allowed folders is not followed, and oversized files are left out", async (t) => {
   const { dir, put } = home(t);
   put("private/notes.md", "private");
-  put(".agents/skills/a/SKILL.md", "ok");
-  put(".agents/skills/a/big.md", "x".repeat(2000));
+  put(".manta/agents/dev/skills/a/SKILL.md", "ok");
+  put(".manta/agents/dev/skills/a/big.md", "x".repeat(2000));
   put(".manta/agents/dev/agent.md", "ok agent");
-  symlinkSync(join(dir, "private"), join(dir, ".agents/skills/leak"));
-  symlinkSync(join(dir, "private/notes.md"), join(dir, ".agents/skills/a/n.md"));
-  symlinkSync(join(dir, ".manta/agents/dev/agent.md"), join(dir, ".agents/skills/a/inside.md"));
+  symlinkSync(join(dir, "private"), join(dir, ".manta/agents/dev/skills/leak"));
+  symlinkSync(join(dir, "private/notes.md"), join(dir, ".manta/agents/dev/skills/a/n.md"));
+  symlinkSync(join(dir, ".manta/agents/dev/agent.md"), join(dir, ".manta/agents/dev/skills/a/inside.md"));
   const store = createSqliteStore(":memory:");
   const { pack, skipped } = await buildPack({ home: dir, agent: "dev", store, limits: { fileBytes: 1000, totalBytes: 10_000, files: 100, depth: 8 }, scanner: createSecretScanner({ secretValues: () => [] }) });
-  assert.deepEqual(pack.map((f) => f.path).sort(), [".agents/skills/a/SKILL.md", ".agents/skills/a/inside.md", ".manta/agents/dev/agent.md"]);
-  assert.deepEqual(skipped.map((s) => s.path).sort(), [".agents/skills/a/big.md", ".agents/skills/a/n.md", ".agents/skills/leak"]);
+  assert.deepEqual(pack.map((f) => f.path).sort(), [".manta/agents/dev/skills/a/SKILL.md", ".manta/agents/dev/skills/a/inside.md", ".manta/agents/dev/agent.md"].sort());
+  assert.deepEqual(skipped.map((s) => s.path).sort(), [".manta/agents/dev/skills/a/big.md", ".manta/agents/dev/skills/a/n.md", ".manta/agents/dev/skills/leak"]);
   store.close();
 });
 
@@ -97,7 +97,7 @@ test("the agent's definition goes along as an agent file; one with a secret fail
 test("the next pack reads and scans only what changed; a new secret has every file checked again", async (t) => {
   const { dir, put } = home(t);
   put(".manta/agents/dev/agent.md", "agent one");
-  put(".agents/skills/a/SKILL.md", `skill ${STORED}`);
+  put(".manta/agents/dev/skills/a/SKILL.md", `skill ${STORED}`);
   let secrets = [];
   const real = createSecretScanner({ secretValues: () => secrets });
   let scans = 0;
@@ -121,7 +121,7 @@ test("the next pack reads and scans only what changed; a new secret has every fi
 
 test("what no longer fits is counted in one log line", async (t) => {
   const { dir, put } = home(t);
-  for (const n of ["a", "b", "c"]) put(`.agents/skills/${n}/SKILL.md`, n);
+  for (const n of ["a", "b", "c"]) put(`.manta/agents/dev/skills/${n}/SKILL.md`, n);
   const store = createSqliteStore(":memory:");
   t.after(() => store.close());
   const logs = [];

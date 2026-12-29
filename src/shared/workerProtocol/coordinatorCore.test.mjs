@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createCoordinatorCore, createJournal, createWorkerCore, memFs, memStore } from "./index.mjs";
 import { OFFER_PARAMS } from "./testkit.mjs";
+import { SKILL_FOLDERS } from "./knows.mjs";
 
 /** One worker holding one running task, on a store that can fail. */
 function rig(more = {}) {
@@ -152,6 +153,23 @@ test("a worker is offered only the new file places it says it knows", () => {
     core.offer(key, "w1");
     assert.equal(sent.find((f) => f.type === "offer").body.params.pack.length, want, String(knows));
     assert.equal(store.getRun(key).params.pack.length, 4, "the run keeps them all for a later worker");
+  }
+});
+
+test("a worker that doesn't know `skills` is offered none, and the run says which folders it lacks", () => {
+  for (const [knows, offered, notTaken] of [[["paths"], undefined, SKILL_FOLDERS], [["skills"], "a".repeat(40), undefined]]) {
+    const store = memStore();
+    const sent = [];
+    let n = 0;
+    const id = () => String(++n).padStart(26, "0");
+    const core = createCoordinatorCore({ store, ulid: id, setTimer() {}, clearTimer() {}, now: () => 1, accept: { min: "1.0.0", max: "1.0.0" }, kinds: ["local"], desired: { build: "1.0.0", sha256: "", url: "" }, transmit: (w, f) => sent.push(f), close() {}, host: { pick: () => [], onResult() {}, callTool() {} } });
+    core.addWorker({ id: "w1", kind: "local" });
+    const key = core.submit({ jobId: "j", attempt: 1, params: { ...OFFER_PARAMS, convId: "c", skills: "a".repeat(40) } });
+    const conn = core.connected("w1");
+    core.onFrame(conn, { v: 1, type: "hello", id: id(), body: { protocol: 1, build: "1.0.0", workerId: "w1", kind: "local", credMode: "local", os: "", arch: "", knows, capacity: { slots: 1, ptys: 0 }, opencode: { version: "2", records: "r" }, lastAck: 0, runs: [], convs: [], ptys: [] } });
+    core.offer(key, "w1");
+    assert.equal(sent.find((f) => f.type === "offer").body.params.skills, offered);
+    assert.deepEqual(store.getRun(key).notTaken, notTaken);
   }
 });
 

@@ -42,9 +42,9 @@ test("a script that calls a second one, and a skill of the other folder, arrive 
   await mkdir(join(home, "bin"), { recursive: true });
   await symlink("../tools/real-suffix", join(home, "bin/suffix"));
   await put(".local/bin/first", '#!/bin/sh\nexec "$HOME/bin/suffix"\n');
-  await put(".claude/skills/s/SKILL.md", "a skill", 0o644);
+  await put(".manta/agents/dev/skills/s/SKILL.md", "a skill", 0o644);
   const { pack, machine } = await sent(root, home);
-  assert.deepEqual(pack.map((f) => f.path).sort(), [".claude/skills/s/SKILL.md", ".local/bin/first", ".local/bin/greet", "bin/suffix"]);
+  assert.deepEqual(pack.map((f) => f.path).sort(), [".local/bin/first", ".local/bin/greet", ".manta/agents/dev/skills/s/SKILL.md", "bin/suffix"].sort());
   assert.equal(execFileSync(join(machine, ".local/bin/first"), { env: { HOME: machine } }).toString(), "from-the-second\n");
 });
 
@@ -64,7 +64,7 @@ test("a credential file, a hidden file and a script holding a token never arrive
   assert.match(note, /`deploy\.sh` \(it looks like it holds a secret\)/);
   assert.match(note, /`holds` \(it looks like it holds a secret\)/);
   assert.match(note, /`away` \(a link that leaves the home folder\)/);
-  assert.match(note, /`credentials` \(not a script or a program/);
+  assert.match(note, /1 entry that is no script or program/);
   assert.ok(!note.includes(TOKEN) && !note.includes(".env") && !note.includes("inner"));
 });
 
@@ -102,9 +102,31 @@ test("only the files the job lists are attached, from the uploads folder", async
   assert.match(notSentNote(skipped), /`~\/notes\.txt` \(attached from outside the uploads folder\)/);
 });
 
+test("an executable text file without `#!` is a script; without the bit, or binary, it is not", async (t) => {
+  const { root, home, put } = await sampleHome(t);
+  await put("bin/verify.sh", "echo verified\n");
+  await put("bin/notes", "plain text", 0o644);
+  await put("bin/blob", Buffer.from([1, 0, 2]));
+  const { pack, machine } = await sent(root, home);
+  assert.deepEqual(pack.map((f) => f.path), ["bin/verify.sh"]);
+  assert.equal(execFileSync("bash", [join(machine, "bin/verify.sh")]).toString(), "verified\n");
+});
+
+test("the note names attached files, then skills and scripts; what is no script or program is only counted", () => {
+  const other = "not a script or a program for the machine";
+  const left = [
+    ...Array.from({ length: 12 }, (_, i) => ({ path: `bin/old-${i}.bak`, reason: other })),
+    { path: "bin/deploy.sh", reason: "it looks like it holds a secret" },
+    { path: ".agents/skills/a/x.md", reason: "too large" },
+    { path: ".manta-uploads/p/v.mp4", reason: "the pack is full", attached: true },
+  ];
+  assert.equal(notSentNote(left), "Not sent to the machine: `~/.manta-uploads/p/v.mp4` (the pack is full), `~/.agents/skills/a/x.md` (too large), `deploy.sh` (it looks like it holds a secret); 12 entries that are no script or program.");
+  assert.equal(notSentNote([left[0]]), "Not sent to the machine: 1 entry that is no script or program.");
+});
+
 test("an attached file that isn't sent is named, with why, whatever else was left out", async (t) => {
   const { root, home, put } = await sampleHome(t);
-  for (let i = 0; i < 10; i++) await put(`bin/notes-${i}`, "plain text, not a command");
+  for (let i = 0; i < 10; i++) await put(`bin/notes-${i}`, "plain text, not a command", 0o644);
   await put(".manta-uploads/p/kept/video.mp4", Buffer.alloc(16 * 1024 * 1024 + 1), 0o644);
   const { skipped } = await sent(root, home, { attached: [join(home, ".manta-uploads/p/kept/video.mp4")] });
   assert.equal(skipped.filter((s) => !s.attached).length, 10);

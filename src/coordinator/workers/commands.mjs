@@ -1,14 +1,16 @@
 // The user's personal commands: the entries of `~/.local/bin` and `~/bin`, sorted by how they reach a machine. A script goes with the
 // task's pack; a command npm installed and a program go into the project's image. Only the entries themselves are read: no subfolders,
-// no hidden files, nothing without `#!` or an executable header.
+// no hidden files, nothing without `#!`, an executable header or, for a text file, the executable bit.
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, open, readFile, readdir, realpath, stat } from "node:fs/promises";
 import { join, sep } from "node:path";
+import { SKILL_FOLDERS } from "../../shared/workerProtocol/knows.mjs";
 
 export const COMMAND_FOLDERS = Object.freeze([".local/bin", "bin"]);
 export const COMMAND_LIMITS = Object.freeze({ scriptBytes: 1048576, programBytes: 200 * 1048576, programTotalBytes: 500 * 1048576 });
 export const HOLDS_SECRET = "it looks like it holds a secret";
+const NOT_RUNNABLE = "not a script or a program for the machine";
 /** A name that can go into a shell script and a file path as it is. */
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9._+-]{0,100}$/;
 const PACKAGE = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
@@ -101,7 +103,9 @@ export async function surveyCommands({ home, values = [], limits = COMMAND_LIMIT
           continue;
         }
         const head = await headOf(real);
-        if (head.toString("latin1", 0, 2) === "#!") {
+        // without `#!`, the executable bit makes a text file a script; without the bit, that is how a credential file looks
+        const plain = (info.mode & 0o111) !== 0 && !isProgram(head) && info.size <= limits.scriptBytes && !(await readFile(real)).includes(0);
+        if (head.toString("latin1", 0, 2) === "#!" || plain) {
           if (info.size > limits.scriptBytes) leave("too large");
           else out.scripts.push({ path, real });
         } else if (isProgram(head)) {
@@ -117,7 +121,7 @@ export async function surveyCommands({ home, values = [], limits = COMMAND_LIMIT
             total += info.size;
             out.programs.push({ folder, name, real, sha256: file.sha256, bytes: info.size });
           }
-        } else leave("not a script or a program for the machine");
+        } else leave(NOT_RUNNABLE);
       } catch {
         leave("unreadable");
       }
@@ -128,11 +132,24 @@ export async function surveyCommands({ home, values = [], limits = COMMAND_LIMIT
 
 const quoted = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
 
+/** The image's copy of the skills, what a launch starts from. A copy that can't be made is removed, and each launch sends them whole. */
+function skillsScript(bundle, commit) {
+  const git = 'GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git --git-dir="$HOME/.manta-skills"';
+  const steps = [
+    'git init -q --bare "$HOME/.manta-skills"',
+    `printf '* -text -filter -ident -working-tree-encoding\\n' >"$HOME/.manta-skills/info/attributes"`,
+    `${git} bundle unbundle ${bundle} >/dev/null`,
+    `${git} -c core.bare=false --work-tree="$HOME" read-tree --reset -u ${commit}`,
+    `${git} update-ref refs/heads/skills ${commit}`,
+  ];
+  return `{ ${steps.join(" && ")}; } || { rm -rf "$HOME/.manta-skills"; echo 'the skills are left out' >&2; }`;
+}
+
 /**
  * Run on an image's builder as the task's user, `$1` the folder holding the programs under their number. A command that can't be
- * installed is left out; the image is made all the same.
+ * installed is left out; the image is made all the same. `skills`: the commit of the skills' bundle, sent after the programs.
  */
-export function commandScript({ npm, programs }) {
+export function commandScript({ npm = [], programs = [], skills }) {
   return [
     'mkdir -p "$HOME/.local/bin" "$HOME/bin"',
     ...programs.map((p, i) => `install -m 755 "$1/${i}" "$HOME/${p.folder}/${p.name}" || echo ${quoted(`${p.name} is left out`)} >&2`),
@@ -140,13 +157,14 @@ export function commandScript({ npm, programs }) {
       const prefix = `$HOME/.manta-npm/${i}`;
       return `if npm install -g --no-audit --no-fund --registry=https://registry.npmjs.org/ --allow-scripts=${quoted(c.pkg)} --prefix "${prefix}" ${quoted(`${c.pkg}@${c.version}`)} && [ -e "${prefix}/bin/${c.name}" ]; then ln -sfn "${prefix}/bin/${c.name}" "$HOME/${c.folder}/${c.name}"; else echo ${quoted(`${c.name} is left out`)} >&2; fi`;
     }),
+    ...(skills ? [skillsScript(`"$1/${programs.length}"`, skills)] : []),
     "",
   ].join("\n");
 }
 
 const NAMED = 10;
 const TOO_OLD = "the machine's software is too old to receive it";
-/** The result's line, with the attached files its worker could not be sent (`attachedNotTaken`) named in it too. */
+/** The result's line, with the attached files its worker could not be sent (`notTakenOf`) named in it too. */
 export function withNotTaken(line, paths) {
   const more = notSentNote(paths?.map((path) => ({ path, reason: TOO_OLD, attached: true })));
   if (!line || !more) return line ?? more;
@@ -157,9 +175,14 @@ export function withNotTaken(line, paths) {
 export function notSentNote(left) {
   if (!left?.length) return undefined;
   const name = ({ path }) => (COMMAND_FOLDERS.some((f) => path.startsWith(`${f}/`)) ? path.slice(path.lastIndexOf("/") + 1) : `~/${path}`);
-  // every attached file is named: the task was asked to use it. The limit is for the rest
-  const rest = left.filter((s) => !s.attached);
-  const named = [...left.filter((s) => s.attached), ...rest.slice(0, NAMED)];
+  // every attached file is named: the task was asked to use it. The limit is for the skills and scripts after them
+  const attached = left.filter((s) => s.attached);
+  const rest = left.filter((s) => !s.attached && s.reason !== NOT_RUNNABLE);
+  const isSkill = (s) => SKILL_FOLDERS.some((f) => s.path === f || s.path.startsWith(`${f}/`));
+  const named = [...attached, ...[...rest.filter(isSkill), ...rest.filter((s) => !isSkill(s))].slice(0, NAMED)];
   const more = rest.length - NAMED;
-  return `Not sent to the machine: ${named.map((s) => `\`${name(s)}\` (${s.reason})`).join(", ")}${more > 0 ? ` and ${more} more` : ""}.`;
+  const others = left.filter((s) => !s.attached && s.reason === NOT_RUNNABLE).length;
+  const list = named.map((s) => `\`${name(s)}\` (${s.reason})`).join(", ") + (more > 0 ? ` and ${more} more` : "");
+  const counted = others ? `${others} ${others === 1 ? "entry that is" : "entries that are"} no script or program` : "";
+  return `Not sent to the machine: ${[list, counted].filter(Boolean).join("; ")}.`;
 }

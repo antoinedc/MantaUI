@@ -2,12 +2,14 @@
 //
 //   POST /worker/v1/enroll          a code that works once, for 10 minutes → the machine's own credential (only hashes are kept)
 //   GET  /worker/v1  (WebSocket)    the link: frames are checked, rate limited and handed to the coordinator core one at a time
-//   …/runs/:jobId/:attempt/…        base.bundle, work.bundle, pack files: only for the run this credential holds now
+//   …/runs/:jobId/:attempt/…        base.bundle, work.bundle, skills.bundle, pack files: only for the run this credential holds now
 //
 // Nothing here is started by importing it, and nothing is stored before a machine enrols. The unit that wires it gives the core
 // `transmit` and `close` from the returned object and calls `core.restore()` and, every second, `core.tick()`.
 import { createHash, randomBytes } from "node:crypto";
-import { readdir } from "node:fs/promises";
+import { mkdtemp, open, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { WebSocketServer } from "ws";
 import { loadPages } from "../../server/servePage.mjs";
@@ -40,7 +42,7 @@ export const GATEWAY_LIMITS = Object.freeze({
 const PREFIX = HTTP.link;
 /** An OpenCode session id. It names folders on the box, so a machine's own word is held to it. */
 const SESSION_ID = /^ses_[A-Za-z0-9]+$/;
-const RUN_PATH = /^\/worker\/v1\/runs\/([A-Za-z0-9_.-]{1,128})\/([1-9][0-9]{0,8})\/(base\.bundle|latest\.bundle|work\.bundle|engine\.log\.gz|secrets|(pack|attachments|files)\/([0-9a-f]{64}))$/;
+const RUN_PATH = /^\/worker\/v1\/runs\/([A-Za-z0-9_.-]{1,128})\/([1-9][0-9]{0,8})\/(base\.bundle|latest\.bundle|work\.bundle|skills\.bundle|engine\.log\.gz|secrets|(pack|attachments|files)\/([0-9a-f]{64}))$/;
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const secret = () => randomBytes(32).toString("base64url");
 const reply = (res, status, body, headers = {}) => {
@@ -417,6 +419,33 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
     res.end(data);
   }
 
+  /** What a machine that has `have` lacks of this run's skills; 204 when it lacks nothing. */
+  async function sendSkills(req, res, run) {
+    const commit = run.params.skills;
+    if (!commit || !host.skills) return reply(res, 404, { error: "not found" });
+    const dir = await mkdtemp(join(tmpdir(), "manta-skills-"));
+    let bundle;
+    try {
+      const file = join(dir, "skills.bundle");
+      try {
+        if (!(await host.skills(commit, new URL(req.url, "http://x").searchParams.get("have"), file))) return reply(res, 204);
+      } catch (e) {
+        if (e.status !== 409) throw e;
+        return reply(res, 409, { error: e.message });
+      }
+      bundle = await open(file, "r"); // stays readable after the folder is gone
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+    try {
+      const { size } = await bundle.stat();
+      log("info", `run ${run.key}: ${size} bytes of skills sent`);
+      await sendBundle(res, bundle.createReadStream({ autoClose: false }), size);
+    } finally {
+      await bundle.close();
+    }
+  }
+
   /** The run's secret files. The values pass through: no log line holds a name or a value. */
   async function sendSecrets(req, res, workerId, key, run) {
     if (!encrypted(req)) return reply(res, 403, { error: "Secrets are only sent over an encrypted link." });
@@ -443,6 +472,7 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
     const upload = what === "work.bundle" || what === "engine.log.gz" || kind === "files";
     if (req.method !== (upload ? "PUT" : "GET")) return reply(res, 405, { error: "method not allowed" });
     if (what === "secrets") return sendSecrets(req, res, workerId, key, run);
+    if (what === "skills.bundle") return sendSkills(req, res, run);
     if (kind === "pack") return sendBlob(res, run.params.pack?.some((f) => f.sha256 === sha256), sha256);
     if (kind === "attachments") return sendBlob(res, core.attachments(key).some((f) => f.sha256 === sha256), sha256);
     if (!upload) {
