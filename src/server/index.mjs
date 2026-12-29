@@ -753,6 +753,7 @@ reconcileSummaryModelAtBoot();
 // The default model is set as soon as one can be used, and never moved afterwards (defaultModel.mjs).
 const defaultModelKeeper = createDefaultModelKeeper({
   whenListSettled: () => oc.whenModelListSettled(),
+  userProviderIds: () => oc.getUserSetUpProviderIds(),
   listModels: () => oc.listModels({}, { strict: true }),
   configGet: () => local.configGet(),
   configUpdate: async (patch) => {
@@ -4935,6 +4936,8 @@ const stopOpencodePump = oc.subscribeEvents((onOpencodeEvent = (raw) => runAsOcS
   // the archive's own comings and goings are not a conversation being deleted or created
   if (historyArchive.swallows(raw)) return;
   pendingAsks.observe(raw);
+  // any sign-in ends here once opencode lists the new models, including one made outside Manta
+  if (raw?.type === "model.updated") ensureDefaultModel();
   locationUnloader.noteEvent(raw);
   abortedQuestions.observe(raw);
   requestsEngine.observeRaw(raw).catch((e) => console.warn("[requests] event bookkeeping failed:", e?.code ?? "unavailable"));

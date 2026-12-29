@@ -29,6 +29,7 @@ function fromRecent(recent, models) {
  * @param {object} deps
  * @param {() => Promise<void>} deps.whenListSettled           resolves once the list is complete: a partial one would be saved for good
  * @param {() => Promise<Array<any>>} deps.listModels          strict: rejects when the list can't be read
+ * @param {() => Promise<string[]>} deps.userProviderIds     providers the user set up; rejects when they can't be read
  * @param {() => Promise<any>} deps.configGet
  * @param {(patch: object) => Promise<any>} deps.configUpdate
  * @param {() => Promise<{providerID: string, modelID: string}|null>} deps.opencodeDefault
@@ -47,7 +48,9 @@ export function createDefaultModelKeeper(deps) {
     if (validModel(config?.defaultModel)) return null;
     const models = await deps.listModels();
     if (models.length === 0) throw new Error("no model is listed yet");
-    const approved = await listRoutableModels("main", config, async () => models);
+    // OpenCode's free models answer with nobody signed in: a default saved from them would stay after a sign-in.
+    const setUp = new Set(await deps.userProviderIds());
+    const approved = (await listRoutableModels("main", config, async () => models)).filter((m) => setUp.has(m.providerID));
     if (approved.length === 0) return null;
     const prefs = await deps.getModelPrefs();
     let pick = null;
