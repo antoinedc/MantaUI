@@ -1,5 +1,87 @@
 # Owner review: voice T6, read less and answer sooner (2026-12-29)
 
+# Second look, `fa3bb212`
+Against main `ebf1f84a`, which has T5 (#2563). Names are made up.
+
+**VERDICT: DON'T MERGE YET. Two blocking findings, both in how a long sentence is said; about 10 lines. Everything else of the brief is met.**
+
+Method: every changed line of `lookup.mjs` read. On a scratch merge with main, the 16 voice test files pass. Probes ran the real desk, T5's commands and this lookup together; main's lookup and this one were given the same data. Scratch versions of the fixes were tried, then thrown away. Nothing was run on a model.
+UNVERIFIED: speed and accuracy (the lead's paid test), the full check (@dev's report).
+
+## Blocking
+### 1. With T5, a long first sentence is still cut in the middle
+The lookup now gives a first sentence longer than the room whole. T5's `fit` (`commands.mjs`) then cuts it again, and it splits sentences by its own older rule. Real desk, answer in time and late alike:
+
+| Reply | Spoken |
+|---|---|
+| "The new invoice export was merged … but it was then switched off for all of them because of a fault." | "Harbor: … but it was then **switched off…**" |
+| "… went by post to M. Martin at the harbor office and to Dr. Omar at the bank, but neither …" | "Harbor: … at the harbor office **and to Dr.**" |
+
+The same in French. It takes a first sentence over about 160 characters; the writer is asked for 100, but often goes over.
+**Would pass:** `fit` keeps the first sentence whole up to 380 characters, and both files share one sentence rule.
+
+### 2. Shortening a "list" can drop the "but", and a sentence can end at "p.m."
+The rule takes any sentence with a colon and two separators, and applies to later sentences and to `open` too, so to whatever room is left.
+
+| Reply | Spoken |
+|---|---|
+| "Where it stands: it is merged, but not installed on your box, and nobody has asked for it." | "Where it stands: **it is merged, and more on screen.**" |
+| "Il reste un point : la page est prête, mais rien ne passe entre l'app et la box." | "Il reste un point : **la page est prête, et d'autres à l'écran.**" |
+| "Nora replied at 5 p.m. and agreed to all of the points …" | "**Nora replied at 5 p.m.**" |
+
+The first is the paid test's own error: merged, but not on the box. The colon rule was mine; counting a final "and" as a separator lets shorter prose in.
+**Would pass:** a sentence holding a contrast or a negation is never shortened. The final "and" / "et" counts as a separator but is never where the cut is made ("between A and B"). A dot followed by a small letter doesn't end a sentence.
+
+## The six points
+1. **Same sources as main: yes.** 153 to 219 sources, three sizes of project: identical without reading ahead. With it, the same set; only two records with the same minute can swap. Dates are in order. One prompt line differs, the lengths asked.
+2. **Reading ahead: yes.** The window is read once in 15 s, all else at each turn. An answered question is gone 2 s and 9 s later.
+3. **Whole sentences: no,** findings 1 and 2. **Private or unchecked text: none.** Everything spoken or shown is checked and cleaned first; the new words are fixed text.
+4. **Departures.** (a) Accept: it is main's rule. (b) Accept: those words were spoken on main. (c) Change, finding 2. (d) Note: the spec's section 8 is old; one line saying that step 5 replaces it is enough.
+5. **With T5: finding 1 apart, they fit.** The room is 180 less the longest opening, "About Harbor: ", so either opening fits. `later` ends at 120 s on its own timer and stops the lookup. The bar gets `full`.
+6. **`voice-call.md`:** text below.
+
+## Not blocking
+- A late answer shows what was said, then the rest, so task numbers in the spoken part aren't on the bar. An answer in time keeps them.
+- With a very long project name and a first sentence near 380, the desk's 400 limit could still cut.
+
+## `voice-call.md`: resolving the merge
+Take the branch's version, then make these changes.
+
+**Replace** "The lookup stops only on its caller's signal; today the command gives that signal at 15 s or for a newer question." with:
+> The lookup stops only on its caller's signal: the end of the call, an objection to that question, or the command's 120 s.
+
+**Replace** "`say` is whole sentences within `room` (180)" with:
+> `say` is whole sentences within `room` (180 less "About <project>: ")
+
+**Replace**, in "No silence", the last sentence ("A command marked `fallback` would run … nor `later`.") with:
+> `ask_project` uses `later`; `pass_to_chat` is the `fallback` command.
+
+**Replace**, in "What moved", "No command uses it yet." with:
+> `ask_all_projects` and the partial answer of `ask_project` use it.
+
+**Keep** main's bullets "A slow question", "All projects" and "What no command does" as they are, after the `ask_project` bullet. **Replace** main's last one ("Answers and summaries of a project are spoken in at most 180 characters…") with:
+> - Answers and summaries of a project are spoken in at most 180 characters, without task or PR numbers, but for a single longer first sentence, said whole. The bar shows the whole answer.
+
+**Drop** main's older sentences on 400 spoken characters, on a refused draft being "I couldn't look that up", and on only the window being read ahead.
+
+## Brief for @dev (launch as written; the only one)
+> **Goal:** no spoken answer stops mid-sentence or loses its "but", with T5 in place.
+> **Start from:** `voice-t6-read-less-answer-sooner` at `fa3bb212`, current main merged in. Resolve `voice-call.md` with the text of this review; in the spec keep the branch's step 5 and main's other changes, and add at the top of section 8's T6 brief: "Step 5 replaces what this brief says about a simple reading."
+> **Build:**
+> 1. `lookup.mjs`: export the sentence rule and the 380 limit. A dot followed by a small letter doesn't end a sentence.
+> 2. `shortList`: null when the sentence holds a contrast or a negation, in English or French (but, except, unless, without, not, no, nothing, none, never, "n't", although, however; mais, sauf, sans, pas, rien, aucun, jamais, cependant). The final "and" / "et" counts as a separator; the cut is only at a comma or semicolon.
+> 3. `commands.mjs`: `fit` uses that sentence rule. A first sentence longer than the room is kept whole up to 380 characters; beyond that, today's cut. Remove its own copy of the rule.
+>
+> **Out of bounds:** everything else. No paid script.
+> **Done when:** through the real desk and commands, English and French, in time and late: the replies of both tables are spoken whole, or left whole to the bar when they don't fit. A list of 12 plain items still ends in "and more on screen". A summary read by `project_status` follows the same rule.
+> **Checks:** all of `src/server/voice/*.test.mjs` with `npm run test:file -- <path>`, then typecheck and the full check once on Freestyle, VM deleted after. Made-up names only.
+> **Report:** branch, commit, each point with its test, departures.
+> **On return:** the lead checks the table's sentences in the tests and merges if the checks are green and the paid test passed. No third owner look unless something else changed.
+
+The paid test can go on: neither fix changes what the writer is asked. Reading its answers for a "but" lost before "and more on screen" would show how often finding 2 happens.
+
+---
+
 # After the paid test
 Same commit, `9710d09c`. The lead ran 20 real questions once each on main, the branch and the branch with `--full`. Only counts and times are repeated here; every example is made up.
 
