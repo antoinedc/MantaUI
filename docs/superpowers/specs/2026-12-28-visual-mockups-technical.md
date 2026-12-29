@@ -251,9 +251,18 @@ frames pass, then everything is measured.
 3. no text at all: same path, same `shape`, same label, and the only one of its `shape` in its board, then and now. A part
    that had a double when described (with words: same tag and words) is found by rule 1 only, and a lone hit among other words
    counts only for a move, between the neighbours it was asked to have. So the quote of a part with a double has no `exact`
-   (with words) or carries a `suffix` (without).
+   (with words) or carries a `suffix` (without), and its `prefix` is not words but a fingerprint of its row.
 
 Several equal hits = not found. Better "couldn't be checked" than a wrong "built".
+
+**On the same version** (the previews), an element found by its path must also be told apart from a copy of it:
+
+- It had a double when described: its row must have the stored fingerprint, computed on the page as delivered (a short hash of
+  what the row says and of its labels, never the words). The row is the box just below the closest one that also holds a
+  double; where another row says the same, the box round them both, so the preview stays only while nothing in it changed.
+- No words: its label and what stands round it must be the stored ones (numbers may tick).
+- A double that appeared after the change was saved (no fingerprint): it must be the only one of them with the stored
+  surrounding words (without words: surrounding words and label).
 
 | Edit | Met when |
 |---|---|
