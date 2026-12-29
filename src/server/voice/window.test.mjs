@@ -242,7 +242,7 @@ test("only what is sent is checked for secrets", async () => {
     records: Array.from({ length: 250 }, (_, i) => record(`m${i}`, at(11, 10) + i * 60_000, `Turn ${i}. ${"word ".repeat(200)}`)),
     over: { redactor: () => ({ redact: async (text) => (checked.push(text), { text, unavailable: false }) }) },
   });
-  await r.ask("Anything?", "nothing", { again: true });
+  await r.ask("Anything?", "nothing");
   assert.ok(checked.length <= r.sources().length + 2, `${checked.length} checked for ${r.sources().length} sent`);
 });
 
@@ -521,7 +521,7 @@ test("a long list of what was done is shortened at a comma, not left out", async
   const happened = `Here is what I have. Live: ${Array.from({ length: 12 }, (_, i) => `the ${"abcdefghijkl"[i]} page of the shop`).join(", ")}.`;
   const r = rig({ records: [record("m1", at(12, 8), happened)], reply: (s) => ({ found: true, happened, open: "", sources: [s[0].id] }) });
   const { say } = await r.ask("What was done?", "done");
-  assert.match(say, /^Here is what I have\. Live: the a page of the shop, .* page of the shop\.$/);
+  assert.match(say, /^Here is what I have\. Live: the a page of the shop, .* page of the shop, and more on screen\.$/);
   assert.ok(say.length > 130 && say.length <= 180, say);
   // no list: a condition cut off at its comma would say something else
   const but = `Paid. The transfers were sent${" to the owner".repeat(8)}, but ${"not the last one ".repeat(5)}.`;
