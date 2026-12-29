@@ -14,6 +14,7 @@ export type Screen = {
 export type DidCode = "not_found" | "nothing_there" | "ambiguous" | "failed";
 export type CallState = "listening" | "thinking" | "speaking";
 export type PendingOutcome = "sent" | "not_sent" | "needs_tap" | "failed";
+export type PendingKind = "answer" | "message";
 export type EndCode =
   | "off" | "no_key" | "bad_hello" | "user" | "bye" | "silence" | "limit" | "taken_over"
   | "service_refused" | "service_lost" | "box_stopping";
@@ -37,7 +38,7 @@ export type ToWindow =
   | { t: "said"; id: string; text: string }
   | { t: "flush"; n: number }
   | { t: "do"; id: string; name: string; args: object }
-  | { t: "pending"; id: string; title: string; text: string; ms: 4000 }
+  | { t: "pending"; id: string; title: string; text: string; ms: 4000; kind?: PendingKind }
   | { t: "pending_done"; id: string; outcome: PendingOutcome; message?: string }
   | { t: "ended"; code: EndCode; message: string };
 
@@ -57,6 +58,7 @@ export const VIEWS: readonly Screen["view"][];
 export const DID_CODES: readonly DidCode[];
 export const CALL_STATES: readonly CallState[];
 export const PENDING_OUTCOMES: readonly PendingOutcome[];
+export const PENDING_KINDS: readonly PendingKind[];
 export const END_CODES: readonly EndCode[];
 
 /** A text frame (or its parsed object) from the window, or null when it is not a valid one. */

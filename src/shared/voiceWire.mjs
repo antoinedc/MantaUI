@@ -20,6 +20,8 @@ export const VIEWS = Object.freeze(["home", "project", "conversation", "page", "
 export const DID_CODES = Object.freeze(["not_found", "nothing_there", "ambiguous", "failed"]);
 export const CALL_STATES = Object.freeze(["listening", "thinking", "speaking"]);
 export const PENDING_OUTCOMES = Object.freeze(["sent", "not_sent", "needs_tap", "failed"]);
+// What a held item is: an answer to a project's question, or his words passed to a project's chat. A `pending` with none is an answer.
+export const PENDING_KINDS = Object.freeze(["answer", "message"]);
 export const END_CODES = Object.freeze(["off", "no_key", "bad_hello", "user", "bye", "silence", "limit", "taken_over", "service_refused", "service_lost", "box_stopping"]);
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -73,7 +75,10 @@ const TO_WINDOW = {
   said: (m) => (id(m.id) && str(m.text) ? { t: "said", id: m.id, text: m.text } : null),
   flush: (m) => (count(m.n) ? { t: "flush", n: m.n } : null),
   do: (m) => (id(m.id) && id(m.name) && isObject(m.args) ? { t: "do", id: m.id, name: m.name, args: m.args } : null),
-  pending: (m) => (id(m.id) && str(m.title) && str(m.text) && m.ms === PENDING_MS ? { t: "pending", id: m.id, title: m.title, text: m.text, ms: m.ms } : null),
+  pending: (m) => {
+    if (!id(m.id) || !str(m.title) || !str(m.text) || m.ms !== PENDING_MS || !(m.kind === undefined || PENDING_KINDS.includes(m.kind))) return null;
+    return { t: "pending", id: m.id, title: m.title, text: m.text, ms: m.ms, ...(m.kind === undefined ? {} : { kind: m.kind }) };
+  },
   pending_done: (m) => {
     if (!id(m.id) || !PENDING_OUTCOMES.includes(m.outcome) || !(m.message === undefined || str(m.message))) return null;
     return { t: "pending_done", id: m.id, outcome: m.outcome, ...(m.message === undefined ? {} : { message: m.message }) };
