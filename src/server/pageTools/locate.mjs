@@ -108,6 +108,9 @@ export function locateKit(window, document, pins) {
     return short ? word + " “" + short + "”" : word;
   }
 
+  /** `nameOf` on the page as delivered, previews taken back. */
+  function deliveredName(el) { return onDelivered(function () { return nameOf(el); }); }
+
   function sig(el) {
     var out = { tag: el.localName, text: textOf(el).slice(0, 40) };
     if (own(el)) out.id = own(el);
@@ -400,6 +403,6 @@ export function locateKit(window, document, pins) {
     return told;
   }
 
-  return { describe: describe, ref: ref, findRef: findRef, sig: sig, nameOf: nameOf, here: here, next: next, partsIn: partsIn, alikeIn: alikeIn, shapeOf: shapeOf, screen: screenNow, forget: forget, showing: showing, asDelivered: function (wrap) { onDelivered = wrap; } };
+  return { describe: describe, ref: ref, findRef: findRef, sig: sig, nameOf: nameOf, deliveredName: deliveredName, here: here, next: next, partsIn: partsIn, alikeIn: alikeIn, shapeOf: shapeOf, screen: screenNow, forget: forget, showing: showing, asDelivered: function (wrap) { onDelivered = wrap; } };
 }
 /* eslint-enable */

@@ -31,6 +31,7 @@ describe("checking a new version", () => {
   let doc: PageChangesDoc;
   let answers: { n: number; text: string }[] | undefined;
   let saveFails = false;
+  let lost = false; // the older version can't be read any more
   let said: any[] = [];
 
   beforeEach(() => {
@@ -41,6 +42,7 @@ describe("checking a new version", () => {
     resetHistoryForTest();
     setPageTools(true);
     saveFails = false;
+    lost = false;
     answers = undefined;
     said = [];
   });
@@ -82,7 +84,7 @@ describe("checking a new version", () => {
     ({ api } = installMockApi({
       ...boxMocks(new Set()),
       apiVersion: () => Promise.resolve({ capabilities: ["page-changes-1"] }),
-      artifactsGet: (i: { id: string }) => Promise.resolve(got(Number(i.id.slice(-1)) as N)),
+      artifactsGet: (i: { id: string }) => (lost ? Promise.reject(new Error("down")) : Promise.resolve(got(Number(i.id.slice(-1)) as N))),
       artifactsPageChanges: () => Promise.resolve(doc),
       onPageChanges: () => () => {},
       artifactsPageChangesChecked: ({ id: on, results }: { id: string; results: Found[] }) => {
@@ -177,6 +179,8 @@ describe("checking a new version", () => {
       { id: id(5), how: "none" },
       { id: id(8), how: "none" },
     ]);
+    await loadHidden();
+    await answer([{ id: id(4), how: "path" }]);
     const text = rows().join("\n");
     expect(text).toContain("Size built in v3: measured 275 px wide.");
     expect(text).toContain("Moved in v3: found first in Body, before List.");
@@ -191,6 +195,66 @@ describe("checking a new version", () => {
     expect(list()).not.toContain("SECRETQUOTE");
     expect(list()).not.toContain("Attach to a spot");
     expect(bar().textContent).toContain("v3 · 8 answers");
+  });
+
+  const deleted = (n: number) => change(n, { on: "art_p2", edits: { gone: true } });
+  const gone = (n: number): Found => ({ id: id(n), how: "none", fewer: true });
+
+  it("claims a delete only when the version it was made on does not say the same", async () => {
+    await open([deleted(1), deleted(2), change(3)]);
+    await loadHidden();
+    await answer([gone(1), gone(2), { id: id(3), how: "id", size: { w: 274, h: 40 } }]);
+    // nothing is stored yet: the version they were made on is asked, about the claimed deletes only
+    expect(stored()).toHaveLength(0);
+    expect(hidden()!.getAttribute("src")).toContain(got(2).page!.url!);
+    await loadHidden();
+    expect(checks()[1].jobs.map((j: { id: string }) => j.id)).toEqual([id(1), id(2)]);
+    // change 1 is found there; change 2 is already out of sight on it (it shows only after a press)
+    await answer([{ id: id(1), how: "path" }, gone(2)]);
+    expect(stored()).toEqual([[{ id: "art_p3", results: [gone(1), { id: id(2), how: "none" }, { id: id(3), how: "id", size: { w: 274, h: 40 } }] }]]);
+    expect(rows().join("\n")).toContain("Deleted in v3: Button “1” is no longer found.");
+    expect(rows().join("\n")).toContain("Not placed: v3 doesn’t show whether Button “2” was deleted");
+    expect(hidden()).toBeNull();
+  });
+
+  it("an ordinary delete among identical rows, not found on either version, stays claimed", async () => {
+    await open([deleted(1)]);
+    await loadHidden();
+    await answer([gone(1)]);
+    await loadHidden();
+    await answer([{ id: id(1), how: "none", fewer: false }]);
+    expect(stored()[0][0].results).toEqual([gone(1)]);
+  });
+
+  it.each([
+    ["does not answer", async () => void (await act(async () => void (await vi.advanceTimersByTimeAsync(10_000))))],
+    ["answers about nothing", async () => answer([])],
+    ["cannot set the screen", async () => answer([{ id: id(1), how: "none", screenFailed: ["state"] }])],
+  ])("a delete is not placed when the version it was made on %s", async (_, then) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await open([deleted(1)]);
+      await loadHidden();
+      await answer([gone(1)]);
+      await loadHidden();
+      await then();
+      await flush();
+      expect(stored()).toEqual([[{ id: "art_p3", results: [{ id: id(1), how: "none" }] }]]);
+      expect(list()).not.toContain("Not checked yet");
+      expect(hidden()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a delete is not placed when the version it was made on cannot be loaded", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await open([deleted(1)]);
+    await loadHidden();
+    lost = true;
+    await answer([gone(1)]);
+    expect(stored()).toEqual([[{ id: "art_p3", results: [{ id: id(1), how: "none" }] }]]);
+    vi.restoreAllMocks();
   });
 
   it("says a screen that could not be set", async () => {

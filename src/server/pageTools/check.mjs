@@ -38,7 +38,7 @@ export function checkKit(window, document, parent, pins, kit, locate, parts) {
   // ---- a move: the asked neighbours among the parts both versions have
 
   /** `true`, `false`, or null where the neighbours can't tell. `asked` and `now` are the other parts of a container, `at` and `nowAt` where ours stands among them. */
-  function neighbours(asked, at, now, nowAt, renamed) {
+  function neighbours(asked, at, now, nowAt, renamed, inPlace) {
     var ids = {};
     asked.forEach(function (s) { if (s.id) ids[s.id] = now.some(function (n) { return n.id === s.id; }); });
     function key(s) {
@@ -50,6 +50,8 @@ export function checkKit(window, document, parent, pins, kit, locate, parts) {
     var b = now.map(key);
     function among(keys, other) { return keys.filter(function (k) { return other.indexOf(k) >= 0; }); }
     function count(keys, k) { return keys.filter(function (x) { return x === k; }).length; }
+    // none of the asked neighbours is in the box the stored path leads to: nothing says it is the asked one (the path may now mean another)
+    if (inPlace && a.length && !among(a, b).length) return null;
     var sides = [
       [among(a.slice(0, at), b).pop(), among(b.slice(0, nowAt), a).pop()],
       [among(a.slice(at), b)[0], among(b.slice(nowAt), a)[0]],
@@ -75,8 +77,9 @@ export function checkKit(window, document, parent, pins, kit, locate, parts) {
     if (!into || !locate.showing(into)) return { ok: null, words: now.words };
     function others(order, at) { return order.filter(function (s, i) { return i !== at; }); }
     var asked = others(place.order, place.at);
-    var verdict = neighbours(asked, place.at, others(now.order, now.at), now.at, renamed);
-    if (locate.findRef(now.slot.in) === into) return { ok: verdict, words: now.words };
+    var at = locate.findRef(now.slot.in) === into;
+    var verdict = neighbours(asked, place.at, others(now.order, now.at), now.at, renamed, at);
+    if (at) return { ok: verdict, words: now.words };
     // among exactly the asked neighbours but not at the stored path: the path may stand for another box now
     return { ok: asked.length && verdict === true ? null : false, words: now.words };
   }

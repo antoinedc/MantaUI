@@ -287,7 +287,7 @@ One floating toolbar inside the canvas, bottom centre: icons, a name and a lette
   board moves among the boards the same way (boards do not float freely: one rule for everything).
 - Near the edge of a container the place is beside it, not inside it. Where several edges lie on each other, each further
   step out needs the pointer twice as close (8, 4, 2 px). A part never lands inside another part of its own kind: a row
-  dropped on a row goes beside it.
+  dropped on a row goes beside it. Nor does a control (button, link, field) ever land inside another control: it goes beside it.
 - Without dragging: the arrow keys move the selection one place, walking in and out of containers. A sentence says where
   it landed ("Start button is now in List, after More line").
 - Back at its delivered place, the move is dropped from the change.

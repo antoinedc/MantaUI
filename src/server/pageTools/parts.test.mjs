@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { boot } from "./fixtures.mjs";
+import { boot, change } from "./fixtures.mjs";
 
 // a board with a heading, a list of two rows and a toolbar of two buttons side by side
 const PAGE = `<div id="plane" data-box="0 0 600 300">
@@ -95,4 +95,31 @@ test("a grid whose first item fills its row: a drop between two cards below land
   };
   assert.deepEqual(at(150, 70), ["grid", "c2", "x"]);
   assert.deepEqual(at(250, 10), ["grid", "hero", "y"], "a full row is before or after by its middle, not its side");
+});
+
+test("a control never lands inside another control: it goes beside it, by drag and by arrow keys", () => {
+  const holder = (tag, attrs = "") => `<${tag} id="p" ${attrs} data-box="0 0 90 30"><span data-box="10 5 30 20">Run</span><span data-box="50 5 30 20">now</span></${tag}>`;
+  for (const [tag, attrs] of [["button", ""], ["a", 'href="#"'], ["summary", ""], ["div", 'role="button"']]) {
+    for (const moving of ['<button id="m" data-box="100 0 80 30">Edit</button>', '<input id="m" data-box="100 0 80 30">', '<div class="wraps" id="m" data-box="100 0 80 30"><a href="#">Edit</a></div>']) {
+      const f = boot(`<div data-manta-board="A" data-box="0 0 300 100"><div id="bar" data-box="0 0 300 40">${holder(tag, attrs)}${moving}</div></div>`);
+      const drag = f.parts.slotAt(30, 15, f.$("#m"));
+      assert.deepEqual([id(drag.p), id(drag.b)], ["bar", "p"], `${tag} ${moving}`);
+      const step = f.parts.step(f.$("#m"), -1);
+      assert.deepEqual([id(step.p), id(step.b)], ["bar", "p"], `${tag} ${moving}: arrow key`);
+    }
+  }
+  // what is no control still goes in, and what is in a control already moves about in it
+  const f = boot(`<div data-manta-board="A" data-box="0 0 300 100"><div id="bar" data-box="0 0 300 40">${holder("button")}<i id="m" data-box="100 0 80 30">new</i></div></div>`);
+  assert.equal(id(f.parts.slotAt(45, 15, f.$("#m")).p), "p");
+  const inside = boot(`<div data-manta-board="A" data-box="0 0 300 100"><a id="p" href="#" data-box="0 0 200 40"><button id="m" data-box="10 5 40 20">a</button><em data-box="60 5 40 20">b</em></a></div>`);
+  assert.equal(id(inside.parts.slotAt(95, 15, inside.$("#m")).p), "p");
+});
+
+test("a move's words name a container and a neighbour as on the delivered page, without the part moved in", () => {
+  const f = boot(`<div data-manta-board="A" data-box="0 0 300 200"><h3 id="h" data-box="0 0 200 30">Run now <em data-box="100 0 50 30">beta</em></h3><p id="m" data-box="0 40 200 30">Edit</p></div>`);
+  const el = f.$("#m");
+  const place = { from: f.parts.placeOf(el).slot, to: { in: f.locate.ref(f.$("#h")), before: null }, order: [], at: 0, words: "", seq: 0, stuck: false };
+  f.layer.apply([change(f.locate.describe(el), { place })]);
+  assert.equal(el.parentElement.id, "h");
+  assert.equal(f.parts.placeOf(el).words, "in Title “Run now beta”, after Text “beta”");
 });

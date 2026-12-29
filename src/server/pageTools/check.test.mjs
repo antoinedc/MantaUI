@@ -74,7 +74,7 @@ test("text: met when it reads the asked words, open when it still reads the old 
 });
 
 test("several edits with one unmet stay open", async () => {
-  const edits = { size: { to: { w: 200 } }, ...text("Your sandboxes") };
+  const edits = { size: { from: { w: 180, h: 40 }, to: { w: 200 } }, ...text("Your sandboxes") };
   const out = await verdict(BOARD(), "h2", edits, BOARD());
   assert.deepEqual([out.result, out.met], ["open", { size: true, text: false }]);
 });
@@ -173,7 +173,7 @@ test("an element that is gone: nothing is claimed for any edit", async () => {
 
 test("two identical elements: found only by the id the agent kept", async () => {
   const twice = (a = "") => `<section data-manta-board="A"><button ${a} data-box="0 0 90 30">Go</button><button data-box="0 40 90 30">Go</button></section>`;
-  const edits = { size: { to: { w: 90 } } };
+  const edits = { size: { from: { w: 60, h: 30 }, to: { w: 90 } } };
   assert.equal((await verdict(twice(), "button", edits, twice())).result, "gone");
   assert.equal((await verdict(twice(), "button", edits, twice(`data-feedback="chg-${KEEP(1)}"`))).result, "built");
   assert.equal((await verdict(twice(), "button", { gone: true }, twice())).result, "gone");
@@ -242,6 +242,19 @@ test("place: between exactly the asked neighbours but not at the stored path is 
   const j = moveJob(ITEMS(["one", "two", "three"]), ITEMS(["one", "three", "two"]), "three");
   const shifted = KEPT(ITEMS(["one", "three", "two"])).replace('<div class="bar">', '<div><i>new</i></div><div class="bar">');
   assert.equal((await moved(j, shifted)).found.place.ok, null);
+});
+
+test("place: none of the asked neighbours is there: not placed, though the stored path still leads to a box", async () => {
+  const boxes = (top, one, two) => `<section data-manta-board="A">${top}<div class="act" data-box="0 0 200 50">${one}</div><div class="two" data-box="0 60 200 50">${two}</div></section>`;
+  const before = boxes("", "<b>three</b>", "<i>usage</i>");
+  const after = boxes("", "", "<i>usage</i><b>three</b>");
+  const j = moveJob(before, after, "three");
+  // not moved, and a box added above: the stored path of the asked box now means the old one
+  const not = await moved(j, KEPT(boxes('<div class="new"><i>header</i></div>', "<b>three</b>", "<i>usage</i>")));
+  assert.deepEqual([not.result, not.found.place.ok], ["gone", null]);
+  assert.equal((await moved(j, KEPT(after))).result, "built");
+  const empty = moveJob(boxes("", "<b>three</b>", ""), boxes("", "", "<b>three</b>"), "three");
+  assert.equal((await moved(empty, KEPT(boxes("", "", "<b>three</b>")))).result, "built");
 });
 
 // ---- screens

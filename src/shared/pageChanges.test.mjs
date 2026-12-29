@@ -122,3 +122,15 @@ const ROWS = [
 test("outcomeOf follows every row of the plan's table", () => {
   for (const [what, change, measured, result, met] of ROWS) assert.deepEqual(outcomeOf({ draw: null, ...change }, measured), { found: measured, result, met }, what);
 });
+
+test("size: a change of 1 to 4 px nobody built stays open; a built one is met", () => {
+  const ask = (to, got) => outcomeOf({ draw: null, edits: { size: { from: { w: 100, h: 36 }, to: { h: to } } } }, { how: "id", size: { w: 100, h: got } }).result;
+  for (const to of [37, 39, 40, 35, 32]) {
+    assert.equal(ask(to, 36), "open", `asked ${to}, unchanged`);
+    assert.equal(ask(to, to), "built", `asked ${to}, built`);
+  }
+  assert.equal(ask(60, 63), "built");
+  // only the changed axis is judged against the old size
+  const both = { draw: null, edits: { size: { from: { w: 100, h: 36 }, to: { w: 103, h: 39 } } } };
+  assert.equal(outcomeOf(both, { how: "id", size: { w: 103, h: 36 } }).result, "open");
+});

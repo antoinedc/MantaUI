@@ -276,8 +276,8 @@ Several equal hits = not found. Better "couldn't be checked" than a wrong "built
 
 | Edit | Met when |
 |---|---|
-| Size | Each changed axis within 4 px, unzoomed |
-| Place | The container is found and holds the element, and its nearest neighbours *among the parts both versions have* (from `order`) are the asked ones. Container not found: not decided |
+| Size | Each changed axis within 4 px, unzoomed, and closer to the asked size than to the old one |
+| Place | The container is found and holds the element, and its nearest neighbours *among the parts both versions have* (from `order`) are the asked ones. Container not found, or none of the asked neighbours in it: not decided |
 | Text | The same words, spaces collapsed |
 | Gone | Not found by any rule, its container is found, **and** (below). Otherwise not decided: a reworded button must not read as deleted |
 
@@ -285,6 +285,9 @@ Gone, when it was the only one of its `shape` there (`alike` 1 or absent): no pa
 its path counted, and no part of the board reads its words. When it was one of several (`alike` > 1): the container holds fewer parts of its tag and classes, by at
 least the number of such deletes there not yet accounted for; its words read neither as a part of the board nor anywhere in the container, numbers aside (where
 several had the same words, the drop alone decides); and restyling that leaves none of them while the tag remains decides nothing.
+
+**A claimed delete is asked of the older version too** (the app, `usePageCheck`): a part that only shows after an undeclared press is absent from a fresh load of any
+version. The same check runs on the version the change was made on; if it also says gone, can't check or doesn't answer, `fewer` is dropped: "Not placed".
 
 `outcomeOf(change, found)` (shared, run by the box):
 
@@ -331,8 +334,9 @@ passed through the page, so the page could have altered it. Only the bubble's wo
 ````
 
 - `keep_id` is the element's own `data-feedback` id, else `chg-` + the first 8 hex of the change's id. The block's
-  introduction asks: build these in the page itself, put `data-feedback="<keep_id>"` on the element (it draws nothing: 1a made a
-  mark without a question an anchor only), and answer refusals through `answers`.
+  introduction asks: build these in the page itself, put `data-feedback="<keep_id>"` on each changed element still in the page (it
+  draws nothing: 1a made a mark without a question an anchor only; a delete has no `keep_id` line), and answer refusals through `answers`. With a drawing it says once
+  that it points at a place, is not built as drawn, and to ask if no words come with it. A container or neighbour is named as on the delivered page.
 - **`FEEDBACK_MAX_CHARS` goes from 20,000 to 60,000.** An edit entry is about 400–700 characters (counted on the shape above),
   so today's cap stops at 30–50 changes. 60,000 characters is roughly 15,000 tokens at worst (4 characters per token), once
   per Send. Above it the app says by how much, before sending.

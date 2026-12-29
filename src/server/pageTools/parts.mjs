@@ -96,8 +96,15 @@ export function partsKit(window, document, locate) {
   }
   function inner(el) { while (wrapper(el)) el = el.children[0]; return el; }
   function holds(el) { return !svg(el) && down(el).length > 0; }
-  /** A part does not go inside another of its own kind: a row never lands in a row. */
-  function peer(a, b) { return a !== b && a.localName === b.localName && a.getAttribute("class") === b.getAttribute("class"); }
+  var CONTROL = "button,a[href],select,summary,[role=button],[role=link]";
+  var HELD = CONTROL + ",input,textarea";
+  /** A control, or a box holding one, never goes into a control that doesn't already hold it. */
+  function nested(a, b) {
+    var c = a.closest(CONTROL);
+    return !!c && !c.contains(b) && (b.matches(HELD) || !!b.querySelector(HELD));
+  }
+  /** A part does not go inside another of its own kind: a row never lands in a row. Nor a control inside a control. */
+  function peer(a, b) { return nested(a, b) || (a !== b && a.localName === b.localName && a.getAttribute("class") === b.getAttribute("class")); }
   function follows(el) {
     for (var n = el.nextElementSibling; n; n = n.nextElementSibling) if (!LEFT_OUT.test(n.localName)) return n;
     return null;
@@ -207,8 +214,10 @@ export function partsKit(window, document, locate) {
     if (i < 0) return null;
     var from = Math.max(0, Math.min(i - 12, list.length - 24));
     var order = list.slice(from, from + 24).map(function (c) { return locate.sig(inner(c)); });
-    var where = isBoard(el) ? "the boards" : locate.nameOf(p);
-    var words = list.length === 1 ? "alone in " + where : i === 0 ? "first in " + where + ", before " + locate.nameOf(inner(list[1])) : "in " + where + ", after " + locate.nameOf(inner(list[i - 1]));
+    // named as on the delivered page, which is what the agent has: a container's words don't include the part moved into it
+    var named = locate.deliveredName;
+    var where = isBoard(el) ? "the boards" : named(p);
+    var words = list.length === 1 ? "alone in " + where : i === 0 ? "first in " + where + ", before " + named(inner(list[1])) : "in " + where + ", after " + named(inner(list[i - 1]));
     return { slot: { in: into, before: before }, order: order, at: i - from, words: words.slice(0, 160) };
   }
 
