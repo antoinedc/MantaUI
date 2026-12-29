@@ -161,16 +161,22 @@ export function useWmProject({ wmView, setWmView, activeChatSessionId }: {
 
   // The list's row for a question card no line shows: the conversation that has the card, opened again in a window when it was closed.
   const showCard = useCallback(
-    async (project: string, { sessionId, agent }: { sessionId?: string; agent?: string }) => {
+    async (project: string, { sessionId }: { sessionId?: string }) => {
       // no conversation can be opened on it: the project's Overview has the card
-      if (!sessionId) return setWmView({ page: "project", slug: project, tab: "overview" });
-      await useStore.getState().refresh();
-      if (!(await findConversationOwner(sessionId))) {
-        await openNeedAction({ kind: "session", sessionId, ...(agent ? { fallbackSlug: agent } : {}) }, () => {});
-        return setWmView(null);
+      const overview = () => setWmView({ page: "project", slug: project, tab: "overview" });
+      if (!sessionId) return overview();
+      try {
+        await useStore.getState().refresh();
+        if (!(await findConversationOwner(sessionId))) {
+          await openNeedAction({ kind: "session", sessionId }, () => {});
+          return setWmView(null);
+        }
+        const { own } = await openSessionWindow(project, sessionId);
+        setWmView(own ? { page: "project", slug: project, tab: "conversation" } : null);
+      } catch (e) {
+        console.warn("[asks] couldn't open the conversation of a card:", e);
+        overview();
       }
-      const { own } = await openSessionWindow(project, sessionId);
-      setWmView(own ? { page: "project", slug: project, tab: "conversation" } : null);
     },
     [setWmView],
   );

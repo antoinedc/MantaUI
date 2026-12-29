@@ -282,7 +282,8 @@ describe("a question card no line shows", () => {
   it("shows the list for cards alone", async () => {
     const h = await shown([CARD], []);
     expect(h.result.current.rows.map((r) => r.id)).toEqual(["sq_1"]);
-    expect(h.result.current.main?.lines).toEqual([]);
+    // the conversation keeps its own task cards
+    expect(h.result.current.main).toBeUndefined();
   });
 
   it("opens the line when the card is in a line's own conversation", async () => {

@@ -179,13 +179,12 @@ export function createAsksRead({
       // a line's own conversation has no window: it is opened as the line
       const ask = askOfSession(sessionId);
       const line = ask?.work_session && liveSession(ask.work_session) === sessionId && gathered.some((g) => g.ask.id === ask.id) ? ask.id : null;
-      const agent = q.owner?.kind === "agent-chat" ? q.owner.agentSlug : null;
       return {
         id: q.id,
         title: (q.rootJobId ? q.taskName : (await sessionOf(sessionId)).title || q.taskName) || q.agentName,
         line: plainText(q.questions?.[0]?.question, []) ?? "Waiting for your answer",
         movedAt: q.askedAt,
-        open: hidden(sessionId) ? {} : { sessionId, ...(line ? { ask: line } : {}), ...(agent ? { agent } : {}) },
+        open: hidden(sessionId) ? {} : { sessionId, ...(line ? { ask: line } : {}) },
       };
     }));
   }

@@ -512,11 +512,10 @@ test("a dropped line shows no card, so its open one is listed once and opens whe
   assert.deepEqual(list.cards.map((c) => c.open), [{ sessionId: "ses_work", ask: id }]);
 });
 
-test("a card says which agent's conversation it is in, and a hidden conversation is not offered", async (t) => {
+test("a hidden conversation is not offered", async (t) => {
   const w = cardBox(t);
-  w.open(card("sq_agent", 20, { parentSessionID: "ses_agent", owner: { kind: "agent-chat", agentSlug: "buyer" } }));
   w.open(card("sq_hidden", 10, { parentSessionID: "ses_hidden" }));
-  assert.deepEqual((await w.list()).cards.map((c) => c.open), [{ sessionId: "ses_agent", agent: "buyer" }, {}]);
+  assert.deepEqual((await w.list()).cards.map((c) => c.open), [{}]);
 });
 
 test("cards that can't be read fail the list instead of looking like none", async (t) => {

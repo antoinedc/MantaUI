@@ -67,10 +67,9 @@ export interface AskCard {
   /** When it was asked, in ms. */
   movedAt: number;
   /**
-   * Where it is answered: the conversation that shows the card. `ask`: that conversation is this line's, so the line opens. `agent`: it
-   * is this agent's own conversation. No `sessionId`: no conversation can be opened on it, and the project's Overview has the card.
+   * Where it is answered: the conversation that shows the card. `ask`: that conversation is this line's, so the line opens. No `sessionId`: no conversation can be opened on it, and the project's Overview has the card.
    */
-  open: { sessionId?: string; ask?: string; agent?: string };
+  open: { sessionId?: string; ask?: string };
 }
 
 /** A user message that opened a line or joined one: "Following" and "Added to" under Manta's reply to it. */

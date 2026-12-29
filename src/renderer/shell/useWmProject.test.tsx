@@ -123,6 +123,17 @@ describe("the project page's windows", () => {
     expect(view()).toBeNull();
   });
 
+  it("a card whose conversation the box won't reopen leads to the project's Overview", async () => {
+    const refuse = vi.fn(() => Promise.reject(new Error("this is an agent's own conversation")));
+    installMockApi({ agentsOpenSessionChat: refuse });
+    h = mount(<Probe initial={{ page: "project", slug: "envie", tab: "conversation" }} />);
+    await h.flush();
+    await act(async () => hook.showCard("envie", { sessionId: "ses_agent" }));
+    expect(refuse).toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
+    expect(view()).toEqual({ page: "project", slug: "envie", tab: "overview" });
+  });
+
   it("leaving the project's page ends its visit (what the Overview holds for it); moving between its tabs does not", async () => {
     const { visitOf } = await import("../work/projectVisit");
     h = mount(<Probe initial={{ page: "project", slug: "envie", tab: "overview" }} />);

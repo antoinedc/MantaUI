@@ -75,7 +75,6 @@ export type TranscriptState = {
   failedChildren: Set<string>;
   isActiveRef: React.MutableRefObject<boolean>;
   refetchOwedWhileInactive: React.MutableRefObject<boolean>;
-  wantQuestionScroll: React.MutableRefObject<boolean>;
   // Apply one box-flushed delta (stream.flush) into the transcript
   // (BET-551 / §17 — the box detects flush boundaries now). Returns the
   // number of parts that didn't yet match a message, so useSseBus can refetch
@@ -189,7 +188,6 @@ export function useTranscriptState(params: {
     () => new Set(),
   );
   // childRefetchTimers are managed by the ChatPanel caller (see scheduleChildRefetch param).
-  const wantQuestionScroll = useRef(false);
   const refetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unmountedRef = useRef(false);
 
@@ -539,7 +537,6 @@ export function useTranscriptState(params: {
     childMessagesRef,
     isActiveRef,
     refetchOwedWhileInactive,
-    wantQuestionScroll,
     applyStreamFlush,
     scheduleRefetch,
     catchUpStatus,

@@ -1,6 +1,7 @@
 // The state of the list and of the line opened in place of the conversation. App owns the views; `project` is the slug while its Conversation tab is on screen.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AskCard, AskLine, AsksList } from "../../shared/askTypes";
+import { requestScrollToQuestion } from "../chatUtils";
 import { useStore } from "../store";
 import { askRows, holdDone, type AskRow, type MainAsks } from "./model";
 
@@ -133,6 +134,7 @@ export function useAsks({ project, uploadProject, showWhere, showCard }: {
     (row: AskRow) => {
       if ("runs" in row) return open(row);
       if (!project) return;
+      if (row.open.sessionId) requestScrollToQuestion(row.open.sessionId, row.id);
       if (row.open.ask && asks.some((a) => a.id === row.open.ask)) return setWanted({ project, id: row.open.ask });
       setWanted(null);
       showCard(project, row.open).catch((e: unknown) => fail(`Couldn’t open “${row.title}”: ${errText(e)}`));
@@ -171,9 +173,11 @@ export function useAsks({ project, uploadProject, showWhere, showCard }: {
   const openRef = useRef(open);
   openRef.current = open;
   const openStable = useCallback((line: AskLine) => openRef.current(line), []);
+  // A card alone leaves the conversation as it is: only lines are followed in the list instead of in the conversation.
+  const hasLines = asks.length > 0;
   const main = useMemo<MainAsks | undefined>(
-    () => (on && list ? { lines: holdDone(list.asks, shownDone.current), filed: list.filed, finishes: list.finishes, open: openStable } : undefined),
-    [on, list, openStable],
+    () => (hasLines && list ? { lines: holdDone(list.asks, shownDone.current), filed: list.filed, finishes: list.finishes, open: openStable } : undefined),
+    [hasLines, list, openStable],
   );
 
   return { on, main, finishes: list?.finishes, asks, rows, openId, openLine, visited, open, openRow, openIn, show, back, seen };
