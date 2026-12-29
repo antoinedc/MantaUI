@@ -319,6 +319,8 @@ private struct ChatScreenContent: View {
     @State private var deletePrompt: SessionWorktreePrompt?
     /// Which overflow-sheet item's card is presented (BET-627).
     @State private var overflowDestination: OverflowDestination?
+    /// The side chats' questions at the end of this conversation.
+    @StateObject private var lineCards = ConversationCards()
     /// The artifact and routine cards under a reply.
     @StateObject private var replyCards = ReplyCardsContext()
     /// The project the box names this session the conversation of.
@@ -877,6 +879,7 @@ private struct ChatScreenContent: View {
         .modifier(PillTaskSheet(
             sheets: taskSheets, project: taskProject, eventStore: eventStore,
             openSession: { openJobSession($0, title: $1) }, onClosed: flushPendingPush))
+        .conversationCards(lineCards, project: cardsProject, line: line, eventStore: eventStore)
         .sheet(item: $deletePrompt) { prompt in
             SessionWorktreePromptSheet(prompt: prompt) { answer in
                 deletePrompt = nil
@@ -1282,6 +1285,7 @@ private struct ChatScreenContent: View {
             onPointsFromBottom: { noteScroll(pointsFromBottom: $0) },
             onOpenActivity: { activityTarget = ActivityTarget(runID: $0) },
             replyCards: replyCards,
+            cards: lineCards.model,
             header: { sessionHeaderBlock }
         )
         // Deliver the blocking-card actions to the transcript cells via the
@@ -1561,6 +1565,15 @@ private struct ChatScreenContent: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("weekly-banner")
+    }
+
+    /// The project whose side chats' questions show here: a side chat's, or the one the box names this as the
+    /// conversation of, else the one whose "Conversation" opened it.
+    private var cardsProject: String? {
+        line?.project ?? boxProjectSlug ?? sessionWindow.flatMap {
+            ProjectConversations.shared.slug(box: KeychainCredentialStore.shared.boxId ?? "",
+                                             tmuxSession: $0.name, windowIndex: $0.index)
+        }
     }
 
     // MARK: - Live cards (todos / permission / question)
@@ -2113,6 +2126,8 @@ struct TranscriptListView<Header: View>: View {
     var onOpenActivity: ((String) -> Void)? = nil
     /// What the artifact and routine cards act through; nil on read-only surfaces.
     var replyCards: ReplyCardsContext? = nil
+    /// Side chats' questions, at the end of the conversation. Not a transcript row: no row id is added.
+    var cards: HomeModel? = nil
     @ViewBuilder var header: () -> Header
 
     var body: some View {
@@ -2131,8 +2146,18 @@ struct TranscriptListView<Header: View>: View {
         ) {
             LoadEarlierRow(loading: store.loadingEarlier, tokens: tokens) {}
         })
-        .typingIndicator(.indicator(isVisible: store.running) {
-            RunningIndicator(store: store, onOpenActivity: onOpenActivity)
+        // The list's one place after the last row: the working line, then the waiting questions.
+        .typingIndicator(.indicator(isVisible: store.running || cards?.hasNeeds == true) {
+            if let cards {
+                VStack(spacing: Metrics.spacing.sp2) {
+                    if store.running {
+                        RunningIndicator(store: store, onOpenActivity: onOpenActivity)
+                    }
+                    ConversationCardList(model: cards, tokens: tokens)
+                }
+            } else {
+                RunningIndicator(store: store, onOpenActivity: onOpenActivity)
+            }
         })
         .additionalContentInset(
             EdgeInsets(top: 0, leading: 0, bottom: bottomInset, trailing: 0)

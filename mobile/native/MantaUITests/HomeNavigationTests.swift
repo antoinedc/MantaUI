@@ -165,10 +165,12 @@ final class LineDoorTests: XCTestCase {
         let lines = QuestionLines()
         await lines.look("question:sq_1", find: { try await api.find($0) })
         await lines.look("question:sq_1", find: { try await api.find($0) })
-        await lines.look("wait:w1:1", find: { try await api.find($0) })
-        XCTAssertEqual(lines.found, ["question:sq_1": place])
+        await lines.look("merge:pr_1", find: { try await api.find($0) })
+        // A question held on a work item is looked up by the item.
+        await lines.look("wait:itm_1:1", find: { try await api.find($0) })
+        XCTAssertEqual(lines.found, ["question:sq_1": place, "wait:itm_1:1": place])
         let lookups = await asked.lookups
-        XCTAssertEqual(lookups, [.question("sq_1")])
+        XCTAssertEqual(lookups, [.question("sq_1"), .question("itm_1")])
     }
 
     func testALookupThatFailedIsAskedAgain() async {

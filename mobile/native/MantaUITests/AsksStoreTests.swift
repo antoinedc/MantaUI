@@ -67,6 +67,16 @@ final class AsksStoreTests: XCTestCase {
 
     // MARK: - Decoding
 
+    func testALinesHeldItemsAreReadAndMayBeAbsent() throws {
+        func read(_ held: String) throws -> AskLine {
+            let json = #"{"id":"a","title":"T","state":"needs","line":"L","movedAt":1,"#
+                + held + #""open":{"sessionId":"s","cwd":"/c"}}"#
+            return try JSONDecoder().decode(AskLine.self, from: Data(json.utf8))
+        }
+        XCTAssertEqual(try read(#""held":["itm_1","itm_2"],"#).held, ["itm_1", "itm_2"])
+        XCTAssertNil(try read("").held)
+    }
+
     func testAnUnknownStateMissingAndExtraFieldsKeepTheWholeList() throws {
         let json = """
         {"enabled":true,"extra":1,"asks":[
@@ -310,5 +320,8 @@ final class AsksStoreTests: XCTestCase {
         XCTAssertEqual(AskLookup.of(decisionKey: "question:sq_1"), .question("sq_1"))
         XCTAssertNil(AskLookup.of(decisionKey: "merge:pr_1"))
         XCTAssertNil(AskLookup.of(decisionKey: "question:"))
+        XCTAssertEqual(AskLookup.of(decisionKey: "wait:itm_1:7"), .question("itm_1"))
+        XCTAssertEqual(AskLookup.of(decisionKey: "wait:duty:harbor:chase:2"), .question("duty:harbor:chase"))
+        XCTAssertNil(AskLookup.of(decisionKey: "wait:itm_1"))
     }
 }

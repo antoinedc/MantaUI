@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 /// What a side chat keeps while the app runs, per box and ask: unsent text, attachments, kept voice takes, and the
@@ -24,6 +25,8 @@ struct ChatLine {
     var dropped = false
     var hasQuestion = false
     var cwd: String
+    /// The line this one was merged into.
+    var survivor: String? = nil
     /// What the screen has to say about the line, in the error style.
     var problem: String?
     var draft: LineDraft
@@ -212,6 +215,7 @@ struct LineScreen: View {
                 dropped: shown?.dropped ?? false,
                 hasQuestion: shown?.question.map { $0.held != true } ?? false,
                 cwd: target.cwd,
+                survivor: survivor?.ask,
                 problem: note ?? lookupError ?? store.seenError,
                 draft: draft))
     }
@@ -316,5 +320,93 @@ struct LineScreen: View {
 
     private var seenKey: SeenKey {
         SeenKey(id: shown?.id, state: shown?.state, ready: read && front && scenePhase == .active)
+    }
+}
+
+// ===========================================================================
+// The questions waiting in a conversation, at its end: a side chat's own, or in
+// a project's main chat those of its side chats. Home's cards over Home's read
+// and answer path, so one stored question has one state.
+// ===========================================================================
+
+/// The model behind one conversation's cards, made with the first card named: until then, and so with side chats
+/// off or on an older box, nothing is read for it and nothing is drawn.
+@MainActor
+final class ConversationCards: ObservableObject {
+    @Published private(set) var model: HomeModel?
+    /// The screen draws from this object: what changes in the model changes it.
+    private var forwarding: AnyCancellable?
+
+    func show(_ ids: Set<String>, project: String) async {
+        if let model {
+            model.showCards(ids)
+            await model.load()
+        } else if !ids.isEmpty {
+            let made = HomeModel.live(scope: project)
+            made.showCards(ids)
+            forwarding = made.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+            model = made
+            await made.appeared()
+        }
+    }
+}
+
+struct ConversationCardList: View {
+    @ObservedObject var model: HomeModel
+    let tokens: Tokens
+
+    var body: some View {
+        VStack(spacing: Metrics.spacing.sp2) {
+            // A conversation has no rows that open another screen, and its text box is below: neither press is
+            // ever offered.
+            HomeNeedsSection(model: model, tokens: tokens, projectName: { _ in nil },
+                             onSayElse: { _ in }, onOpen: { _ in })
+        }
+        .padding(.horizontal, Metrics.spacing.sp3)
+    }
+}
+
+/// Says which cards are this conversation's, from the project's list of side chats.
+private struct ConversationCardSource: View {
+    let project: String
+    /// nil: the project's main conversation.
+    let line: ChatLine?
+    let eventStore: MantaEventStore
+    let cards: ConversationCards
+
+    /// It makes no call to an older box.
+    @StateObject private var asks: AsksStore
+
+    init(project: String, line: ChatLine?, eventStore: MantaEventStore, cards: ConversationCards) {
+        self.project = project
+        self.line = line
+        self.eventStore = eventStore
+        self.cards = cards
+        _asks = StateObject(wrappedValue: AsksStore.live(project: project, eventStore: eventStore))
+    }
+
+    private var ids: Set<String> {
+        guard let line else { return AskPage.mainCards(asks.lines) }
+        return LineRules.shown(asks.lines, ask: line.ask, survivor: line.survivor).map(AskPage.lineCards) ?? []
+    }
+
+    var body: some View {
+        Color.clear
+            .task { await asks.load() }
+            .task(id: ids) { await cards.show(ids, project: project) }
+            .modifier(WorkRefresh(eventStore: eventStore) { await cards.model?.load() })
+    }
+}
+
+extension View {
+    /// `project`: nil where the conversation is no side chat and no project's main one.
+    func conversationCards(_ cards: ConversationCards, project: String?, line: ChatLine?,
+                           eventStore: MantaEventStore) -> some View {
+        background {
+            if let project {
+                ConversationCardSource(project: project, line: line, eventStore: eventStore, cards: cards)
+                    .id(project)
+            }
+        }
     }
 }

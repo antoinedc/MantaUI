@@ -203,7 +203,10 @@ struct HomeNeedsSection: View {
 
     var body: some View {
         if model.hasNeeds {
-            HomeSectionTitle(text: model.allAnswered ? "Answered" : "Needs you", tokens: tokens)
+            // In a conversation the cards stand alone.
+            if model.conversationCards == nil {
+                HomeSectionTitle(text: model.allAnswered ? "Answered" : "Needs you", tokens: tokens)
+            }
             if model.offline && !model.allAnswered {
                 Text("You can answer now. It sends later.")
                     .font(.manta(size: Metrics.type.small))
@@ -218,7 +221,7 @@ struct HomeNeedsSection: View {
                     .onAppear { model.lineShown() }
                     .onDisappear { model.lineHidden() }
             }
-            if !model.shownDecisions.isEmpty || !model.others.isEmpty {
+            if !model.shownDecisions.isEmpty || !model.shownOthers.isEmpty {
                 HomeCard(tokens: tokens) {
                     ForEach(Array(model.shownDecisions.enumerated()), id: \.element.key) { index, decision in
                         if index > 0 { Divider() }
@@ -226,7 +229,7 @@ struct HomeNeedsSection: View {
                                     project: projectName(decision.project), onSayElse: onSayElse,
                                     lineLinks: lineLinks)
                     }
-                    ForEach(Array(model.others.enumerated()), id: \.element.key) { index, other in
+                    ForEach(Array(model.shownOthers.enumerated()), id: \.element.key) { index, other in
                         if index > 0 || !model.shownDecisions.isEmpty { Divider() }
                         otherRow(other)
                     }
@@ -411,7 +414,8 @@ private struct DecisionRow: View {
 
     @ViewBuilder
     private var secondary: some View {
-        if decision.allowOwn {
+        // In a conversation the text box is below the card.
+        if decision.allowOwn && model.conversationCards == nil {
             HomeSecondaryButton(title: "Say something else", icon: "mic", tokens: tokens, disabled: sending) {
                 onSayElse(decision)
             }

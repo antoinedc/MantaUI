@@ -55,13 +55,16 @@ struct AskLine: Decodable, Equatable, Identifiable, Sendable {
     /// When the line last moved, in ms.
     var movedAt: Double
     var question: AskQuestion?
+    /// The line's work items with a waiting question (their `waitId`): its conversation shows their cards.
+    /// Absent on an older box.
+    var held: [String]?
     var seen: Bool
     var open: AskTarget
     var runs: [AskRun]
 
     init(id: String, title: String = "", state: AskState, dropped: Bool = false, line: String = "",
          result: String? = nil, link: String? = nil, until: Double? = nil, movedAt: Double = 0,
-         question: AskQuestion? = nil, seen: Bool = false,
+         question: AskQuestion? = nil, held: [String]? = nil, seen: Bool = false,
          open: AskTarget = AskTarget(sessionId: "", cwd: ""), runs: [AskRun] = []) {
         self.id = id
         self.title = title
@@ -73,13 +76,14 @@ struct AskLine: Decodable, Equatable, Identifiable, Sendable {
         self.until = until
         self.movedAt = movedAt
         self.question = question
+        self.held = held
         self.seen = seen
         self.open = open
         self.runs = runs
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, state, dropped, line, result, link, until, movedAt, question, seen, open, runs
+        case id, title, state, dropped, line, result, link, until, movedAt, question, held, seen, open, runs
     }
 
     init(from decoder: Decoder) throws {
@@ -94,6 +98,7 @@ struct AskLine: Decodable, Equatable, Identifiable, Sendable {
         until = try c.decodeIfPresent(Double.self, forKey: .until)
         movedAt = try c.decode(Double.self, forKey: .movedAt)
         question = try c.decodeIfPresent(AskQuestion.self, forKey: .question)
+        held = try c.decodeIfPresent([String].self, forKey: .held)
         seen = try c.decodeIfPresent(Bool.self, forKey: .seen) ?? false
         open = try c.decode(AskTarget.self, forKey: .open)
         runs = try c.decodeIfPresent([AskRun].self, forKey: .runs) ?? []
@@ -157,11 +162,19 @@ enum AskLookup: Hashable, Sendable {
     case session(String)
     case question(String)
 
-    /// Alerts and Home name a question's card `question:<id>`; `asks:find` takes the bare id. nil: not a question's card.
+    /// Alerts and Home name a question's card `question:<id>`, and a question held on a work item
+    /// `wait:<item id>:<seq>`; `asks:find` takes the bare id. nil: neither.
     static func of(decisionKey key: String) -> AskLookup? {
-        let prefix = "question:"
-        guard key.hasPrefix(prefix), key.count > prefix.count else { return nil }
-        return .question(String(key.dropFirst(prefix.count)))
+        guard let colon = key.firstIndex(of: ":") else { return nil }
+        var id = key[key.index(after: colon)...]
+        switch key[..<colon] {
+        case "question": break
+        case "wait":
+            guard let seq = id.lastIndex(of: ":") else { return nil }
+            id = id[..<seq]
+        default: return nil
+        }
+        return id.isEmpty ? nil : .question(String(id))
     }
 }
 

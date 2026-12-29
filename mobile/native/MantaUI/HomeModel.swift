@@ -106,6 +106,8 @@ final class HomeModel {
     @Published private(set) var typing: String?
     /// Questions whose line is listed on the page: no card for them.
     @Published private(set) var lineQuestions: Set<String> = []
+    /// Set in a conversation: the only cards it draws. nil: Home or a project's page.
+    @Published private(set) var conversationCards: Set<String>?
     #else
     private(set) var home: WorkHome?
     private(set) var project: WorkProject?
@@ -121,6 +123,7 @@ final class HomeModel {
     private(set) var earlier: WorkEarlier?
     private(set) var typing: String?
     private(set) var lineQuestions: Set<String> = []
+    private(set) var conversationCards: Set<String>?
     #endif
 
     /// Home's project order, held still while the screen is in front.
@@ -144,10 +147,16 @@ final class HomeModel {
     var isLoading: Bool { loadedAt == nil && error == nil && !offline }
 
     /// The cards this screen draws. `decisions` keeps the hidden ones: what was said for them is still theirs.
-    var shownDecisions: [Decision] { decisions.filter { !AskPage.isLineQuestion($0, lineQuestions) } }
+    var shownDecisions: [Decision] {
+        if let conversationCards { return decisions.filter { AskPage.isLineQuestion($0, conversationCards) } }
+        return decisions.filter { !AskPage.isLineQuestion($0, lineQuestions) }
+    }
+
+    /// The rows that aren't cards: a conversation has none.
+    var shownOthers: [OtherNeed] { conversationCards == nil ? others : [] }
 
     /// Is there anything in the "Needs you" part, waiting or just answered.
-    var hasNeeds: Bool { !shownDecisions.isEmpty || !others.isEmpty || queueError != nil }
+    var hasNeeds: Bool { !shownDecisions.isEmpty || !shownOthers.isEmpty || queueError != nil }
 
     /// Every decision on screen is delivered or dismissed: the heading says so.
     var allAnswered: Bool {
@@ -369,6 +378,11 @@ final class HomeModel {
         var said: Set<String> = []
         for (recording, place, answer) in sender.answers(of: shownBox ?? "") where !asked.contains(place.key) {
             guard scope == nil || scope == place.project else { continue }
+            // A conversation says nothing about another's question.
+            if let conversationCards {
+                guard case .question(let id)? = AskLookup.of(decisionKey: place.key),
+                      conversationCards.contains(id) else { continue }
+            }
             let why: String
             switch answer.stage {
             case .failed(let reason): why = reason
@@ -410,6 +424,15 @@ final class HomeModel {
         let next = ids.map { lineQuestions.union($0) } ?? []
         guard next != lineQuestions else { return }
         lineQuestions = next
+        if expanded.map({ !canOpen($0) }) ?? true { expanded = nextOpen() }
+    }
+
+    /// A conversation's cards. One stays for the visit, so that answered here it keeps its done row after the
+    /// list stops naming it.
+    func showCards(_ ids: Set<String>) {
+        let next = ids.union(conversationCards ?? [])
+        guard next != conversationCards else { return }
+        conversationCards = next
         if expanded.map({ !canOpen($0) }) ?? true { expanded = nextOpen() }
     }
 
