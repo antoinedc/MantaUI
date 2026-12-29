@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 //
 // ModelsCard — server-first (WS09). Renders what
-// the box computes (`models:table`, `models:unidentified`) and call one write
-// per control (`models:set-*`, `models:declare`). The rules themselves
+// the box computes (`models:table`) and call one write per control
+// (`models:set-*`). The rules themselves
 // (eligibility, Main/Sub/Default invariants, help copy) are pinned by the node
-// tests in src/server/modelsTable.test.mjs / modelsUnidentified.test.mjs; here we
+// tests in src/server/modelsTable.test.mjs; here we
 // assert the renderer shows the box's fields, sends the right writes, reports
 // both outcomes, and degrades on an older box.
 

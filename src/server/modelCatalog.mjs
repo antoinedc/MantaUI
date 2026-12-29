@@ -1,17 +1,17 @@
 // modelCatalog.mjs — cache the provider-agnostic model catalogue on the box.
 //
-// BET-1241 (Automatic Manta Routing, stage 5). models.dev is opencode's own
+// BET-1241. models.dev is opencode's own
 // internal catalogue — the model list Manta already receives via `/provider`
 // IS that data — but opencode exposes only the per-provider view. The
 // provider-agnostic view (`https://models.dev/models.json`) answers "what *is*
 // this model, wherever it is served", which is what makes an opaque provider
-// alias resolvable. This module fetches and caches that view so the decision
-// core can answer three questions without touching the network:
+// alias resolvable. This module fetches and caches that view so callers can
+// answer three questions without touching the network:
 //
 //   • lookupModel(catalogId) — is this exact catalogue id present?
 //   • matchModel(localModelId) — which catalogue entries could this opaque
 //     local id be? (exact / ambiguous / none)
-//   • allModels() — the full set, for modelQuality's percentile ranking.
+//   • allModels() — the full set, for percentile ranking.
 //
 // Split deliberately: the pure matching lives in `createModelIndex` (no I/O,
 // unit-testable with a fixture); `createModelCatalogController` owns the

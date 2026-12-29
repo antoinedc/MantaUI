@@ -139,6 +139,13 @@ describe("named-models migration", () => {
     assert.equal(w.config.modelRouting, undefined);
   });
 
+  test("the settings every install was given are cleared too", async () => {
+    const w = world();
+    w.config.modelRouting = { preset: "balanced" };
+    await w.migration.run();
+    assert.equal(w.config.modelRouting, undefined);
+  });
+
   test("a second start writes nothing, and a choice cleared meanwhile is not filled again", async () => {
     const w = world();
     await w.migration.run();

@@ -104,3 +104,15 @@ test("providers that each have enough models share the eight rows evenly", () =>
     ...[5, 4, 3, 2].map((n) => `mistral · m${n}`),
   ]);
 });
+
+test("the price is blended over the measured token mix; a missing cache rate bills as input, an unpriced model is out", () => {
+  const rows = meteredRows({
+    models: [
+      { providerID: "mistral", id: "cached", cost: { input: 10, output: 20, cacheRead: 1 } },
+      { providerID: "mistral", id: "unpriced", cost: { input: 10 } },
+    ],
+    cacheShare: { input: 100, output: 100, cacheRead: 700, cacheWrite: 100 },
+  });
+  // 10×0.1 + 20×0.1 + 1×0.7 + 10×0.1 (no cacheWrite rate) = 4.70
+  assert.deepEqual(rows.map((r) => [r.name, r.price]), [["mistral · cached", "$4.70 / Mtok blended"]]);
+});

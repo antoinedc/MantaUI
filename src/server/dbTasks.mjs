@@ -16,7 +16,7 @@
 // server".
 
 import { isPauseGap } from "../shared/cacheTtlPolicy.mjs";
-import { aggregate, aggregateEndpointStats, extractEndpointRow, ledgerRowsBetween, readAllSessionMeta, scanSessionSync, readSessionList, latestRowsForSessions } from "./modelLedger.mjs";
+import { aggregate, ledgerRowsBetween, readAllSessionMeta, scanSessionSync, readSessionList, latestRowsForSessions } from "./modelLedger.mjs";
 import { PART_SQL, MESSAGE_SQL } from "./opencodeDb.mjs";
 import { aroundAnswer } from "./boxReadAnswer.mjs";
 import { mapProjects, openStoreReader } from "../coordinator/store/readers.mjs";
@@ -166,48 +166,6 @@ function messagesAround(db, args) {
 /** The generic worker entry: a plain `sql` over time windows (contextSearch, tool scan, message search). */
 function windowedRows(db, args) {
   return scanWindows(db, { ...args, deadlineAt: Date.now() + intOr(args.budgetMs, 15_000) });
-}
-
-/**
- * Per-endpoint measurement over assistant messages created >= sinceMs, newest
- * first, window by window. The JSON walk (tool calls) and the aggregation both
- * happen HERE, off the main thread; only the small result crosses back.
- * `complete:false` → the deadline hit: the figures cover the NEWEST part of the
- * window only (`coveredFromMs` says how far back).
- * `storePath`: tasks on machines are measured too (the figures are aggregates, so both files' rows are folded together here
- * rather than merged afterwards). That read takes at most half the budget and a failure leaves this box's figures as they are.
- */
-function endpointStats(db, { sinceMs = 0, budgetMs = 60_000, windowMessages = 400, storePath = null } = {}) {
-  const startedAt = Date.now();
-  const budget = intOr(budgetMs, 60_000);
-  const since = Math.max(0, intOr(sinceMs, 0));
-  const rows = new Map(); // message id → row: one both files hold counts once
-  const read = (handle, deadlineAt) => {
-    let coveredFromMs = null;
-    for (const w of windowRanges(handle, { dir: "desc", to: since, windowMessages })) {
-      if (Date.now() >= deadlineAt) return { complete: false, coveredFromMs };
-      const sql = `SELECT m.id AS id, m.data AS data FROM session_message m WHERE m.type = 'assistant' AND m.time_created >= ${w.lo} AND m.time_created <= ${w.hi}`;
-      for (const { id, data } of handle.prepare(sql).all()) {
-        const row = extractEndpointRow(data);
-        if (row) rows.set(id, row);
-      }
-      coveredFromMs = w.lo;
-    }
-    return { complete: true, coveredFromMs };
-  };
-  if (storePath) {
-    let store;
-    try {
-      store = openStoreReader(storePath, { abandoned: true });
-      read(store, startedAt + Math.ceil(budget / 2));
-    } catch (e) {
-      console.warn("[dbTasks] endpointStats: the coordinator history can't be read:", e?.message ?? e);
-    } finally {
-      store?.close();
-    }
-  }
-  const { complete, coveredFromMs } = read(db, startedAt + budget);
-  return { endpoints: aggregateEndpointStats([...rows.values()]), complete, coveredFromMs };
 }
 
 /**
@@ -921,4 +879,4 @@ function attachedPaths(db, { sessionIds = [], root, budgetMs = 2_000 }) {
   return { paths: [...paths], complete: true };
 }
 
-export const TASKS = { attachedPaths, forkUsesKeptFiles, sessionLastLines, ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerSessions, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, projectWindow, topicSessionFacts, topicUnitMessages, topicHistory, sandboxTime: sandboxTimeSummary, sandboxTimeSteps, ...ARCHIVE_TASKS };
+export const TASKS = { attachedPaths, forkUsesKeptFiles, sessionLastLines, ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, ledgerSummary, sessionSearch, ledgerSessions, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, projectWindow, topicSessionFacts, topicUnitMessages, topicHistory, sandboxTime: sandboxTimeSummary, sandboxTimeSteps, ...ARCHIVE_TASKS };

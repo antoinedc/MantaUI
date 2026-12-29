@@ -50,9 +50,9 @@ export type NowRow = {
   runs: number;
   agent: string | null;
   agentName: string | null;
-  /** The model the run is on, once the box knows it (what Auto picked included); null until then. */
+  /** The model the run is on, once the box knows it ; null until then. */
   model: string | null;
-  /** Present (true) when Auto routed the run: the client may write "Sonnet 5.5 (auto)". Absent for a model the caller named. */
+  /** History only: present (true) on a run from before every launch named its model, when Manta chose it. */
   auto?: boolean;
   startedAt: number;
   line: string | null;
@@ -111,7 +111,7 @@ export type ActivityRow = {
   agent?: string;
   agentName?: string;
   model?: string | null;
-  /** `run-started` / `run-ended`: true when Auto routed the run (`model` is then the model that actually ran, when known). */
+  /** `run-started` / `run-ended`: history only, true on a run whose launch named no model (`model` is what actually ran, when known). */
   auto?: boolean;
   status?: "done" | "failed" | "stopped";
   artifactId?: string;

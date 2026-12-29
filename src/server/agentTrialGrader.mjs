@@ -3,7 +3,7 @@
 // After a case's run ends, ONE tool-less model call reads what the agent did (its messages and tool calls, never the task text the Architect
 // wrote) against the case's "what to check" lines and says, per line, "met", "not met" or "can't tell", with a quote. The grader is told the
 // task, whether the agent should do it or decline, and the check lines. It sees one run at a time and no word about which arm or draft the run
-// belongs to. Its model comes from the router by strength only (class `agent-trial-grade`) and is another one than the Architect's and the
+// belongs to. Its model is picked by strength only (class `agent-trial-grade`) and is another one than the Architect's and the
 // run's when there is one (checkModel.mjs). The answer is a fact with a quote the server verified: a "met" or "not met" whose quote isn't in
 // the transcript is stored as "can't tell". Nothing here decides whether a draft is better; the server only compares counts (agents.mjs).
 
@@ -91,7 +91,7 @@ export function parseGrades(answer, checks, agentTranscript) {
  * Grade one run. `{ ok: true, model, grades, usage? }`, or `{ ok: false, reason }` (a fixed sentence; the model's words are never a reason).
  * @param {object} a
  * @param {Function} a.run `oc.runSynchronousSession`
- * @param {(a: { taskClass: string, excludeModel: string[] }) => Promise<string|null>} a.resolveModel the router's pick for a strength, another model than `excludeModels` when there is one
+ * @param {(a: { taskClass: string, excludeModel: string[] }) => Promise<string|null>} a.resolveModel the pick for a strength, another model than `excludeModels` when there is one
  * @param {string} a.directory
  * @param {string[]} a.excludeModels "provider/model" refs the grader should not be (the Architect round's, the run's)
  * @param {{ task: string, expect: string, checks: string[] }} a.case

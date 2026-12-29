@@ -16,7 +16,7 @@ export const WORK_SCHEMA_SQL = `
     session_id TEXT, parent_session_id TEXT, routine_id TEXT, run_id TEXT,
     status TEXT NOT NULL,
     created_at INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER, end_reason TEXT, code_version TEXT,
-    auto_routed INTEGER, -- 1: the launch named no model, so Auto chose it; 0: the caller named it; null: not recorded (older rows)
+    auto_routed INTEGER, -- history: 1: the launch named no model (before every launch named one); 0: it did; null: not recorded
     result_text TEXT); -- the run's plain "Result:" line, taken from its final message; null: it wrote none
   CREATE INDEX IF NOT EXISTS item_run_item    ON item_run(item_id, created_at);
   CREATE INDEX IF NOT EXISTS item_run_live    ON item_run(project_slug, status) WHERE status IN ('queued','running');

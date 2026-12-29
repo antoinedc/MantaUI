@@ -149,7 +149,7 @@ export interface RoutineRun {
   waitingForSlot?: boolean;
   /** The model the run's task ran on, "provider/model", once the box knows it (a run as a job of the project chat). Absent: not known, the page says nothing. */
   model?: string | null;
-  /** True when Auto chose `model` (the launch named none), so the page says "Sonnet 5.5 (auto)". */
+  /** History only: true when the run's launch named no model (before every launch named one), so the page says "Sonnet 5.5 (auto)". */
   modelAuto?: boolean;
 }
 

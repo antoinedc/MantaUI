@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createSummaryModel, decideSummaryModel, readStoredSummaryModel } from "./summaryModel.mjs";
+import { createSummaryModel, decideSummaryModel, readStoredSummaryModel, buildBenchmarkField } from "./summaryModel.mjs";
 
 const model = (providerID, id, over = {}) => ({
   providerID,
@@ -337,3 +337,28 @@ test("resolveCheapWriter({ sessionOnly }): skips a working Summary model — it 
   w.lastUsed = null;
   assert.equal(await w.api.resolveCheapWriter("ses_1", { sessionOnly: true }), null);
 });
+
+test("buildBenchmarkField ranks a score against the same benchmark across the catalogue", () => {
+  const catalogIndex = {
+    allModels: () => [
+      { benchmarks: [{ name: "SWE-Bench Verified", score: 10 }] },
+      { benchmarks: [{ name: "SWE-Bench Verified", score: 20 }] },
+      { benchmarks: [{ name: "SWE-Bench Verified", score: 30 }] },
+      { benchmarks: [{ name: "Other", score: 99 }] },
+    ],
+  };
+  const field = buildBenchmarkField(catalogIndex);
+  assert.equal(typeof field.benchmarkPercentile, "function");
+  // 20 is the median of [10,20,30] → 50% below
+  assert.equal(field.benchmarkPercentile("SWE-Bench Verified", 20), 0.5);
+  assert.equal(field.benchmarkPercentile("SWE-Bench Verified", 5), 0);
+  assert.equal(field.benchmarkPercentile("SWE-Bench Verified", 31), 1);
+  // A benchmark seen nowhere → null (falls through to family/structural).
+  assert.equal(field.benchmarkPercentile("Nope", 1), null);
+});
+
+test("buildBenchmarkField degrades to a null-returning field when the catalogue is absent", () => {
+  const field = buildBenchmarkField(null);
+  assert.equal(field.benchmarkPercentile("x", 1), null);
+});
+

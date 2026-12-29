@@ -241,10 +241,9 @@ export function createNamedModelsMigration(deps) {
     await mark(state.left === left ? { chats: true } : { chatIds: [...done] });
   }
 
-  /** The preset of the old automatic choice goes, once nothing is left that it could explain. */
+  /** The settings of the old automatic choice go, once nothing is left that they could explain. */
   async function dropRouting() {
-    const stored = deps.storedRouting();
-    if (stored === undefined || JSON.stringify(stored) === JSON.stringify({ preset: "balanced" })) return;
+    if (deps.storedRouting() === undefined) return;
     await deps.configUpdate({ modelRouting: undefined });
   }
 

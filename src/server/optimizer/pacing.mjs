@@ -1,42 +1,33 @@
 // optimizer/pacing.mjs — the pacing controller's stateful core (Optimizer
 // P2.3, BET-1345).
 //
-// The SHARED, deterministic math (deficit queue, shadow price, eco, protection)
-// lives in src/shared/quotaPressure.mjs. THIS module is the stateful
-// observation + persistence half: it observes the usage poller's publish point,
-// accumulates a deficit queue per quota window, and serves the per-provider
-// "pressure" the router's cost stage folds in.
+// The SHARED, deterministic math (deficit queue, eco) lives in
+// src/shared/quotaPressure.mjs. THIS module is the stateful observation +
+// persistence half: it observes the usage poller's publish point, accumulates a
+// deficit queue per quota window, and serves each window's "pressure" to the
+// dashboard's chips and the background budget.
 //
 // Pure logic + injected I/O, mirroring createCounterfactualStore: `load` /
 // `save` persist `{ windows: { "<provider>:<kind>": {...} } }` via the shared
 // jsonStore atomic writer (wired in index.mjs), `now` is the injected clock,
 // and `ledgerTokens` is the injected MEASURED token total per providerID
 // (src/server/modelLedger.mjs providerTokenTotals). Tokens are never assumed:
-// a null token read means NO pacing pressure (fail-open).
+// a null token read means NO measured tokens-per-pct (fail-open).
 //
 // NB — the persisted window entry carries a few fields beyond the deficit
-// queue itself (providerIDs, rates, tokensAtMark/pctAtMark, startedAt) because
-// pressureFor must map a window to the opencode providerIDs it covers, must
-// evaluate the newsvendor protection against its measured rate distribution,
-// and must compute tokens-per-pct against a mark. They are observation state,
-// not extra knobs.
+// queue itself (providerIDs, tokensAtMark/pctAtMark, startedAt): observation
+// state needed to compute tokens-per-pct against a mark, not extra knobs.
 
 import {
   seedDeficit,
   advanceDeficit,
-  shadowPrice,
   ecoLevel,
-  protectionActive,
   MIN_TOKENS_PER_PCT_SAMPLE,
 } from "../../shared/quotaPressure.mjs";
 
-const HOUR_MS = 3_600_000;
 // A window reset boundary, matching forecast.mjs (RESET_DELTA).
 const RESET_DELTA = -10;
 const SAVE_DEBOUNCE_MS = 30_000;
-// Bounded retained per-hour rate samples per window — enough for the ≥8
-// confidence gate plus slack, without unbounded growth over a 28-day history.
-const MAX_RATES = 1000;
 const TOKEN_TTL_MS = 60_000;
 
 const isNum = (v) => typeof v === "number" && Number.isFinite(v);
@@ -51,7 +42,6 @@ function seedWindow({ pctNum, startedAt, resetsAt, at, tokens, providerIDs }) {
     at,
     tokensAtMark: tokens,
     pctAtMark: pctNum,
-    rates: [],
     providerIDs,
     ...(startedAt != null ? { startedAt } : {}),
     ...(resetsAt != null ? { resetsAt } : {}),
@@ -69,7 +59,6 @@ function normalizeState(raw) {
       at: num(win.at),
       tokensAtMark: win.tokensAtMark, // keep possible null
       pctAtMark: num(win.pctAtMark),
-      rates: Array.isArray(win.rates) ? win.rates.map(num) : [],
       providerIDs: Array.isArray(win.providerIDs) ? win.providerIDs.filter((p) => typeof p === "string") : [],
       ...(win.startedAt != null ? { startedAt: num(win.startedAt) } : {}),
       ...(win.resetsAt != null ? { resetsAt: num(win.resetsAt) } : {}),
@@ -109,13 +98,11 @@ export function tokensPerPct(key, { ledgerTokensSince, state } = {}) {
  * `{ windows }` (or {}), `save(state)` persists it atomically, `now` is the
  * clock (number or zero-arg fn). `ledgerTokens` is an async loader returning
  * `{ byProvider: { "<providerID>": total } }` or null, memoised behind a short
- * TTL so routing decisions don't hammer the DB.
+ * TTL so its readers don't hammer the DB.
  *
- * Returns { observe, pressureFor, tokensPerPct, snapshot }:
+ * Returns { observe, tokensPerPct, snapshot, pressureWindows }:
  *   observe(snapshots) — one window at a time: reset-detect, seed or advance,
  *     refresh the tokens mark, then persist debounced 30s on ONE unref'd timer.
- *   pressureFor(providerID) — the worst-deficit window for that provider →
- *     { lambda, tokensPerPct, deficit, ecoLevel, protection }, or null.
  */
 export function createPacingState({ load, save, now, ledgerTokens, tokenTtlMs = TOKEN_TTL_MS } = {}) {
   let state = null;
@@ -185,8 +172,6 @@ export function createPacingState({ load, save, now, ledgerTokens, tokenTtlMs = 
     }
 
     // Advance the accumulator: Q += (pct growth) - drain over the interval.
-    // The measured per-hour burn rate (positive delta, not a reset pair) feeds
-    // the newsvendor protection distribution.
     const deficit = advanceDeficit({
       prev: prev.deficit,
       pct: pctNum,
@@ -195,20 +180,12 @@ export function createPacingState({ load, save, now, ledgerTokens, tokenTtlMs = 
       now: at,
       prevNow: prev.at,
     });
-    const rates = Array.isArray(prev.rates) ? prev.rates.slice() : [];
-    const dpct = pctNum - prev.pct;
-    const hours = (at - prev.at) / HOUR_MS;
-    if (dpct > 0 && hours > 0) {
-      rates.push(dpct / hours);
-      if (rates.length > MAX_RATES) rates.splice(0, rates.length - MAX_RATES);
-    }
     s.windows[key] = {
       deficit,
       pct: pctNum,
       at,
       tokensAtMark: tokens,
       pctAtMark: pctNum,
-      rates,
       providerIDs,
       ...(startedAt != null ? { startedAt } : {}),
       ...(resetsAt != null ? { resetsAt } : {}),
@@ -235,28 +212,6 @@ export function createPacingState({ load, save, now, ledgerTokens, tokenTtlMs = 
     scheduleSave();
   }
 
-  async function pressureFor(providerID) {
-    if (typeof providerID !== "string" || providerID === "") return null;
-    const s = await ensureLoaded();
-    let best = null; // { key, deficit, win }
-    for (const [key, win] of Object.entries(s.windows ?? {})) {
-      if (!win || !(Array.isArray(win.providerIDs) && win.providerIDs.includes(providerID))) continue;
-      if (!best || num(win.deficit) > best.deficit) best = { key, deficit: num(win.deficit), win };
-    }
-    if (!best) return null;
-    const deficit = best.deficit;
-    const lambda = shadowPrice(deficit);
-    const ledgerTokensSince = await sumTokens(best.win.providerIDs);
-    const tpp = tokensPerPct(best.key, { ledgerTokensSince, state: s });
-    const hoursUntilReset = isNum(best.win.resetsAt) ? Math.max(0, (best.win.resetsAt - nowMs()) / HOUR_MS) : null;
-    const protection = protectionActive({
-      rates: best.win.rates,
-      hoursUntilReset,
-      remainingPct: 100 - num(best.win.pct),
-    });
-    return { lambda, tokensPerPct: tpp, deficit, ecoLevel: ecoLevel(deficit), protection };
-  }
-
   async function snapshot() {
     return ensureLoaded();
   }
@@ -280,5 +235,5 @@ export function createPacingState({ load, save, now, ledgerTokens, tokenTtlMs = 
     return out;
   }
 
-  return { observe, pressureFor, tokensPerPct, snapshot, pressureWindows };
+  return { observe, tokensPerPct, snapshot, pressureWindows };
 }

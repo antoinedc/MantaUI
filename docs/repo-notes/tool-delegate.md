@@ -240,7 +240,7 @@ and worktree all belong to it.
   label, else the in-progress to-do, else the last short assistant line. A job whose session isn't placed in a tree is its own `task` row; with no tree the
   rows are jobs (older boxes). Ended today groups ended jobs per top-level session. `fleetHints.mjs` turns session status frames and progress reports into
   the throttled `agentFleet` hint. Rows carry `key`/`kind`/`window` so Open session selects a chat's window; Stop and Resume belong to `task` rows only.
-- Tests: `src/server/delegate.test.mjs` (model routing at spawn, nesting/cap
+- Tests: `src/server/delegate.test.mjs` (the named model at spawn, nesting/cap
   refusal, finishV2Job result assembly, buildJobPrompt/buildCompletionText,
   sweep retention, stop/delete, approvals), `delegateV2Jobs.test.mjs` (the
   launch, undo, raw-outcome completion, pause/resume, exactly-one-result for

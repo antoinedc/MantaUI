@@ -1,6 +1,17 @@
 // The dashboard's slim metered (pay-per-token) rows: role + price, no gauge.
 
-import { blendedPrice } from "../../shared/blendedPrice.mjs";
+const isRate = (v) => typeof v === "number" && Number.isFinite(v);
+const dollar = (v) => (isRate(v) ? Math.max(0, v) : 0);
+
+/**
+ * PURE. The $ of a million tokens of this model over `mix` (the fractions of the four token kinds, summing to 1); null
+ * without an input and an output rate. A missing cache rate is not free: cached tokens bill at the input rate.
+ */
+function mixPrice(cost, mix) {
+  if (!isRate(cost?.input) || !isRate(cost?.output)) return null;
+  const rate = (v) => (isRate(v) ? dollar(v) : dollar(cost.input));
+  return dollar(cost.input) * mix.input + dollar(cost.output) * mix.output + rate(cost.cacheRead) * mix.cacheRead + rate(cost.cacheWrite) * mix.cacheWrite;
+}
 
 /**
  * PURE. Eight rows of priced models that no plan's usage window covers, most expensive first. The providers take turns
@@ -34,18 +45,16 @@ export function meteredRows({ models = [], snapshots = [], cacheShare = {} } = {
     if (!prov || covered.has(prov)) continue;
     const id = typeof model?.id === "string" ? model.id : "";
     if (!id) continue;
-    // The 3rd arg is a reference for judging a suspicious ZERO during
-    // ROUTING; here an unpriced endpoint is simply not listed, so pass null.
-    const bp = blendedPrice(model, mix, null);
-    if (!bp || bp.known !== true) continue;
+    const price = mixPrice(model.cost, mix);
+    if (price === null) continue; // an unpriced endpoint is not listed
     const key = `${prov}/${id}`;
     if (seen.has(key)) continue;
     seen.add(key);
     rows.push({
       name: `${prov} · ${id}`,
       role: credit.has(prov) ? "pay-per-token endpoint · credit account" : "pay-per-token endpoint",
-      price: `$${bp.price.toFixed(2)} / Mtok blended`,
-      _price: bp.price,
+      price: `$${price.toFixed(2)} / Mtok blended`,
+      _price: price,
       _prov: prov,
     });
   }

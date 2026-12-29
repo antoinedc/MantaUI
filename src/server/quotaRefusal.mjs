@@ -4,8 +4,8 @@
 // A provider's quota refusal is an ACCOUNT fact, not a per-model rate limit:
 // every model on the plan draws from the same allowance, and the refusal says
 // when it comes back. The health register used to keep it as a 2-minute limit
-// on the one model that was refused, so Auto re-picked the plan two minutes
-// later. This module reads the refusal so the register can hold the account
+// on the one model that was refused, so the plan read as usable again two
+// minutes later. This module reads the refusal so the register can hold the account
 // until the reset the provider itself stated.
 //
 // WHERE A METER HOLDS THE PLAN, THE METER DECIDES (#109). Claude, Codex and

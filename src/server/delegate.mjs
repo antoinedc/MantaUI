@@ -62,10 +62,8 @@ import { jobModelOf } from "./jobModel.mjs";
 import { keptFilesPattern } from "./keptFilesAccess.mjs";
 import { attachedAndNamed } from "./attachedInChat.mjs";
 import { backgroundResultText, isBackgroundSubagent } from "../shared/opencodeV2.mjs";
-import { chooseModel, describeDecision } from "../shared/modelRouter.mjs";
 import { listRoutableModels } from "./opencode.mjs";
-import { accountsFromSnapshots, healthFor, endpointHealthFor } from "./routingServices.mjs";
-import { modelUsability } from "../shared/modelUsability.mjs";
+import { accountsFromSnapshots, healthFor, endpointHealthFor, modelUsability } from "../shared/modelUsability.mjs";
 import { goneModel } from "./modelGone.mjs";
 import { AGENT_PACKAGE_PREFIX } from "../shared/subagentSync.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
@@ -1560,9 +1558,8 @@ async function routableCatalog(deps) {
 }
 
 /**
- * Resolve a caller-NAMED delegate `model` (BET-1275 11b). A named model is the
- * OFF SWITCH for Auto routing — the caller decided, and Auto only ever fills
- * silence — so the caller's choice is honoured verbatim and never routed over.
+ * Resolve a caller-NAMED delegate `model` (BET-1275 11b). The caller decided,
+ * so the choice is honoured verbatim.
  *
  * A named model must STILL respect the user's Sub ticks (rule 3): the value is
  * validated against the SUB-ticked (routable) catalogue
@@ -1712,47 +1709,10 @@ function unroutableError(structured, src) {
   return `Model "${structured.providerID}/${structured.modelID}" is not routable on this box (unticked or deactivated).${hint}`;
 }
 
-/**
- * THE single routing decision point for a subagent/delegate spawn (BET-1220).
- *
- * This wrapper hands `chooseModel` the subagent intent (agent + tool needs +
- * `incumbent` = whatever model the caller would have used today) and returns
- * the model to actually run on. It shares its `chooseModel` argument builder
- * with the subagent path's other caller so they can never diverge. Note: it is
- * NOT the only module that calls `chooseModel` — rpc.mjs's `routing:choose`
- * calls it directly (it carries a caller-supplied surface + needs). The
- * wrappers share ONE builder; the RPC
- * builds its own intent for its different surface.
- *
- * Provably safe on the off-path: when the policy has no routing directive (no
- * preset — a conversation that has not asked to route), `chooseModel` returns
- * `incumbent` exactly — so a spawn is byte-identical to today's. And any
- * throw inside the routing is swallowed, falling back to `incumbent`, so a
- * routing failure can never fail a spawn.
- *
- * BET-1535 (S3): the ONE exception to never-fail is the router's typed health
- * verdict — when routing was active and every candidate is health-excluded,
- * this wrapper THROWS `Error` with `.code = "no-healthy-endpoint"` and
- * `.excluded` (endpoint keys) so the caller fails its operation instead of
- * dispatching on a model the router knows is dead. startJob refuses the spawn
- * before any window exists.
- *
- * @param {object} [input]
- * @param {object|null} [input.incumbent]  the model the code would have used today
- * @param {Array<object>} [input.catalog]  opencode model list
- * @param {{ preset?: string, perAgent?: Record<string,string> }} [input.policy]
- * @param {string} [input.agent]           subagent type (default "general")
- * @param {number} [input.nowMs]
- * @returns {object|null} the model to run on (incumbent on off-path / failure)
- * @throws {Error} code "no-healthy-endpoint" when the router's verdict fires
- */
 // The model deliver()/sendPrompt() accept is the structured shape
 // {providerID, modelID} (opencode's sendPrompt reads `model.modelID`). A
-// catalog winner carries `.id`, not `.modelID` — so a routed winner has to be
-// normalised into the deliver shape or the model override is silently dropped.
-// This is a no-op for the requested-model incumbent (which is already
-// {providerID, modelID}). Shared by both routing wrappers below so the two
-// decision points normalise identically.
+// catalogue entry carries `.id`, not `.modelID`, so it has to be normalised
+// into the deliver shape or the model override is silently dropped.
 export function toDeliverModel(m) {
   if (!m) return null;
   const providerID = m?.providerID ?? "";
@@ -1761,123 +1721,6 @@ export function toDeliverModel(m) {
   const out = { providerID, modelID };
   if (typeof m?.variant === "string" && m.variant) out.variant = m.variant;
   return out;
-}
-
-// A subagent spawn starts with a fresh context — there is no conversation to
-// fit into the headroom check yet, so its contextTokens is legitimately 0.
-// Named, not a bare literal, so the intent is explicit (BET-1267 3b).
-const SUBAGENT_INITIAL_CONTEXT_TOKENS = 0;
-
-// The default routing agent for a delegate spawn (BET-1275 11a). A delegate may
-// carry a `subagent_type` — the job's own intent declaration — and routing must
-// apply that agent's tier floor; an absent / empty / non-string value falls back
-// to this general agent. Named constant, not a bare literal.
-const DEFAULT_SUBAGENT_AGENT = "general";
-
-// Resolve a delegate job's requested subagent type for the router (11a). The
-// subagent type IS the intent declaration ("the agent already is the intent
-// declaration" — the whole argument against a prompt classifier), so any
-// non-empty string is passed through verbatim as the routing agent; only an
-// absent/blank/non-string value maps to the general agent.
-function resolveSubagentAgent(raw) {
-  if (typeof raw === "string") {
-    const t = raw.trim();
-    if (t) return t;
-  }
-  return DEFAULT_SUBAGENT_AGENT;
-}
-
-// The incumbent projected into catalog shape ({providerID, id}) so chooseModel's
-// `changed` comparison / modelKey() treat a requested model and a catalog entry
-// of the same model as equal. Shared so the builder and the wrappers can never
-// project it differently.
-function catalogIncumbentOf(incumbent) {
-  return incumbent ? { providerID: incumbent.providerID, id: incumbent.modelID ?? incumbent.id } : null;
-}
-
-// Shared argument-builder for the subagent routing wrapper (BET-1275 11d).
-// chooseSubagentModel hands chooseModel the same intent shape as the main
-// path did before the mount-time main route was deleted — this is what kept the
-// main-conversation and subagent paths from diverging (they disagreed on
-// `needs.tools` in the real-facts issue). routing:choose in rpc.mjs builds its
-// own intent because it carries a caller-supplied surface + needs, but this
-// subagent wrapper uses this one builder so its own callers cannot diverge again.
-function buildChooseModelInput({ kind, agent, needs, contextTokens, incumbent, catalog, policy, nowMs, services }) {
-  return {
-    intent: { kind, agent, needs, contextTokens, incumbent: catalogIncumbentOf(incumbent) },
-    catalog,
-    policy,
-    nowMs,
-    services,
-  };
-}
-
-export function chooseSubagentModel({
-  incumbent = null,
-  catalog = [],
-  policy = {},
-  agent = DEFAULT_SUBAGENT_AGENT,
-  nowMs = Date.now(),
-  contextTokens = SUBAGENT_INITIAL_CONTEXT_TOKENS,
-  services,
-  withTrace = false,
-} = {}) {
-  // `withTrace: true` returns `{ model, trace }` (trace = the router's decision
-  // trace, null when routing threw or was off); every other caller still gets
-  // the bare model.
-  const out = (model, trace) => (withTrace ? { model, trace: trace ?? null } : model);
-  // The ORIGINAL structured incumbent is preserved and returned on the off-path;
-  // its {providerID, id} projection is passed to chooseModel so the `changed`
-  // comparison / modelKey() treat a requested model and a catalog entry of the
-  // same model as equal.
-  let decision;
-  try {
-    decision = chooseModel(
-      buildChooseModelInput({
-        kind: "subagent",
-        agent,
-        needs: { tools: true },
-        contextTokens,
-        incumbent,
-        catalog,
-        policy,
-        nowMs,
-        services,
-      }),
-    );
-  } catch (e) {
-    // Routing must never break a spawn — fall back to the incumbent model.
-    console.warn("[router] subagent routing failed, using incumbent:", e?.message ?? e);
-    return out(incumbent, null);
-  }
-  console.log(describeDecision(decision, { surface: "sub", agent }));
-  // BET-1535 (S3): a no-healthy-endpoint verdict is a typed failure, not a
-  // model. It must reach the operation — the spawn refuses (before any window
-  // exists) — instead of silently
-  // substituting the incumbent (possibly the excluded endpoint) or the box
-  // default. The never-throw contract covers routing EXCEPTIONS only (caught
-  // above, incumbent returned); the verdict propagates as a typed error the
-  // callers distinguish by `code`.
-  if (decision?.kind === "no-healthy-endpoint") {
-    const err = new Error(decision?.reason || "no healthy endpoint available");
-    err.code = "no-healthy-endpoint";
-    err.excluded = Array.isArray(decision?.excluded) ? decision.excluded : [];
-    // W8 self-doubt input (BET-1536): true when EVERY drop was a health drop
-    // — health excluded everything the tier had, so the health model itself
-    // may be wrong. The caller raises the alarm on the final fail-closed.
-    err.healthOnly = decision?.healthOnly === true;
-    throw err;
-  }
-  // On the off-path / no-survivors path chooseModel returns the very
-  // catalogIncumbent it was handed; map that back to the original
-  // structured incumbent so the deliver call stays byte-identical to today.
-  // A real catalog winner is normalised into the {providerID, modelID} shape
-  // sendPrompt expects.
-  const model =
-    decision?.model === catalogIncumbentOf(incumbent)
-      ? incumbent
-      : toDeliverModel(decision?.model ?? incumbent);
-  return out(model, decision?.trace);
 }
 
 /**

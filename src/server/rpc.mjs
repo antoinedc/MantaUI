@@ -44,7 +44,7 @@ import { forgeCredentialSecondary, updateTargetsView } from "./settingsViews.mjs
 import { previewClose, closeSession } from "./sessionClose.mjs";
 import { materializeSession, promoteViewWindows } from "./sessionMaterialize.mjs";
 import { createSessionUnderAllocator, listChildDirNames, proposeProjectName, proposeScratchName, sharedNameAllocator, validateSessionName, tmuxSafeName, nameTaken } from "./sessionNaming.mjs";
-import { formatEndpointStateLine, formatNoHealthyEndpointCopy, providerLinesFor } from "./accountsCopy.mjs";
+import { formatEndpointStateLine, providerLinesFor } from "./accountsCopy.mjs";
 import { buildAccountRowStates } from "./accountsRowState.mjs";
 import { createLauncherFlagWriter, launchersView, resolveLauncherForSpawn } from "./launchersConfig.mjs";
 import { listJobs as scheduleListJobs, deleteJob as scheduleDeleteJob, createJob as scheduleCreateJob } from "./schedule.mjs";
@@ -70,19 +70,9 @@ import * as providers from "./providers.mjs";
 import * as launchers from "./launchers.mjs";
 import * as subscriptionProviders from "./subscriptionProviders.mjs";
 import { connectKimiKey, disconnectKimi, KIMI_ROW_ID } from "./kimiRegion.mjs";
-import { toDeliverModel } from "./delegate.mjs";
 import { shipPush } from "./shipPush.mjs";
-import { buildRoutingServices } from "./routingServices.mjs";
 import { restartOpencode, runServerSelfUpdate } from "./opencodeAdmin.mjs";
-import { pollClaudeLogin, claudeCliStatus, listRoutableModels } from "./opencode.mjs";
-import { chooseModel, incumbentStillEligible, describeDecision } from "../shared/modelRouter.mjs";
-import { endpointKey } from "../shared/endpointKey.mjs";
-import { CACHE_WRITE_MULTIPLIER } from "../shared/routingBoundary.mjs";
-import {
-  applyRoutingOverrides,
-  resolveNowOverride,
-  resolveHealthOverride,
-} from "../shared/routingOverrides.mjs";
+import { pollClaudeLogin, claudeCliStatus } from "./opencode.mjs";
 import { backupClaudeCredentials, CREDENTIALS_PATH } from "./claudeAuth.mjs";
 import { addApnsToken } from "./push.mjs";
 import { getRegistry as pluginsGetRegistry } from "./plugins.mjs";
@@ -96,12 +86,11 @@ import { createOptimizerSummary } from "./optimizer/summary.mjs";
 import { createOptimizerSeries } from "./optimizer/series.mjs";
 import { createOptimizerPrices, PRICES_PATH } from "./optimizer/prices.mjs";
 import { readJsonSync } from "./jsonStore.mjs";
-import { allModels as catalogAllModels, lookupModel as catalogLookupModel, matchModel as catalogMatchModel } from "./modelCatalog.mjs";
+import { allModels as catalogAllModels } from "./modelCatalog.mjs";
 import { createModelsTable } from "./modelsTable.mjs";
 import { createSessionModelResolver } from "./defaultModel.mjs";
 import { goneModel } from "./modelGone.mjs";
 import { AGENT_PACKAGE_PREFIX } from "../shared/subagentSync.mjs";
-import { createModelsUnidentified } from "./modelsUnidentified.mjs";
 import { withLedgerView } from "./ledgerView.mjs";
 import { withSummaryView, withSeriesView } from "./optimizer/view.mjs";
 import { createModelsPricing, withUnpricedGroups } from "./modelsPricing.mjs";
@@ -695,23 +684,6 @@ export function buildHandlers({
   progress,
   voiceNotes,
   contextLimitFor = () => null,
-  // BET-1252: the routing-services readers. Null/absent → the assembly degrades
-  // to absent services and the router returns the incumbent (routing inert).
-  routingCatalogIndex = null,
-  routingProviderHealthState = () => null,
-  // W4/BET-1536: the endpoint register's routing snapshot (() => ({key: state})).
-  // Null → no endpoint-health context (routing inert on that axis).
-  routingEndpointHealthSnapshot = () => null,
-  routingEndpointSummary = () => null,
-  // Optimizer P2.3 (BET-1345): the optimizer pacing state
-  // (src/server/optimizer/pacing.mjs). Plugged into buildRoutingServices so the
-  // router's cost stage sees the pacing shadow price when the optimizer switch
-  // is on. Null/absent → pressure absent → route exactly as today.
-  routingPacing = null,
-  // BET-1244: the filtered catalogue for routing:choose — listRoutableModels
-  // (S1c) is the ONE place routing consent is computed; routing:choose gets the
-  // filtered catalogue from it, never a second filter. Injectable for tests.
-  routingListRoutableModels = listRoutableModels,
   // BET-1244: the provider-health engine (createProviderHealth) exposing
   // `retry` for the Accounts "Try again" action. Null when not wired → the
   // accounts:retry channel answers a non-empty failure message, never a throw.
@@ -1069,13 +1041,6 @@ export function buildHandlers({
     getModelPrefs: () => modelPrefsGetStore(),
     publish,
   });
-  const modelsUnidentified = createModelsUnidentified({
-    listModels: (overrides) => oc.listModels(overrides, { strict: true }),
-    configGet: () => local.configGet(),
-    configUpdate: configUpdateSynced,
-    catalog: { lookupModel: catalogLookupModel, matchModel: catalogMatchModel, allModels: catalogAllModels },
-    publish,
-  });
   const modelsPricing = createModelsPricing({
     setModelCostDetailed: (input) => setModelCostDetailed(input),
     invalidatePrices: () => optimizerPricesApi.invalidate(),
@@ -1299,6 +1264,10 @@ export function buildHandlers({
       if (patch && typeof patch === "object" && ("summaryModel" in patch || "summaryModelOptOut" in patch)) {
         const { summaryModel: _s, summaryModelOptOut: _o, ...rest } = patch;
         patch = rest;
+      }
+      // `modelRouting` (the automatic choice's settings) is retired: an older app's save is ignored, never stored again.
+      if (patch && typeof patch === "object" && Object.keys(patch).some((k) => k === "modelRouting" || k.startsWith("modelRouting."))) {
+        patch = Object.fromEntries(Object.entries(patch).filter(([k]) => k !== "modelRouting" && !k.startsWith("modelRouting.")));
       }
       // The provider order is written only by `providers:order-save` (providerOrder.mjs).
       if (patch && typeof patch === "object" && Object.keys(patch).some((k) => k === "providerOrder" || k.startsWith("providerOrder."))) {
@@ -2090,235 +2059,37 @@ export function buildHandlers({
       return oc.listModels(cfg.modelOverrides ?? {}, { strict: true });
     },
 
-    // BET-1244: the read-only, side-effect-free routing decision — the generic
-    // routing decision for a surface. It takes the SURFACE explicitly
-    // ("main" | "sub"), so the same single decision core (chooseModel — the one
-    // the subagent path calls) can answer for either, and returns the decision
-    // VERBATIM: { model, reason, alternatives, changed }. No state is written,
-    // no prompt is sent. It never throws — on any internal failure it returns
-    // the incumbent unchanged with reason "routing unavailable", so a routing
-    // failure can never fail a turn (the same guarantee chooseSubagentModel
-    // makes).
     // "Which of these models can take a turn right now?" — per candidate
     // {model, usable, reason, resetsAt}; omitted candidates → the routable
-    // catalogue. Same checks as the router's hard exclusions.
+    // catalogue.
     "routing:usable-models": async (input) => {
       const { usableModelsNow } = await import("./backgroundModelRunner.mjs");
       const candidates = Array.isArray(input?.candidates) ? input.candidates : undefined;
       return usableModelsNow({ candidates, configGet: () => local.configGet() });
     },
+    // Kept for apps installed before every launch named its model: it chooses nothing and hands the caller's own
+    // model back (the default when it sent none), in the shape they read.
     "routing:choose": async (input) => {
-      const incumbent = input?.incumbent ?? null;
-      const agent = input?.agent ?? "general";
-      const surface = input?.surface === "sub" ? "sub" : "main";
-      // BET-1276 12a: the dev-only overrides bag. Gated on NODE_ENV !==
-      // "production" — when gated off the field is IGNORED silently, never
-      // rejected, so a stale client can't break a real turn. The injected
-      // clock/harness path is read-only and side-effect-free (see
-      // src/shared/routingOverrides.mjs).
-      const routingOverridesOn = process.env.NODE_ENV !== "production";
-      const nowMs = resolveNowOverride(input?.overrides, routingOverridesOn, Date.now());
-      // The entire gather + decide is one guarded unit: a failing catalogue,
-      // snapshot reader, health tracker or a throwing router all degrade to the
-      // incumbent-unchanged fallback below, never a throw to the caller.
-      try {
-        let cfg = {};
+      let model = input?.incumbent ?? null;
+      if (!model) {
         try {
-          cfg = (await local.configGet()) ?? {};
-        } catch {
-          cfg = {};
-        }
-        const policy = cfg?.modelRouting ?? {};
-        let quota = [];
-        try {
-          quota = usageListSnapshots();
-          if (!Array.isArray(quota)) quota = [];
-        } catch {
-          quota = [];
-        }
-        // BET-1244/S1c: the FILTERED catalogue. listRoutableModels is the one
-        // place routing consent is computed — do not build a second filter here
-        // (use routingListRoutableModels, never raw listModels / oc.listModels).
-        let catalog = [];
-        try {
-          catalog = await routingListRoutableModels(surface, cfg);
-          if (!Array.isArray(catalog)) catalog = [];
-        } catch {
-          catalog = [];
-        }
-        let services = null;
-        try {
-          services = await buildRoutingServices(cfg, {
-            catalogIndex: routingCatalogIndex,
-            endpoints: catalog,
-            snapshots: quota,
-            providerHealthState: routingProviderHealthState,
-            endpointHealthSnapshot: routingEndpointHealthSnapshot,
-            endpointSummary: routingEndpointSummary,
-            pacing: routingPacing,
-          }, nowMs);
+          model = (await local.configGet())?.defaultModel ?? null;
         } catch (e) {
-          // 11e: a silently-degrading services build is how "no model passes
-          // constraints (identity)" hides. Never fatal — routing degrading is
-          // correct, degrading silently is not.
-          console.error(`[router] routing services degraded, routing on absent context: ${e?.message ?? e}`);
-          services = null;
+          console.warn("[rpc] routing:choose: couldn't read the default model:", e?.message ?? e);
         }
-        // BET-1276 12a: apply the dev-only overrides bag for this ONE call —
-        // replaces accounts/health on services, filters the candidate pool to
-        // enabledMain/enabledSub for this surface. Gated off in production.
-        const { services: effServices, catalog: effCatalog } = applyRoutingOverrides({
-          services,
-          catalog,
-          surface,
-          overrides: input?.overrides,
-          gated: routingOverridesOn,
-        });
-        // Resolve the incumbent's FULL catalog endpoint (the normalized
-        // OpencodeModel with cost/capabilities) so the eligibility gate sees the
-        // real endpoint, not a price-less stub. BET-1270 6e reviewer Block: a
-        // stripped {providerID, id} fails autoEligibility's Price/Caching gates,
-        // forcing `incumbent-ineligible` off a perfectly describable incumbent on
-        // every boundary-crossing turn. Fall back to the stripped stub only when
-        // the incumbent is absent from the routable catalog (genuinely not
-        // routable → honestly ineligible).
-        const fullIncumbent = incumbent
-          ? (Array.isArray(effCatalog) ? effCatalog : []).find(
-              (c) =>
-                c?.providerID === incumbent.providerID &&
-                String(c?.id ?? c?.modelID ?? "") === String(incumbent.modelID ?? incumbent.id ?? ""),
-            ) ?? null
-          : null;
-        const catalogIncumbent =
-          fullIncumbent ??
-          (incumbent
-            ? { providerID: incumbent.providerID, id: incumbent.modelID ?? incumbent.id }
-            : null);
-        // BET-1270 6e: the box-side facts about the incumbent the renderer
-        // sent, reported back on the SAME round trip (no second fetch, no
-        // renderer-held health/eligibility state). `incumbentHealthy` is false
-        // when the incumbent's provider is excluded or failing; `incumbentStillEligible`
-        // is the SAME completeness gate the router uses (autoEligibility), so the
-        // renderer's shouldSwitch can force an ineligible/unhealthy incumbent out.
-        const overriddenHealth = resolveHealthOverride(input?.overrides, routingOverridesOn);
-        // W4/BET-1536: the incumbent is unhealthy when EITHER register
-        // excludes it — the account (out-of-credit/unauthorized/rate-limited)
-        // or its endpoint (dead/not-found/forbidden/rate-limited deadline).
-        const incumbentAccountState =
-          overriddenHealth?.[incumbent?.providerID] ??
-          routingProviderHealthState(incumbent?.providerID) ??
-          "ok";
-        const incumbentEndpointState = incumbent
-          ? (routingEndpointHealthSnapshot?.() ?? {})[endpointKey(incumbent)] ?? "ok"
-          : "ok";
-        const incumbentHealthy = ![
-          "out-of-credit", "unauthorized", "rate-limited", "failing",
-          "dead", "not-found", "forbidden",
-        ].includes(incumbentAccountState === "ok" ? incumbentEndpointState : incumbentAccountState);
-        const stillEligible = catalogIncumbent
-          ? incumbentStillEligible(catalogIncumbent, effServices)
-          : true;
-        const decision = chooseModel({
-          intent: {
-            kind: surface === "sub" ? "subagent" : "main",
-            agent,
-            needs: input?.needs ?? {},
-            // BET-1267 3b: the renderer sends the REAL conversation size. An
-            // absent value is a caller bug — pass undefined through so the
-            // headroom check skips instead of silently passing 0 (which would
-            // read as "zero tokens").
-            contextTokens: typeof input?.contextTokens === "number" ? input.contextTokens : undefined,
-            incumbent: catalogIncumbent,
-          },
-          catalog: effCatalog,
-          policy,
-          nowMs,
-          services: effServices,
-        });
-        // The box-side signal that routing ran (BET-1265). Always logged, no
-        // debug flag: a decision nobody watches is a decision not made. One
-        // pure formatter (BET-1301) prints the decision's inputs — the real
-        // conversation size and what the turn needed — alongside its outputs.
-        console.log(describeDecision(decision, { surface, agent }));
-        // BET-1535 (S3): a no-healthy-endpoint verdict is the router saying it
-        // knows every candidate is dead. The response carries the typed
-        // verdict with NO model — never a substitution of the (possibly
-        // excluded) incumbent or a silent fall-through to the box default.
-        // Well-formed for the renderer: every field the decision UI reads is
-        // present, `changed: false`, no alternatives.
-        if (decision?.kind === "no-healthy-endpoint") {
-          return {
-            kind: "no-healthy-endpoint",
-            model: null,
-            reason: decision?.reason ?? "",
-            excluded: Array.isArray(decision?.excluded) ? decision.excluded : [],
-            // WS11 D4 (K3): the banner copy, worded by the box from the router's
-            // structured per-key states.
-            copy: formatNoHealthyEndpointCopy(decision),
-            alternatives: [],
-            changed: false,
-            incumbentHealthy,
-            incumbentStillEligible: stillEligible,
-            trace: decision?.trace ?? null,
-            savingsPerTurn: null,
-            rewarmCost: null,
-          };
-        }
-        // On the off-path / no-survivors path chooseModel returns the very
-        // catalogIncumbent reference it was handed; map that back to the
-        // original structured incumbent so the decision stays byte-identical.
-        // A real winner / alternative is normalised into {providerID, modelID}.
-        // Optimizer P2.3 (BET-1345): the two server-priced numbers the renderer
-        // feeds the rewarm hysteresis in shouldSwitch. `savingsPerTurn` is the
-        // winner's assessed cost saving over the incumbent in $ (null when the
-        // incumbent did not survive routing — shouldSwitch already forced that
-        // switch). `rewarmCost` is what re-writing the winner's cache prefix
-        // costs, from the SAME blended-price inputs assess used (never a second
-        // price computation here).
-        const costs = decision?.costs;
-        const cachedPrefixTokens =
-          typeof input?.cachedPrefixTokens === "number" && Number.isFinite(input.cachedPrefixTokens)
-            ? input.cachedPrefixTokens
-            : null;
-        const savingsPerTurn =
-          costs && typeof costs.incumbent === "number" && typeof costs.winner === "number"
-            ? costs.incumbent - costs.winner
-            : null;
-        const rewarmCost =
-          costs && typeof costs.winnerCacheWritePrice === "number" && cachedPrefixTokens !== null
-            ? cachedPrefixTokens * CACHE_WRITE_MULTIPLIER * costs.winnerCacheWritePrice
-            : null;
-        return {
-          kind: decision?.kind === "selected" ? "selected" : "unrouted",
-          model:
-            decision?.model === catalogIncumbent
-              ? incumbent
-              : toDeliverModel(decision?.model ?? incumbent),
-          reason: decision?.reason ?? "",
-          alternatives: Array.isArray(decision?.alternatives)
-            ? decision.alternatives.map(toDeliverModel).filter(Boolean)
-            : [],
-          changed: decision?.changed === true,
-          incumbentHealthy,
-          incumbentStillEligible: stillEligible,
-          trace: decision?.trace ?? null,
-          savingsPerTurn,
-          rewarmCost,
-        };
-      } catch (e) {
-        console.warn("[router] routing:choose failed, using incumbent:", e?.message ?? e);
-        return {
-          kind: "unrouted",
-          model: incumbent,
-          reason: "routing unavailable",
-          alternatives: [],
-          changed: false,
-          incumbentHealthy: true,
-          incumbentStillEligible: true,
-          savingsPerTurn: null,
-          rewarmCost: null,
-        };
       }
+      return {
+        kind: "unrouted",
+        model,
+        reason: "",
+        alternatives: [],
+        changed: false,
+        incumbentHealthy: true,
+        incumbentStillEligible: true,
+        trace: null,
+        savingsPerTurn: null,
+        rewarmCost: null,
+      };
     },
 
     // BET-1244: the Accounts "Try again" action. Delegates straight to
@@ -2373,16 +2144,16 @@ export function buildHandlers({
 
     // BET-1250: the Accounts list's per-provider health snapshot. The renderer
     // builds its rows from usage readings + subscription status + the health
-    // states below — the same providerHealth engine that gates the router, so
-    // "what the UI shows" can never drift from "what blocks Auto" (one gate).
+    // states below — the same providerHealth engine that gates a launch, so
+    // "what the UI shows" can never drift from "what blocks a model" (one gate).
     // Degrades to { providers:{}, endpoints:{} } when the engines aren't wired
-    // (routing inert) — never throws. `retryInMs` is present only while a
+    // — never throws. `retryInMs` is present only while a
     // provider or endpoint is rate-limited.
     // BET-1537 (S5, §W9): the response gains the per-ENDPOINT detail map
     // (`endpoints`, keyed "providerID/modelID" — the resolved state, the
     // rate-limit deadline, and the last failure's reason) next to the
     // provider facade map (`providers`), both read from the ONE health
-    // engine, so the row/model badges cannot disagree with what blocks Auto.
+    // engine, so the row/model badges cannot disagree with what blocks a model.
     "accounts:health": async () => {
       const empty = { providers: {}, endpoints: {} };
       if (!providerHealth || typeof providerHealth.all !== "function") return empty;
@@ -3303,8 +3074,8 @@ export function buildHandlers({
     "models:retry-sub-sync": () => modelsTable.retrySubSync(),
     "models:opt-in": (i) => modelsTable.optIn(i ?? {}),
     "models:set-override": (i) => modelsTable.setOverride(i ?? {}),
-    "models:unidentified": () => modelsUnidentified.list(),
-    "models:declare": (i) => modelsUnidentified.declare(i ?? {}),
+    // Apps from before the identify block was removed still ask: nothing to identify, so they draw nothing.
+    "models:unidentified": () => ({ supported: true, intro: "", footer: "", rows: [] }),
     "models:set-price": (i) => modelsPricing.setPrice(i ?? {}),
 
     // ---- per-session model prefs (manta-server owned; BET-1279) ----

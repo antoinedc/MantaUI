@@ -2,8 +2,7 @@
 // All I/O is injected.
 
 import { listRoutableModels } from "./opencode.mjs";
-import { accountsFromSnapshots, healthFor } from "./routingServices.mjs";
-import { modelUsability } from "../shared/modelUsability.mjs";
+import { accountsFromSnapshots, healthFor, modelUsability } from "../shared/modelUsability.mjs";
 
 /**
  * @param {object} deps
