@@ -122,6 +122,18 @@ final class ReplyCardTests: XCTestCase {
         XCTAssertEqual(card.tellYou, "Every run")
     }
 
+    /// A routine with an agent and no model of its own runs on the agent's model, and the phone has no
+    /// agent name for it: the row is left out.
+    func testRoutineSheetModel() {
+        var routine = RoutineInfo(id: "1a2b3c4d", name: "Numbers", cron: "0 9 * * *")
+        XCTAssertEqual(RoutineWords.modelText(routine, catalogue: [:]), "Model not set")
+        routine.agent = "dev"
+        XCTAssertNil(RoutineWords.modelText(routine, catalogue: [:]))
+        routine.model = RoutineInfo.Model(providerID: "anthropic", modelID: "sonnet", variant: "high")
+        XCTAssertEqual(RoutineWords.modelText(routine, catalogue: ["anthropic/sonnet": "Sonnet 5.5"]),
+                       "Sonnet 5.5 · high")
+    }
+
     func testNextRunFollowsCronsEitherDayRule() {
         // Day 1 OR Sunday: from Friday the 25th, Sunday the 27th comes first.
         XCTAssertEqual(RoutineWords.nextRun("0 0 1 * 0", from: now, calendar: calendar), 1_798_329_600_000)

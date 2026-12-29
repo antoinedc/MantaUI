@@ -570,16 +570,16 @@
       "label": "GPT-6.2 Sol"
     },
     {
-      "name": "no model is Auto",
+      "name": "no model is not set",
       "key": null,
       "catalogue": {},
-      "label": "Auto"
+      "label": "Model not set"
     },
     {
-      "name": "an empty key is Auto",
+      "name": "an empty key is not set",
       "key": "",
       "catalogue": {},
-      "label": "Auto"
+      "label": "Model not set"
     },
     {
       "name": "a key the catalogue doesn't know shows the model part as it is",
