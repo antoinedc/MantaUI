@@ -60,7 +60,8 @@ const HEX_ID = /^[0-9a-f]{8,}$/;
  * and not kept in the registry of sources: a scanner's random paths must not grow it.
  */
 export function runAsRouteOcSource(method, rawPath, fn) {
-  if (!String(rawPath ?? "").startsWith("/api/")) return fn();
+  // A regex, not a string literal: the app-contract inventory reads a quoted prefix here as a route that serves everything under it.
+  if (!/^\/api\//.test(String(rawPath ?? ""))) return fn();
   const [verb, path] = httpRouteKey(method, rawPath).split(" ");
   const route = path.split("/").map((s) => (s === "" || (ROUTE_WORD.test(s) && !HEX_ID.test(s)) ? s : ":id")).join("/");
   return store.run({ label: `http:${verb} ${route}`, cap: null, inFlight: 0, peak: 0, waiting: [] }, fn);
