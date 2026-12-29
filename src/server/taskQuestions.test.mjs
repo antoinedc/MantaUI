@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { createCapturedSettler } from "./settleCaptured.mjs";
 import { decisionEntries } from "./work/pingReads.mjs";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMutex } from "./jsonStore.mjs";
@@ -2594,4 +2594,101 @@ test("voice-call: a question that names a deploy needs a tap with deploy at Ask,
     assert.equal((await r.tq.answer(id, [["Yes"]], { via: "voice-call" })).ok, true, question);
     await r.tq.idle();
   }
+});
+
+// ---------------------------------------------------------------------------
+// strict reads share the cached parse (docs/superpowers/specs/2026-12-29-opencode-slow-page-images.md, "What `asks:list` waits for")
+// ---------------------------------------------------------------------------
+
+const Q1 = "tq_1111111111111111";
+const Q2 = "tq_2222222222222222";
+const strictReads = (tq) => [() => tq.read(Q1), () => tq.listOpen({ strict: true }), () => tq.listFacts({ strict: true })];
+
+test("strict reads: 60 reads of an unchanged store parse it once", async (t) => {
+  const parse = t.mock.method(JSON, "parse"); // before the rig: the store's cache takes JSON.parse when it is made
+  const r = await rig();
+  await r.write([stored({ id: Q1 })]);
+  for (let i = 0; i < 20; i++) for (const read of strictReads(r.tq)) await read();
+  assert.equal(parse.mock.calls.filter((c) => String(c.arguments[0]).includes(Q1)).length, 1);
+  await r.cleanup();
+});
+
+test("strict reads: a read right after a write sees it", async () => {
+  const r = await rig();
+  await r.write([stored({ id: Q1 })]);
+  assert.equal((await r.tq.read(Q1)).question.state, "open");
+  const written = r.tq.dismiss(Q1); // not awaited: the read queues behind it
+  assert.equal((await r.tq.read(Q1)).question.state, "dismissed");
+  assert.deepEqual(await r.tq.listOpen({ strict: true }), []);
+  await written;
+  await r.cleanup();
+});
+
+test("strict reads: a store replaced from outside is read again", async () => {
+  const r = await rig();
+  await r.write([stored({ id: Q1 })]);
+  assert.equal((await r.tq.read(Q2)).question, null);
+  await r.write([stored({ id: Q1 }), stored({ id: Q2 })]);
+  assert.equal((await r.tq.read(Q2)).question.id, Q2);
+  await r.cleanup();
+});
+
+test("strict reads: a missing store is empty; an unreadable or malformed one throws, even after a good read", async () => {
+  const r = await rig();
+  assert.deepEqual(await r.tq.listOpen({ strict: true }), []);
+  const breakers = {
+    "not JSON": () => writeFile(r.file, "{ broken"),
+    "not a store": () => writeFile(r.file, JSON.stringify({ version: 1, questions: {} })),
+    "a folder in its place": async () => {
+      await rm(r.file);
+      await mkdir(r.file);
+    },
+  };
+  for (const [what, breakIt] of Object.entries(breakers)) {
+    await rm(r.file, { recursive: true, force: true });
+    await r.write([stored({ id: Q1 })]);
+    for (const read of strictReads(r.tq)) await read();
+    await breakIt();
+    for (const read of strictReads(r.tq)) await assert.rejects(read(), /Couldn't read the saved questions/, what);
+  }
+  await r.cleanup();
+});
+
+// (root can read any file, so there is nothing to refuse it)
+test("strict reads: a store whose read permission was taken away throws, though the file itself did not change", { skip: process.getuid?.() === 0 }, async () => {
+  const r = await rig();
+  await r.write([stored({ id: Q1 })]);
+  await r.tq.read(Q1);
+  await chmod(r.file, 0o000);
+  for (const read of strictReads(r.tq)) await assert.rejects(read(), /Couldn't read the saved questions/);
+  await chmod(r.file, 0o600);
+  await r.cleanup();
+});
+
+test("strict reads: changing a returned question does not change the next read", async () => {
+  const r = await rig();
+  await r.write([stored({ id: Q1 })]);
+  const spoil = (q) => {
+    q.state = "dismissed";
+    q.questions[0].options[0].label = "changed";
+  };
+  spoil((await r.tq.read(Q1)).question);
+  spoil((await r.tq.listOpen({ strict: true }))[0]);
+  const { question } = await r.tq.read(Q1);
+  assert.deepEqual([question.state, question.questions[0].options[0].label], ["open", "Add"]);
+  assert.equal((await r.tq.listOpen({ strict: true }))[0].questions[0].options[0].label, "Add");
+  await r.cleanup();
+});
+
+test("strict listOpen and listFacts: open questions newest first without bookkeeping; box cards and open forms", async () => {
+  const r = await rig();
+  await r.write([
+    stored({ id: Q1 }),
+    stored({ id: Q2, formID: "frm_2", askedAt: T0 + 1, box: { kind: "merge" } }),
+    stored({ id: "tq_3333333333333333", formID: "frm_3", state: "dismissed" }),
+  ]);
+  const open = await r.tq.listOpen({ strict: true });
+  assert.deepEqual(open.map((q) => [q.id, q.state, q.parentSessionID, "formID" in q, "box" in q]), [[Q2, "open", PARENT, false, false], [Q1, "open", PARENT, false, false]]);
+  assert.deepEqual(await r.tq.listFacts({ strict: true }), { boxIds: new Set([Q2]), formIds: new Set(["frm_1", "frm_2"]) });
+  await r.cleanup();
 });
