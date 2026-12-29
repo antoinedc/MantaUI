@@ -189,3 +189,14 @@ test("the check before a shell command is not refused for the task's number of c
   for (let i = 0; i < 4; i++) statuses.push((await call("POST", "/api/agent/command-check", { tool: "shell", command: "ls" })).status);
   assert.deepEqual(statuses, [200, 200, 200, 429]);
 });
+
+test("a machine files its own run's routine report and memory, and no other; the other routine routes stay refused", async () => {
+  const { call, forwarded } = setup();
+  const report = { outcome: "nothing", title: "t", summary: "s", memory: "m", needsBox: "a database" };
+  assert.equal((await call("POST", "/api/routines/report", { ...report, sessionID: "ses_other", routineId: "r2", runId: "x" })).status, 200);
+  assert.deepEqual(forwarded.map((f) => f.payload), [{ ...report, sessionID: "ses_own" }]);
+  for (const [method, path] of [["GET", "/api/routines"], ["POST", "/api/routines"], ["PATCH", "/api/routines/0a1b2c3d"], ["DELETE", "/api/routines/0a1b2c3d"], ["POST", "/api/routines/0a1b2c3d/run"]]) {
+    assert.match((await call(method, path, {})).body.error, /routines/, `${method} ${path}`);
+  }
+  assert.equal(forwarded.length, 1);
+});

@@ -10,7 +10,7 @@ function unsuitable(job) {
   if (job.onBox) return "the lead kept it on the box";
   if (job.isolation !== "worktree") return "the task has no worktree of its own";
   if (job.launch?.model?.providerID !== "anthropic") return "not a Claude model";
-  if (job.routine) return "a routine";
+  if (job.routine && !job.routine.mayLeave) return "a routine that was not cleared to leave the box";
   if (job.architect) return "the Architect";
   if (job.continues && job.place?.on !== "machine") return "a round of a task that ran on the box";
   return null;

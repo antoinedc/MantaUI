@@ -48,6 +48,7 @@ export const ALLOWED = Object.freeze({
   "/api/agent/merge-command": post(["command"]),
   "/api/agent/command-check": post(["tool", "command"]),
   "/api/agent/question-withdraw": post([...CALL, "id", "reason", "note", "replacedBy", "restore"]),
+  "/api/routines/report": post(["outcome", "title", "summary", "body", "memory", "items", "escalate", "needsBox"]), // the run's own routine: its session says which
   "/api/secrets": { ...get([]), tool: "secrets_list" },
   "/api/secrets/provide": { ...post(["key"]), tool: "secrets_provide" },
   "/api/agents/tool-set": get([]),
