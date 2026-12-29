@@ -359,8 +359,9 @@ test("the card asked after a send-back to the main conversation is its line's, w
   const { w, line } = sentBack(t);
   await w.tick();
   assert.equal(w.pickUps().length, 1);
-  await w.engine.link({ kind: "delivery", ref: "rcpt_after", fromSession: "ses_main" });
   await asksCard(w);
+  await w.engine.link({ kind: "delivery", ref: "rcpt_after", fromSession: "ses_main" });
+  await w.turn();
   assert.equal(w.asks.link("card", "q1").ask_id, line);
   assert.equal(w.asks.link("delivery", "rcpt_after").ask_id, "", "only a card goes by a pick-up's lines");
   assert.equal((await listed(w, line)).question.id, "q1");
