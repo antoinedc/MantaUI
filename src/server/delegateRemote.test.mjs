@@ -35,7 +35,7 @@ import { createHandedActions } from "./work/handedActions.mjs";
 import { parseSetup } from "./tracker/setup.mjs";
 import { createNotesTrial } from "./knowledge/notesTrial.mjs";
 import { memState } from "./knowledge/testHelpers.mjs";
-import { jobStoreFakes, listProjectsFake, sayAndFinish, sessionReadFakes, timelineFakes, windowFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
+import { jobStoreFakes, listProjectsFake, sayAndFinish, windowFakes, worldMaps, quietReadFakes } from "./fixtures/delegateWorldFakes.mjs";
 
 /** The tracker's share of a box that sets no limit. */
 const TRACKER_SHARE = DEFAULT_MAX_RUNNING_JOBS - 2;
@@ -90,6 +90,7 @@ function world({ remote = fakeRemote(), jobs: seed = [] } = {}) {
   const { sessions, active, inboxes, timelines, messages, windows } = worldMaps({ parent: PARENT, repo: REPO });
   const state = { now: T0, nextWindow: 5 };
   const deps = {
+    configGet: async () => ({ defaultModel: { providerID: "anthropic", modelID: "claude-sonnet-4-6" } }),
     remote,
     getWindowOption: async () => "job",
     sleep: async () => {},
@@ -112,9 +113,7 @@ function world({ remote = fakeRemote(), jobs: seed = [] } = {}) {
       if (args.includes("diff")) return { stdout: "a.txt\nb.txt\n" };
       return { stdout: "" };
     },
-    ...sessionReadFakes({ sessions, active, fail: {} }),
-    listChildSessions: async () => [],
-    ...timelineFakes({ timelines, inboxes }),
+    ...quietReadFakes({ sessions, active, timelines, inboxes }),
     createChildSession: async (input) => {
       calls.create.push(input);
       sessions.set(input.id, { id: input.id, parentID: input.parentID, directory: REPO });
@@ -163,7 +162,7 @@ function world({ remote = fakeRemote(), jobs: seed = [] } = {}) {
   return w;
 }
 
-const input = (extra = {}) => ({ prompt: "Fix the bug in the parser", name: "fix the bug", parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", actor: "agent", ...extra });
+const input = (extra = {}) => ({ model: { providerID: "anthropic", modelID: "claude-sonnet-4-6" },  prompt: "Fix the bug in the parser", name: "fix the bug", parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", actor: "agent", ...extra });
 async function start(w, extra) {
   const res = await startJobEngine(input(extra), w.deps);
   assert.equal(res.ok, true, JSON.stringify(res));
@@ -203,7 +202,7 @@ test("launch: an accepted task has its place and session in the record, and no w
   assert.deepEqual(w.calls.pin, [{ sessionID: job.childSessionID, directory: REPO, force: true }]);
   const [[, , opts]] = w.remote.named("launch");
   assert.equal(opts.baseCommit, BASE);
-  assert.equal(opts.model, job.launch.model);
+  assert.deepEqual(opts.model, job.launch.model);
   assert.equal(opts.prompt, job.launch.text);
   assert.ok(opts.prompt.includes("Commit your work to that branch"));
   assert.ok(!opts.prompt.includes("/wt/"), "no box folder in a machine's prompt");
@@ -480,6 +479,22 @@ function handedOffWorld() {
   w.engine = w.newEngine();
   return w;
 }
+/** The box's own run of `job` ends well. */
+async function endOnTheBox(w, job) {
+  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]); // (its opening prompt arrived)
+  w.say(job.childSessionID, "Rewrote the tokenizer.");
+  w.finish(job.childSessionID, "succeeded");
+  await settleV2Job(w.job(job.id), w.deps);
+  await settled();
+}
+
+/** A follow-up round whose box is killed as the round is saved running, then restarted. */
+async function killMidRound(w, job) {
+  const restart = killAt(w, (next) => next.some((j) => j.attempt === 2 && j.launchState === "running"));
+  await assert.rejects(w.engine.continueJob(job.id, { prompt: "more", sessionID: PARENT }), /killed/);
+  restart();
+}
+
 const handOff = (w) => start(w, { agent: "agent-dev", specialist: true, autonomy: { load: async () => POLICY, check: () => null }, model: MODEL });
 // (a task is refused an "ask" kind the same way as a "Never" one: it has no one to ask)
 const refuses = (rules, command) => rules.some((r) => r.permission === "bash" && r.action === "deny" && r.pattern.includes(command));
@@ -504,11 +519,7 @@ test("a box task that moves to a machine without rules on its record is given it
   w.remote.refuse = "the machine limit";
   const job = await handOff(w);
   w.remote.refuse = null;
-  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]);
-  w.say(job.childSessionID, "Rewrote the tokenizer.");
-  w.finish(job.childSessionID, "succeeded");
-  await settleV2Job(w.job(job.id), w.deps);
-  await settled();
+  await endOnTheBox(w, job);
   const first = w.job(job.id).permission;
   cleanWorktree(w, w.job(job.id));
   forget(w, job.id, "permission");
@@ -535,9 +546,7 @@ test("a round with no rules is never sent to a machine, also when it is sent aga
   const w = handedOffWorld();
   const job = await handOff(w);
   await report(w, job);
-  const restart = killAt(w, (next) => next.some((j) => j.attempt === 2 && j.launchState === "running"));
-  await assert.rejects(w.engine.continueJob(job.id, { prompt: "more", sessionID: PARENT }), /killed/);
-  restart();
+  await killMidRound(w, job);
   forget(w, w.jobs[1].id, "permission");
   const sent = w.sent.length;
   await w.engine.reconcileV2();
@@ -1028,9 +1037,7 @@ test("killed before a round was sent: it is sent again under the same key", asyn
   const w = world();
   const job = await start(w);
   await report(w, job);
-  const restart = killAt(w, (next) => next.some((j) => j.attempt === 2 && j.launchState === "running"));
-  await assert.rejects(w.engine.continueJob(job.id, { prompt: "more", sessionID: PARENT }), /killed/);
-  restart();
+  await killMidRound(w, job);
   await w.engine.reconcileV2();
   assert.equal(w.jobs[1].launchState, "running");
   assert.equal(w.remote.runs.size, 2, "one per attempt");
@@ -1450,67 +1457,10 @@ test("box full: a waiting task that names a model other than Claude is offered t
   assert.deepEqual([machines.prepared, machines.submits], [[], []]);
 });
 
-test("box full: a waiting task that names no model is not offered to the server, and Freestyle's answer is as before", async () => {
-  for (const [freestyle, answer] of [[false, "no"], [true, "yes"]]) {
-    const { w, machines } = fullRealBox({ freestyle });
-    machines.room = 1;
-    const res = await ask(w, { agent: "agent-dev" });
-    assert.equal(res.ok, true, JSON.stringify(res));
-    assert.equal(machines.answers[0], answer, `freestyle ${freestyle}`);
-    assert.ok(!machines.prepared.includes("srv1"), "the server isn't asked");
-    assert.ok(!machines.submits.some((s) => s.server), "nothing goes to the server");
-    if (!freestyle) assert.equal(w.job(res.job.id).status, "queued");
-  }
-});
-
-// A task that names no model runs on the one its agent and folder give it: a machine takes it by that one.
-function unnamedWorld(defaultModel) {
-  const { remote, machines } = realRemote();
-  machines.room = 1;
-  const w = world({ remote });
-  w.asked = [];
-  w.deps.getTaskModel = async (directory, agent) => (w.asked.push([directory, agent]), defaultModel());
-  return { w, machines };
-}
-const claudeDefault = () => ({ providerID: "anthropic", modelID: "claude-sonnet-4-6" });
-
-test("a task that names no model, on a default Claude model, goes to the server and keeps that model", async () => {
-  const { w, machines } = unnamedWorld(claudeDefault);
-  const job = await start(w, { agent: "agent-dev" });
-  assert.equal(job.place?.on, "machine");
-  assert.deepEqual(machines.submits.map((s) => s.params.session.model), [CLAUDE]);
-  assert.deepEqual(job.launch.model, claudeDefault());
-  assert.deepEqual(w.asked, [[REPO, "agent-dev"]]);
-});
-
-test("a task that names no model stays on the box, unpinned, when its default isn't Claude or can't be read", async () => {
-  const unreadable = () => {
-    throw new Error("opencode is down");
-  };
-  for (const defaultModel of [() => ({ providerID: "openai", modelID: "gpt-5" }), () => null, unreadable]) {
-    const { w, machines } = unnamedWorld(defaultModel);
-    const job = await start(w, { agent: "agent-dev" });
-    assert.equal(job.place, undefined);
-    assert.equal(job.launch.model, null);
-    assert.equal(w.calls.create[0].model, undefined);
-    assert.equal(machines.submits.length, 0);
-  }
-});
-
-test("box full: a task that names no model, on a default Claude model, goes to the server", async () => {
-  const { w, machines } = fullRealBox();
-  w.deps.getTaskModel = async () => claudeDefault();
-  machines.room = 1;
-  const res = await ask(w, { agent: "agent-dev" });
-  await settled();
-  assert.equal(w.job(res.job.id).place?.on, "machine", JSON.stringify(res));
-  assert.deepEqual(machines.submits.map((s) => s.params.session.model), [CLAUDE]);
-});
-
 test("box full: a tracker launch is answered as before", async () => {
   const { w, machines } = fullRealBox();
   machines.room = 1;
-  for (const over of [{ model: "openai/gpt-5" }, {}]) {
+  for (const over of [{ model: "openai/gpt-5" }]) {
     assert.deepEqual(await startJobEngine(tracked(over), w.deps), { ok: false, error: CAP_ERROR, noMachine: true });
   }
   const res = await startJobEngine(tracked({ model: CLAUDE }), w.deps);
@@ -1600,7 +1550,7 @@ test("a queued task pinned to a code version keeps the pin when its machine refu
     id: "pinned01", name: "pinned", prompt: "Review it", status: "queued", queuedAt: T0, launchState: "request-reserved", agent: "agent-dev",
     parentSessionID: PARENT, parentDirectory: REPO, childSessionID: "ses_pinned", completionMessageId: "msg_result", launch: { messageId: "msg_open" },
     requestTracking: { operationId: "op", attemptId: "att" }, requestCheckout: { commitSha: PIN },
-    queued: { input: { parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", name: "pinned" } },
+    queued: { input: { parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", name: "pinned", model: "anthropic/claude-sonnet-4-6" } },
   };
   const remote = placedRemote();
   remote.refuse = "no machine";
@@ -2166,11 +2116,7 @@ async function ranOnTheBox(w) {
   // (only a task on a named Claude model ever goes to a machine)
   const job = await start(w, { model: "anthropic/claude-sonnet-4-6" });
   w.remote.refuse = null;
-  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]); // (its opening prompt arrived)
-  w.say(job.childSessionID, "Rewrote the tokenizer.");
-  w.finish(job.childSessionID, "succeeded");
-  await settleV2Job(w.job(job.id), w.deps);
-  await settled();
+  await endOnTheBox(w, job);
   assert.equal(w.job(job.id).status, "done");
   return w.job(job.id);
 }
@@ -2219,43 +2165,6 @@ test("box round, then a machine round: from the committed branch, on a new sessi
   assert.equal(stale.error, `that job has a newer run — use ${round.id}`);
 });
 
-test("box round of a task that named no model, then a machine round on the default Claude model", async () => {
-  const w = world();
-  const model = { providerID: "anthropic", modelID: "claude-sonnet-4-6" };
-  w.deps.getTaskModel = async () => model;
-  w.remote.refuse = "the machine limit";
-  const job = await start(w);
-  assert.equal(job.launch.model, null);
-  w.remote.refuse = null;
-  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]);
-  w.say(job.childSessionID, "Rewrote the tokenizer.");
-  w.finish(job.childSessionID, "succeeded");
-  await settleV2Job(w.job(job.id), w.deps);
-  await settled();
-  cleanWorktree(w, w.job(job.id));
-  const round = await follow(w, job.id);
-  assert.equal(round.place?.on, "machine");
-  assert.deepEqual(w.job(round.id).launch.model, model);
-});
-
-test("a follow-up of a box task that named no model and has no rules left stays on the box, not refused", async () => {
-  const w = world();
-  w.deps.getTaskModel = async () => claudeDefault();
-  w.remote.refuse = "the machine limit";
-  const job = await start(w);
-  w.remote.refuse = null;
-  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]);
-  w.say(job.childSessionID, "Rewrote the tokenizer.");
-  w.finish(job.childSessionID, "succeeded");
-  await settleV2Job(w.job(job.id), w.deps);
-  await settled();
-  cleanWorktree(w, w.job(job.id));
-  delete w.job(job.id).permission; // (tidied once the round was over)
-  const round = await follow(w, job.id);
-  assert.equal(round.place, undefined);
-  assert.equal(w.remote.named("nextRound").length, 0);
-});
-
 test("work saved on the box keeps the follow-up on the box: a machine would start without it", async () => {
   const w = world();
   const job = await ranOnTheBox(w);
@@ -2268,7 +2177,7 @@ test("work saved on the box keeps the follow-up on the box: a machine would star
 });
 
 test("uncommitted work on the box keeps the follow-up on the box, and so do workers off", async () => {
-  for (const change of [(w, job) => cleanWorktree(w, job, { status: " M src/a.js\n" }), (w, job) => (cleanWorktree(w, job), (w.remote.roomAnswer = "full")), (w, job) => (cleanWorktree(w, job), Object.assign(w.job(job.id), { model: null, requestedModel: null, launch: { ...w.job(job.id).launch, model: null } }))]) {
+  for (const change of [(w, job) => cleanWorktree(w, job, { status: " M src/a.js\n" }), (w, job) => (cleanWorktree(w, job), (w.remote.roomAnswer = "full"))]) {
     const w = world();
     const job = await ranOnTheBox(w);
     change(w, job);
@@ -3059,11 +2968,7 @@ test("box full, own server only: a box task's follow-up starts on the server", a
   w.deps.listModels = async () => MODELS;
   w.engine = w.newEngine();
   const job = await start(w, { model: CLAUDE }); // (the server has no place yet: it runs on the box)
-  w.timelines.set(job.childSessionID, [{ type: "user", id: job.launch.messageId }]);
-  w.say(job.childSessionID, "Rewrote the tokenizer.");
-  w.finish(job.childSessionID, "succeeded");
-  await settleV2Job(w.job(job.id), w.deps);
-  await settled();
+  await endOnTheBox(w, job);
   cleanWorktree(w, w.job(job.id));
   fill(w);
   machines.room = 1;

@@ -56,7 +56,7 @@ async function world(t, { commits = true, status = "failed" } = {}) {
     const { currentRequestLaunch } = await import("./delivery.mjs");
     const ticket = currentRequestLaunch(), op = ticket.operation;
     ticket.beginLaunch();
-    tracking = { id: op.jobId, childSessionID: op.childSessionId, requestTracking: ticket.requestTracking, launch: { text: "Fix the parser", model: null, messageId: op.launchMessageId } };
+    tracking = { id: op.jobId, childSessionID: op.childSessionId, requestTracking: ticket.requestTracking, launch: { text: "Fix the parser", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, messageId: op.launchMessageId } };
     await delivery.jobPrepared({ ...tracking, childSessionID: op.childSessionId, executionDirectory: wt, parentDirectory: dir });
     return { ok: true };
   });

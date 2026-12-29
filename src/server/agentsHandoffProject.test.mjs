@@ -35,7 +35,7 @@ async function fixture({ makeDelegate, requestDelivery, registry, topicsLead, ch
   const home = join(base, "home");
   const root = join(home, ".manta", "agents"); // where the box keeps them: inside Manta's own folders
   await mkdir(root, { recursive: true });
-  const { templatesDir, folders, dirSlug } = await makeAgentProjectFixture(base, { canonicalFolders: true });
+  const { templatesDir, folders, dirSlug } = await makeAgentProjectFixture(base, { canonicalFolders: true, extra: "model: anthropic/claude-sonnet-5-5\n" });
   const world = {
     projects: new Map([
       [RONDA, { slug: RONDA, displayName: "Ronda", paths: [folders[RONDA]] }],
@@ -695,6 +695,7 @@ test("the real handoff path: distinct work is started; the same TITLE with a dif
   try {
     const first = await f.engine.handoff(hCall(f, { title: "Fix the palette", brief: "Make the palette darker." }, PROJ_SES));
     assert.equal(first.ok, true);
+    assert.equal(f.d._jobs[0].requestedModel, "anthropic/claude-sonnet-5-5", "a hand-off naming no model passes the agent's");
     assert.equal((await f.engine.handoff(hCall(f, { title: "Rework the logo", brief: "Redraw the logo." }, PROJ_SES))).ok, true, "different title and brief");
     assert.equal((await f.engine.handoff(hCall(f, { agent: "architect", title: "Fix the palette", brief: "Make the palette darker." }, PROJ_SES))).ok, true, "another agent");
     const sameTitle = await f.engine.handoff(hCall(f, { title: "Fix the palette", brief: "A completely different brief about fonts." }, PROJ_SES));
@@ -755,7 +756,7 @@ test("agent_handoff from a LIVE job's session (running or paused) is refused, an
       assert.equal(f.d._jobs.length, 1, "nothing was started");
       assert.deepEqual(await f.engine.leadBrief(JOB_CHILD), { status: "ok", text: "", cache: false });
       if (status === "running") {
-        const direct = await f.d.startJob({ parentSessionID: JOB_CHILD, parentDirectory: f.folders[MANTAUI], prompt: "x", name: "x", isolation: "none" });
+        const direct = await f.d.startJob({ model: "anthropic/claude-sonnet-5-5", parentSessionID: JOB_CHILD, parentDirectory: f.folders[MANTAUI], prompt: "x", name: "x", isolation: "none" });
         assert.equal(direct.ok, false);
         assert.match(direct.error, /cannot start another background job/, "the delegate's own rule holds for a running job");
       }
@@ -980,7 +981,7 @@ for (const mention of [false, true]) {
       await writeMemory(f);
       // an @mention names no model: the agent's own decides whether a machine takes the task
       const agentFile = join(f.root, "dev", "agent.md");
-      await writeFile(agentFile, (await readFile(agentFile, "utf-8")).replace("---\n", `---\nmodel: ${CLAUDE.providerID}/${CLAUDE.id}\n`));
+      await writeFile(agentFile, (await readFile(agentFile, "utf-8")).replace(/^model: .*$/m, `model: ${CLAUDE.providerID}/${CLAUDE.id}`));
       for (let i = 0; i < 600; i++) await put(`.claude/skills/s${String(i).padStart(3, "0")}/SKILL.md`, `skill ${i}\n`);
       await put(script, "#!/bin/sh\necho checked\n", 0o755);
       await put(attached, "Release notes.\n");

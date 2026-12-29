@@ -75,13 +75,7 @@ function world({ parent = {}, jobs: seed = [] } = {}) {
     publish: (e) => published.push(e),
     now: () => state.now,
     listProjects: listProjectsFake({ windows, cwd: "/repo" }),
-    newWindow: async (i) => {
-      calls.window.push(i);
-      const idx = state.nextWindow++;
-      windows.push({ index: idx, opencodeSessionId: i.existingSessionId, paneCurrentPath: i.cwd });
-      return { sessionId: i.existingSessionId, windowIndex: idx };
-    },
-    ...windowFakes({ calls, windows }),
+    ...windowFakes({ calls, windows, state }),
     ...sessionReadFakes({ sessions, active, fail }),
     ...timelineFakes({ timelines, inboxes }),
     createChildSession: async (input) => {
@@ -247,6 +241,26 @@ test("startCommandJob: a plan-agent parent stays plan (explicit agent on create 
   assert.equal(w2.calls.create[0].agent, "build");
   assert.deepEqual(w2.calls.create[0].model, { providerID: "openai", modelID: "gpt-6-sol", variant: "high" });
   assert.deepEqual(w2.calls.run[0].model, { providerID: "openai", modelID: "gpt-6-sol", variant: "high" });
+});
+
+test("startCommandJob on a chat whose session holds no model runs on the chat's model", async () => {
+  const chat = { providerID: "openai", modelID: "gpt-6-sol" };
+  const w = world({ parent: { model: undefined } });
+  w.deps.chatModel = async () => chat;
+  assert.equal((await startCommandJob(startInput(), w.deps)).ok, true);
+  assert.deepEqual(w.calls.create[0].model, chat);
+});
+
+test("startCommandJob holds the chat's model to the chat ticks; in an agent's own chat the background ones do too", async () => {
+  const start = async (on, parent) => {
+    const w = world({ parent });
+    w.deps.modelUnavailable = async (_model, surface) => (surface === on ? null : "Claude Sonnet 5.5");
+    return startCommandJob(startInput(), w.deps);
+  };
+  assert.equal((await start("main")).ok, true);
+  assert.equal((await start("sub")).error, "Claude Sonnet 5.5 isn't available any more. Pick another model for this command.");
+  assert.equal((await start("sub", { agent: "agent-dev" })).ok, true);
+  assert.equal((await start("neither", { agent: "agent-dev" })).ok, false);
 });
 
 test("startCommandJob refuses at the cap — same message as startJob — before creating anything", async () => {

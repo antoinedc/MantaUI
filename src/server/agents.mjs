@@ -23,6 +23,7 @@ import YAML from "yaml";
 import { diff3Merge } from "node-diff3";
 import { draftHash, differingFiles } from "./agentTrials.mjs";
 import { modelNamedIn } from "./agentModelNames.mjs";
+import { modelOfKey } from "./modelGone.mjs";
 import { TOOL_SCOPE } from "./toolScopes.mjs";
 import { checkLookbackDays } from "./checkupSummaries.mjs";
 import { hardenGitArgs } from "./gitHardening.mjs";
@@ -612,6 +613,11 @@ export function checkDraft(draft, { create, lead = false, approved = null, allow
     const refused = Object.keys(fields).find((k) => !LEAD_EDITABLE.includes(k));
     if (refused) return bad(`Manta's ${DRAFT_LABEL[refused].replace(/^The /, "")} can't be changed here; only its name, description, color and instructions can`);
   }
+  // every agent but Manta runs on a model somebody named (spec no-auto-model §2): a create names one, an update can't clear it
+  if (!lead && (create ? !fields.model : fields.model === null)) {
+    const some = [...(approved ?? [])].sort().slice(0, 8);
+    return bad(`Name the model this should run on.${some.length ? ` You can use: ${some.join(", ")}${approved.length > some.length ? ", …" : ""}` : " Call model_list to see what you can use."}`);
+  }
   if (create) {
     for (const k of ["name", "description", "isolation", "instructions"]) {
       if (typeof fields[k] !== "string") return bad(k === "name" ? "Give the agent a name" : k === "description" ? "Give the agent a one-line description" : k === "isolation" ? 'Say whether it can edit files: isolation is "worktree" or "none"' : "Write the agent's instructions");
@@ -956,7 +962,7 @@ export function compileAgentPrompt({ body, skills = [], base = "" }) {
 // What the Architect may do when OpenCode invokes it natively (its own agent picker, a `task` call naming it) and no job
 // stamp vouches for the call: read and search, nothing else. The catch-all deny is FIRST (insertion order is rule order,
 // last match wins; proved on the pinned binary by scripts/opencode-v2/autonomy-rules.e2e.mjs).
-const ARCHITECT_TOOL_ALLOWS = ["read", "glob", "grep", "list", "websearch", "todowrite", "progress_report", ...SPECIALIST_RESEARCH_TOOLS, ...ARCHITECT_TRIAL_TOOLS, ...ARCHITECT_SKILL_TOOLS, "agent_propose"];
+const ARCHITECT_TOOL_ALLOWS = ["read", "glob", "grep", "list", "websearch", "todowrite", "progress_report", ...SPECIALIST_RESEARCH_TOOLS, ...ARCHITECT_TRIAL_TOOLS, ...ARCHITECT_SKILL_TOOLS, "model_list", "agent_propose"];
 export function ARCHITECT_BLOCK_PERMISSION(dir, home = homedir()) {
   return {
     "*": "deny",
@@ -1141,7 +1147,7 @@ const MECHANICS = [
   "- In plan mode, propose code changes instead of handing them off.",
   "- When the founder asks for text to paste or a document to read, deliver it with `deliver`; mention it in one sentence.",
   "- Ownership: before deciding an agent is needed, check the roster and the conversation's pending consultations. An ongoing capability with unclear ownership, or an evident recurring gap, calls for an `agent_handoff` to @architect in this same turn, while you also do today's independent task (start the interview while consulting about an interview process). Quote the user's words and ask whether to reuse, extend, create or make no change; don't wait for the word \"agent\" or for charter approval. Skip one-offs, work an existing owner covers, small dictated edits, schedule-only requests (a weekly competitor summary is a routine), and a subject already under consultation; repetition alone isn't a gap.",
-  "- A new agent (even one the user fully specified) or a substantial rework goes to @architect: write the charter yourself from the request (job, trigger, never-do; \"The user's words\" quoted word for word; the problem it solves; the role in general terms, as an agent that works in any project; the facts of the current project listed separately under \"For this project\", which the Architect puts in a brief for that project and never in the agent's instructions) and tell the user in one line what you assumed. The charter states what the user asked and leaves the design (scope, overlap, extend vs create) to the Architect, who asks the user if needed. Don't ask the user to review a charter; if something essential is unclear, ask targeted questions all at once in one question call. Use `agent_change` yourself only for small edits the user dictates or when @architect is not on the team, never in place of @architect. Whether a change is applied or waits for a click depends on the user's settings and is only known afterwards, so don't promise or predict an approval step, and say an agent exists only once the tool says it was created. When you draft an agent yourself, give it isolation `worktree` unless the job is purely advisory and the user asked for read-only, and leave the model empty (Auto) unless the user named one.",
+  "- A new agent (even one the user fully specified) or a substantial rework goes to @architect: write the charter yourself from the request (job, trigger, never-do; \"The user's words\" quoted word for word; the problem it solves; the role in general terms, as an agent that works in any project; the facts of the current project listed separately under \"For this project\", which the Architect puts in a brief for that project and never in the agent's instructions) and tell the user in one line what you assumed. The charter states what the user asked and leaves the design (scope, overlap, extend vs create) to the Architect, who asks the user if needed. Don't ask the user to review a charter; if something essential is unclear, ask targeted questions all at once in one question call. Use `agent_change` yourself only for small edits the user dictates or when @architect is not on the team, never in place of @architect. Whether a change is applied or waits for a click depends on the user's settings and is only known afterwards, so don't promise or predict an approval step, and say an agent exists only once the tool says it was created. When you draft an agent yourself, give it isolation `worktree` unless the job is purely advisory and the user asked for read-only, and the model it should run on: the one the user named, else the one that fits the job (`model_list` shows what you can use).",
   "- When a \"Routing note\" line says an agent's routing line mentions an agent that doesn't exist, tell the user in one line and offer to fix it (a small edit they dictate with `agent_change`, or a rework through @architect). Change an agent only when the user says so.",
   "- When @architect's result arrives it ends with `Outcome:` lines written by the server, one per proposal. Report each as it says (live, waiting for a click, or discarded); say a change needs approval or isn't live yet only when an Outcome line says so. With no Outcome line, say you don't know yet and point to the card. `Outcome: No change was proposed.` means the Architect decided no change was needed: say so and give its reason.",
 ].join("\n");
@@ -1688,6 +1694,7 @@ export function createAgentsEngine({
   syncState = null,
   publish = () => {},
   listApprovedModels = null,
+  pendingModel = null, // (slug, agentKey) → the model the named-models migration will give an agent that has none yet ("p/m" | null)
   research = null,
   library = null,
   onReviewed = () => {}, // (jobIds) → the user marked these finished tasks Done (or opened them): their decision is answered, its context text is settled (work modes W5b)
@@ -2815,6 +2822,7 @@ export function createAgentsEngine({
     const architect = isArchitect(agent);
     const archCtx = architect ? await architectContextFor(text, { directory: taskDirectory }) : "";
 
+    const model = await modelFor(agent);
     const res = await delegate.startJob({
       prompt: buildDispatchPrompt({ text, seat, learned, excerpt }) + archCtx,
       contextParts: await contextPartsFor(agent, { seat, learned, excerpt, extra: archCtx }),
@@ -2823,7 +2831,7 @@ export function createAgentsEngine({
       agent: agentKey(slug),
       agentDir: agent.dir,
       isolation,
-      ...(agent.meta.model ? { model: agent.meta.model } : {}),
+      ...(model ? { model } : {}),
       name: requestTitle(text, slug),
       agentName: agent.meta.name,
       request: text,
@@ -2864,6 +2872,7 @@ export function createAgentsEngine({
       key: agentKey(agent.slug),
       seat: directory ? await seatFor(agent, directory) : "",
       instructionsBytes,
+      agentModel: modelOfKey(await modelFor(agent)),
       ...(headlessModel !== undefined ? await routineModel(agent, headlessModel) : {}),
     };
   }
@@ -3678,6 +3687,7 @@ export function createAgentsEngine({
     }
     // files the user attached here and the brief names by path go with the task (a follow-up: delegate.continueJob does it)
     const attachedFiles = (await delegate.attachedInChat?.(b.brief, b.sessionID)) ?? [];
+    const model = named.model ?? (await modelFor(agent));
     const job = {
       prompt: buildDispatchPrompt({ text: b.brief.trim(), seat, learned, excerpt }) + archCtx,
       ...(attachedFiles.length ? { attachedFiles } : {}),
@@ -3693,7 +3703,7 @@ export function createAgentsEngine({
       // the branch the task stacks on, named by the lead; none: the remote's default branch
       ...(b.base ? { base: b.base } : {}),
       ...(b.onBox ? { onBox: true } : {}),
-      ...(named.model || agent.meta.model ? { model: named.model ?? agent.meta.model } : {}),
+      ...(model ? { model } : {}),
       ...(b.effort ? { effort: b.effort } : {}),
       name,
       title,
@@ -4296,7 +4306,7 @@ export function createAgentsEngine({
     if (missingItem) return refuse(missingItem);
     const itemRef = b.item ? { itemRef: { item: b.item, project: project.id } } : {};
 
-    // 4. the model of the message that made the call, else the agent's own, else the default chain
+    // 4. the model of the message that made the call, else the agent's own
     let model;
     if (!stored && bound.model) {
       const key = `${bound.model.providerID}/${bound.model.modelID}`;
@@ -4308,11 +4318,11 @@ export function createAgentsEngine({
           log.warn?.(`[agents] couldn't list the approved models: ${e?.message ?? e}`);
         }
         if (!Array.isArray(approved) || approved.length === 0) return refuse(MODELS_UNAVAILABLE);
-        if (!approved.includes(key)) return refuse(`${key} can't run tasks; pick another model in this conversation or use Auto`);
+        if (!approved.includes(key)) return refuse(`${key} can't run tasks; pick another model in this conversation`);
       }
       model = { providerID: bound.model.providerID, modelID: bound.model.modelID };
-    } else if (!stored && agent.meta.model) {
-      model = agent.meta.model;
+    } else if (!stored) {
+      model = (await modelFor(agent)) ?? undefined;
     }
 
     // 5. isolation and the user's settings (read now)
@@ -5095,9 +5105,12 @@ export function createAgentsEngine({
     });
   }
 
-  /** The Sub-approved models a draft that names a model is checked against: `{ approved }` (null when it names none) or `{ error }` (a sentence). */
-  async function approvedModelsFor(draft) {
-    if (typeof draft?.model !== "string" || !draft.model.trim()) return { approved: null };
+  /**
+   * The Sub-approved models a draft is checked against: `{ approved }` or `{ error }` (a sentence). `approved` is null when the draft
+   * says nothing about the model; a create (`always`) must name one, so its refusal needs the list.
+   */
+  async function approvedModelsFor(draft, { always = false } = {}) {
+    if (!always && !Object.hasOwn(draft ?? {}, "model")) return { approved: null };
     let approved = null;
     try {
       approved = typeof listApprovedModels === "function" ? await listApprovedModels() : null;
@@ -5119,7 +5132,7 @@ export function createAgentsEngine({
 
   /**
    * The default effort belongs to the agent's model: one being set must be a level of it, and a model change keeps the stored one only
-   * when the new model offers it (Auto offers none). Edits `fields` in place; returns the refusal sentence, or null.
+   * when the new model offers it (no model offers none). Edits `fields` in place; returns the refusal sentence, or null.
    */
   async function settleEffort(fields, base) {
     const model = Object.hasOwn(fields, "model") ? fields.model : base.model;
@@ -5128,7 +5141,7 @@ export function createAgentsEngine({
     const effort = asked ?? kept;
     if (!effort) return null;
     if (!model) {
-      if (asked) return "Pick a model first: with Auto there is no effort to set";
+      if (asked) return "Pick a model first, to set an effort for it";
       fields.effort = null;
       return null;
     }
@@ -5138,6 +5151,47 @@ export function createAgentsEngine({
     if (asked) return levels.length ? `${model} has no effort level "${effort}"; it has ${levels.join(", ")}` : `${model} has no effort levels`;
     fields.effort = null;
     return null;
+  }
+
+  /**
+   * The model an agent's launch names: its own. A file that still has none (made before every agent needed one, or a built-in
+   * on a new box) is filled by the migration first. Null when there is still none: the launch is then refused.
+   */
+  async function modelFor(agent) {
+    if (agent.meta.model || !pendingModel) return agent.meta.model ?? null;
+    return pendingModel(agent.slug, agentKey(agent.slug));
+  }
+
+  /** The saved model of the agent a task runs as (`agent-<slug>`), or null. */
+  async function modelOfAgentKey(key) {
+    if (typeof key !== "string" || !key.startsWith(AGENT_PACKAGE_PREFIX)) return null;
+    return (await find(key.slice(AGENT_PACKAGE_PREFIX.length)))?.meta?.model ?? null;
+  }
+
+  /** The team agents (never Manta) whose file names no model: what the named-models migration has to fill. */
+  async function agentModels() {
+    const { entries } = await scan();
+    return entries.filter((e) => !e.info.error && e.info.role !== "lead" && !e.info.model).map((e) => ({ slug: e.slug, key: agentKey(e.slug) }));
+  }
+
+  /**
+   * The migration's write of a model into an agent that has none, through the same checked edit of agent.md as a change. False, with
+   * nothing written, while a change to the agent is waiting: its card applies only to the file it was made from.
+   */
+  async function setAgentModel(slug, model) {
+    return syncLock.runExclusive(async () => {
+      const target = await resolveTarget(slug);
+      const snap = target && (await readAgentSnapshot(slug));
+      if (!snap) throw new Error(`@${slug} can't be edited safely`);
+      if (parseAgentMd(snap.text).meta?.model) return true; // chosen meanwhile
+      const waiting = (r) => r.slug === slug && ["held", "applying", "pending"].includes(r.state) && !isExpiredAt(r, now());
+      if ((await readChanges({ strict: true })).some(waiting)) return false;
+      const edited = editAgentMd(snap.text, { model }, target.entry.info.name);
+      if (!edited.ok) throw new Error(edited.error);
+      await writeFileAtomic(target.file, edited.after);
+      await syncLocked();
+      return true;
+    });
   }
 
   /** The default effort of the agent a task runs as (`agent-<slug>`), or null. Only an agent with its own model has one. */
@@ -5279,7 +5333,7 @@ export function createAgentsEngine({
 
     const action = typeof raw.action === "string" ? raw.action : "";
     if (action !== "create" && action !== "update") return refuse('action must be "create" or "update"');
-    const models = await approvedModelsFor(raw.draft);
+    const models = await approvedModelsFor(raw.draft, { always: action === "create" });
     if (models.error) return refuse(models.error);
     const { approved } = models;
 
@@ -5838,7 +5892,7 @@ export function createAgentsEngine({
     const draft = live ? {} : input?.draft;
     if (!draft || typeof draft !== "object" || Array.isArray(draft)) return { error: "The draft is missing" };
     if (Object.hasOwn(draft, "sources")) return { error: SOURCES_IN_SETTINGS };
-    const models = live ? { approved: [] } : await approvedModelsFor(draft);
+    const models = live ? { approved: [] } : await approvedModelsFor(draft, { always: action === "create" });
     if (models.error) return { error: models.error };
     return syncLock.runExclusive(async () => {
       const ctx = { children: callBound ? taskChildSessions(callBound.jobs, callBound.stamp?.rootJobId, callBound.childSessionID) : [] };
@@ -6013,7 +6067,7 @@ export function createAgentsEngine({
     if (env.fitCheck.matches === false && job.askedUser !== true) return refuse(FIT_CHECK_ASK_FIRST);
 
     // 3. models
-    const models = await approvedModelsFor(raw.draft);
+    const models = await approvedModelsFor(raw.draft, { always: action === "create" });
     if (models.error) return refuse(models.error);
     const { approved } = models;
 
@@ -7610,7 +7664,7 @@ export function createAgentsEngine({
   /** What a row of History says about one saved field: the new text for a wording field, `old → new` for the rest. */
   function settingsSummary(field, before, after) {
     const label = SETTINGS_LABEL[field];
-    const shown = (v) => (field === "isolation" ? (v === "worktree" ? "edits files" : "read-only") : field === "model" ? (v ? v : "Auto") : field === "effort" ? (v ? v : "Default") : String(v ?? ""));
+    const shown = (v) => (field === "isolation" ? (v === "worktree" ? "edits files" : "read-only") : field === "model" ? (v ? v : "Model not set") : field === "effort" ? (v ? v : "Default") : String(v ?? ""));
     if (field === "name" || field === "model" || field === "effort" || field === "isolation") return `${label}: ${clip(shown(before))} → ${clip(shown(after))}.`;
     const now2 = String(after ?? "").trim();
     return now2 ? `${label}: ${clip(now2)}` : `${label}: cleared.`;
@@ -7635,6 +7689,8 @@ export function createAgentsEngine({
       throw new AgentError(`${entry.info.name} is built into Manta, so its ${SETTINGS_LABEL[field].toLowerCase()} changes only through Manta`);
     }
     await requireChangeAllowed();
+    // an older client may still send "no model" (its Auto): the saved model is kept and shown again (spec §6)
+    if (field === "model" && !input.value && entry.info.role !== "lead") return { outcome: "unchanged", change: null };
     const draft = { [field]: input.value };
     const models = await approvedModelsFor(draft);
     if (models.error) throw new AgentError(models.error);
@@ -9436,6 +9492,7 @@ export function createAgentsEngine({
 
   /** Shared dispatch fields for the Architect's two maintenance routines. */
   async function architectRoutineFields(architect, ctx, text, learned, archCtx, isolation, mode = "routine") {
+    const model = await modelFor(architect);
     return {
       prompt: buildDispatchPrompt({ text, learned }) + archCtx,
       contextParts: await contextPartsFor(architect, { learned, extra: archCtx }),
@@ -9444,7 +9501,7 @@ export function createAgentsEngine({
       agent: agentKey(ARCHITECT_SLUG),
       agentDir: architect.dir,
       isolation,
-      ...(architect.meta.model ? { model: architect.meta.model } : {}),
+      ...(model ? { model } : {}),
       agentName: architect.meta.name,
       targetProject: AGENTS_TMUX_SESSION,
       deliverResult: false,
@@ -10758,8 +10815,9 @@ export function createAgentsEngine({
     const writer = agent.meta.isolation === "worktree";
     const blocked = await autonomyRefusal({ writer, handoff: true });
     if (blocked) return { ok: false, error: blocked };
+    const agentModel = await modelFor(agent);
     if (spec.background && backgroundGate) {
-      const d = await backgroundGate.check({ workType: TRACKER_TASK_WORK, model: agent.meta.model ?? null });
+      const d = await backgroundGate.check({ workType: TRACKER_TASK_WORK, model: agentModel });
       if (!d?.ok) return { ok: false, code: "BUDGET", error: `The background budget says to wait (${d?.reason ?? "unavailable"})` };
     }
     // A launch that follows a failed run of the same step, or an earlier round of it, goes on there: same session, folder (uncommitted
@@ -10778,7 +10836,7 @@ export function createAgentsEngine({
       if (await canGoOn(cut, spec, writer)) {
         const res = await delegate.continueJob(cut.id, {
           prompt: `${spec.prompt}\n\n${cut.status === "failed" ? "The last run of this task was cut off before it finished." : "This is a new round of your earlier task."} You are in the same folder, on the same branch: check \`git status\` and \`git log\`, and carry on from there instead of starting over.`,
-          ...(agent.meta.model ? { model: agent.meta.model } : {}),
+          ...(agentModel ? { model: agentModel } : {}),
           sessionID: spec.trackerSessionId,
           premint: spec.ids,
           messageID: spec.ids.launchMessageId,
@@ -10828,7 +10886,7 @@ export function createAgentsEngine({
       agent: agentKey(spec.handler),
       agentDir: agent.dir,
       isolation: writer ? "worktree" : "none",
-      ...(agent.meta.model ? { model: agent.meta.model } : {}),
+      ...(agentModel ? { model: agentModel } : {}),
       name: requestTitle(title, spec.handler),
       title,
       agentName: agent.meta.name,
@@ -10990,6 +11048,9 @@ export function createAgentsEngine({
     conversationKind,
     routineAgent,
     effortOfAgentKey,
+    modelOfAgentKey,
+    agentModels,
+    setAgentModel,
     scan,
     readAgentSnapshot,
     root,

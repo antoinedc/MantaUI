@@ -1,7 +1,7 @@
 // The specialist-chat and lead-handoff cases share the same project world,
 // but intentionally use different agent roots and delegate doubles.
 import assert from "node:assert/strict";
-import { cp, mkdir, realpath, writeFile } from "node:fs/promises";
+import { cp, mkdir, realpath, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fakeConfigWriter } from "./agentConfigFake.mjs";
@@ -15,16 +15,21 @@ export const ATLAS = "atlas-2233445566";
 export const agentMarkdown = (name, isolation = "worktree", extra = "") =>
   `---\nname: ${name}\ndescription: Does ${name} things.\nisolation: ${isolation}\n${extra}---\nYou are ${name}.\n`;
 
-export async function makeAgentProjectFixture(base, { scout = false, canonicalFolders = false } = {}) {
+export async function makeAgentProjectFixture(base, { scout = false, canonicalFolders = false, extra = "" } = {}) {
   const templatesDir = join(base, "templates");
   const writeAgent = async (slug, text) => {
     const dir = join(templatesDir, slug);
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "agent.md"), text);
   };
-  await writeAgent("dev", agentMarkdown("Dev"));
-  if (scout) await writeAgent("scout", agentMarkdown("Scout", "none"));
+  await writeAgent("dev", agentMarkdown("Dev", "worktree", extra));
+  if (scout) await writeAgent("scout", agentMarkdown("Scout", "none", extra));
   for (const t of ["manta", "architect"]) await cp(join(REAL_TEMPLATES, t), join(templatesDir, t), { recursive: true });
+  if (extra) {
+    // the Architect runs on a model somebody named too (the shipped template names none: each box's migration gives it one)
+    const file = join(templatesDir, "architect", "agent.md");
+    await writeFile(file, (await readFile(file, "utf8")).replace("---\n", `---\n${extra}`));
+  }
   const folders = {}, dirSlug = new Map();
   for (const [slug, dir] of [[RONDA, "ronda"], [MANTAUI, "mantaui"], [ATLAS, "atlas"]]) {
     const folder = join(base, "projects", dir);

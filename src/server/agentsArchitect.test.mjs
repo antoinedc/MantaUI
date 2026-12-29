@@ -1230,7 +1230,7 @@ test("agent_propose: an update needs the baseHash; a stale one is refused with t
 test("agent_propose create: held, kind create, the same checks as agent_change (reserved name, unapproved model)", async () => {
   const f = await proposeFixture();
   try {
-    const draft = { name: "SEO Reviewer", description: "Reviews SEO.", isolation: "none", instructions: "You review SEO.\nYou never edit." };
+    const draft = { name: "SEO Reviewer", description: "Reviews SEO.", model: "anthropic/claude-sonnet-5-5", isolation: "none", instructions: "You review SEO.\nYou never edit." };
     const r = await propose(f, { action: "create", draft, agent: undefined, baseHash: null });
     assert.equal(r.ok, true, r.error);
     assert.equal(r.change.kind, "create");
@@ -1511,7 +1511,7 @@ test("H4: a routine round's update is read by the independent change review (dif
 });
 
 const proposeScoutCreate = (f) =>
-  propose(f, { action: "create", agent: undefined, baseHash: undefined, draft: { name: "Scout", description: "Finds things.", isolation: "none", instructions: "You find things." } });
+  propose(f, { action: "create", agent: undefined, baseHash: undefined, draft: { name: "Scout", description: "Finds things.", model: "anthropic/claude-sonnet-5-5", isolation: "none", instructions: "You find things." } });
 
 const settleRound = async (f, r) => {
   endJob(f, { status: "done" });
@@ -1717,6 +1717,27 @@ test("release: a click on a pending proposal applies it as `click`; the window r
     assert.equal(applied.decidedBy, "click");
     f.w.clock += 2 * 24 * 60 * 60 * 1000;
     assert.equal((await f.engine.apply(id)).state, "applied", "a second click changes nothing");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("the named-models migration leaves an agent alone while a change to it waits, so its card still applies", async () => {
+  const f = await proposeFixture({ level: "ask" });
+  try {
+    const id = await heldFor(f);
+    const slug = (await rec(f, id)).slug;
+    const file = join(f.root, slug, "agent.md");
+    const before = await readFile(file, "utf-8");
+    assert.equal(await f.engine.setAgentModel(slug, "anthropic/claude-sonnet-5-5"), false, "held");
+    endJob(f, { status: "done" });
+    await f.engine.reconcile();
+    assert.equal(await f.engine.setAgentModel(slug, "anthropic/claude-sonnet-5-5"), false, "waiting for a click");
+    assert.equal(await readFile(file, "utf-8"), before);
+    const applied = await f.engine.apply(id);
+    assert.equal(applied.state, "applied", applied.error);
+    assert.equal(await f.engine.setAgentModel(slug, "anthropic/claude-sonnet-5-5"), true);
+    assert.match(await readFile(file, "utf-8"), /^model: "?anthropic\/claude-sonnet-5-5"?$/m);
   } finally {
     await f.cleanup();
   }
@@ -2126,6 +2147,7 @@ async function sourcesFixture({ scanner, secretsStore = [] } = {}) {
   const w = { messages: [], clock: 1_700_000_000_000, pubs: [] };
   const f = await archFixture({
     extra: {
+      listApprovedModels: async () => ["anthropic/claude-sonnet-5-5"],
       retryDelayMs: 0,
       now: () => w.clock,
       autonomyPolicy: async () => ({ ...MODES.balanced, agent_change: "auto" }),
@@ -2164,7 +2186,7 @@ test("agent_change with draft.sources is refused for the Architect, a specialist
     const refusal = "Research sources aren't part of an agent: they are changed with the research_source tool (Manta, in a chat it leads) or in Settings → Research sources";
     assert.equal((await f.change({ sources: [BOOKFACE] })).error, refusal);
     assert.equal((await f.change({ sources: null })).error, refusal);
-    assert.equal((await f.change({ name: "N", description: "d", isolation: "none", instructions: "x", sources: [BOOKFACE] }, { action: "create", agent: null })).error, refusal);
+    assert.equal((await f.change({ name: "N", description: "d", model: "anthropic/claude-sonnet-5-5", isolation: "none", instructions: "x", sources: [BOOKFACE] }, { action: "create", agent: null })).error, refusal);
     assert.equal((await f.change({ sources: [BOOKFACE] }, { agent: "dev" })).error, refusal);
     assert.equal((await f.change({ sources: [BOOKFACE] }, { agent: "manta" })).error, refusal);
     assert.equal(await storeIds(f), 0);
@@ -2195,7 +2217,7 @@ test("an Architect change keeps a leftover `sources:` block's content as it was 
 
 // ---- all-or-nothing release of one task's proposals ----
 
-const CREATE_DRAFT = { name: "SEO Reviewer", description: "Reviews SEO.", isolation: "none", instructions: "You review SEO.\nYou never edit." };
+const CREATE_DRAFT = { name: "SEO Reviewer", description: "Reviews SEO.", model: "anthropic/claude-sonnet-5-5", isolation: "none", instructions: "You review SEO.\nYou never edit." };
 // a config writer that fails (like a rejected OpenCode reload) whenever the config would gain the SEO Reviewer's block
 const failingCreateEdit = (config) => async (fn) => {
   const edits = typeof fn === "function" ? await fn(config.cfg) : fn;
@@ -2535,7 +2557,7 @@ test("admission replaces / revises: the old rule must be gone from the new text 
     await refusedProposal(f, { draft: draft(NEW), admission: adm({ replaces: "short" }) }, /replaces/);
     await refusedProposal(f, { draft: draft(NEW), admission: adm({ replaces: "x".repeat(601) }) }, /replaces/);
     await refusedProposal(f, { draft: draft(NEW), admission: adm({ replaces: "Never touch the lockfile by hand.", revises: "Always open a pull request." }) }, /replaces.*revises|one of/i);
-    await refusedProposal(f, { action: "create", agent: undefined, baseHash: null, draft: { name: "SEO Reviewer", description: "Reviews SEO.", isolation: "none", instructions: "You review SEO." }, admission: adm({ replaces: "Never touch the lockfile by hand." }) }, /nothing to replace/i);
+    await refusedProposal(f, { action: "create", agent: undefined, baseHash: null, draft: { name: "SEO Reviewer", description: "Reviews SEO.", model: "anthropic/claude-sonnet-5-5", isolation: "none", instructions: "You review SEO." }, admission: adm({ replaces: "Never touch the lockfile by hand." }) }, /nothing to replace/i);
   } finally {
     await f.cleanup();
   }
@@ -2547,7 +2569,7 @@ test("a trial is required for a create and for an update of instructions, isolat
     const noTrial = { trial: null };
     await refusedProposal(f, noTrial, /agent_trial/);
     await refusedProposal(f, { ...noTrial, draft: { isolation: "none" } }, /agent_trial/);
-    await refusedProposal(f, { ...noTrial, action: "create", agent: undefined, baseHash: null, draft: { name: "SEO Reviewer", description: "Reviews SEO.", isolation: "none", instructions: "You review SEO." } }, /agent_trial/);
+    await refusedProposal(f, { ...noTrial, action: "create", agent: undefined, baseHash: null, draft: { name: "SEO Reviewer", description: "Reviews SEO.", model: "anthropic/claude-sonnet-5-5", isolation: "none", instructions: "You review SEO." } }, /agent_trial/);
     // description / colour / routing lines only: no trial
     for (const draft of [{ description: "Writes better code." }, { color: "#112233" }, { useWhen: "Code changes." }, { notFor: "Reviews." }]) {
       const g = await proposeFixture(); // (three proposals per task)
@@ -2632,7 +2654,7 @@ test("trialPlan: the complete resulting file set for the Architect's trial tools
     await mkdir2(join(f.root, "dev", "seats"), { recursive: true });
     await writeFile(join(f.root, "dev", "seats", "shop.md"), "---\nadded_at: 2026-11-01T00:00:00.000Z\nadded_by: user\n---\nBrief.\n");
     assert.deepEqual((await f.engine.trialPlan({ action: "update", agent: "dev", draft: { ...DRAFT_UPDATE }, baseHash: hash }, { dir: "/t/x" })).seats, ["shop"], "an update's seats, for the default project of a case");
-    const create = await f.engine.trialPlan({ action: "create", draft: { name: "SEO Reviewer", description: "Reviews SEO.", isolation: "none", instructions: "You review SEO." } }, { dir: "/t/y" });
+    const create = await f.engine.trialPlan({ action: "create", draft: { name: "SEO Reviewer", description: "Reviews SEO.", model: "anthropic/claude-sonnet-5-5", isolation: "none", instructions: "You review SEO." } }, { dir: "/t/y" });
     assert.equal(create.slug, "seo-reviewer");
     assert.equal(create.kind, "create");
     assert.match((await f.engine.trialPlan({ action: "update", agent: "dev", draft: { ...DRAFT_UPDATE }, baseHash: "abcabcabcabc" }, { dir: "/t/x" })).error, /changed since you read it/);
@@ -2846,6 +2868,9 @@ test("the real trials module and the real engine together: agent_trial → agent
   });
   engine = f.engine;
   try {
+    // a trial runs on the agent's saved model, as every agent has one
+    const file = join(f.root, "dev", "agent.md");
+    await writeFile(file, (await readFile(file, "utf8")).replace("---\n", "---\nmodel: anthropic/claude-sonnet-5-5\n"));
     const hash = (await f.engine.readAgentSnapshot("dev")).hash;
     const call = (tool, extra, input) => {
       const n = ++seq;

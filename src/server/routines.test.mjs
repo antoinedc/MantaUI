@@ -225,6 +225,8 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
   w.itemIds = { "#3": "itm_three", itm_three: "itm_three" }; // the tracker's items of the routine's project, by the ref a person gives
   w.projectNameOf = null; // (directory) → the project a folder shows under (production: the project registry); null: none
   w.engine = createRoutinesEngine({
+    // a client that names no model gets the default saved (spec no-auto-model §2)
+    defaultModel: async () => ({ providerID: "anthropic", modelID: "claude-haiku-5" }),
     ...extra,
     itemIdOf: async ({ item }) => w.itemIds[item] ?? null,
     projectNameOf: async (directory) => (w.projectNameOf ? w.projectNameOf(directory) : null),
@@ -278,7 +280,9 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
       routineAgent: async (slug, directory, opts) => {
         w.agentLookups.push({ slug, directory });
         w.agentOpts = opts ?? w.agentOpts;
-        return w.agentsDb.get(slug) ?? null;
+        // (every agent names a model; one a test gives none of its own answers with this)
+        const found = w.agentsDb.get(slug);
+        return found && !found.refused ? { agentModel: { providerID: "anthropic", modelID: "claude-sonnet-5" }, ...found } : (found ?? null);
       },
       refresh: async (slug, ctx) => {
         w.refreshCalls.push({ slug, ...ctx });
@@ -448,7 +452,7 @@ test("validation: name, prompt, icon, directory, enums", async () => {
   assert.equal(ok.access, "read");
   assert.equal(ok.notify, "findings");
   assert.equal(ok.catchUpHours, 6);
-  assert.equal(ok.model, null);
+  assert.deepEqual(ok.model, { providerID: "anthropic", modelID: "claude-haiku-5" }, "a client's create with no model gets the default saved");
   assert.deepEqual(ok.destination, { type: "new-session" });
   assert.equal(ok.nextRunAt, at(9, 0, 0));
   assert.equal(ok.enabled, true);
@@ -2594,10 +2598,10 @@ test("agent: no agent → no agent key on the session, the opening text is the p
   assert.equal(w.run(run.id).openingText, buildRunPrompt(w.routine(run.routineId), run.memoryAtStart, run));
 });
 
-test("agent: an agent that became invalid since falls back to the default with one note line", async () => {
+test("agent: an agent that became invalid since leaves a routine with its own model on the default agent, with one note line", async () => {
   const w = makeWorld();
   w.agentsDb.set("seo", { key: "agent-seo", seat: "" });
-  const r = await w.make({ agent: "seo" });
+  const r = await w.make({ agent: "seo", model: { providerID: "anthropic", modelID: "claude-sonnet-5" } });
   w.agentsDb.delete("seo"); // deleted / broken / renamed into the lead before the run
   await w.tickAt(at(9, 0, 10));
   const run = w.runs(r.id)[0];
@@ -3219,21 +3223,14 @@ test("AC-10: an edit routine's task asks for its own worktree; the run shows the
   assert.equal(w.git.removes.length, 0, "the job engine owns the worktree");
 });
 
-test("a run records the model its task ran on, and whether Auto chose it (the launch named none); the report page says it", async () => {
+test("a run records the model its task ran on; the report page says it, and no longer whether Auto chose it", async () => {
   // named: the routine's own model is the launch's
   const named = await jobRun({ model: { providerID: "anthropic", modelID: "opus" } });
   await named.w.report(named.run.sessionID, { outcome: "findings" });
   await named.w.endJob(named.run.id, { requestedModel: "anthropic/opus", launch: { model: { providerID: "anthropic", modelID: "opus" } } });
   assert.equal(named.w.run(named.run.id).model, "anthropic/opus");
-  assert.equal(named.w.run(named.run.id).modelAuto, false);
   assert.equal(runWire(named.w.run(named.run.id)).model, "anthropic/opus", "it is on the wire");
-
-  // no model named: the box's routing chose, and the job record says which
-  const auto = await jobRun();
-  await auto.w.report(auto.run.sessionID, { outcome: "findings" });
-  await auto.w.endJob(auto.run.id, { launch: { model: { providerID: "openai", modelID: "gpt-5" } } });
-  assert.equal(auto.w.run(auto.run.id).model, "openai/gpt-5");
-  assert.equal(auto.w.run(auto.run.id).modelAuto, true);
+  assert.equal("modelAuto" in runWire({ ...named.w.run(named.run.id), modelAuto: true }), false, "an older run keeps its model name, without (auto)");
 
   // a task that recorded no model leaves the run with none: the page says nothing rather than guess
   const none = await jobRun();
@@ -3249,7 +3246,6 @@ test("a run that is still going answers with its task's model when the page asks
   const live = (await w.engine.runGet(run.id)).run;
   assert.equal(live.status, "running");
   assert.equal(live.model, "openai/gpt-5");
-  assert.equal(live.modelAuto, true);
 });
 
 test("AC-2: a run with 3 new problems posts exactly one card, titled with the first and '(+2 more)', and the run stays unread (AC-6)", async () => {
@@ -4789,8 +4785,59 @@ test("agent: a headless run is sent on the model carrying the agent's default ef
   assert.deepEqual(w.runs(r.id)[0].sendModel, model);
   // what the report page reads: `model` stays text or absent, and the send model stays on the box
   const wire = (await w.engine.summary()).lastRuns[r.id];
-  assert.equal("model" in wire, false);
+  assert.equal(wire.model, "openai/gpt-6-sol");
   assert.equal("sendModel" in wire, false);
+});
+
+// ---- the model a routine runs on (spec 2026-12-29-no-auto-model §2, §3) ------
+
+const HAIKU_MODEL = { providerID: "anthropic", modelID: "claude-haiku-5" };
+
+test("a project routine with an agent and no model passes its agent's model to the task", async () => {
+  const w = makeWorld({ jobMode: true });
+  w.agentsDb.set("seo", { key: "agent-seo", seat: "" });
+  const r = await w.make({ agent: "seo" });
+  await w.tickAt(at(9, 0, 10));
+  assert.deepEqual(w.startedJobs.at(-1).model, { providerID: "anthropic", modelID: "claude-sonnet-5" });
+  assert.equal(w.routine(r.id).model, null);
+});
+
+test("a headless run of a saved model that is gone fails by name, before any session", async () => {
+  const w = makeWorld({ extra: { modelUnavailable: async () => "Claude Haiku 5" } });
+  const r = await w.make({ model: HAIKU_MODEL });
+  await w.tickAt(at(9, 0, 10));
+  const [run] = w.runs(r.id);
+  assert.equal(run.status, "failed");
+  assert.equal(run.error, `Claude Haiku 5 isn't available any more. Pick another model for the routine "Digest".`);
+  assert.equal(w.created.length, 0);
+  assert.equal(w.routine(r.id).enabled, true);
+});
+
+test("an agent routine whose agent is gone and that names no model fails rather than run on an unnamed one", async () => {
+  const w = makeWorld();
+  w.agentsDb.set("seo", { key: "agent-seo", seat: "" });
+  const r = await w.make({ agent: "seo" });
+  w.agentsDb.delete("seo");
+  await w.tickAt(at(9, 0, 10));
+  assert.equal(w.runs(r.id)[0].error, `Pick a model for the routine "Digest".`);
+  assert.equal(w.created.length, 0);
+});
+
+test("a tool's create without a model or an agent makes nothing and lists the models; null clears only for an agent", async () => {
+  const refusal = { ok: false, code: "model_required", error: "Name the model this should run on." };
+  const w = makeWorld({ extra: { requireModel: async (m) => (m ? { model: "anthropic/claude-haiku-5" } : refusal) } });
+  w.agentsDb.set("seo", { key: "agent-seo", seat: "" });
+  const input = { name: "x", prompt: "y", directory: "/proj", cron: "0 9 * * *" };
+  await assert.rejects(w.engine.create(input, { tool: true }), (e) => e.status === 400 && e.message === refusal.error);
+  assert.equal((await w.engine.list()).length, 0);
+  const named = await w.engine.create({ ...input, model: "anthropic/claude-haiku-5" }, { tool: true });
+  assert.deepEqual(named.model, HAIKU_MODEL);
+  await assert.rejects(w.engine.update(named.id, { model: null }, { tool: true }), /Name the model/);
+  assert.deepEqual((await w.engine.update(named.id, { model: null })).model, HAIKU_MODEL, "a client's null keeps it");
+  assert.equal((await w.engine.update(named.id, { agent: "seo", model: null }, { tool: true })).model, null);
+  await assert.rejects(w.engine.update(named.id, { agent: null }, { tool: true }), /Name the model/);
+  await w.engine.update(named.id, { model: HAIKU_MODEL });
+  assert.equal((await w.engine.update(named.id, { model: null })).model, null, "the routine page's \"{agent}'s model\"");
 });
 
 // ---- a run on a machine (plan any-task-any-place, step 3) -------------------

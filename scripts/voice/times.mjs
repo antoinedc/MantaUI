@@ -1,5 +1,6 @@
 // The times of the voice calls in one log file (`~/.manta/voice-log/<day>.jsonl`), per command: how long to the first answer sound
-// (`answerMs`), the longest silence before it (`silenceMs`), and how many answers were partial, late or cut. Prints no words.
+// (`answerMs`), the longest silence before it (`silenceMs`), and how many answers were partial, late or cut. For the open mockup, also what
+// its second choice and the press took (`pickMs`, `windowMs`). Prints no words.
 //
 //   node scripts/voice/times.mjs ~/.manta/voice-log/<day>.jsonl
 import { readFileSync } from "node:fs";
@@ -17,6 +18,7 @@ const of = (name) => {
 };
 const turns = new Map(); // turn number → its command; numbers start again with each call
 const cut = new Set(); // turns already counted as cut
+const mockup = { count: 0, pickMs: [], windowMs: [] };
 let unreadable = 0;
 
 for (const text of readFileSync(file, "utf8").split("\n")) {
@@ -28,7 +30,11 @@ for (const text of readFileSync(file, "utf8").split("\n")) {
     unreadable++;
     continue;
   }
-  if (line.event === "ended") {
+  if (line.event === "mockup") {
+    mockup.count++;
+    if (typeof line.pickMs === "number") mockup.pickMs.push(line.pickMs);
+    if (typeof line.windowMs === "number") mockup.windowMs.push(line.windowMs);
+  } else if (line.event === "ended") {
     turns.clear();
     cut.clear();
   } else if (line.event === "turn" && line.result) {
@@ -60,6 +66,7 @@ const spread = (values) => {
 for (const [name, c] of [...commands].sort(([a], [b]) => a.localeCompare(b))) {
   console.log(`${name}: count ${c.count} | answerMs ${spread(c.answerMs)} | silenceMs ${spread(c.silenceMs)} | partial ${c.partial} late ${c.late} cut ${c.cut}`);
 }
+if (mockup.count) console.log(`mockup second choice: count ${mockup.count} | pickMs ${spread(mockup.pickMs)} | windowMs ${spread(mockup.windowMs)}`);
 if (unreadable) {
   console.error(`${unreadable} line(s) couldn't be read`);
   process.exitCode = 1;

@@ -445,6 +445,23 @@ describe("the model", () => {
     await open({ routine: { agent: "dev" } });
     expect(q('button[aria-haspopup="listbox"]')!.textContent).toContain("Dev's model");
   });
+
+  it("a routine with an agent and its own model can go back to the agent's; one with no agent has no such row", async () => {
+    const own = { providerID: "anthropic", modelID: "sonnet-5-5" };
+    const agents = SPECIALISTS.map((a) => (a.slug === "dev" ? { ...a, model: "openai/gpt-5" } : a));
+    const m = await open({ routine: { agent: "dev", model: own }, api: { agentsList: () => Promise.resolve(agents) } });
+    await press(q('button[aria-haspopup="listbox"]'));
+    const row = options().find((o) => o.textContent?.startsWith("Dev's model"));
+    expect(row!.textContent).toContain("GPT-5");
+    await press(row);
+    expect(q('button[aria-haspopup="listbox"]')!.textContent).toContain("Dev's model");
+    await press(button("Save changes"));
+    expect(lastPatch(m.api)).toEqual({ model: null });
+    h!.unmount();
+    await open({ routine: { agent: null, model: own } });
+    await press(q('button[aria-haspopup="listbox"]'));
+    expect(options().some((o) => /'s model/.test(o.textContent ?? ""))).toBe(false);
+  });
 });
 
 describe("leaving with unsaved edits", () => {

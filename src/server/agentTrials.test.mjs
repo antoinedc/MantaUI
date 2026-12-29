@@ -23,7 +23,7 @@ const planFor = (over = {}) => {
     name: "SEO Reviewer",
     bundle,
     files: Object.fromEntries(Object.entries(bundle).map(([k]) => [k, `hash-of-${k}`])),
-    meta: { name: "SEO Reviewer", description: "Reviews SEO.", isolation: "none", model: null, role: "specialist" },
+    meta: { name: "SEO Reviewer", description: "Reviews SEO.", isolation: "none", model: "openai/gpt-6-sol", role: "specialist" },
     body: "You review SEO.",
     needsTrial: true,
     compiled: "You review SEO.\n",
@@ -479,7 +479,7 @@ for (const [what, init] of [["no repository", false], ["a repository with no com
       await symlink("page.md", join(src, "inner")); // a link that stays inside the folder
       if (init) execFileSync("git", ["-C", src, "init", "-q"]);
       const before = JSON.stringify(await readdir(src, { recursive: true }));
-      f.w.plan = planFor({ meta: { name: "SEO Reviewer", description: "Reviews SEO.", isolation: "worktree", model: null, role: "specialist" } });
+      f.w.plan = planFor({ meta: { name: "SEO Reviewer", description: "Reviews SEO.", isolation: "worktree", model: "openai/gpt-6-sol", role: "specialist" } });
       const gitSeen = [];
       const copies = [];
       const realGit = createGitRunner();
@@ -745,7 +745,7 @@ const FILE_TOOLS = ["read", "glob", "grep", "list", "edit", "write"];
 
 /** Run a trial of an agent and return what its case's session was created with: `{ rules, cwd, agentDir }`. */
 async function ruleset(f, isolation) {
-  f.w.plan = planFor({ meta: { name: "Dev", description: "d", isolation, model: null, role: "specialist" } });
+  f.w.plan = planFor({ meta: { name: "Dev", description: "d", isolation, model: "openai/gpt-6-sol", role: "specialist" } });
   const n = f.w.created.length;
   const { trialId } = await f.t.create(f.input({ messageID: `m${n}`, callID: `c${n}`, sessionID: `ses_r${n}` }));
   await settle(f.t, trialId);
@@ -860,7 +860,7 @@ test("the confinement rules are in the right last-match order: after the base al
   }
 });
 
-test("the draft's model is the trial's model; no model is Auto", async () => {
+test("the draft's model is the trial's model; a draft with none doesn't run", async () => {
   const f = await rig();
   try {
     f.w.plan = planFor({ meta: { name: "X", description: "d", isolation: "none", model: "anthropic/claude-sonnet-5-5", role: "specialist" } });
@@ -868,10 +868,10 @@ test("the draft's model is the trial's model; no model is Auto", async () => {
     await settle(f.t, a.trialId);
     assert.deepEqual(f.w.created[0].model, { providerID: "anthropic", modelID: "claude-sonnet-5-5" });
     assert.deepEqual(f.w.prompts[0].model, { providerID: "anthropic", modelID: "claude-sonnet-5-5" });
-    f.w.plan = planFor();
+    f.w.plan = planFor({ meta: { name: "X", description: "d", isolation: "none", model: null, role: "specialist" } });
     const b = await f.t.create(f.input({ messageID: "msg_2", callID: "call_2" }));
     await settle(f.t, b.trialId);
-    assert.equal(f.w.created[1].model, undefined);
+    assert.equal(f.w.created.length, 1, "no session was created for it");
   } finally {
     await f.cleanup();
   }
