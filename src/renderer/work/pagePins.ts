@@ -12,11 +12,16 @@ export type PinQuote = { exact: string; prefix: string; suffix: string };
 /** The element under a pin, as the agent and the re-anchoring need it. `id` is the agent's own `data-feedback` id when the element is (or sits in) a marked spot. */
 export type PinAnchor = { id?: string; tag: string; path: string; text: string; quote: PinQuote; ox: number; oy: number };
 export type PinRect = { x: number; y: number; w: number; h: number };
-export type FramePin = { x: number; y: number; rect: PinRect; anchor: PinAnchor };
-export type Placement = "id" | "path" | "quote" | "none";
+/** Which value each declared control of a page showed, by control name (mockups, spec 2026-12-28-visual-mockups.md §6). */
+export type Screen = Record<string, string>;
+/** A page's declared controls as the frame's script reads them: each value with the result it names ("" when it names none). */
+export type FrameViews = Array<{ name: string; values: Array<[string, string]> }>;
+export type FramePin = { x: number; y: number; rect: PinRect; anchor: PinAnchor; screen?: Screen };
+/** "away": the mark was made on another screen than the one showing. */
+export type Placement = "id" | "path" | "quote" | "none" | "away";
 export type FrameMessage =
   | { kind: "pin"; pin: FramePin }
-  | { kind: "spot"; key: string; x: number; y: number }
+  | { kind: "spot"; key: string; x: number; y: number; failed?: string[] }
   | { kind: "esc" }
   | { kind: "placed"; results: Array<{ key: string; how: Placement; x?: number; y?: number }> };
 
@@ -26,6 +31,9 @@ export const PIN_PATH_MAX = 400;
 export const PIN_ID_MAX = 80;
 const KEY_MAX = 100;
 const RESULTS_MAX = 200;
+const CHOICES_MAX = 8;
+const VALUE_MAX = 80;
+const CHOICE_NAME = /^[a-z][a-z0-9-]{0,39}$/;
 const COORD_MAX = 1_000_000;
 
 // eslint-disable-next-line no-control-regex
@@ -47,6 +55,13 @@ const plain = (v: unknown, max: number, min = 0): v is string => typeof v === "s
 
 const rectOf = (v: unknown): PinRect | null => (shaped(v, ["x", "y", "w", "h"]) && num(v.x) && num(v.y) && num(v.w) && v.w >= 0 && num(v.h) && v.h >= 0 ? { x: v.x, y: v.y, w: v.w, h: v.h } : null);
 
+function screenOf(v: unknown): Screen | null {
+  if (!isObject(v)) return null;
+  const entries = Object.entries(v);
+  if (entries.length > CHOICES_MAX || !entries.every(([name, value]) => CHOICE_NAME.test(name) && plain(value, VALUE_MAX, 1))) return null;
+  return Object.fromEntries(entries) as Screen;
+}
+
 function anchorOf(v: unknown): PinAnchor | null {
   if (!shaped(v, ["tag", "path", "text", "quote", "ox", "oy"], ["id"])) return null;
   const q = v.quote;
@@ -66,14 +81,20 @@ export function pinMessageFromFrame(data: unknown): FrameMessage | null {
   if (keys.length !== 1) return null;
   if (keys[0] === "pin") {
     const p = data.pin;
-    if (!shaped(p, ["x", "y", "rect", "anchor"]) || !num(p.x) || !num(p.y)) return null;
+    if (!shaped(p, ["x", "y", "rect", "anchor"], ["screen"]) || !num(p.x) || !num(p.y)) return null;
     const rect = rectOf(p.rect);
     const anchor = anchorOf(p.anchor);
-    return rect && anchor ? { kind: "pin", pin: { x: p.x, y: p.y, rect, anchor } } : null;
+    if (!rect || !anchor) return null;
+    const screen = "screen" in p ? screenOf(p.screen) : undefined;
+    if (screen === null) return null;
+    return { kind: "pin", pin: { x: p.x, y: p.y, rect, anchor, ...(screen ? { screen } : {}) } };
   }
   if (keys[0] === "spot") {
     const s = data.spot;
-    return shaped(s, ["key", "x", "y"]) && plain(s.key, KEY_MAX, 1) && num(s.x) && num(s.y) ? { kind: "spot", key: s.key, x: s.x, y: s.y } : null;
+    if (!shaped(s, ["key", "x", "y"], ["failed"]) || !plain(s.key, KEY_MAX, 1) || !num(s.x) || !num(s.y)) return null;
+    const failed = s.failed;
+    if (failed !== undefined && !(Array.isArray(failed) && failed.length <= CHOICES_MAX && failed.every((n) => typeof n === "string" && CHOICE_NAME.test(n)))) return null;
+    return { kind: "spot", key: s.key, x: s.x, y: s.y, ...(failed === undefined ? {} : { failed: failed as string[] }) };
   }
   if (keys[0] === "esc") return data.esc === true ? { kind: "esc" } : null;
   if (keys[0] === "placed") {
@@ -83,8 +104,8 @@ export function pinMessageFromFrame(data: unknown): FrameMessage | null {
     for (const item of r) {
       if (!shaped(item, ["key", "how"], ["x", "y"]) || !plain(item.key, KEY_MAX, 1)) return null;
       const how = item.how;
-      if (how !== "id" && how !== "path" && how !== "quote" && how !== "none") return null;
-      if (how === "none") {
+      if (how !== "id" && how !== "path" && how !== "quote" && how !== "none" && how !== "away") return null;
+      if (how === "none" || how === "away") {
         if ("x" in item || "y" in item) return null;
         results.push({ key: item.key, how });
       } else {
@@ -100,9 +121,9 @@ export function pinMessageFromFrame(data: unknown): FrameMessage | null {
 // ---- what the app tells the frame ----------------------------------------------------------------------------------------------------------------------------------
 export type MarkState = "ask" | "draft" | "sent" | "resolved";
 /** One spot to find and draw. `fresh`: made on the version on screen (its path is still good). `label` names the button for a screen reader. */
-export type FrameMark = { key: string; n: number; state: MarkState; fresh: boolean; label: string; anchor: { id: string; path: string; ox: number; oy: number; quote: PinQuote | null } };
+export type FrameMark = { key: string; n: number; state: MarkState; fresh: boolean; label: string; /** the screen the note was made on: opening the mark reopens it */ screen?: Screen; anchor: { id: string; path: string; ox: number; oy: number; quote: PinQuote | null } };
 /** `mode`: a note is being added (the page's clicks are off). `show`: the markers are drawn (adding, or the person's notes are open). */
-export type FramePinsMessage = { mantaPins: { mode: boolean; show: boolean; marks: FrameMark[]; reveal?: { key: string; seq: number } } };
+export type FramePinsMessage = { mantaPins: { mode: boolean; show: boolean; marks: FrameMark[]; /** only on a page that declares choices */ views?: FrameViews; reveal?: { key: string; seq: number } } };
 
 // ---- room at the page's end ----------------------------------------------------------------------------------------------------------------------------------------
 // The composer floats over the foot of the page, and a sandboxed document can't be styled from the app: the box's script (`src/server/pageEndScript.mjs`) leaves that much room at the page's end.

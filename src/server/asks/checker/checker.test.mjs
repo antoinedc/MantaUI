@@ -26,6 +26,7 @@ function checked(t, { on = true, limitMs } = {}) {
     wiring: (w) => ({
       checkerOn: on,
       checkLimitMs: limitMs,
+      itemWaits: () => w.holds,
       now: () => Date.now() + (w.ahead ?? 0),
       rules: async () => w.rules,
       deliveryOf: () => "mockup.png",
@@ -36,7 +37,7 @@ function checked(t, { on = true, limitMs } = {}) {
       }),
     }),
   });
-  Object.assign(w, { ahead: 0, rules: RULE, landed: new Set() });
+  Object.assign(w, { ahead: 0, holds: [], rules: RULE, landed: new Set() });
   w.session("ses_main");
   /** Never earlier than anything the store has stamped. */
   const later = () => (w.clock = Math.max(w.clock + 1, Date.now() + 1));
@@ -105,6 +106,20 @@ test("3. a merge through Manta closes a fully covered line without anyone writin
   assert.match(closed.version, /^A-/);
   assert.equal(w.asked().length, 1);
   assert.equal(w.pickUps().length, 0);
+});
+
+test("a line with a question held on its work item is not checked until that is settled", async (t) => {
+  const { w, line } = await merged(t);
+  w.asks.mark(line, { work_session: "ses_work" });
+  w.session("ses_work");
+  w.tie("item", "itm_1", line);
+  w.holds = [{ itemId: "itm_1", holdSeq: 1, question: "Sell them online?" }];
+  await w.tick();
+  await w.tick();
+  assert.deepEqual([w.asked().length, w.row(line).state], [0, "open"]);
+  w.holds = [];
+  await w.tick();
+  assert.equal(w.row(line).state, "done");
 });
 
 test("4. the same merge, but the line asked for two things: not closed, the leading conversation is asked", async (t) => {

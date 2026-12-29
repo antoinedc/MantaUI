@@ -247,6 +247,11 @@ describe("a notification", () => {
     expect(await findAskLine({ project: "harbor", sessionId: "ses_main", key: null })).toBeNull();
   });
 
+  it("finds the line that holds any of its work items' questions", async () => {
+    api.asksList.mockResolvedValueOnce({ enabled: true, asks: [{ id: "ask_1", open: { sessionId: "ses_a" }, held: ["itm_1", "itm_2"] }] } as never);
+    expect(await findAskLine({ project: "harbor", sessionId: null, key: "wait:itm_2:7" })).toEqual({ project: "harbor", id: "ask_1" });
+  });
+
   it("about a line's question opens that line instead of Home", async () => {
     const deps = { goHome: vi.fn(), openProject: vi.fn(), openAsk: vi.fn(), report: vi.fn() };
     await openPing({ kind: "decision", key: "question:tq_1" }, "harbor", deps);

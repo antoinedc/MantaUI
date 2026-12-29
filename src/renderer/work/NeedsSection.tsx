@@ -27,13 +27,15 @@ async function afterWait(call: Promise<{ ok: true } | { ok: false; code: string;
   throw new Error(r.error);
 }
 
-export function NeedsSection({ needs, projectName, leadName, onOpenNeed }: {
+export function NeedsSection({ needs, projectName, leadName, onOpenNeed, bare = false }: {
   needs: AgentsRead<NeedsYou>;
   projectName: (slug: string | null) => string | null;
   /** Who a tracker hold is asked by ("Manta"). */
   leadName: string;
-  /** What a row of something the card can't answer does (work/openNeed.ts). */
-  onOpenNeed: (need: OtherNeed) => void;
+  /** What a row of something the card can't answer does (work/openNeed.ts). Not given: there are no such rows (a chat's cards). */
+  onOpenNeed?: (need: OtherNeed) => void;
+  /** The cards alone, with no heading or section: in a chat. */
+  bare?: boolean;
 }) {
   const [dealt, setDealt] = useState<ReadonlyMap<string, Dealt>>(new Map());
   const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
@@ -118,16 +120,21 @@ export function NeedsSection({ needs, projectName, leadName, onOpenNeed }: {
   for (const [key, row] of dealt) if (!decisions.some((d) => d.key === key)) items.push({ key, at: row.at, node: <DoneRow key={key} settled={row.settled} /> });
   items.sort((a, b) => a.at - b.at);
 
-  if (items.length === 0 && others.length === 0) return null;
+  const rows = onOpenNeed ? others : [];
+  if (items.length === 0 && rows.length === 0) return null;
+  const card = (
+    <div className="wm-card" data-testid={bare ? "wm-needs" : undefined}>
+      {items.map((i) => i.node)}
+      {rows.map((o) => (
+        <OtherRow key={o.key} need={o} project={projectName(o.project)} onOpen={onOpenNeed!} />
+      ))}
+    </div>
+  );
+  if (bare) return card;
   return (
     <section className="wm-sec" aria-labelledby="wm-needs-h" data-testid="wm-needs">
       <h2 id="wm-needs-h">Needs you</h2>
-      <div className="wm-card">
-        {items.map((i) => i.node)}
-        {others.map((o) => (
-          <OtherRow key={o.key} need={o} project={projectName(o.project)} onOpen={onOpenNeed} />
-        ))}
-      </div>
+      {card}
     </section>
   );
 }
