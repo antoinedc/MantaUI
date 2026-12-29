@@ -2,7 +2,7 @@
 // plan was at 100% until its reset; usable-model checks consult the same answer.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { modelUsability } from "../shared/modelRouter.mjs";
+import { modelUsability } from "../shared/modelUsability.mjs";
 import { usableModelsNow, describeUnusable } from "./backgroundModelRunner.mjs";
 
 const NOW = 1_790_300_000_000;

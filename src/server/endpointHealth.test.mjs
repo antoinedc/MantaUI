@@ -30,7 +30,7 @@ import {
 } from "./endpointAttempts.mjs";
 import { MIN_RATE_LIMIT_BACKOFF_MS, MAX_RATE_LIMIT_BACKOFF_MS } from "./usage.mjs";
 import { withTmpDir } from "./fixtures/stateStoreTestFixtures.mjs";
-import { modelUsability } from "../shared/modelRouter.mjs";
+import { modelUsability } from "../shared/modelUsability.mjs";
 
 
 // The FULL pipeline harness: a recorder (S2's attempts store, tmp path) with
