@@ -142,11 +142,93 @@ export function locateKit(window, document, pins) {
     return ["", ""];
   }
   // A part that had a double when it was described keeps a mark in its quote, which has no other room for it: one with words loses `exact`,
-  // one without words has a `suffix`.
+  // one without words has a `suffix`. Its `prefix` is then the fingerprint of its row.
   function hadDouble(a) { return a.text ? !a.quote.exact : !!a.quote.suffix; }
+
+  // Read once for all the finds of one apply (a table's every row is a look-alike of every other): emptied with the pins' words.
+  var read = new window.Map();
+  function once(key, fn) {
+    if (!read.has(key)) read.set(key, fn());
+    return read.get(key);
+  }
+  function forget() {
+    pins.forget();
+    read.clear();
+  }
+  /** The other elements that could be taken for `el`: of its tag in boards of its name, with its words or, without words, its shape. */
+  function lookalikes(el, board) {
+    var text = textOf(el);
+    var shape = shapeOf(el);
+    return once(JSON.stringify([board, el.localName, text, text ? "" : shape]), function () {
+      return inBoard(board, el.localName).filter(function (e) { return text ? textOf(e) === text : shapeOf(e) === shape; });
+    }).filter(function (e) { return e !== el; });
+  }
+
+  // What a row says and what names its parts, as a short hash: never the words themselves.
+  var NAMING = ["aria-label", "alt", "title", "value", "href", "src", DATA];
+  function fingerprint(el) { return once(el, function () { return printOf(el); }); }
+  function printOf(el) {
+    var said = [];
+    [el].concat(all("*", el)).forEach(function (n) {
+      if (/^(script|style|noscript|template)$/.test(n.localName)) return;
+      NAMING.forEach(function (name) { if (n.hasAttribute(name)) said.push(name, n.getAttribute(name)); });
+      for (var c = n.firstChild; c; c = c.nextSibling) if (c.nodeType === 3 && collapse(c.data)) said.push(collapse(c.data));
+    });
+    var s = said.join("\n");
+    var a = 0x811c9dc5;
+    var b = 0x01000193;
+    for (var i = 0; i < s.length; i++) {
+      a = Math.imul(a ^ s.charCodeAt(i), 16777619);
+      b = Math.imul(b ^ s.charCodeAt(i), 2246822519);
+    }
+    return [a, b].map(function (n) { return ("0000000" + (n >>> 0).toString(16)).slice(-8); }).join("");
+  }
+  function above(el, levels) {
+    while (el && levels--) el = el.parentElement;
+    return el;
+  }
+  /** Whether a look-alike outside the box `levels` above `el` has, as far above itself, a box that says the same. */
+  function sameRowElsewhere(el, levels, others) {
+    var row = above(el, levels);
+    var print = fingerprint(row);
+    return others.some(function (e) {
+      if (row.contains(e)) return false;
+      var theirs = above(e, levels);
+      return !!theirs && showing(e) && fingerprint(theirs) === print;
+    });
+  }
+  /**
+   * `~<levels up>.<fingerprint>` of the row of `el`: the box just below the closest one that also holds a look-alike. Where another row says the same,
+   * the box round them both: the preview then stays only while nothing in it changed.
+   */
+  function rowMark(el, others) {
+    var levels = Math.min.apply(null, others.map(function (e) {
+      var n = 0;
+      for (var p = el; p.parentElement && !p.parentElement.contains(e); p = p.parentElement) n++;
+      return n;
+    }));
+    while (above(el, levels) !== document.body && sameRowElsewhere(el, levels, others)) levels++;
+    return "~" + levels + "." + fingerprint(above(el, levels));
+  }
+  function rowIsThere(el, mark, board) {
+    var read = /^~(\d+)\.[0-9a-f]{16}$/.exec(mark);
+    var row = read && above(el, Number(read[1]));
+    return !!row && "~" + read[1] + "." + fingerprint(row) === mark && !sameRowElsewhere(el, Number(read[1]), lookalikes(el, board));
+  }
+  /** The same surrounding words but for numbers: one that grew pushes a letter out of the start or the end that are kept (`surroundings`). */
+  function nearly(was, is) {
+    if (was.length < 32 && is.length < 32) return digits(was) === digits(is);
+    return [[0, 16], [-16]].every(function (cut, end) {
+      var x = digits(was.slice(cut[0], cut[1]));
+      var y = digits(is.slice(cut[0], cut[1]));
+      var n = Math.min(x.length, y.length);
+      return end ? x.slice(x.length - n) === y.slice(y.length - n) : x.slice(0, n) === y.slice(0, n);
+    });
+  }
 
   /** The element of `target` in the document as it is now (this version), or none. `screen` is read once by a caller that asks for many. */
   function here(target, screen) {
+    if (screen === undefined) read.clear();
     var none = { el: null, how: "none" };
     var a = target.anchor;
     var el = null;
@@ -191,12 +273,23 @@ export function locateKit(window, document, pins) {
     // The row after a removed one moves to its path, and a table's rows differ in numbers only: what stands round it must be the same too.
     else hit = digits(text) === digits(a.text) && (shape || same) && twins(digits).length === 1 && unchanged();
     if (!hit) return none;
-    // A sorted or shortened list puts another row's copy of it at the same path: where there is, or was, a double, what stands round it must be the same.
-    if (how === "path" && (hadDouble(a) || twins(String).length > 1)) {
-      if (screen === undefined) pins.forget();
-      var round = surroundings(el);
-      if (screen === undefined) pins.forget();
-      if (round[0] !== a.quote.prefix || (text ? round[1] !== a.quote.suffix : nameOf(el).slice(0, 80) !== target.name)) return none;
+    // A sorted or shortened list puts another row's copy of it at the same path. Where there was a double, its row must be the same one; a part without
+    // words has only what stands round it and its label to tell it by; one whose double came later must be the only one with both.
+    if (how === "path") {
+      if (hadDouble(a)) {
+        if (!rowIsThere(el, a.quote.prefix, target.board) || (!text && nameOf(el).slice(0, 80) !== target.name)) return none;
+      } else {
+        var others = twins(String).filter(function (e) { return e !== el; });
+        if (screen === undefined) pins.forget();
+        var matches = function (e) {
+          var round = surroundings(e);
+          if (text) return round[0] === a.quote.prefix && round[1] === a.quote.suffix;
+          return others.length ? round[0] === a.quote.prefix && nameOf(e).slice(0, 80) === target.name : nearly(a.quote.prefix, round[0]) && digits(nameOf(e).slice(0, 80)) === digits(target.name);
+        };
+        var sure = (text && !others.length) || (matches(el) && !others.some(function (e) { return showing(e) && matches(e); }));
+        if (screen === undefined) pins.forget();
+        if (!sure) return none;
+      }
     }
     return { el: el, how: how };
   }
@@ -204,16 +297,15 @@ export function locateKit(window, document, pins) {
   /** `el` as a `Target` (P1.3), or null when it could not be found again: the edit is then refused. */
   function describe(el) { return onDelivered(function () { return describeNow(el); }); }
   function describeNow(el) {
+    read.clear();
     var r = el.getBoundingClientRect();
     var a = pins.describe(el, r.left + r.width / 2, r.top + r.height / 2, true).anchor;
     var target = { anchor: a, name: nameOf(el).slice(0, 80), board: boardName(el), shape: shapeOf(el), screen: screenNow(), view: { w: window.innerWidth, h: window.innerHeight } };
-    var twin = inBoard(target.board, a.tag).some(function (e) {
-      return e !== el && showing(e) && (a.text ? textOf(e) === a.text : shapeOf(e) === target.shape);
-    });
+    var others = lookalikes(el, target.board).filter(showing);
     if (!a.text) {
-      a.quote = { exact: "", prefix: surroundings(el)[0], suffix: twin ? "+" : "" };
+      a.quote = { exact: "", prefix: others.length ? rowMark(el, others) : surroundings(el)[0], suffix: others.length ? "+" : "" };
       pins.forget();
-    } else if (twin) a.quote = { exact: "", prefix: a.quote.prefix, suffix: a.quote.suffix };
+    } else if (others.length) a.quote = { exact: "", prefix: rowMark(el, others), suffix: "" };
     return here(target, target.screen).el === el ? target : null;
   }
 
@@ -285,6 +377,6 @@ export function locateKit(window, document, pins) {
     return told;
   }
 
-  return { describe: describe, ref: ref, findRef: findRef, sig: sig, nameOf: nameOf, here: here, next: next, screen: screenNow, forget: function () { pins.forget(); }, showing: showing, asDelivered: function (wrap) { onDelivered = wrap; } };
+  return { describe: describe, ref: ref, findRef: findRef, sig: sig, nameOf: nameOf, here: here, next: next, screen: screenNow, forget: forget, showing: showing, asDelivered: function (wrap) { onDelivered = wrap; } };
 }
 /* eslint-enable */
