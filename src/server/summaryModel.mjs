@@ -92,6 +92,8 @@ const sameStored = (a, b) => (a === null || b === null ? a === b : a.providerID 
  * @param {() => Promise<Set<string>>} [d.subscriptionIds]  connected SUBSCRIPTION_PROVIDERS ids
  * @param {(sessionId: string) => Promise<{providerID:string,modelID:string}|null>} [d.lastUsedModel]
  * @param {() => Promise<string[]>} [d.providerOrder]  the user's provider order, which the first pick follows
+ * @param {() => number} [d.listSettlesInMs]  above 0 while the model list may still be partial (opencode just started)
+ * @param {() => Promise<void>} [d.whenListSettled]
  * @param {() => number} [d.now]
  * @param {(msg: string, err?: any) => void} [d.warn]
  */
@@ -103,6 +105,15 @@ export function createSummaryModel(d) {
   let snap = null;
   let tail = Promise.resolve();
   let queuedReconcile = null;
+  let settleWait = null;
+
+  /** Decide again once the list is complete (one wait at a time). */
+  function reconcileWhenSettled() {
+    settleWait ??= d.whenListSettled().then(() => {
+      settleWait = null;
+      return reconcile();
+    });
+  }
 
   // One mutation at a time: reconcile and set share this chain.
   function exclusive(fn) {
@@ -160,6 +171,8 @@ export function createSummaryModel(d) {
 
   async function reconcileOnce() {
     for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+      // Read before the list, so a list read while it was loading is never taken as complete.
+      const partial = (d.listSettlesInMs?.() ?? 0) > 0;
       let models;
       let order;
       try {
@@ -194,7 +207,9 @@ export function createSummaryModel(d) {
       const decision = decideSummaryModel({ ...before, eligible, pick: ranked.pick, pickReason: ranked.reason });
       const modelsByKey = new Map(models.map((m) => [keyOf(m.providerID, m.id), m]));
 
-      if (decision.write) {
+      // From a list that may be partial, a pick is used but not saved: a saved one never moves.
+      if (partial && (decision.write || decision.state !== "ok")) reconcileWhenSettled();
+      else if (decision.write) {
         // Compare-and-set: only write when the stored pair is still what we decided from.
         const cfg1 = await d.configGet();
         const now1 = { stored: readStoredSummaryModel(cfg1), optOut: cfg1?.summaryModelOptOut === true };

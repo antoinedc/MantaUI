@@ -28,7 +28,15 @@ function world({ models = [HAIKU, SONNET], cfg = {}, subs = [], lastUsed = null,
     warnings: [],
   };
   w.order = order;
+  w.settlesIn = 0;
+  const settled = Promise.withResolvers();
+  w.settle = () => {
+    w.settlesIn = 0;
+    settled.resolve();
+  };
   w.api = createSummaryModel({
+    listSettlesInMs: () => w.settlesIn,
+    whenListSettled: () => settled.promise,
     providerOrder: async () => w.order,
     listModels: async () => {
       w.listCalls++;
@@ -132,6 +140,20 @@ test("the first pick follows the provider order; a later reorder never moves it"
   await w.api.reconcile();
   assert.equal((await w.api.status()).current.modelID, "gpt-4o-mini");
   assert.equal(w.writes.length, 1);
+});
+
+test("a pick made while the list may be partial is used but not saved, and is decided again once the list is complete", async () => {
+  const w = world({ models: [SONNET], order: ["openai", "anthropic"] });
+  w.settlesIn = 60_000;
+  assert.equal((await w.api.status()).current.modelID, "claude-sonnet-4");
+  assert.equal((await w.api.activeModel()).modelID, "claude-sonnet-4");
+  assert.equal(w.writes.length, 0);
+  w.models = [SONNET, CHEAP];
+  w.settle();
+  await new Promise((r) => setImmediate(r));
+  assert.equal((await w.api.status()).current.modelID, "gpt-4o-mini");
+  assert.equal(w.writes.length, 1);
+  assert.equal(w.cfg.summaryModel.modelID, "gpt-4o-mini");
 });
 
 test("the first provider with no capable model is passed over", async () => {

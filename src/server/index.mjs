@@ -741,6 +741,8 @@ const providerOrder = createProviderOrder({
 });
 const summaryModel = createSummaryModel({
   providerOrder: () => providerOrder.ids(),
+  listSettlesInMs: () => oc.modelListSettlesInMs(),
+  whenListSettled: () => oc.whenModelListSettled(),
   listModels: () => oc.listModels({}, { strict: true }),
   configGet: () => local.configGet(),
   configUpdate: async (patch) => {
