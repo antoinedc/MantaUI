@@ -7,7 +7,8 @@
 // stand-in: a fake `WebSocket` that records what the window says and delivers `do` messages. Input is the browser's own (DevTools `Input.dispatchMouseEvent`).
 //
 // Checks: docs/screens/servers/freestyle-mockup.html, its controls read by the box, goes to "Sandbox limit reached" and to the dark theme (checked on what is visible); a click after the words
-// presses nothing. On a page with boards: boards dragged away are brought back; Move and Comment let the press through; a text being typed refuses it; its preview is still there afterwards. Exits 1 on a failed check.
+// presses nothing. On a page with boards: boards dragged away are brought back; Move and Comment let the press through; a text being typed refuses it; its preview is still there afterwards. "Showing" means visible: the owner review's two pages
+// (docs/reviews/evidence/mockups-by-voice-v1-2026-12-29/), a folded panel inside a board dragged away, a drawer beside a box that only clips, and Full size. Exits 1 on a failed check.
 
 const { app, BrowserWindow } = require("electron");
 const { execFileSync } = require("node:child_process");
