@@ -143,6 +143,32 @@ describe("editing tools in the page panel", () => {
     expect((api.calls.artifactsSendFeedback as Array<[{ text: string }]>)[0][0].text).toContain("(written on v2)");
   });
 
+  it("a click outside a mockup's comment keeps the typed words, as does opening another; an empty one keeps nothing", async () => {
+    await open();
+    await from({ tool: { ask: "comment" } });
+    const pop = () => dialog().querySelector<HTMLDialogElement>("dialog.wm-pnote-pop")!;
+    const write = async (words: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(pop().querySelector("textarea")!, words);
+        pop().querySelector("textarea")!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    const outside = async () => {
+      await act(async () => void pop().hidePopover());
+      await flush();
+    };
+    await from({ note: { target: null, x: 5, y: 5 } });
+    await outside();
+    expect(notes()).toHaveLength(0);
+    await from({ note: { target: null, x: 5, y: 5 } });
+    await write("whole");
+    await outside();
+    expect(pop()).toBeNull();
+    await from({ note: { target: target(), x: 9, y: 9 } });
+    await write("button");
+    await from({ note: { target: target("body > p"), x: 20, y: 20 } });
+    expect(notes().map((n) => n.text)).toEqual(["whole", "button"]);
+  });
+
   it("switch off: the frame is told none and an edit does nothing", async () => {
     setPageTools(false);
     await open();

@@ -190,6 +190,8 @@ export function usePagePins({ page, frameRef, loaded, shownId, tools }: { page: 
     [open],
   );
 
+  /** Set by an open mockup comment that holds words not added yet. */
+  const keepOpen = useRef<(() => void) | null>(null);
   const toolsRef = useRef(tools);
   toolsRef.current = tools;
   /** Comment on a mockup: today's popover at the place the frame says, on the element's change (or a new one), or on the whole mockup. */
@@ -204,6 +206,8 @@ export function usePagePins({ page, frameRef, loaded, shownId, tools }: { page: 
         setAttaching(null);
         return;
       }
+      // another comment is being opened: the words in the open one are kept first
+      keepOpen.current?.();
       const stored = getPageNotes(now.lineage);
       const keyed = m.key ? stored.find((n) => n.id === m.key) : undefined;
       if (m.key && !keyed) return;
@@ -262,7 +266,7 @@ export function usePagePins({ page, frameRef, loaded, shownId, tools }: { page: 
    * was sent while its popover was open) gets a fresh number, and what was sent is kept as it was.
    */
   const saveEdit = useCallback(
-    (text: string, voices: NoteVoice[]) => {
+    (text: string, voices: NoteVoice[], /** the box went away by itself (a click outside): keep the words, move nothing */ dismissed?: boolean) => {
       if (!edit) return;
       const current = edit.note ? live.current.notes.find((n) => (edit.note!.id ? n.id === edit.note!.id : n.n === edit.note!.n)) : undefined;
       const draft = current && !current.sent ? current : undefined;
@@ -281,7 +285,9 @@ export function usePagePins({ page, frameRef, loaded, shownId, tools }: { page: 
         if (text || voices.length || next.edits || next.draw) putNote(line, next);
         else if (draft) removeNote(line, draft.n);
       });
-      closeEdit();
+      // (only the box these words were in: a newer one may be open already)
+      if (dismissed) setEdit((now) => (now?.seq === edit.seq ? null : now));
+      else closeEdit();
     },
     [edit, closeEdit, shownId],
   );
@@ -354,7 +360,7 @@ export function usePagePins({ page, frameRef, loaded, shownId, tools }: { page: 
   }, [notes, spots, shown, latest, placement, retired, mockup]);
   const drafts = useMemo(() => notes.filter((n) => !n.sent && !n.refused), [notes]);
 
-  return { lineage, shown, latest, spots, notes, retired, remove, adding, startAdding, stopAdding, listOpen, setListOpen, groups, drafts, sentLine, edit, dismissEdit, closeEdit, back, wentBack, saveEdit, onFrame, jumpToNote, jumpToAsk, attach, attaching, silent: silent && !answered, unsaved, openNote, leaveNote, onComment, removeComment };
+  return { lineage, shown, latest, spots, notes, retired, remove, adding, startAdding, stopAdding, listOpen, setListOpen, groups, drafts, sentLine, edit, dismissEdit, closeEdit, back, wentBack, saveEdit, onFrame, jumpToNote, jumpToAsk, attach, attaching, silent: silent && !answered, unsaved, openNote, leaveNote, onComment, removeComment, keepOpen };
 }
 
 /**
@@ -418,7 +424,7 @@ export function usePageVoice(pins: ReturnType<typeof usePagePins>, o: { row: Art
         if (!out) return fail("failed", voiceText().sendBusy);
         if (!out.ok) return fail("failed", voiceText().sendFailed(out.message));
         latest.current.onSent();
-        return { ok: true, data: { count: chosen.length } };
+        return { ok: true, data: { count: out.count } };
       },
     };
     setPageHost(host);

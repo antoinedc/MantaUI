@@ -102,7 +102,11 @@ app.whenReady().then(async () => {
     const press = async (label) => { await js(`[...document.querySelectorAll('${P} .wm-pbar button, ${P} dialog button')].find((b) => (b.getAttribute('aria-label') || b.textContent) === ${JSON.stringify(label)}).click()`); await sleep(600); };
     const hints = () => js(`[...document.querySelectorAll('${P} .wm-phint')].map((e) => e.textContent)`);
     const shot = async (name) => fs.writeFileSync(path.join(OUT, `wm-changes-${name}.png`), (await wc.capturePage()).toPNG());
-    return { win, js, inFrame, say, tools, head, press, hints, shot, until };
+    const click = async (x, y) => {
+      for (const type of ["mouseDown", "mouseUp"]) wc.sendInputEvent({ type, x, y, button: "left", clickCount: 1 });
+      await sleep(600);
+    };
+    return { win, click, js, inFrame, say, tools, head, press, hints, shot, until };
   }
 
   const a = await openWindow();
@@ -133,7 +137,9 @@ app.whenReady().then(async () => {
     let pop = await popover();
     check("the Comment popover opens at the place the page named", pop.open && pop.title === "Comment" && pop.dx === 318 && pop.dy === 186, JSON.stringify(pop));
     await a.shot("comment");
-    await a.press("Done");
+    // a real click outside the box (on the panel's title): the words are kept, as Done keeps them
+    await a.click(120, 20);
+    check("a click outside the Comment box keeps the typed words", (await a.js(`!document.querySelector('${P} dialog.wm-pnote-pop')`)) && (await a.head()).includes("6 changes"), JSON.stringify(await a.head()));
     await a.press("Full size");
     await comment({ target: null, x: 120, y: 300 }, "More air between the boards.");
     pop = await popover();

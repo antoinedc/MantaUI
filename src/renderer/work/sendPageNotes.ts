@@ -7,7 +7,7 @@ import { errText } from "../agents/agentsView";
 import { mintMessageId } from "../sendRetry";
 import { sendFailure, tellProject, tellSession } from "./instruct";
 import { clearIfUnchanged, endSend, getSend, messageIdFor, startSend } from "./pageDraftStore";
-import { flushNotes, markOffered, markSent, savedRevs, setSentLine, type PageNote } from "./pageNotesStore";
+import { flushNotes, getPageNotes, markOffered, markSent, savedRevs, setSentLine, type PageNote } from "./pageNotesStore";
 import { notesBlock, wholeWords, type Spot } from "./pageNotesView";
 import { feedbackMessage, sentLine } from "./pageView";
 import { endHistory } from "./usePageTools";
@@ -27,7 +27,7 @@ export type SendPage = {
   mockup?: boolean;
 };
 
-export type SendOutcome = { ok: true; line: string } | { ok: false; message: string };
+export type SendOutcome = { ok: true; line: string; /** how many notes went */ count: number } | { ok: false; message: string };
 
 /** Sends `notes` and `text`. Null when a send of this page is already going out: nothing was done. */
 export async function sendPageNotes(page: SendPage, bundled: readonly PageNote[], text: string): Promise<SendOutcome | null> {
@@ -35,12 +35,15 @@ export async function sendPageNotes(page: SendPage, bundled: readonly PageNote[]
   if (getSend(lineage).pending) return null;
   startSend(lineage);
   // a note the box would not keep is not sent: it stays on screen with its reason
-  const notes = bundled.filter((n) => !n.refused);
-  markOffered(lineage, notes);
+  const refusal = (n: PageNote) => n.refused ?? getPageNotes(lineage).find((x) => x.id === n.id)?.refused;
   let failure: string | null = null;
   try {
     // the box's revision of each, taken before the message goes: one changed after this stays a draft
-    if (notes.length && !(await flushNotes(lineage))) throw new Error("Your changes aren’t saved on the box yet.");
+    if (bundled.some((n) => !refusal(n)) && !(await flushNotes(lineage))) throw new Error("Your changes aren’t saved on the box yet.");
+    // picked after the save, which is where the box may refuse one
+    const notes = bundled.filter((n) => !refusal(n));
+    if (!notes.length && !text.trim()) throw new Error(bundled.map(refusal).find(Boolean) ?? "There is nothing to send.");
+    markOffered(lineage, notes);
     const revs = savedRevs(lineage);
     const audioUrl = (id: string) => `${page.audioBase ?? ""}/api/voice/${id}`;
     const whole = page.mockup ? notes.filter((n) => !n.anchor) : [];
@@ -63,7 +66,7 @@ export async function sendPageNotes(page: SendPage, bundled: readonly PageNote[]
       setSentLine(lineage, { text: line, version: latest.version });
       endHistory(lineage);
     }
-    return { ok: true, line };
+    return { ok: true, line, count: notes.length };
   } catch (e) {
     failure = `Couldn't send — ${target.to === "task" ? errText(e) : sendFailure(e)}`;
     return { ok: false, message: failure };

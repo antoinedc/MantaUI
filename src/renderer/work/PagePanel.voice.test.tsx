@@ -197,6 +197,18 @@ describe("notes on a page by voice", () => {
     expect(bodies()).toHaveLength(1);
   });
 
+  it("send_notes counts only what really went: a note the box refused is left out", async () => {
+    await open();
+    await act(async () => {
+      putNote(LINEAGE, note(1));
+      putNote(LINEAGE, note(2));
+    });
+    // (the box's refusal, as the store shows it)
+    getPageNotes(LINEAGE)[1].refused = "no";
+    expect(await run("send_notes", { which: "all" })).toEqual({ ok: true, data: { count: 1 } });
+    expect(bodies()).toHaveLength(1);
+  });
+
   it("send_notes sends exactly the notes named: the others stay drafts and the typed text is neither sent nor cleared", async () => {
     [1, 2, 3].forEach((n) => putNote(LINEAGE, note(n)));
     setDraft(LINEAGE, "my half-written message");

@@ -319,9 +319,11 @@ export function NotesButton({ props, trigger, popRef, adding, listOpen, focusAdd
  * The note at a spot: the agent's question for a marked spot, a box for the words, a microphone (a stored voice note: its transcript lands in the box and its audio goes with the note), and Add note. Mounted per
  * spot (the panel keys it), opened as a popover over the page at the spot; Esc or a click outside drops what was not added. A note that was already sent is shown, not changed.
  */
-export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, unsaved, onSave, onClose, onDismiss, onRemove, comment = false }: {
+export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, unsaved, onSave, onClose, onDismiss, onRemove, comment = false, keepRef }: {
   /** A mockup's comment: titled "Comment", with Done and Remove. */
   comment?: boolean;
+  /** Set while a comment holds words not added yet: what keeps them. */
+  keepRef: MutableRefObject<(() => void) | null>;
   edit: Edit;
   number: number;
   ask: string | undefined;
@@ -330,7 +332,7 @@ export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, unsa
   frameRef: RefObject<PageFrameHandle>;
   /** Set while the box holds words or a recording that are not added yet. */
   unsaved: MutableRefObject<boolean>;
-  onSave: (text: string, voices: NoteVoice[]) => void;
+  onSave: (text: string, voices: NoteVoice[], dismissed?: boolean) => void;
   /** The person closed it (×). */
   onClose: () => void;
   /** The browser closed it (a click elsewhere). */
@@ -375,16 +377,21 @@ export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, unsa
     if (!el) return;
     // closed by the browser (a click outside; Esc is the panel's): what was not added is dropped
     const onToggle = (e: Event) => {
-      if ((e as ToggleEvent).newState === "closed") onDismiss();
+      if ((e as ToggleEvent).newState !== "closed") return;
+      // a mockup's comment keeps what was typed, as Done does
+      if (keepRef.current) keepRef.current();
+      else onDismiss();
     };
     el.addEventListener("toggle", onToggle);
     return () => el.removeEventListener("toggle", onToggle);
-  }, [onDismiss]);
+  }, [onDismiss, keepRef]);
 
   useEffect(() => {
     unsaved.current = !readOnly && (text.trim() !== (edit.note?.text.trim() ?? "") || voices.length !== (edit.note?.voices.length ?? 0) || taking || transcribing);
+    keepRef.current = comment && unsaved.current ? () => onSave(text.trim(), voices, true) : null;
     return () => {
       unsaved.current = false;
+      keepRef.current = null;
     };
   });
 

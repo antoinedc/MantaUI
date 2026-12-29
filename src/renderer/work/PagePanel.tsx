@@ -430,6 +430,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
           onDismiss={pins.dismissEdit}
           onRemove={edit.comment ? pins.removeComment : pins.remove}
           comment={edit.comment}
+          keepRef={pins.keepOpen}
         />
       )}
     </div>

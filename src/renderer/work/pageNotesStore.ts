@@ -179,7 +179,10 @@ function adopt(e: Entry, doc: PageChangesDoc) {
   if (!e.lineUnsaved) e.sentLine = doc.sentLine;
 }
 
-const waiting = (e: Entry) => e.lineUnsaved || e.marks.length > 0 || [...e.pending.keys()].some((id) => !e.refused.has(id));
+/** Still to be written. A note already sent never is: the box would keep it as a draft, and the next Send would repeat it. */
+const toWrite = (e: Entry, id: string, op: Op) => !e.refused.has(id) && !op?.sent;
+const unwritten = (e: Entry) => [...e.pending].some(([id, op]) => toWrite(e, id, op));
+const waiting = (e: Entry) => e.lineUnsaved || e.marks.length > 0 || unwritten(e);
 
 function retryLater(e: Entry, again: () => void) {
   if (e.timer) clearTimeout(e.timer);
@@ -197,7 +200,7 @@ async function write(e: Entry): Promise<void> {
   const set: PageChange[] = [];
   const remove: string[] = [];
   for (const [id, op] of e.pending) {
-    if (e.refused.has(id)) continue;
+    if (!toWrite(e, id, op)) continue;
     if (op ? set.length >= SET_MAX : remove.length >= REMOVE_MAX) continue;
     if (op) set.push(toChange(e, op));
     else remove.push(id);
@@ -276,7 +279,7 @@ export function flushNotes(lineage: string): Promise<boolean> {
     try {
       while (waiting(e)) {
         // writes first: a change edited before it is marked sent has a new revision, and stays a draft
-        if ([...e.pending.keys()].some((id) => !e.refused.has(id))) await write(e);
+        if (unwritten(e)) await write(e);
         else await mark(e);
       }
       e.tries = 0;
@@ -335,7 +338,8 @@ export function putNote(lineage: string, note: PageNote): void {
 
 export function patchNote(lineage: string, n: number, patch: Partial<Omit<PageNote, "n">>): void {
   const note = getPageNotes(lineage).find((x) => x.n === n);
-  if (note) putNote(lineage, { ...note, ...patch });
+  // (a note moved to another version takes that version's id when it is saved)
+  if (note) putNote(lineage, { ...note, ...(patch.version === undefined ? {} : { on: undefined }), ...patch });
 }
 
 /** The page's retired numbers (a store snapshot, like the notes). */

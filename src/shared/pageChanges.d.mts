@@ -66,7 +66,7 @@ export type PageChangesHint = { lineage: string; rev: number };
 
 export const CHANGE_CAPS: Readonly<Record<
   | "unsentPerPage" | "rowsPerPage" | "changeBytes" | "penPoints" | "words" | "editText" | "sizeMin" | "sizeMax" | "name" | "board" | "about" | "placeWords" | "order" | "sigText" | "path" | "shape"
-  | "anchorText" | "quote" | "refId" | "set" | "remove" | "results" | "screenChoices" | "screenName" | "voiceId" | "number", number>>;
+  | "anchorText" | "quote" | "refId" | "set" | "remove" | "results" | "screenChoices" | "screenName" | "screenValue" | "voiceId" | "number", number>>;
 
 export type Checked<T> = { ok: true; value: T } | { ok: false; reason: string };
 export function checkTarget(value: unknown): Checked<Target>;
