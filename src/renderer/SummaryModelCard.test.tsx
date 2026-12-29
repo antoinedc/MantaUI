@@ -142,17 +142,17 @@ describe("SummaryModelCard", () => {
     expect(h!.container.querySelector('[data-testid="summary-model-reason"]')?.textContent).toBe("DeepSeek Flash isn't connected any more.");
   });
 
-  it("betterAvailable offers a one-click switch to the recommended model", async () => {
+  it("offers no 'better available' switch and no auto tag, even from a box that still sends them", async () => {
     const st = status({
       betterAvailable: true,
       current: { providerID: "openrouter", modelID: "obscure", name: "Obscure 7B", source: "auto" },
       candidates: [cand({ recommended: true }), cand({ providerID: "openrouter", modelID: "obscure", name: "Obscure 7B" })],
-    });
-    await open({ summaryModelStatus: () => Promise.resolve(st), summaryModelSet: () => Promise.resolve(status()) });
-    expect(h!.text()).toContain("A cheaper capable model is available.");
-    await click(Array.from(h!.container.querySelectorAll("button")).find((b) => (b.textContent ?? "").startsWith("Switch to")));
-    expect(api.calls.summaryModelSet).toEqual([[{ providerID: "deepseek", modelID: "flash" }]]);
-    expect(h!.container.querySelector('[data-testid="summary-model-better"]')).toBeNull();
+    } as never);
+    await open({ summaryModelStatus: () => Promise.resolve(st) });
+    expect(h!.text()).toContain("Obscure 7B");
+    expect(h!.text()).not.toContain("cheaper capable model");
+    expect(h!.text()).not.toMatch(/\bauto\b/i);
+    expect(Array.from(h!.container.querySelectorAll("button")).some((b) => (b.textContent ?? "").startsWith("Switch to"))).toBe(false);
   });
 
   it("typing searches the box and lists what it finds beyond the shortlist", async () => {

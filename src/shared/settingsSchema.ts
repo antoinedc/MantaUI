@@ -324,7 +324,7 @@ export const SETTINGS: SettingEntry[] = [
     configKey: "optimizerEnabled",
     platform: "both",
     default: false,
-    group: "Automatic Manta Routing",
+    group: "Token usage",
   },
 
   // ----- background work (one budget for everything Manta does on its own) -----

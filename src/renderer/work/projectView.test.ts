@@ -41,12 +41,11 @@ describe("rows", () => {
     expect(nowRowView(nowRow({ agent: null, agentName: null }), NOW, MODELS).who).toBeNull();
   });
 
-  it("a model Auto chose is written with its name and (auto), never as just Auto", () => {
-    expect(nowRowView(nowRow({ auto: true }), NOW, MODELS).who).toBe("Dev · Sonnet 5.5 (auto)");
-    expect(earlierRowView(activity({ kind: "run-ended", status: "done", auto: true }), NOW, MODELS).who).toBe("Dev · Sonnet 5.5 (auto)");
-    expect(modelText("anthropic/claude-sonnet-5-5", true, MODELS)).toBe("Sonnet 5.5 (auto)");
-    expect(modelText("anthropic/claude-sonnet-5-5", undefined, MODELS)).toBe("Sonnet 5.5");
-    expect(modelText(null, true, MODELS)).toBeNull();
+  it("a run's model is written by its catalogue name alone, also on a box that says Auto chose it", () => {
+    expect(nowRowView(nowRow({ auto: true }), NOW, MODELS).who).toBe("Dev · Sonnet 5.5");
+    expect(earlierRowView(activity({ kind: "run-ended", status: "done", auto: true }), NOW, MODELS).who).toBe("Dev · Sonnet 5.5");
+    expect(modelText("anthropic/claude-sonnet-5-5", MODELS)).toBe("Sonnet 5.5");
+    expect(modelText(null, MODELS)).toBeNull();
   });
 
   it("A2.2: Next is queued, waits, scheduled, whatever order the box listed them in; an open item with no step is not drawn", () => {

@@ -208,7 +208,7 @@ describe("model routing + optimizer entries (BET-1218 / BET-1343)", () => {
     expect(opt!.configKey).toBe("optimizerEnabled");
     expect(opt!.default).toBe(false);
     expect(opt!.platform).toBe("both");
-    expect(opt!.group).toBe("Automatic Manta Routing");
+    expect(opt!.group).toBe("Token usage");
   });
 });
 

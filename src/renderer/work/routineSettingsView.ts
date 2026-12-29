@@ -43,7 +43,7 @@ export interface SettingsValues {
   /** The slug of the agent that runs it; null = none, a general run. */
   agent: string | null;
   access: Routine["access"];
-  /** null = Auto: the box chooses a model for each run. */
+  /** null = none of its own: it runs on its agent's model. */
   model: Routine["model"];
   memory: string;
 }
@@ -211,4 +211,13 @@ export const isTeamRoutine = (routine: Pick<Routine, "kind">): boolean => routin
 export function liveRunOf(runs: ReadonlyArray<{ status: string; startedAt: number | null }>): { startedAt: number } | null {
   const run = runs.find((r) => (r.status === "running" || r.status === "needs_input") && r.startedAt != null);
   return run ? { startedAt: run.startedAt as number } : null;
+}
+
+/** The Model button's words: the routine's own model by name (saying so when the box no longer lists it), else whose it runs on. */
+export function routineModelLabel(model: Routine["model"], agentName: string | null, models: ReadonlyArray<{ providerID: string; id: string; name: string }> | null): string {
+  if (!model) return agentName ? `${agentName}'s model` : "Model not set";
+  const found = models?.find((m) => m.providerID === model.providerID && m.id === model.modelID);
+  const name = found?.name ?? model.modelID;
+  const variant = model.variant ? ` · ${model.variant}` : "";
+  return `${name}${variant}${!found && models?.length ? " · unavailable" : ""}`;
 }

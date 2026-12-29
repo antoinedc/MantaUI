@@ -33,15 +33,15 @@ export function startedLine(item: Pick<WorkItem, "header" | "history">, now: num
 }
 
 /** The agent that is on the task or last was: the running row's, else the newest run's in the history. */
-export function agentOf(item: Pick<WorkItem, "now" | "history">): { name: string; model: string | null; auto: boolean } | null {
-  if (item.now?.agentName || item.now?.agent) return { name: item.now.agentName ?? (item.now.agent as string), model: item.now.model ?? null, auto: item.now.auto === true };
+export function agentOf(item: Pick<WorkItem, "now" | "history">): { name: string; model: string | null } | null {
+  if (item.now?.agentName || item.now?.agent) return { name: item.now.agentName ?? (item.now.agent as string), model: item.now.model ?? null };
   const run = item.history.find((h) => (h.kind === "run-started" || h.kind === "run-ended") && h.agentName);
-  return run ? { name: run.agentName as string, model: run.model ?? null, auto: run.auto === true } : null;
+  return run ? { name: run.agentName as string, model: run.model ?? null } : null;
 }
 
 export type Facts = Array<{ label: string; value: string; note?: string }>;
 
-/** The key/value block: Result or Now, who, model, how long. A row the box gave no fact for is not drawn (a model the box doesn't know yet is no row: "Auto" is not a model). */
+/** The key/value block: Result or Now, who, model, how long. A row the box gave no fact for is not drawn (a model the box doesn't know yet is no row). */
 export function factsOf(item: WorkItem, now: number, catalogue: Map<string, string>): Facts {
   const out: Facts = [];
   const pill = item.header.pill;
@@ -57,7 +57,7 @@ export function factsOf(item: WorkItem, now: number, catalogue: Map<string, stri
   const agent = agentOf(item);
   if (agent) {
     out.push({ label: "Who", value: agent.name });
-    const model = modelText(agent.model, agent.auto, catalogue);
+    const model = modelText(agent.model, catalogue);
     if (model) out.push({ label: "Model", value: model, ...(pill === "done" ? { note: "ran on" } : pill === "next" || pill === "waiting" ? { note: "will run on" } : {}) });
   }
   if (item.now) out.push({ label: "Running for", value: elapsedText(now - item.now.startedAt) });
@@ -65,8 +65,8 @@ export function factsOf(item: WorkItem, now: number, catalogue: Map<string, stri
 }
 
 /** The Model fact of the run a chip was pressed for, in place of the task's newest run's (a run whose model isn't known leaves the task's row as it was). */
-export function withRunModel(facts: Facts, run: { model: string | null; auto: boolean } | null, catalogue: Map<string, string>): Facts {
-  const value = run ? modelText(run.model, run.auto, catalogue) : null;
+export function withRunModel(facts: Facts, run: { model: string | null } | null, catalogue: Map<string, string>): Facts {
+  const value = run ? modelText(run.model, catalogue) : null;
   if (!value) return facts;
   const at = facts.findIndex((f) => f.label === "Model");
   if (at < 0) return [...facts, { label: "Model", value }];
@@ -76,10 +76,10 @@ export function withRunModel(facts: Facts, run: { model: string | null; auto: bo
 /** One line of the history: what happened is the label; who did it (the agent) and on what (the model) are parts of their own, so the panel can weigh them differently. */
 export type HistoryView = { key: string; logo: LogoState; label: string; agent: string | null; model: string | null; time: string };
 
-/** Who did it and on what, for a run's lines; a model the box doesn't know says nothing (never "Auto"), and with no agent there is no model part. */
+/** Who did it and on what, for a run's lines; a model the box doesn't know says nothing, and with no agent there is no model part. */
 const who = (h: ItemHistoryRow, catalogue: Map<string, string>): { agent: string | null; model: string | null } => {
   const agent = h.agentName ?? h.agent ?? null;
-  return { agent, model: agent ? modelText(h.model, h.auto, catalogue) : null };
+  return { agent, model: agent ? modelText(h.model, catalogue) : null };
 };
 
 const END: Record<NonNullable<ItemHistoryRow["status"]>, { logo: LogoState; word: string }> = { done: { logo: "ok", word: "Finished" }, failed: { logo: "bad", word: "Didn’t finish" }, stopped: { logo: "queued", word: "Stopped" } };

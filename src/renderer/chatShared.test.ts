@@ -10,13 +10,12 @@ import {
   pastVerbFor,
   presentVerbFor,
   guessMime,
-  mimeToInputMode,
   modelInputModes,
   modelSupportsAttachments,
   findLast,
   readSavedMode,
   writeSavedMode,
-  modelFromChoice,
+  effectiveModel,
   resolveAgentMentions,
   readPromptHistory,
   appendPromptHistory,
@@ -30,6 +29,7 @@ import {
   collectOldModelPrefs,
   resolveSessionChoice,
   sessionSelectionFromRecord,
+  migrateModelPrefs,
 } from "./modelPrefs";
 import type { OpencodeModel } from "../shared/types";
 
@@ -94,21 +94,6 @@ describe("guessMime", () => {
     expect(guessMime("mystery.xyz")).toBe("application/octet-stream");
     expect(guessMime("Makefile")).toBe("application/octet-stream");
     expect(guessMime("")).toBe("application/octet-stream");
-  });
-});
-
-describe("mimeToInputMode", () => {
-  it("buckets by mime family", () => {
-    expect(mimeToInputMode("image/png")).toBe("image");
-    expect(mimeToInputMode("video/mp4")).toBe("video");
-    expect(mimeToInputMode("audio/mpeg")).toBe("audio");
-    expect(mimeToInputMode("application/pdf")).toBe("pdf");
-  });
-
-  it("treats text-ish mimes as 'other' (they can't be FilePart content)", () => {
-    expect(mimeToInputMode("text/plain")).toBe("other");
-    expect(mimeToInputMode("application/json")).toBe("other");
-    expect(mimeToInputMode("application/octet-stream")).toBe("other");
   });
 });
 
@@ -289,24 +274,20 @@ describe("sessionSelectionFromRecord (BET-1281) — box record → ModelSelectio
   });
 });
 
-describe("resolveSessionChoice (BET-1281) — box sessions + Auto flag → three-state choice", () => {
+describe("resolveSessionChoice (BET-1281) — box sessions → choice", () => {
   const sessions = {
     s1: { providerID: "anthropic", modelID: "claude-sonnet-4-6", updatedAt: 1 },
   };
 
-  it("Auto flag wins → { kind: 'auto' } even with a box record present", () => {
-    expect(resolveSessionChoice(sessions, "s1", true)).toEqual({ kind: "auto" });
-  });
-
   it("a present + valid record → { kind: 'model' }", () => {
-    expect(resolveSessionChoice(sessions, "s1", false)).toEqual({
+    expect(resolveSessionChoice(sessions, "s1")).toEqual({
       kind: "model",
       model: { providerID: "anthropic", modelID: "claude-sonnet-4-6" },
     });
   });
 
   it("absence (no record) → { kind: 'server-default' }", () => {
-    expect(resolveSessionChoice(sessions, "s2", false)).toEqual({ kind: "server-default" });
+    expect(resolveSessionChoice(sessions, "s2")).toEqual({ kind: "server-default" });
   });
 });
 
@@ -348,7 +329,7 @@ describe("parseOldModelPrefs / collectOldModelPrefs (BET-1281 migration)", () =>
     expect(parseOldModelPrefs("manta:chat:sess-1:model", null)).toBeNull();
   });
 
-  it("collectOldModelPrefs builds sessions + auto lists, skipping malformed", () => {
+  it("collectOldModelPrefs builds the sessions to seed, skipping the retired 'auto' and malformed values", () => {
     const getEntry = (k: string): string | null =>
       ({
         "manta:chat:s1:model": JSON.stringify({ providerID: "anthropic", modelID: "claude-sonnet-4-6" }),
@@ -364,7 +345,6 @@ describe("parseOldModelPrefs / collectOldModelPrefs (BET-1281 migration)", () =>
     ]);
     expect(collected).not.toBeNull();
     expect(collected!.sessions).toEqual({ s1: { providerID: "anthropic", modelID: "claude-sonnet-4-6" } });
-    expect(collected!.auto).toEqual(["s2"]);
   });
 
   it("collectOldModelPrefs returns null when nothing parseable was found", () => {
@@ -373,22 +353,27 @@ describe("parseOldModelPrefs / collectOldModelPrefs (BET-1281 migration)", () =>
   });
 });
 
-describe("modelFromChoice (BET-1248 seed derivation)", () => {
-  const sel = { providerID: "anthropic", modelID: "claude-sonnet-4-6" };
-  const server = { providerID: "anthropic", modelID: "claude-opus-4-7" };
+describe("effectiveModel (the model a chat shows and sends)", () => {
+  const saved = { providerID: "anthropic", modelID: "claude-sonnet-4-6" };
+  const last = { providerID: "openai", modelID: "gpt-6" };
+  const fallback = { providerID: "anthropic", modelID: "claude-opus-4-7", variant: "high" };
+  const none = { kind: "server-default" } as const;
 
-  it("{kind:'model'} → the explicit model (default ignored)", () => {
-    expect(modelFromChoice({ kind: "model", model: sel }, server)).toEqual(sel);
+  it("a saved choice wins", () => {
+    expect(effectiveModel({ kind: "model", model: saved }, last, fallback)).toEqual(saved);
   });
-
-  it("{kind:'server-default'} → the global default, or null when none", () => {
-    expect(modelFromChoice({ kind: "server-default" }, server)).toEqual(server);
-    expect(modelFromChoice({ kind: "server-default" }, null)).toBeNull();
+  it("with none, the model that last answered, not the default", () => {
+    expect(effectiveModel(none, last, fallback)).toEqual(last);
   });
-
-  it("{kind:'auto'} → null (the routed pick is applied once a turn resolves)", () => {
-    expect(modelFromChoice({ kind: "auto" }, server)).toBeNull();
-    expect(modelFromChoice({ kind: "auto" }, null)).toBeNull();
+  it("sends none while what last answered isn't known", () => {
+    expect(effectiveModel(none, undefined, fallback)).toBeNull();
+  });
+  it("a chat with no reply takes the fallback, or none", () => {
+    expect(effectiveModel(none, null, fallback)).toEqual(fallback);
+    expect(effectiveModel(none, null, null)).toBeNull();
+  });
+  it("keeps the fallback's effort when the last reply ran on the same model", () => {
+    expect(effectiveModel(none, { providerID: "anthropic", modelID: "claude-opus-4-7" }, fallback)).toEqual(fallback);
   });
 });
 
@@ -530,5 +515,18 @@ describe("resolveAgentMentions", () => {
 
   it("returns an empty array when nothing is tracked", () => {
     expect(resolveAgentMentions("no mentions here", [])).toEqual([]);
+  });
+});
+
+describe("removeRetiredAutoFlags (run by migrateModelPrefs)", () => {
+  it("deletes every manta:model-auto:* key, also after the old prefs were migrated, and nothing else", () => {
+    localStorage.clear();
+    localStorage.setItem("manta:model-prefs:migrated", "1");
+    localStorage.setItem("manta:model-auto:s1", "1");
+    localStorage.setItem("manta:model-auto:s2", "1");
+    localStorage.setItem("manta:other", "keep");
+    migrateModelPrefs();
+    expect(Object.keys(localStorage).sort()).toEqual(["manta:model-prefs:migrated", "manta:other"]);
+    localStorage.clear();
   });
 });

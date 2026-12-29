@@ -2,8 +2,8 @@
 //
 // Settings → Models "Summary model": the one model that reads conversation text
 // for handoffs after a long break, session titles and remembered instructions.
-// The box owns the choice (an auto-picker runs on its side); this card shows what
-// it picked and why, lets the user pick any eligible model (the shortlist, or
+// The box owns the choice; this card shows what
+// is set and why, lets the user pick any eligible model (the shortlist, or
 // anything the search finds) or opt out, and says so on every outcome.
 //
 // States, each honest (AGENTS.md "never stub a control"):
@@ -170,10 +170,6 @@ export function SummaryModelCard() {
   const st = load.status;
   const noneSelected = st.state === "opted-out";
   const triggerLabel = noneSelected ? NONE_LABEL : st.current?.name || "Choose a model";
-  const recommended = st.candidates.find((c) => c.recommended);
-  // The auto pick can be better than the current one only while the current one is auto-picked.
-  const showBetter = st.betterAvailable && st.current?.source === "auto" && !!recommended && !sameModel(st.current, recommended);
-
   // Roving highlight: row 0 is "None", then the visible models.
   const options: Array<{ id: string; select: () => void }> = [
     { id: "none", select: () => void choose({ none: true }, NONE_LABEL) },
@@ -217,7 +213,6 @@ export function SummaryModelCard() {
               onClick={() => (open ? closeMenu() : setOpen(true))}
             >
               <span className="truncate">{triggerLabel}</span>
-              {st.current?.source === "auto" && !noneSelected && <Tag numeric>auto</Tag>}
               <ChevronDown size={14} aria-hidden="true" className="flex-none text-text-faint" />
             </Button>
           </span>
@@ -296,19 +291,6 @@ export function SummaryModelCard() {
         {st.state !== "ok" && st.reason && (
           <div className={`text-meta break-words ${reasonTone}`} data-testid="summary-model-reason">
             {st.reason}
-          </div>
-        )}
-
-        {showBetter && recommended && (
-          <div className="flex items-center gap-3 flex-wrap" data-testid="summary-model-better">
-            <span className="text-meta text-text-muted">A cheaper capable model is available.</span>
-            <Button
-              tone="default"
-              disabled={saving}
-              onClick={() => void choose({ providerID: recommended.providerID, modelID: recommended.modelID }, recommended.name)}
-            >
-              Switch to {recommended.name}
-            </Button>
           </div>
         )}
 

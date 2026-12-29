@@ -91,9 +91,9 @@ const END_WORDS: Record<FleetEnded["outcome"], { logo: LogoState; text: string }
   stopped: { logo: "queued", text: "stopped" },
 };
 
-/** "dev with Sonnet 5.5"; Auto is not a model, so with none known it is just the agent. */
+/** "dev with Sonnet 5.5"; with no model known it is just the agent. */
 const who = (agent: string, model: string | null | undefined, catalogue: Map<string, string>): string => {
-  const name = modelText(model, undefined, catalogue);
+  const name = modelText(model, catalogue);
   return name ? `${agent} with ${name}` : agent;
 };
 

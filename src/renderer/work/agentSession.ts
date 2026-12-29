@@ -56,8 +56,8 @@ const ENDED: Record<FleetEnded["outcome"], { logo: LogoState; state: string }> =
 export function sessionHead(row: { kind: "running"; task: FleetTask } | { kind: "ended"; task: FleetEnded }, now: number, catalogue: Map<string, string>, agentName: (slug: string) => string, recovery?: RunRecovery): SessionHead {
   const t = row.task;
   const agent = agentName(t.agentSlug);
-  // Auto is a way of choosing, not a model: with no model known the "with …" part is left out
-  const model = modelText(t.model, undefined, catalogue);
+  // With no model known the "with …" part is left out
+  const model = modelText(t.model, catalogue);
   const by = model ? `${agent} with ${model}` : agent;
   const base = { agent, number: t.item?.number ?? null, title: t.item?.title ?? t.title, jobId: t.jobId, isTask: t.kind !== "chat" && !!t.jobId };
   if (row.kind === "ended") {

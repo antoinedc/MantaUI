@@ -35,10 +35,8 @@ import {
   type Harness,
 } from "./testHarness";
 import { invalidateCachedResource } from "./useCachedResource";
-import { _resetRoutingCatalogCache } from "./routingCatalog";
 import { AccountsCard } from "./AccountsCard";
 import { ModelsCard } from "./ModelsCard";
-import { ModelsWeCouldntIdentify } from "./ModelsWeCouldntIdentify";
 import { ModelMenu } from "./ModelMenu";
 import { ModelPicker } from "./ModelPicker";
 import type { OpencodeModel } from "../shared/types";
@@ -246,16 +244,6 @@ const ENTRIES = [
   { id: "x/ornith-large", name: "Ornith Large", family: "ornith" },
 ];
 
-// One model per identity case (models.dev catalogue fixtures).
-const EXACT_MODEL = {
-  providerID: "acme",
-  id: "my-endpoint",
-  family: "claude-haiku-4",
-  name: "My Endpoint",
-  cost: { cacheRead: 0.3, cacheWrite: 0.3 },
-};
-const AMBIG_MODEL = { providerID: "custom", id: "ornith", family: "ornith", name: "Ornith" };
-const NONE_MODEL = { providerID: "custom", id: "default-model", family: "", name: "Default" };
 
 const SONNET: OpencodeModel = {
   providerID: "anthropic",
@@ -309,7 +297,6 @@ describe("control smoke — AccountsCard", () => {
       opencodeModelCatalog: () =>
         Promise.resolve({ supported: true, size: ENTRIES.length, entries: ENTRIES }),
     });
-    _resetRoutingCatalogCache();
     h = mount(<AccountsCard />);
     await h.flush();
     await h.flush();
@@ -354,45 +341,6 @@ describe("control smoke — ModelsCard", () => {
   });
 });
 
-// ===== 3. ModelsWeCouldntIdentify =====
-
-describe("control smoke — ModelsWeCouldntIdentify", () => {
-  let h: Harness | null = null;
-  afterEach(() => {
-    h?.unmount();
-    document.body.replaceChildren();
-    h = null;
-  });
-
-  it("every control it renders does something observable", async () => {
-    resetStore();
-    invalidateCachedResource("modelsWeCouldntIdentify");
-    const { api } = installMockApi({
-      opencodeModels: () => Promise.resolve([EXACT_MODEL, AMBIG_MODEL, NONE_MODEL]),
-      configGet: () => Promise.resolve({}),
-      opencodeModelCatalog: () =>
-        Promise.resolve({ supported: true, size: ENTRIES.length, entries: ENTRIES }),
-    });
-    _resetRoutingCatalogCache();
-    h = mount(<ModelsWeCouldntIdentify />);
-    await h.flush();
-    await h.flush();
-    await smokeDrive({
-      h,
-      surface: "ModelsWeCouldntIdentify",
-      scope: "container",
-      signal: rpcDomSignal(api),
-      allowlist: {
-        // The Caching group defaults to "None" — the active chip is already
-        // selected, so re-pressing it is inert by definition. "Custom" shifts
-        // state; "None" when it is the current value cannot.
-        "button|button|None":
-          "caching 'None' is the default selection; pressing the already-active chip is a no-op",
-      },
-    });
-  });
-});
-
 // ===== 4. ModelMenu =====
 
 describe("control smoke — ModelMenu", () => {
@@ -426,7 +374,6 @@ describe("control smoke — ModelMenu", () => {
         defaultModel={{ providerID: "anthropic", modelID: "claude-sonnet-4" }}
         disabledKeys={["retired/legacy-model"]}
         onEnableDeprecated={bump}
-        onSelectAuto={bump}
         onSelect={bump}
         onClose={bump}
       />,
@@ -465,13 +412,6 @@ describe("control smoke — ModelPicker", () => {
         onOpen={bump}
         onSelect={bump}
         onSelectEffort={bump}
-        onSelectAuto={bump}
-        onRoutedUndone={bump}
-        presetLabel="Balanced"
-        routed={{
-          reason: "moved: incumbent ran out of credit",
-          incumbent: { providerID: "anthropic", modelID: "claude-sonnet-4" },
-        }}
       />,
     );
     await h.flush();

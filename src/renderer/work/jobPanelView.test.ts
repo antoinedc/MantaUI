@@ -1,4 +1,4 @@
-// The job panel's words (UI: a chip in the conversation whose run is no task's). Expected values are the task panel's own wording (taskPanelView: "Running for", "Who", "Model", "Sonnet 5.5 (auto)") and the chip's state words.
+// The job panel's words (UI: a chip in the conversation whose run is no task's). Expected values are the task panel's own wording (taskPanelView: "Running for", "Who", "Model", "Sonnet 5.5") and the chip's state words.
 
 import { describe, expect, it } from "vitest";
 import type { DelegateJob } from "../../shared/types";
@@ -11,7 +11,7 @@ const CATALOGUE = catalogueOf([{ providerID: "anthropic", id: "claude-sonnet-5-5
 const SONNET = "anthropic/claude-sonnet-5-5";
 
 const job = (over: Record<string, unknown> = {}): DelegateJob => ({ id: "j1", status: "running", origin: "delegate", modelUsed: SONNET, model: null, startedAt: T0, finishedAt: null, createdAt: T0, activity: null, ...over }) as unknown as DelegateJob;
-const ref = (over: Partial<JobPanelRef> = {}): JobPanelRef => ({ title: "Fix the table", state: { phase: "running" }, at: T0, model: SONNET, run: { jobId: "j1", canOpen: true, agentName: "Dev", report: null, notes: [], error: null, model: SONNET, auto: false }, ...over });
+const ref = (over: Partial<JobPanelRef> = {}): JobPanelRef => ({ title: "Fix the table", state: { phase: "running" }, at: T0, model: SONNET, run: { jobId: "j1", canOpen: true, agentName: "Dev", report: null, notes: [], error: null, model: SONNET }, ...over });
 
 describe("the pill", () => {
   it("is the chip's own state words, capitalised, in the task panel's tones", () => {
@@ -41,9 +41,9 @@ describe("Open session", () => {
 });
 
 describe("the facts", () => {
-  it("the model is the catalogue's name, with '(auto)' when the launch named none; never 'Auto'", () => {
+  it("the model is the catalogue's name, with no mark when the launch named none", () => {
     const auto = jobFacts(ref(), job(), T0 + 5 * 60_000, undefined, CATALOGUE);
-    expect(auto).toContainEqual({ label: "Model", value: "Sonnet 5.5 (auto)" });
+    expect(auto).toContainEqual({ label: "Model", value: "Sonnet 5.5" });
     const named = jobFacts(ref(), job({ requestedModel: SONNET, model: SONNET }), T0, undefined, CATALOGUE);
     expect(named).toContainEqual({ label: "Model", value: "Sonnet 5.5" });
     const none = jobFacts(ref({ model: null }), job({ modelUsed: null }), T0, undefined, CATALOGUE);
@@ -57,9 +57,9 @@ describe("the facts", () => {
 
   it("says what it is doing now and how long it has run while it runs, how long it ran once ended, and nothing of either before it started", () => {
     const running = jobFacts(ref(), job({ activity: "Editing the table" }), T0 + 12 * 60_000, undefined, CATALOGUE);
-    expect(running).toEqual([{ label: "Now", value: "Editing the table" }, { label: "Who", value: "Dev" }, { label: "Model", value: "Sonnet 5.5 (auto)" }, { label: "Running for", value: "12 min" }]);
+    expect(running).toEqual([{ label: "Now", value: "Editing the table" }, { label: "Who", value: "Dev" }, { label: "Model", value: "Sonnet 5.5" }, { label: "Running for", value: "12 min" }]);
     const ended = jobFacts(ref({ state: { phase: "ended", state: "completed" } }), job({ status: "done", finishedAt: T0 + 3 * 60_000, activity: "old" }), T0 + 99 * 60_000, undefined, CATALOGUE);
-    expect(ended.map((f) => `${f.label}: ${f.value}`)).toEqual(["Who: Dev", "Model: Sonnet 5.5 (auto)", "Ran for: 3 min"]);
+    expect(ended.map((f) => `${f.label}: ${f.value}`)).toEqual(["Who: Dev", "Model: Sonnet 5.5", "Ran for: 3 min"]);
     const starting = jobFacts(ref({ state: { phase: "starting" } }), job({ status: "queued", startedAt: 0 }), T0, undefined, CATALOGUE);
     expect(starting.map((f) => f.label)).toEqual(["Who", "Model"]);
   });

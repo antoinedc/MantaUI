@@ -58,33 +58,28 @@ import {
   MANTA_BUILTIN_NAMES,
   offeredBuiltinCommands,
   progressAttentionKind,
-  titleCase,
-  providersFromExcludedKeys,
   contextModelLabel,
   isUnknownChannelError,
 } from "./chatUtils";
 import {
+  acceptFileDrag,
   appendPromptHistory,
   makePermissionReplyHandler,
   makeQuestionReplyHandler,
-  mimeToInputMode,
   writePlanSaved,
   readSavedDelegateModel,
   writeSavedDelegateModel,
-  resolveActiveModel,
   resolveAgentMentions,
   splitSendableAttachments,
   type Attachment,
   type ModelSelection,
   type TaskContextValue,
-  type TokenUsage,
 } from "./chatShared";
-import { crossesBoundary, shouldSwitch, boundaryPhrase, BOUNDARY } from "../shared/routingBoundary.mjs";
 import { resolveMaxRunningJobs, takesBoxSlot } from "../shared/jobLimit.mjs";
 // The box-level model catalog, per-session model choice, and agent catalog are
 // subscribed INSIDE useComposerController now. ChatPanel keeps `setSessionChoice`
 // only for the /clear model carry-forward.
-import { readSessionAuto, sessionBoxSelection, setSessionChoice } from "./modelPrefs";
+import { sessionBoxSelection, setSessionChoice } from "./modelPrefs";
 import { copySessionPrefs } from "./handoffCarry";
 import { HANDING_OFF_NOW, PAUSED_WHY, handoffAnnouncement, type HandoffRowState } from "./handoff";
 import { useShallow } from "zustand/react/shallow";
@@ -309,14 +304,6 @@ export function ChatPanel({
     [hasExplorer, sessionId, cwd],
   );
   const configDefaultModel = useStore((s) => s.defaultModel);
-  // BET-1274 10d: the routing preset drives the Auto row's display label; the
-  // value lives on the same store block Settings writes (modelRouting.preset).
-  const routingPreset = useStore((s) => s.modelRouting?.preset);
-  // Optimizer P2.3 (BET-1345): the eco level the last routing decision
-  // reported (trace.target.eco). Drives the Auto-row label ("Eco") — the preset
-  // key itself stays pinned at "balanced" in config; eco is runtime routing
-  // state, never a config change.
-  const [routingEco, setRoutingEco] = useState<number>(0);
   // BET-1347: this conversation's optimizer savings %, for the "↓ N% this
   // conversation" pill next to the usage dial. Fetched once per conversation
   // from the shared summary (bySession.savedPct is a 0..1 fraction); null when
@@ -410,15 +397,6 @@ export function ChatPanel({
   const [shipError, setShipError] = useState<string | null>(null);
   // the box's secret check stopped the push: its warning, until the owner chooses
   const [shipWarning, setShipWarning] = useState<ForgeSecretCheck | null>(null);
-  // BET-1537 (W9): the no-healthy-endpoint verdict's INLINE reset affordance —
-  // the W8 manual reset (clear + bounded probe, result reported) for the
-  // providers behind the verdict's excluded keys. The button renders only
-  // while the verdict's own copy is on the send-error banner, so it can never
-  // attach to a different error; the reset result replaces the banner copy.
-  // (The state lives here; the callback that reads setSendError is defined
-  // right after useSseBus owns that setter.)
-  const [verdictReset, setVerdictReset] = useState<{ message: string; providers: string[] } | null>(null);
-  const [verdictResetBusy, setVerdictResetBusy] = useState(false);
   const [mergeBusy, setMergeBusy] = useState(false);
   const [mergeError, setMergeError] = useState<string | null>(null);
 
@@ -607,9 +585,9 @@ export function ChatPanel({
   // ===== Composer controller =====
   // The ONE reusable composer container — input + prompt history, typeahead,
   // voice, attachments (upload lifecycle / drop / paste / screenshots), model
-  // selection / override / routing / effort / Auto, plan mode, and the trust
+  // selection / override / effort, plan mode, and the trust
   // toggle. This owns the composer's INPUT half; ChatPanel keeps its own
-  // send path (`submit`, below — entangled with routing / optimistic transcript /
+  // send path (`submit`, below — entangled with the optimistic transcript /
   // compaction, none of which is composer state) and reads the controller's
   // returned state (attachments, agent mentions, the resolved model, plan). The
   // controller is constructed HERE, before useSseBus, because it produces the
@@ -649,9 +627,6 @@ export function ChatPanel({
     setVoiceNotes,
     cwd,
     optSavingPct,
-    presetLabel: routingPreset
-      ? `${titleCase(routingPreset)}${routingEco >= 1 ? " · eco" : ""}`
-      : undefined,
     configDefaultModel: agentDefaultModel ?? configDefaultModel,
     canStartNew,
   });
@@ -669,14 +644,9 @@ export function ChatPanel({
     models,
     defaultModel,
     modelOverride,
-    setModelOverride,
-    sessionChoice,
-    autoActive,
+    carriedChoice,
     activeModel,
     selectModel,
-    applyRouted,
-    routedModelRef,
-    pendingAutoUserRef,
     plan,
     planOn,
     setPlanOn,
@@ -793,25 +763,6 @@ export function ChatPanel({
   }, [setFollowing]);
   const scrollToMessage = useCallback((messageId: string, behavior: "smooth" | "auto" = "smooth"): string | null => jumpToMessage(messageId, behavior, false)?.rowId ?? null, [jumpToMessage]);
 
-  // ===== Boundary-routing refs (submit reads these; owned by ChatPanel) =====
-  // The per-session model override, Auto flag, routed pill state, applyRouted,
-  // routedModelRef and pendingAutoUserRef now live in useComposerController
-  // (above) — they are composer state. The refs
-  // BELOW are ChatPanel's OWN routing bookkeeping (boundary detection facts fed
-  // into routingBoundary.mjs); they are NOT composer state and stay here.
-  //
-  // The incumbent provider's health as LAST REPORTED BY THE BOX (routing:choose
-  // returns it). Kept as a ref so crossesBoundary can read whether the
-  // incumbent is still available BEFORE the next routing:choose round trip.
-  const incumbentHealthRef = useRef<boolean>(true);
-  // The agent the PREVIOUS turn ran as — drives the agent-changed boundary.
-  const lastAgentRef = useRef<string | undefined>(undefined);
-  // A compaction completed since the last submit (cache is gone → re-deciding
-  // is free). Latched from the compaction card, cleared on the next turn.
-  const justCompactedRef = useRef(false);
-  // Ref mirror of latestTokens (set below) so submit reads the CURRENT context
-  // size without re-creating the callback on every stream update.
-  const latestTokensRef = useRef<TokenUsage | null>(null);
   // Honesty sync from useSseBus: opencode's OWN agent switches (plan_enter /
   // plan_exit / agent.switched) drive the controller's plan flag so the chip
   // never lies about the agent the next turn will run as. writePlanSaved persists
@@ -835,7 +786,6 @@ export function ChatPanel({
     setPermissions,
     questions,
     setQuestions,
-    stepTokens,
     contextPayload,
     cachePayload,
     todosDismissed,
@@ -891,27 +841,6 @@ export function ChatPanel({
     setPlanOn: syncPlan,
   });
 
-  // BET-1537 (W9): the verdict's inline reset — the W8 manual reset (clear +
-  // bounded probe, result reported) for the providers behind the excluded
-  // keys. Defined AFTER useSseBus so setSendError is in scope.
-  const resetVerdictHealth = useCallback(async () => {
-    const targets = verdictReset?.providers ?? [];
-    if (targets.length === 0 || verdictResetBusy) return;
-    setVerdictResetBusy(true);
-    const results: string[] = [];
-    for (const providerID of targets) {
-      try {
-        const r = await window.api.accountsRetry(providerID);
-        results.push(`${providerID}: ${r?.message ?? (r?.ok ? "reset, probe passed" : "reset failed")}`);
-      } catch (e) {
-        results.push(`${providerID}: ${e instanceof Error ? e.message : "reset failed"}`);
-      }
-    }
-    setVerdictResetBusy(false);
-    setVerdictReset(null);
-    setSendError(`Health reset — ${results.join(" · ")}. Try sending again, or pick a model.`);
-  }, [verdictReset, verdictResetBusy, setSendError]);
-
   // ===== Auto-handoff (spec 2026-10-26-auto-handoff.md) =====
   // Pinned cards, the successor chrome, Previous sessions, the §6.4 pane switch
   // and the §7/§8 draft + composer carry-over all live in the hook; the composer
@@ -921,7 +850,7 @@ export function ChatPanel({
     cwd,
     enabled: !readOnlyView,
     interactive: !jobOwnership,
-    sessionChoice,
+    sessionChoice: carriedChoice,
     setSendError,
     boxRow: handoffBoxRow,
   });
@@ -933,14 +862,14 @@ export function ChatPanel({
     if (news !== null) setHandoffNews(news);
   }, [handoff.row, inputRef, queueCapability]);
   // The model and plan choice follow the conversation into its new session (never over a choice that one already has).
-  const prefsRef = useRef({ sid: sessionId, choice: sessionChoice });
+  const prefsRef = useRef({ sid: sessionId, choice: carriedChoice });
   useLayoutEffect(() => {
     const prev = prefsRef.current;
-    if (prev.sid !== sessionId && !readSessionAuto(sessionId) && !sessionBoxSelection(sessionId)) {
+    if (prev.sid !== sessionId && !sessionBoxSelection(sessionId)) {
       copySessionPrefs(prev.sid, sessionId, prev.choice);
     }
-    prefsRef.current = { sid: sessionId, choice: sessionChoice };
-  }, [sessionId, sessionChoice]);
+    prefsRef.current = { sid: sessionId, choice: carriedChoice };
+  }, [sessionId, carriedChoice]);
   // The nested read-only view of a previous session (and a background job's
   // session) shows history only: no cards, no composer, no session menu.
   const viewOnly = !!jobOwnership || !!readOnlyView;
@@ -1124,14 +1053,6 @@ export function ChatPanel({
   }, [inboxItems, cancelInboxItem]);
   queuePopRef.current = editLastInboxItem;
 
-  // BET-1248: latch a completed compaction into `justCompactedRef` so the
-  // NEXT submit re-evaluates routing at the (now free) compacted boundary. The
-  // compaction card clears itself ~2.5s later; latching keeps the boundary
-  // valid for the next turn regardless of how fast the user reacts.
-  useEffect(() => {
-    if (compactionState?.phase === "done") justCompactedRef.current = true;
-  }, [compactionState]);
-
   // Manual dismiss of the pinned todo card — the user's escape hatch for a
   // stale list that's non-terminal. Mirrors the auto-dismiss path in submit().
   // Stable identity so it doesn't defeat ActiveTodos' React.memo.
@@ -1233,10 +1154,9 @@ export function ChatPanel({
   }, [liveChildStatus]);
   // Compaction clear timer is owned by useSseBus.
 
-  // ChatPanel's own per-session resets (the hooks own theirs): the load error and the routing bookkeeping.
+  // ChatPanel's own per-session reset (the hooks own theirs): the load error.
   useEffect(() => {
     setError(null);
-    incumbentHealthRef.current = true;
   }, [sessionId, cwd]);
   // Per CONVERSATION: a handoff must not wipe a drag in progress, a /help notice or a take still uploading.
   useEffect(() => {
@@ -2066,128 +1986,6 @@ export function ChatPanel({
       return;
     }
 
-    // BET-1248: route the main conversation at boundaries ONLY — never on a
-    // non-Auto session, never mid-exchange (this is submit(), the single send
-    // path reachable from the composer and the queued drain, which goes through
-    // submit too). All the judgement lives in routingBoundary.mjs; this
-    // component supplies facts and applies the answer. A routing failure must
-    // never fail a turn — it falls back to the previous routed model (or the
-    // server default) and sends.
-    let sendModel = modelOverride;
-    if (autoActive && (text || readyAttachments.length > 0)) {
-      const incumbent = routedModelRef.current;
-      const incumbentModel = incumbent
-        ? resolveActiveModel(models, incumbent, null)
-        : null;
-      const ctxTokens = latestTokensRef.current
-        ? (latestTokensRef.current.input ?? 0) +
-          (latestTokensRef.current.cache?.read ?? 0) +
-          (latestTokensRef.current.cache?.write ?? 0)
-        : undefined;
-      // Only what can go inside the message matters to routing; the box names the rest to the agent.
-      const requiredModes = readyAttachments.map((a) => mimeToInputMode(a.mime)).filter((m) => m === "image" || m === "pdf");
-      const currentAgent = planAgent ?? "build";
-      const { crossed, boundary, stillCapable } = crossesBoundary({
-        hasRoutedModel: incumbent != null,
-        agent: currentAgent,
-        previousAgent: lastAgentRef.current,
-        contextTokens: ctxTokens ?? undefined,
-        incumbentContextLimit: incumbentModel?.limit?.context ?? undefined,
-        requiredModalities: requiredModes,
-        incumbentModel,
-        incumbentHealthy: incumbentHealthRef.current,
-        justCompacted: justCompactedRef.current,
-        userRequested: pendingAutoUserRef.current,
-      });
-      justCompactedRef.current = false;
-      pendingAutoUserRef.current = false;
-      lastAgentRef.current = currentAgent;
-      if (crossed) {
-        try {
-          const decision = await window.api.routingChoose({
-            sessionId,
-            directory: cwd ?? "",
-            agent: currentAgent,
-            surface: "main",
-            contextTokens: ctxTokens,
-            needs: {
-              tools: true,
-              image: readyAttachments.some((a) => mimeToInputMode(a.mime) === "image"),
-              pdf: readyAttachments.some((a) => mimeToInputMode(a.mime) === "pdf"),
-            },
-            incumbent,
-            // Optimizer P2.3 (BET-1345): the renderer reports the cached prefix
-            // size it already has (latestTokensRef.cache.read) so the BOX can
-            // price the rewarm cost — all pricing stays server-side.
-            cachedPrefixTokens: latestTokensRef.current?.cache?.read ?? undefined,
-          });
-          // Remember the box's answer about the incumbent for the NEXT turn's
-          // crossesBoundary (so an outage fires a CONSTRAINT boundary even before
-          // this turn switches). Defaults healthy when the box didn't report.
-          incumbentHealthRef.current = decision.incumbentHealthy !== false;
-          // Optimizer P2.3: the decision's eco level feeds the Auto-row label
-          // ("Eco" while the box moves the target tier under pressure).
-          setRoutingEco(decision?.trace?.target?.eco ?? 0);
-          // BET-1535 (S3, review Block 1): the typed health verdict — the router
-          // knows every candidate is dead. The turn must NOT fall through to the
-          // provider default (the very endpoint the verdict refused): refuse the
-          // send with the typed reason. Mirrors the send-failure rollback below
-          // (banner + optimistic row stripped + running cleared). This is the
-          // ONE send-refusing branch, and it covers the queued-drain path too
-          // (the drain re-enters submit()); the catch below — a routing
-          // FAILURE — still never fails a turn.
-          if (decision?.kind === "no-healthy-endpoint") {
-            // BET-1537 (W9, review Block 2): the copy names WHAT was excluded
-            // and WHY (the router's structured per-key states, worded by the
-            // shared labels), and the banner carries the W8 reset affordance
-            // inline — the providers behind the excluded keys.
-            const copy = decision.copy ?? "Auto couldn't pick a healthy model. The turn was not sent; switch off Auto, reset health below, or pick a model to send.";
-            setSendError(copy);
-            setVerdictReset({ message: copy, providers: providersFromExcludedKeys(decision.excluded) });
-            if (opts?.keepDraft) setInput((prev) => underDraft(prev, text));
-            setRunning(false);
-            setMessages((prev) =>
-              prev ? prev.filter((m) => m.info.id !== optimisticUserId) : prev,
-            );
-            return;
-          }
-          const ranked = decision.model
-            ? [decision.model, ...decision.alternatives]
-            : decision.alternatives;
-          // Hysteresis: only move off the incumbent when it genuinely fell out
-          // (didn't survive the router's contention) OR it no longer fits the
-          // turn (a CONSTRAINT boundary made it incapable/unhealthy — force the
-          // switch away regardless of where it ranks). Otherwise keep it.
-          if (
-            decision.model &&
-            shouldSwitch({
-              incumbent,
-              ranked,
-              incumbentStillEligible: decision.incumbentStillEligible !== false,
-              incumbentStillCapable: stillCapable,
-              incumbentHealthy: decision.incumbentHealthy !== false,
-              // Optimizer P2.3: the rewarm hysteresis — server-priced savings vs
-              // the cost of re-warming the winner's cache prefix. Only prevents
-              // a switch; never forces one. freeSwitch (post-compaction) is a
-              // free moment with no prefix to re-warm.
-              savingsPerTurn: decision.savingsPerTurn ?? undefined,
-              rewarmCost: decision.rewarmCost ?? undefined,
-              freeSwitch: boundary === BOUNDARY.COMPACTED,
-            }).switch
-          ) {
-            const reason = decision.reason + (boundary ? ` · ${boundaryPhrase(boundary)}` : "");
-            sendModel = applyRouted(decision.model, reason);
-          }
-        } catch {
-          // Routing failure must never fail a turn — the turn still sends on the
-          // previous routed model (or the server default). But it must not do so
-          // silently: the chip would keep claiming Auto picked a model the router
-          // never chose. Say so on the existing error banner.
-          setSendError("Couldn't pick a model — sent on the default. Auto will try again next turn.");
-        }
-      }
-    }
-
     // An idle send passes through the box's inbox for an instant before its
     // turn starts; it is shown as the optimistic row above, so keep its
     // transient inbox item out of the pending card (see cardItems).
@@ -2199,7 +1997,7 @@ export function ChatPanel({
           sessionId,
           command: cmdName!,
           arguments: slashMatch[2] ?? "",
-          model: sendModel ?? undefined,
+          model: modelOverride ?? undefined,
           agent: planAgent,
           attachments: readyAttachments,
         });
@@ -2212,7 +2010,7 @@ export function ChatPanel({
         const reply = await sendWithRetry(() => window.api.opencodePrompt(
           sessionId,
           text,
-          sendModel ?? undefined,
+          modelOverride ?? undefined,
           readyAttachments,
           resolvedMentions.length > 0 ? resolvedMentions : undefined,
           planAgent,
@@ -2257,7 +2055,7 @@ export function ChatPanel({
     // (clear/fork/compact) are read via their ref mirror below (declared after
     // submit in this file — the established commandsRef pattern) so submit
     // always sees their current value without them re-rotating this callback.
-  }, [input, running, sessionId, cwd, modelOverride, attachments, agentMentions, tmuxSession, windowIndex, plan, autoActive, models, applyRouted, sendWhileBusy, sendBackgroundCommand, canStartNew, runCapability, refreshInbox]);
+  }, [input, running, sessionId, cwd, modelOverride, attachments, agentMentions, tmuxSession, windowIndex, plan, sendWhileBusy, sendBackgroundCommand, canStartNew, runCapability, refreshInbox]);
 
   // Always-current ref to submit — lets the queued-message effect call the
   // latest version without adding submit to the effect's dependency array
@@ -2298,7 +2096,7 @@ export function ChatPanel({
     if (!autoSubmit || autoSubmitted.current) return;
     autoSubmitted.current = true;
     const { text, model, plan, attachments } = autoSubmit;
-    setModelOverride(model ?? null);
+    if (model) selectModel(model);
     // The draft's plan mode rides the same one-shot channel as the model
     // (the new panel can mount before the draft finishes handing off, and its
     // plan state is seeded once from storage at mount — a side-channel write
@@ -2338,7 +2136,7 @@ export function ChatPanel({
       // cleanup, so there is still exactly one submission per autoSubmit value.
       autoSubmitted.current = false;
     };
-  }, [autoSubmit, setModelOverride, setInput, syncPlan, setAttachments]);
+  }, [autoSubmit, selectModel, setInput, syncPlan, setAttachments]);
 
   // BET-795: inbox "Start a session" — seed the composer (setInput) but do NOT
   // submit. One-shot via the same ref guard idiom as autoSubmit. Clearing the
@@ -2517,15 +2315,15 @@ export function ChatPanel({
     [rejectQuestion, setSendError, refreshTaskQuestions],
   );
 
-  // The active model, model-picker callbacks (selectModel / onSelectAuto /
-  // onSelectEffort / undoRouted), the typeahead, the "model not in list" reset,
+  // The active model, model-picker callbacks (selectModel /
+  // onSelectEffort), the typeahead, the "model not in list" reset,
   // and ensureModels ALL live in useComposerController now — they are composer
   // state. `activeModel` is read from the controller
   // (destructured above) for ChatPanel's send-time capability + context checks.
 
   // App-control (BET-840/841): expose this panel's `selectModel` to App so the
   // box's `switch-model` app-control event drives the override through the same
-  // path the picker uses (setModelOverride + setSessionChoice). Re-registers on
+  // path the picker uses. Re-registers on
   // session change; unregisters on unmount so a closed panel can't be reached.
   useEffect(() => {
     registerModelControl?.(sessionId, selectModel);
@@ -2606,7 +2404,7 @@ export function ChatPanel({
       setSendError(null);
       try {
         const cleared = await window.api.agentsClearChat({ slug: agentChat.slug, fromSessionId: sessionId });
-        setSessionChoice(cleared.sessionId, sessionChoice);
+        setSessionChoice(cleared.sessionId, carriedChoice);
         await refresh();
       } catch (e) {
         setSendError(String((e as Error)?.message ?? e));
@@ -2629,9 +2427,9 @@ export function ChatPanel({
         title: "",
       });
       // /clear carries the session's model choice forward so the user doesn't
-      // re-pick after every clear (including Auto); plan mode state on top.
+      // re-pick after every clear; plan mode state on top.
       if (cleared?.newSessionId) {
-        setSessionChoice(cleared.newSessionId, sessionChoice);
+        setSessionChoice(cleared.newSessionId, carriedChoice);
         if (planOn) {
           writePlanSaved(cleared.newSessionId, true);
         }
@@ -2640,7 +2438,7 @@ export function ChatPanel({
     } catch (e) {
       setSendError(String((e as Error)?.message ?? e));
     }
-  }, [agentChat, canStartNew, sessionId, tmuxSession, windowIndex, cwd, planOn, refresh, sessionChoice]);
+  }, [agentChat, canStartNew, sessionId, tmuxSession, windowIndex, cwd, planOn, refresh, carriedChoice]);
 
   // Current-value ref mirrors for `submit` — declared AFTER submit in this file
   // (the established commandsRef pattern), so submit reads these instead of
@@ -2879,21 +2677,18 @@ export function ChatPanel({
   // already suppresses default drag/drop on the window so the renderer
   // doesn't navigate to file:// — we only handle the panel-local case.
   const onPanelDragEnter = useCallback((e: React.DragEvent) => {
-    if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-    e.preventDefault();
+    if (!acceptFileDrag(e)) return;
     // Paused: nothing can be attached, so no "Drop to attach".
     if (pausedRef.current) return;
     dragDepth.current++;
     setDragHover(true);
   }, []);
   const onPanelDragOver = useCallback((e: React.DragEvent) => {
-    if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-    e.preventDefault();
+    if (!acceptFileDrag(e)) return;
     e.dataTransfer.dropEffect = pausedRef.current ? "none" : "copy";
   }, []);
   const onPanelDragLeave = useCallback((e: React.DragEvent) => {
-    if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-    e.preventDefault();
+    if (!acceptFileDrag(e)) return;
     // Nested-element crossing: only clear once the depth unwinds to zero
     // (leaving the panel, not crossing into a child).
     dragDepth.current = Math.max(0, dragDepth.current - 1);
@@ -2953,56 +2748,6 @@ export function ChatPanel({
       [forkSession],
     ),
   });
-
-  // The composer's model-name pill (`modelLabel`, derived from the last
-  // assistant message's modelID) is computed inside useComposerController now.
-
-  // Latest assistant message's token usage — drives the running indicator's
-  // `↑ N tokens · X% ctx` readout. Updates live as message parts stream in
-  // (the refetch on message.part.updated reads fresh tokens from opencode).
-  // session.next.step.ended (item 2) feeds stepTokens on every step boundary
-  // and we prefer it here so the footer reflects the latest snapshot without
-  // waiting for a re-fetch cycle.
-  //
-  // **GOTCHA — fall through "empty" tokens.** A freshly-streaming assistant
-  // message has `tokens` either absent or all-zeros until the first step
-  // boundary lands. The naive "first assistant from the tail" loop returned
-  // that empty object, which made `ctxTokens === 0` and hid the context bar
-  // for the entire streaming turn — the bar only re-appeared after the
-  // step.ended event arrived (sometimes minutes later, after a long tool
-  // call). Skip empty entries and keep walking back to the PRIOR turn's
-  // tokens so the bar shows the last known good value during streaming.
-  const latestTokens = useMemo<TokenUsage | null>(() => {
-    if (stepTokens) {
-      return {
-        input: stepTokens.input,
-        output: stepTokens.output,
-        reasoning: stepTokens.reasoning,
-        cache: stepTokens.cache,
-      };
-    }
-    if (!messages) return null;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const info = messages[i].info;
-      if (info.role !== "assistant") continue;
-      // `tokens` is declared on OpencodeMessageInfo (BET-733/L10) — shape
-      // matches AssistantMessage.tokens from the OpenAPI doc.
-      const t = info.tokens;
-      if (!t) continue;
-      const totalInput =
-        (t.input ?? 0) + (t.cache?.read ?? 0) + (t.cache?.write ?? 0);
-      if (totalInput <= 0) continue;
-      return t;
-    }
-    return null;
-  }, [messages, stepTokens]);
-
-  // BET-1248: mirror latestTokens into a ref so submit's boundary routing reads
-  // the CURRENT context size (it can't take latestTokens as a dep — it is
-  // declared after submit — and a stale closure would miss context-outgrown).
-  useEffect(() => {
-    latestTokensRef.current = latestTokens;
-  }, [latestTokens]);
 
   // ===== Stale prompt-cache + context window (WS11 D2) =====
   //
@@ -3659,19 +3404,6 @@ export function ChatPanel({
     if (sendError) list.push(amb("send-error",
       <div className="shrink-0 mx-4 mb-1 px-2 py-1 text-meta text-danger bg-danger-bg border border-danger/30 rounded-xs break-words flex items-start gap-2">
         <span className="flex-1">⚠ {sendError}</span>
-        {/* BET-1537 (W9): the no-healthy-endpoint verdict's inline reset —
-            the W8 manual reset per affected provider, result reported here. */}
-        {verdictReset && sendError === verdictReset.message && verdictReset.providers.length > 0 && (
-          <button
-            onClick={() => void resetVerdictHealth()}
-            disabled={verdictResetBusy}
-            className="text-danger hover:text-danger underline leading-none px-1 whitespace-nowrap"
-            title="Reset health and run one bounded probe per affected provider"
-            data-testid="verdict-reset-health"
-          >
-            {verdictResetBusy ? "Resetting…" : "Reset health"}
-          </button>
-        )}
         {authReconnect && (
           <button onClick={openAuthReconnect} className="text-danger hover:text-danger underline leading-none px-1" title={`Open Accounts to reconnect ${authReconnect}`}>
             Reconnect
@@ -3758,7 +3490,7 @@ export function ChatPanel({
         </div>));
     }
     return list;
-  }, [viewOnly, handingOff, permissions, pendingApproval, approvalError, decideApproval, retryInfo, compactionState, compactionNotice, sendError, authReconnect, verdictReset, verdictResetBusy, resetVerdictHealth, running, cardItems, inboxBusyIds, inboxActionsEnabled, inboxGateNote, sendInboxNow, waitInboxItem, cancelInboxRow, editLastInboxItem, openPanel, schedules, scheduleError, setConvertJob, secretError, secrets, webhooks, webhookError, closePanel, setSchedules, refreshSchedules, setScheduleError, setSendError, setPendingApproval, setSecrets, refreshSecrets, setSecretError, setWebhooks, refreshWebhooks, setWebhookError, sessionId, replyPermission, shipProposal, shipBusy, shipError, liveProgress]);
+  }, [viewOnly, handingOff, permissions, pendingApproval, approvalError, decideApproval, retryInfo, compactionState, compactionNotice, sendError, authReconnect, running, cardItems, inboxBusyIds, inboxActionsEnabled, inboxGateNote, sendInboxNow, waitInboxItem, cancelInboxRow, editLastInboxItem, openPanel, schedules, scheduleError, setConvertJob, secretError, secrets, webhooks, webhookError, closePanel, setSchedules, refreshSchedules, setScheduleError, setSendError, setPendingApproval, setSecrets, refreshSecrets, setSecretError, setWebhooks, refreshWebhooks, setWebhookError, sessionId, replyPermission, shipProposal, shipBusy, shipError, liveProgress]);
 
 
   // Previous sessions (spec §9): the chosen older session shown read-only in THIS
@@ -4065,7 +3797,7 @@ export function ChatPanel({
         agentChat={!!agentChat}
         webhookCount={webhooks.length}
         // The send transport is ChatPanel's own — its `submit` is entangled with
-        // routing / optimistic transcript / compaction and is NOT composer state,
+        // the optimistic transcript / compaction and is NOT composer state,
         // so it is spread on top of the controller's ready-to-render bundle. The
         // pop-last gesture (onQueuePop) is already wired in the controller
         // config to ChatPanel's pending-message inbox via queuePopRef.

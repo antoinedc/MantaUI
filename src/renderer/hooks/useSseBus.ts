@@ -15,7 +15,7 @@
 // This hook owns:
 //   - The frame subscription (window.api.onStreamEvent)
 //   - The frame handler that routes frames to state setters
-//   - All event-driven state: running, permissions, questions, stepTokens,
+//   - All event-driven state: running, permissions, questions,
 //     compactionState, liveTodos, todosDismissed, retryInfo, finishByMessageId,
 //     commandByMessageId, sendError, inboxItems
 // Dependencies injected via params:
@@ -25,7 +25,6 @@
 //   - setSendError (owned by this hook)
 //   - permissions, setPermissions (owned by this hook)
 //   - questions, setQuestions (owned by this hook)
-//   - stepTokens, setStepTokens (owned by this hook)
 //   - compactionState, setCompactionState (owned by this hook)
 //   - liveTodos, setLiveTodos (owned by this hook)
 //   - todosDismissed, setTodosDismissed (owned by this hook)
@@ -66,7 +65,6 @@ import type {
   StreamToolRunsPayload,
   StreamToolBoundaryPayload,
   StreamSessionErrorPayload,
-  StreamStepEndedPayload,
   StreamContextPayload,
   StreamCachePayload,
   StreamTodosPayload,
@@ -78,13 +76,11 @@ import type {
 import {
   collectChildSessionIds,
   hydrateQuestion,
-  stepTokensFromFrame,
   fetchTranscriptWithRetry,
   authProviderSeatId,
 } from "../chatUtils";
 import { openAccountsSettings } from "../accountsData";
 import { createInboxTracker, type InboxTracker } from "../inboxState";
-import type { TokenUsage } from "../chatShared";
 import { useStore } from "../store";
 import { singleFlight } from "../singleFlight";
 import { ingestRunFrame, opencodeMessagesTracked } from "../runEpoch";
@@ -152,8 +148,6 @@ export type SseBus = {
   // `opencode:context` / `opencode:cache` on open and replaced by every frame.
   contextPayload: StreamContextPayload | null;
   cachePayload: StreamCachePayload | null;
-  stepTokens: (TokenUsage & { cost: number }) | null;
-  setStepTokens: React.Dispatch<React.SetStateAction<(TokenUsage & { cost: number }) | null>>;
   compactionState: CompactionState | null;
   setCompactionState: React.Dispatch<React.SetStateAction<CompactionState | null>>;
   // BET-1347: the box compacted this conversation in the background — a
@@ -270,7 +264,6 @@ export function useSseBus(params: {
   // against the CURRENT session's setter, not the one captured at mount.
   const setPlanOnRef = useRef(setPlanOn);
   setPlanOnRef.current = setPlanOn;
-  const [stepTokens, setStepTokens] = useState<(TokenUsage & { cost: number }) | null>(null);
   const [contextPayload, setContextPayload] = useState<StreamContextPayload | null>(null);
   const [cachePayload, setCachePayload] = useState<StreamCachePayload | null>(null);
   // Seed both from the box on open (an idle session has no frame coming); a frame
@@ -354,7 +347,6 @@ export function useSseBus(params: {
     setAuthReconnectState(null);
     setPermissions([]);
     setQuestions([]);
-    setStepTokens(null);
     setContextPayload(null);
     setCachePayload(null);
     setCompactionState(null);
@@ -743,13 +735,6 @@ export function useSseBus(params: {
           setCachePayload(ev.payload as StreamCachePayload);
           return;
         }
-        case "stepEnded": {
-          // Step boundary: refresh the live token snapshot so the context pill
-          // updates between tool calls.
-          const t = stepTokensFromFrame(ev.payload as StreamStepEndedPayload);
-          if (t) setStepTokens(t);
-          return;
-        }
         case "planMode": {
           // Plan-mode honesty (BET-949): opencode switches its agent locally on
           // plan_enter/plan_exit, so mirror it or the chip lies. The box
@@ -905,8 +890,6 @@ export function useSseBus(params: {
     setQuestions,
     contextPayload,
     cachePayload,
-    stepTokens,
-    setStepTokens,
     compactionState,
     setCompactionState,
     compactionNotice,

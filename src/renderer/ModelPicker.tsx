@@ -49,36 +49,12 @@ export function ModelPicker({
   onOpen,
   onSelect,
   labelOverride = null,
-  // BET-1247: when the session's model choice is `auto` (the three-state
-  // choice BET-1245), the chip MUST say so and, once the router has resolved a
-  // model (a turn has run and `modelOverride` carries the routed pick), which
-  // model Auto chose. Until a model is resolved there is nothing to claim.
-  auto = false,
-  // BET-1248: the latest boundary-routing reason — forwarded to ModelMenu's
-  // Auto row sub-line once a decision has resolved.
-  autoReason = null,
-  // BET-1248: the user re-picking Auto — when provided the ModelMenu's Auto
-  // row is rendered (a control can NEVER be present without a handler).
-  onSelectAuto,
-  // BET-1222: when the router chose this session's model, the composer pill
-  // explains WHY (reason) and offers one-click undo to the incumbent model.
-  // `routed` is pure display state; the undo action itself (set override back
-  // to the incumbent, clear the routed state, surface failures) is supplied by
-  // the caller via `onRoutedUndone` so it routes through the SAME error/toast
-  // mechanism the picker's own selects use — no second persistence path.
-  routed = null,
-  onRoutedUndone,
   // BET-1274 10c: effort (variant) + the ⚡ fast toggle call THIS, not
-  // `onSelect` — writing a variant never changes the ModelChoice kind and
-  // never turns Auto off.
+  // `onSelect`.
   onSelectEffort,
-  // BET-1274 10d: the routing preset's display label ("Balanced"), threaded to
-  // the Auto row's sub-line so Auto can name the user's balance setting.
-  presetLabel,
   // A setting that may only be given some models (an agent's: the approved list). Omitted = the box's picker list.
   allowed,
   optInModels,
-  hideDefaultRow,
   modelTitle = "Pick model for next prompt",
   hideUnresolvedEffort = false,
 }: {
@@ -98,9 +74,7 @@ export function ModelPicker({
   optInModels?: string[];
   /** The "providerID/modelID" keys that may be picked; the ⚡ twin needs to be one of them too. */
   allowed?: ReadonlyArray<string>;
-  /** No "Server default" row in the menu. */
-  hideDefaultRow?: boolean;
-  /** No effort segment when the catalogue has loaded and there is no model to take one from (Auto): nothing is coming. */
+  /** No effort segment when the catalogue has loaded and there is no model to take one from : nothing is coming. */
   hideUnresolvedEffort?: boolean;
   /** The model segment's tooltip. */
   modelTitle?: string;
@@ -109,27 +83,12 @@ export function ModelPicker({
   onOptInModel?: (key: string) => void;
   onOpen: () => void;
   onSelect: (m: ModelSelection | null) => void;
-  // BET-1274 10c: kind-preserving effort/fast selection (see above).
+  // BET-1274 10c: effort/fast selection (see above).
   onSelectEffort: (m: ModelSelection) => void;
-  // BET-1274 10d: the routing preset's display label for the Auto row.
-  presetLabel?: string;
   // Welcome-screen helper for the model button label: shown unconditionally,
-  // highest precedence — lets a caller display "Auto" until the user first
-  // picks a model. A no-op for callers that don't pass it (ChatPanel).
+  // lets a caller show a shorter name.
+  // A no-op for callers that don't pass it (ChatPanel).
   labelOverride?: string | null;
-  // BET-1247: session model choice is `auto` (see above).
-  auto?: boolean;
-  // BET-1248: the latest boundary-routing reason for the Auto row.
-  autoReason?: string | null;
-  // BET-1248: the user re-picking Auto (render the Auto row).
-  onSelectAuto?: () => void;
-  // BET-1222/BET-1274 routed state (see above). `incumbent` null = a first turn
-  // with nothing to undo (the pill renders the reason only).
-  routed?: {
-    reason: string;
-    incumbent: { providerID: string; modelID: string } | null;
-  } | null;
-  onRoutedUndone?: () => void;
 }) {
   const [modelOpen, setModelOpen] = useState(false);
   const [variantOpen, setVariantOpen] = useState(false);
@@ -167,17 +126,14 @@ export function ModelPicker({
 
   // Resolve the active model object (for the friendly name + variant list).
   // Shared resolution path with ChatPanel (BET-415 duplication gate).
-  // Under Auto, the resolved model is the one the router CHOSE (it is applied
-  // to `modelOverride` the moment a turn runs), never the server default —
-  // falling back to the default would claim "Auto · <default>" for a model Auto
-  // had not actually picked. So under Auto we resolve from the override only.
   const activeModel = useMemo<OpencodeModel | null>(
-    () =>
-      auto
-        ? resolveActiveModel(models, modelOverride, null)
-        : resolveActiveModel(models, modelOverride, defaultModel),
-    [models, modelOverride, defaultModel, auto],
+    () => resolveActiveModel(models, modelOverride, defaultModel),
+    [models, modelOverride, defaultModel],
   );
+  // A chosen model the box no longer lists keeps its name and says so: it is what would be sent. An empty list is an
+  // unreadable catalogue, not a removed model.
+  const unavailable =
+    modelOverride != null && models != null && models.length > 0 && (activeModel == null || activeModel.enabled === false);
 
   const variants = activeModel?.variants ?? [];
   const activeVariantId = modelOverride?.variant ?? undefined;
@@ -188,8 +144,7 @@ export function ModelPicker({
   // active model exposes no variant list the right segment is simply
   // non-interactive (nothing to select).
   const effortDisabled = variants.length === 0;
-  // BET-1274 10g: no resolved model yet (catalog in flight, OR Auto before its
-  // first turn resolved a model) ⇒ the right segment must not claim a value.
+  // BET-1274 10g: no resolved model yet (catalog in flight) ⇒ the right segment must not claim a value.
   // "High" is the design's default only for a RESOLVED model that has no
   // variant list; with no model at all the effort side says "not yet", reusing
   // the loading treatment rather than inventing a third state.
@@ -202,15 +157,10 @@ export function ModelPicker({
       ? "Default"
       : "High";
 
-  // Friendly display name for the model button: the caller's labelOverride
-  // (highest precedence), else the resolved active model name, else the
-  // modelLabel prop, else the "opencode" stub.
-  // Under Auto this is replaced entirely: "Auto" until the router has resolved
-  // a model, then "Auto · <model>" so the chip never hides who is answering.
-  const modelDisplayName = auto
-    ? activeModel
-      ? `Auto · ${activeModel.name}`
-      : "Auto"
+  // Friendly display name for the model button: an unavailable choice by name with its state, else the caller's
+  // labelOverride, else the resolved active model name, else the modelLabel prop, else the "opencode" stub.
+  const modelDisplayName = unavailable
+    ? `${activeModel?.name ?? modelOverride.modelID} · unavailable`
     : labelOverride ?? activeModel?.name ?? modelLabel ?? "opencode";
 
   // ⚡ fast-mode toggle — the third segment. Flipping it swaps the active model
@@ -234,13 +184,11 @@ export function ModelPicker({
   // resolved. Placeholder bars say "not yet" instead.
   const loading = models === null;
 
-  // Native title on the left segment. Under Auto with a resolved model, name
-  // the full resolved model + provider so hovering answers "what exactly is
-  // this". Otherwise today's copy stands.
+  // Native title on the left segment.
   const leftTitle = loading
     ? LOADING_TITLE
-    : auto && activeModel
-      ? `Auto · ${activeModel.name} (${activeModel.providerID})`
+    : unavailable
+      ? `${modelOverride.providerID}/${modelOverride.modelID} isn't available. Pick another model.`
       : modelTitle;
 
   return (
@@ -260,16 +208,14 @@ export function ModelPicker({
             <span className="flex items-center gap-1 truncate">
               <Sparkles size={13} aria-hidden="true" className="shrink-0 text-accent" />
               <span className="truncate max-w-[140px]">
-                {routed ? "◆ " : ""}
                 {modelDisplayName}
-                {routed ? " · routed" : ""}
               </span>
               <ChevronDown size={13} aria-hidden="true" className="shrink-0 text-text-faint" />
             </span>
           )
         }
         right={
-          hideUnresolvedEffort && !loading && rightUnresolved ? undefined : rightUnresolved ? (
+          (hideUnresolvedEffort || unavailable) && !loading && rightUnresolved ? undefined : rightUnresolved ? (
             <span className="flex items-center gap-1">
               <SkeletonBar width={30} />
               <ChevronDown size={13} aria-hidden="true" className="shrink-0 text-text-quiet" />
@@ -331,7 +277,6 @@ export function ModelPicker({
         extraPressed={fast.on}
         extraDisabled={!fast.available}
         rightAccent
-        leftAccent={Boolean(routed) || auto}
         popup
         leftHook="manta-model-picker-btn"
         rightHook="manta-effort-picker-btn"
@@ -346,27 +291,6 @@ export function ModelPicker({
               : "Pick effort / variant"
         }
       />
-
-      {/* Routed pill — the honesty mechanism (BET-1222). When the router set
-          this session's model, show WHY and, when there is a model it moved
-          away from, a one-click undo back to it. The reason renders whenever
-          `routed` is set (including a first turn with no incumbent — nothing
-          to undo, so no undo action); the undo button renders only when an
-          incumbent exists (BET-1274 10e). */}
-      {routed && !loading && (
-        <span className="flex items-center gap-2 flex-wrap">
-          <span className="text-meta text-text-faint">{routed.reason}</span>
-          {routed.incumbent && (
-            <button
-              type="button"
-              onClick={onRoutedUndone}
-              className="font-mono text-meta rounded-full border border-border bg-raised px-3 py-1 text-text-muted hover:bg-fill-hover"
-            >
-              undo · keep {routed.incumbent.providerID}/{routed.incumbent.modelID} here
-            </button>
-          )}
-        </span>
-      )}
 
       {/* Model dropdown — renders through the specced Dropdown + MenuOption
           surface (ModelMenu: search strip, pinned server-default header,
@@ -386,11 +310,6 @@ export function ModelPicker({
           defaultModel={defaultModel}
           onSelect={onSelect}
           onClose={() => setModelOpen(false)}
-          autoActive={auto}
-          onSelectAuto={onSelectAuto}
-          autoReason={autoReason ?? undefined}
-          presetLabel={presetLabel}
-          hideDefaultRow={hideDefaultRow}
         />
       )}
 

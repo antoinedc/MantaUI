@@ -215,7 +215,7 @@ describe("status lines replace the run cards ", () => {
     expect([...taskPanel().querySelectorAll(".wm-acts button")].map((b) => b.firstChild!.textContent)).toEqual(["Show where it started"]);
   });
 
-  it("a run the box lists under no task opens the job's panel: its title, state, agent, the model with '(auto)' when Auto chose it, how long, and Open session", async () => {
+  it("a run the box lists under no task opens the job's panel: its title, state, agent, the model, how long, and Open session", async () => {
     const mock = await installWork({ ...noTask(), opencodeModels: () => Promise.resolve(MODELS) });
     await openAsProject("envie");
     mountWith();
@@ -226,7 +226,7 @@ describe("status lines replace the run cards ", () => {
     expect(p.hasAttribute("open")).toBe(true);
     expect(p.querySelector("h1")!.textContent).toBe("Fix the table");
     expect(p.querySelector(".wm-pill")!.textContent).toBe("Running");
-    expect(facts(p)).toEqual(["WhoDev", "ModelSonnet 5.5 (auto)", expect.stringMatching(/^Running for/)]);
+    expect(facts(p)).toEqual(["WhoDev", "ModelSonnet 5.5", expect.stringMatching(/^Running for/)]);
     press(p.querySelector<HTMLElement>(".wm-acts button")!);
     await h!.flush();
     expect(mock.api.calls.delegateOpenSession).toEqual([[{ jobId: "1a2b3c4d" }]]);
@@ -372,7 +372,7 @@ describe("a finished task is a status line ", () => {
     await pressChip();
     const p = jobPanel();
     expect(p.querySelector(".wm-pill")!.textContent).toBe("Done");
-    expect(facts(p)).toEqual(["WhoDev", "ModelSonnet 5.5 (auto)", "Ran for1 min"]);
+    expect(facts(p)).toEqual(["WhoDev", "ModelSonnet 5.5", "Ran for1 min"]);
     expect(p.querySelector('[data-testid="background-result-text"]')!.textContent).toContain("The table now keeps its header row.");
     expect([...p.querySelectorAll(".wm-run-note")].map((n) => n.textContent)).toEqual(["Told you: ran npm test", "Blocked: fly deploy (needs your go-ahead)"]);
     expect(p.querySelector(".wm-acts button")!.firstChild!.textContent).toBe("Open Dev’s session");

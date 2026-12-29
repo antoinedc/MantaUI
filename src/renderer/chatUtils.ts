@@ -685,27 +685,6 @@ export function canSubmitQuestion(
 // the small pure pieces of that mapping, kept here so they are unit-tested.
 
 /**
- * `stepEnded` frame -> the live `stepTokens` snapshot, or null when the frame
- * carried no usage. The box reports all zeros for a `session.next.step.ended`
- * that had none; the raw handler it replaces ignored such an event, so a
- * zero snapshot must not overwrite the transcript-derived context size.
- */
-export function stepTokensFromFrame(p: {
-  tokens?: { input?: number; output?: number; reasoning?: number; cache?: { read?: number; write?: number } };
-  cost?: number;
-}): { input: number; output: number; reasoning: number; cache: { read: number; write: number }; cost: number } | null {
-  const t = p?.tokens;
-  if (!t) return null;
-  const input = t.input ?? 0;
-  const output = t.output ?? 0;
-  const reasoning = t.reasoning ?? 0;
-  const read = t.cache?.read ?? 0;
-  const write = t.cache?.write ?? 0;
-  if (input + output + reasoning + read + write <= 0) return null;
-  return { input, output, reasoning, cache: { read, write }, cost: p.cost ?? 0 };
-}
-
-/**
  * The sidebar's reading of the interpreted stream (App.tsx): per-session running
  * dot, child → parent links and the question/permission attention badge. Pure
  * apart from the injected store actions + timers, so it is unit-tested.
@@ -4137,29 +4116,6 @@ export function releaseUserScrollIntent(intent: UserScrollIntent, now: number): 
   if (intent.pointerScrolled) intent.lastInputAt = now;
   intent.pointerDown = false;
   intent.pointerScrolled = false;
-}
-
-/** The distinct provider ids behind the verdict's excluded endpoint keys —
- *  the providers the banner's inline reset covers. */
-export function providersFromExcludedKeys(excluded: string[] | undefined | null): string[] {
-  const out: string[] = [];
-  for (const key of Array.isArray(excluded) ? excluded : []) {
-    if (typeof key !== "string" || !key.includes("/")) continue;
-    const providerID = key.split("/")[0];
-    if (providerID && !out.includes(providerID)) out.push(providerID);
-  }
-  return out;
-}
-
-/** Whether a session's saved model should be cleared because the catalog
- *  lacks it. An EMPTY catalog never clears: it means the list couldn't be read
- *  (or nothing is connected), not that the user's model was removed. */
-export function shouldClearMissingModel(
-  models: ReadonlyArray<{ providerID: string; id: string }> | null | undefined,
-  sel: { providerID: string; modelID: string } | null | undefined,
-): boolean {
-  if (!models || models.length === 0 || !sel) return false;
-  return !models.some((m) => m.providerID === sel.providerID && m.id === sel.modelID);
 }
 
 // ===== Session catch-up (spec 2026-10-30-session-catch-up) =====

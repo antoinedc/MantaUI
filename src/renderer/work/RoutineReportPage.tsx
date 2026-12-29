@@ -198,7 +198,7 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
   const memory = memoryLine(run);
   const replaces = replacesRefs(run);
   const report = run.report;
-  const meta = runLine(run, now, modelText(run.model, run.modelAuto, catalogue));
+  const meta = runLine(run, now, modelText(run.model, catalogue));
   const items = sortedItems(report?.items);
   // the pages the run delivered, in the card after the summary: the same inline HTML component as a chat snippet (cap, Show all, ⤢), its header saying when the run made it ("numbers as of 09:02")
   const runPages = (

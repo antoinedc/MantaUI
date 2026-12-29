@@ -21,7 +21,7 @@ export function editableFields(info: Pick<AgentInfo, "role">): ReadonlyArray<Edi
 export const lockedNote = (name: string): string =>
   `${name} is built into Manta, so its name, handle, wording and how it works change only through Manta: ask in any chat. Those changes always wait for your click.`;
 
-/** What a field shows now: an empty routing line or Auto is "". */
+/** What a field shows now: an empty routing line or a missing model is "". */
 export function fieldValue(info: AgentInfo, field: EditableField): string {
   switch (field) {
     case "name":
@@ -41,10 +41,10 @@ export function fieldValue(info: AgentInfo, field: EditableField): string {
   }
 }
 
-/** What goes to the box: trimmed text; an empty routing line or Auto is null (cleared). */
+/** What goes to the box: trimmed text; an empty routing line or effort is null (cleared). */
 export function toWire(field: EditableField, draft: string): string | null {
   const t = draft.trim();
-  if (t === "" && (field === "useWhen" || field === "notFor" || field === "model" || field === "effort")) return null;
+  if (t === "" && (field === "useWhen" || field === "notFor" || field === "effort")) return null;
   return t;
 }
 
