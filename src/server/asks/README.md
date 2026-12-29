@@ -70,7 +70,8 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   being read. That message is posted as a task's result is: no app shows it, and what its reply launches is tied to no line (`ties.mjs`).
   A pick-up into a main conversation names its lines in its metadata, and a line the checker sent back for a missing card goes in a
   message of its own, so a card asked in that reply has one certain line.
-  It leaves out a line with work, a question card or a prompt on its way, counts each try in the transaction that queues it, and
+  It leaves out a line with work, a question card or a prompt on its way, and a line a main conversation leads while that conversation
+  (handed-off parts included) has an open card tied to no line (the "nothing has started" note leaves that one out too). It counts each try in the transaction that queues it, and
   hands a line whose conversation is gone to the user. The sweep is its safety net: an open line with no `needs` and no wait still due, after
   two hours without movement, then two hours later; 15 minutes after the second try it shows under Needs you ("Manta couldn't get this
   going"). A wait without `until` is looked at after 7 days. Tries start again only when the user writes about the line, a run is tied to it

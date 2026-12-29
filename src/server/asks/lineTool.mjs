@@ -154,11 +154,11 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
       .flatMap((p) => store.openAsks(p, -1))
       .filter((a) => !a.work_session && !a.now_text && !isExplained(a, now()) && !store.linksOfAsk(a.id).some((l) => l.kind === "run"))
       .sort((a, b) => b.updated_at - a.updated_at);
-    // An open card says why nothing moves, and `needs` is refused beside it.
+    // An open card says why nothing moves, its own or one of this conversation's that no line holds.
     const idle = [];
     for (const a of quiet) {
       if (idle.length >= NOTE_MAX) break;
-      if (!(await questions.openCards(a.id)).length) idle.push(a);
+      if (!(await questions.openCards(a.id)).length && !(await work.looseCard(a.home_session))) idle.push(a);
     }
     return lineNoteText({ unfiled, idle, withProject: caller.own });
   }

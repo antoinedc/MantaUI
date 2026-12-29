@@ -581,6 +581,17 @@ export function createAskWork({
   const openLines = async () => (await lineProjects()).flatMap((p) => store.openAsks(p, -1));
   const openWithConversation = async () => (await openLines()).filter((a) => a.work_session);
 
+  /**
+   * Does the main conversation behind `sid` have an open question card that no line holds? It may be about any line led there, so none of
+   * them is picked up meanwhile. Never a reason to tie it.
+   */
+  async function looseCard(sid) {
+    for (const s of parts(live(mainOf(sid)))) {
+      for (const l of store.unfilled(s)) if (l.kind === "card" && (await card(l.ref))?.state === "open") return true;
+    }
+    return false;
+  }
+
   /** Is something going on with the line, or already on its way to its conversation? */
   async function busy(a, jobs) {
     if (outbox().some((e) => e.lines?.includes(a.id) || (!isPost(e) && store.survivor(e.ask).id === a.id))) return true;
@@ -589,7 +600,7 @@ export function createAskWork({
     if (mine.some((j) => RUN_LIVE.has(j.status) || j.status === "paused")) return true;
     for (const l of links) if (l.kind === "card" && (await card(l.ref))?.state === "open") return true;
     if (held().has(a.id)) return true; // a question on one of its work items
-    if (!a.work_session) return false;
+    if (!a.work_session) return looseCard(a.home_session);
     const work = live(a.work_session);
     // (between turns it may wait for a command of its own; what couldn't be read is left to the next sweep)
     return (await isRunning(work)) || (await inBackground(work)) !== false;
@@ -724,6 +735,6 @@ export function createAskWork({
   // notes.mjs keeps its notes in this outbox. No transaction of its own here: the caller's, or the one statement.
   const outboxOf = { list: outbox, add: enqueue, patch: write, newId: mintPromptId };
 
-  return { outbox: outboxOf, start, tell, finish, merge, split, plans, pump, sent, named, mainOf, pickUp, sweep, finishes, workSessions, family, askOfSession: (sid) => askOfSession(store, thread, sid),
+  return { outbox: outboxOf, start, tell, finish, merge, split, plans, pump, sent, named, mainOf, looseCard, pickUp, sweep, finishes, workSessions, family, askOfSession: (sid) => askOfSession(store, thread, sid),
     sideChatOf: (sid) => sideChatOf(store, thread, sid), noteCleared: (from, to) => noteCleared(store, thread, from, to) };
 }

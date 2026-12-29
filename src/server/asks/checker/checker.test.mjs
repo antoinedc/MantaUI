@@ -401,6 +401,38 @@ test("its second try goes alone too", async (t) => {
   assert.equal(w.asks.link("card", "q1").ask_id, line);
 });
 
+test("a card that two named lines leave tied to neither holds both until it is answered", async (t) => {
+  const w = checked(t);
+  const lines = [w.line("Gift cards"), w.line("Order emails")];
+  w.session("ses_main").records.push({ type: "idle", time: { created: Date.now() } });
+  w.answer = nobody("other");
+  await hoursLater(w, 2.1);
+  assert.equal(w.pickUps().length, 1);
+  for (const id of lines) assert.ok(w.pickUps()[0].text.includes(id), id);
+  await asksCard(w);
+  w.session("ses_main").records.push({ type: "idle", time: { created: Date.now() } });
+  await hoursLater(w, 2.1);
+  await hoursLater(w, 2.1);
+  assert.equal(w.asks.link("card", "q1").ask_id, "");
+  assert.equal(w.pickUps().length, 1);
+  assert.deepEqual(lines.map((id) => w.row(id).gave_up), [null, null]);
+
+  w.cards.q1 = { ...w.cards.q1, state: "answered" };
+  await hoursLater(w, 2.1);
+  assert.equal(w.pickUps().length, 2);
+  for (const id of lines) assert.ok(w.pickUps()[1].text.includes(id), id);
+});
+
+test("an unlinked card of another main conversation holds nothing here", async (t) => {
+  const w = checked(t);
+  w.line();
+  w.cards.q9 = { state: "open", questions: [{ question: "Which sender?" }] };
+  w.asks.putLink({ kind: "card", ref: "q9", askId: "", fromSession: "ses_other", how: "none", at: Date.now() });
+  w.ahead = 2.1 * HOUR;
+  await w.side.work.sweep();
+  assert.equal(w.pickUps().length, 1);
+});
+
 const waitFor = (w, line, { ref = null, until = null }) =>
   w.asks.update(line, { wait_text: "Something else", wait_ref: ref, wait_until: until, wait_at: Date.now() });
 

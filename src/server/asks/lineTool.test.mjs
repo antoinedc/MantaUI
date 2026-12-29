@@ -567,6 +567,18 @@ test("a line where nothing has started is named once, and the note says to finis
   );
 });
 
+test("the note names no line while its main conversation, before a handoff included, has an open card tied to none", async (t) => {
+  const w = box(t);
+  w.line("Small thing");
+  w.cards.q1 = { state: "open" };
+  w.asks.putLink({ kind: "card", ref: "q1", askId: "", fromSession: "ses_main", how: "none", at: ++w.clock });
+  w.links.ses_main = { replacedBy: "ses_main2" };
+  w.links.ses_main2 = { replaces: "ses_main" };
+  assert.equal(await w.tool.noteFor("ses_main2"), "");
+  w.cards.q1.state = "answered";
+  assert.match(await w.tool.noteFor("ses_main2"), /Small thing/);
+});
+
 test("wait and needs are said by whoever may say now, and lines reports them", async (t) => {
   const w = box(t);
   const a = await w.started("Slow calendar");
