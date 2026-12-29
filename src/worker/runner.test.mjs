@@ -12,6 +12,7 @@ import { joinRecords } from "../shared/workerProtocol/index.mjs";
 import { createEngine } from "./engine.mjs";
 import { startWorker } from "./index.mjs";
 import { createRunner, recordSetup } from "./runner.mjs";
+import { createSecretFiles } from "./secrets.mjs";
 import { commit, git as gitIn, makeRemote, startTestServer, writeEnroll } from "./testServer.mjs";
 import { createStack, makeGit, makeRepos } from "./testStack.mjs";
 
@@ -128,7 +129,7 @@ function fakeEngine(now) {
   return e;
 }
 
-let root, repos, git, stack, engine, logs, fetched, restarts, said, secretCalls, secretsDown, machine;
+let root, repos, git, stack, engine, logs, fetched, restarts, said, secretCalls, secretsDown, secretsReal, machine;
 const SID = (id) => `ses_${id.padEnd(26, "0")}`;
 const command = (id, text = "npm test") => ({ id, command: text, startedAt: stack.now() });
 
@@ -143,9 +144,10 @@ beforeEach(async () => {
   said = [];
   secretCalls = [];
   secretsDown = false;
+  secretsReal = null;
   // when each was asked, against what the run had done by then
   const note = (what) => secretCalls.push([what, engine.sessions.size, stack.results.size]);
-  const secrets = { bring: async () => { note("bring"); if (secretsDown) throw new Error("this task's secrets could not be fetched (HTTP 502)"); }, clear: async () => note("clear") };
+  const secrets = { bring: async (run, options) => { note("bring"); if (secretsReal) return secretsReal.bring(run, options); if (secretsDown) throw new Error("this task's secrets could not be fetched (HTTP 502)"); }, clear: async () => note("clear") };
   machine = { kills: 0, memoryBytes: 10 };
   const readMachine = async () => ({ size: { cpus: 2, memoryBytes: 100, diskBytes: 100 }, shared: false, now: { memoryBytes: machine.memoryBytes, cpuPercent: 5, diskBytes: 1 }, kills: machine.kills });
   const startEngine = async () => {
@@ -188,6 +190,16 @@ describe("secret files", () => {
     const r = await stack.result("nokeys", 10_000);
     assert.equal(r.outcome, "failed");
     assert.match(r.endReason, /secrets could not be fetched/);
+    assert.equal(engine.prompts.length, 0);
+  });
+
+  it("whose fetch stalls fail the round at the limit: the engine gets no prompt", async () => {
+    const api = (_path, { signal } = {}) => new Promise((_resolve, reject) => signal?.addEventListener("abort", () => reject(signal.reason)));
+    secretsReal = createSecretFiles({ api, home: root, retryForMs: 200 });
+    stack.submit("slowkeys", "do it");
+    const r = await stack.result("slowkeys", 5_000);
+    assert.equal(r.outcome, "failed");
+    assert.match(r.endReason, /secrets could not be fetched \(no answer in time\)/);
     assert.equal(engine.prompts.length, 0);
   });
 

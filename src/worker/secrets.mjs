@@ -6,6 +6,7 @@
 //   clear()                       every file goes: when a round ends, and before the next one is prepared
 import { chmod, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { SECRETS_DIRNAME } from "../shared/paths.mjs";
 import { HTTP } from "../shared/workerProtocol/index.mjs";
 import { runPath } from "./git.mjs";
@@ -20,11 +21,14 @@ export function createSecretFiles({ api, home, retryForMs = RETRY_FOR_MS, pauseM
   /** → the files, after tries with growing pauses. A refusal (4xx) is final. */
   async function fetchFiles(run, name, signal) {
     const path = `${runPath(HTTP.secrets, run)}${name === undefined ? "" : `?key=${encodeURIComponent(name)}`}`;
+    // one limit for all of it: a request or an answer that stalls is cut at it too, and a stop cuts sooner
     const until = Date.now() + retryForMs;
+    const deadline = AbortSignal.timeout(retryForMs);
+    const cut = signal ? AbortSignal.any([signal, deadline]) : deadline;
     for (let pause = pauseMs; ; pause = Math.min(pause * 2, 15_000)) {
       let why;
       try {
-        const res = await api(path, signal ? { signal } : {});
+        const res = await api(path, { signal: cut });
         if (res.status === 404) return []; // a server that hands machines none
         if (res.ok) {
           const files = (await res.json().catch(() => null))?.secrets; // never the parser's message: it quotes the answer
@@ -38,9 +42,10 @@ export function createSecretFiles({ api, home, retryForMs = RETRY_FOR_MS, pauseM
         if (signal?.aborted || e.message.startsWith("the server refused")) throw e;
         why = e.cause?.code ?? e.name;
       }
-      if (Date.now() + pause > until) throw new Error(`this task's secrets could not be fetched (${why})`);
-      await new Promise((resolve) => setTimeout(resolve, pause));
       signal?.throwIfAborted();
+      if (deadline.aborted) why = "no answer in time";
+      if (deadline.aborted || Date.now() + pause > until) throw new Error(`this task's secrets could not be fetched (${why})`);
+      await sleep(pause, undefined, { signal }); // a stop ends the pause at once
     }
   }
 

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:http";
 import { SECRETS_DIRNAME } from "../shared/paths.mjs";
 import { createSecretFiles } from "./secrets.mjs";
 
@@ -58,3 +59,32 @@ test("a path outside the folder is refused, and a secret the server sends no fil
   const none = await setup(t, () => reply(200, { secrets: [] }));
   await assert.rejects(none.files.bring(RUN, { name: "TOKEN" }), /no file for it/);
 });
+
+/** A real server and fetch: it says nothing, or sends the answer's head and half its body, and finishes only much later. */
+async function stalled(t, what, options = {}) {
+  const server = createServer((_req, res) => {
+    if (what === "body") res.writeHead(200).write('{"secrets":[');
+    setTimeout(() => res.end(what === "body" ? "]}" : '{"secrets":[]}'), 3000).unref();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => (server.closeAllConnections(), server.close()));
+  const home = await mkdtemp(join(tmpdir(), "manta-sf-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const api = (path, init) => fetch(`http://127.0.0.1:${server.address().port}${path}`, init);
+  return createSecretFiles({ api, home, retryForMs: 300, pauseMs: 5, ...options });
+}
+
+for (const what of ["response", "body"]) {
+  test(`a stalled ${what} is cut at the limit, and a stop cuts it sooner`, async (t) => {
+    const late = await stalled(t, what);
+    let from = Date.now();
+    await assert.rejects(late.bring(RUN), /could not be fetched \(no answer in time\)/);
+    assert.ok(Date.now() - from < 1500, `${Date.now() - from} ms`);
+    const waiting = await stalled(t, what, { retryForMs: 60_000 });
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 100);
+    from = Date.now();
+    await assert.rejects(waiting.bring(RUN, { signal: stop.signal }), { name: "AbortError" });
+    assert.ok(Date.now() - from < 1500, `${Date.now() - from} ms`);
+  });
+}
