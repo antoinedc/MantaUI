@@ -5,7 +5,7 @@
 //   What it does       Instructions, Kind (Digest or Watch)
 //   When it runs       the repeat: every day, weekdays, every week, every month, or a Custom cron
 //   What it tells you  Ping me, what happens to a report you haven't read
-//   Who runs it        Agent, Model (Auto and the models the box approves: the app's own model menu), What it may do
+//   Who runs it        Agent, Model (the models the box approves: the app's own model menu), What it may do
 //   What it remembers  Memory
 //   Delete             set apart at the bottom, behind a question whose first answer is "Keep it"
 //
@@ -44,6 +44,7 @@ import {
   liveRunOf,
   nextWords,
   patchOf,
+  routineModelLabel,
   switchRepeat,
   valuesOf,
   type FieldKey,
@@ -52,7 +53,7 @@ import {
 } from "./routineSettingsView";
 import { cadenceWords, dayLabel } from "./schedulesView";
 import { useRoutineDetail } from "./useRoutineDetail";
-import { catalogueOf, modelText } from "./projectView";
+import { catalogueOf } from "./projectView";
 import { StatusLogo, type LogoState } from "./StatusLogo";
 
 type Edits = Partial<SettingsValues>;
@@ -282,7 +283,7 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
 
   const specialists = (agents ?? []).filter((a) => !a.error && a.role === "specialist");
   const agentGone = now.agent != null && !specialists.some((a) => a.slug === now.agent);
-  const modelLabel = now.model ? `${modelText(`${now.model.providerID}/${now.model.modelID}`, false, catalogue) ?? now.model.modelID}${now.model.variant ? ` · ${now.model.variant}` : ""}` : "Auto";
+  const modelLabel = routineModelLabel(now.model, now.agent ? (specialists.find((a) => a.slug === now.agent)?.name || now.agent) : null, models);
   const cron = cronOf(now.repeat);
   const memoryRun = routine.memoryUpdatedByRunId ? runs.find((r) => r.id === routine.memoryUpdatedByRunId) : undefined;
   const r = now.repeat;
@@ -501,13 +502,10 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
                   <label className="wm-lab" htmlFor={id("model")}>
                     Model
                   </label>
-                  <button ref={modelBtn} id={id("model")} type="button" className="wm-btn wm-model-btn" disabled={readOnly("model") || approved == null} aria-haspopup="listbox" aria-expanded={modelOpen} aria-describedby={id("mdhelp")} onClick={() => setModelOpen((o) => !o)}>
+                  <button ref={modelBtn} id={id("model")} type="button" className="wm-btn wm-model-btn" disabled={readOnly("model") || approved == null} aria-haspopup="listbox" aria-expanded={modelOpen} onClick={() => setModelOpen((o) => !o)}>
                     <span>{approved == null && !readOnly("model") ? "Loading models…" : modelLabel}</span>
                     <ChevronDown size={14} aria-hidden="true" />
                   </button>
-                  <p id={id("mdhelp")} className="wm-help">
-                    Auto lets the box choose a model for each run.
-                  </p>
                 </div>
                 <Choices legend="What it may do" name="access" value={now.access} choices={ACCESS_CHOICES} disabled={readOnly("access")} onChange={(v) => setField("access", v)} />
               </div>
@@ -572,8 +570,7 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
           groups={approved}
           modelOverride={now.model}
           defaultModel={null}
-          defaultRow={{ label: "Auto", sub: "The box chooses a model for each run" }}
-          onSelect={(m) => setField("model", m ? { providerID: m.providerID, modelID: m.modelID } : null)}
+          onSelect={(m) => m && setField("model", { providerID: m.providerID, modelID: m.modelID })}
           onClose={() => setModelOpen(false)}
         />
       )}

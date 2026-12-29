@@ -15,9 +15,8 @@ export type RunDetail = {
   notes: string[];
   /** A start failure's reason. */
   error: string | null;
-  /** The model the run ran on ("provider/model"), and whether Auto chose it: the task panel names this run's model, not the task's newest run's. */
+  /** The model the run ran on ("provider/model"): the task panel names this run's model, not the task's newest run's. */
   model: string | null;
-  auto: boolean;
 };
 
 export const hasRunResult = (r: Pick<RunDetail, "report" | "notes" | "error">): boolean => !!r.report || r.notes.length > 0 || !!r.error;

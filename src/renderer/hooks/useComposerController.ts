@@ -4,14 +4,14 @@
 // `ChatPanel` that existed SOLELY to feed `<Composer>` — the input value +
 // prompt history, the @-mention / command typeahead, voice, attachments (upload
 // lifecycle, drop, paste, pending screenshots), model selection / override /
-// routing / effort / Auto, plan mode, and the `chatAutoAllow` trust toggle —
+// effort, plan mode, and the `chatAutoAllow` trust toggle —
 // lives here, so a surface reaches the composer through the SAME components
 // instead of hand-rolling a lookalike.
 //
 // WHY A HOOK (not a container component): the divergent pieces — how a send is
 // assembled, whether a running turn queues client-side or server-side, what the
 // history key is — are OWNED BY THE HOST. ChatPanel's `submit` is entangled
-// with routing decisions, optimistic-transcript append, and compaction state
+// with optimistic-transcript append, and compaction state
 // that are NOT composer state; hoisting it into a shared component would force
 // all of that back down as props. A hook instead LETS THE HOST KEEP ITS SEND
 // PATH while the hook owns the input surface, and returns a ready-to-spread
@@ -43,21 +43,21 @@ import type { PendingScreenshot } from "../store";
 import { useStore } from "../store";
 import { useModelCatalog } from "../modelCatalog";
 import {
-  sessionBoxSelection,
   setSessionChoice,
   useSessionModelChoice,
 } from "../modelPrefs";
 import {
   type AgentMention,
   type Attachment,
+  type ModelChoice,
   type ModelSelection,
-  modelFromChoice,
+  effectiveModel,
   modelSupportsAttachments,
   resolveActiveModel,
   readPlanSaved,
   writePlanSaved,
 } from "../chatShared";
-import { resolvePlanToggle, shouldClearMissingModel, type PlanToggleState } from "../chatUtils";
+import { resolvePlanToggle, type PlanToggleState } from "../chatUtils";
 import { AGENTS_TMUX_SESSION } from "../agentDispatch";
 import { isPlanAgent } from "../../shared/planMode.mjs";
 import { useAgentCatalog } from "../agentCatalog";
@@ -135,12 +135,10 @@ export type ComposerControllerConfig = {
   // cwd for the @-file typeahead search (opencode /find/file is directory
   // scoped). "" disables file search.
   cwd?: string;
-  // The optimizer savings pill value + routing preset label, host-derived
-  // (they read session/routing state the host owns). Optional.
+  // The optimizer savings pill value, host-derived. Optional.
   optSavingPct?: number | null;
-  presetLabel?: string;
-  // Config-default model — the global fallback the per-session choice seeds
-  // from. Supplied by the host (it reads the store) so the hook does not add a
+  // The model a new chat starts on (the agent's, else the config default) — the fallback for a chat with no saved
+  // choice and no reply. Supplied by the host (it reads the store) so the hook does not add a
   // second store subscription for it.
   configDefaultModel: ModelSelection | null;
   // False in a specialist agent's conversation: no /clear in the slash list (the box gives a specialist no new conversation).
@@ -162,25 +160,17 @@ export type ComposerController = {
   setAttachments: React.Dispatch<React.SetStateAction<Attachment[]>>;
   agentMentions: AgentMention[];
   setAgentMentions: React.Dispatch<React.SetStateAction<AgentMention[]>>;
-  // Model / routing state (host send path + routing reads these).
+  // Model state (the host's send path reads these).
   models: OpencodeModel[] | null;
+  /** The default model: the configured one (an agent's in its chat), else opencode's. */
   defaultModel: ModelSelection | null;
+  /** The model the next message is sent with; null = send none, the box fills it. */
   modelOverride: ModelSelection | null;
-  setModelOverride: React.Dispatch<React.SetStateAction<ModelSelection | null>>;
-  // The three-state box-backed model choice (for the host's /clear carry-forward).
+  // The box-backed choice (for the host's /clear carry-forward), and the one a successor session carries.
   sessionChoice: ReturnType<typeof useSessionModelChoice>;
-  autoActive: boolean;
-  setAutoActive: React.Dispatch<React.SetStateAction<boolean>>;
+  carriedChoice: ReturnType<typeof useSessionModelChoice>;
   activeModel: OpencodeModel | null;
   selectModel: (m: ModelSelection | null) => void;
-  applyRouted: (model: ModelSelection | null, reason: string) => ModelSelection | null;
-  routedModelRef: React.MutableRefObject<ModelSelection | null>;
-  pendingAutoUserRef: React.MutableRefObject<boolean>;
-  setRouted: React.Dispatch<
-    React.SetStateAction<{ reason: string; incumbent: { providerID: string; modelID: string } | null } | null>
-  >;
-  setRoutedModel: React.Dispatch<React.SetStateAction<ModelSelection | null>>;
-  setRoutedReason: React.Dispatch<React.SetStateAction<string | null>>;
   // Plan mode (host send path resolves the plan agent from this).
   plan: PlanToggleState;
   planOn: boolean;
@@ -233,11 +223,6 @@ type ComposerRenderProps = {
   models: OpencodeModel[] | null;
   modelOverride: ModelSelection | null;
   defaultModel: ModelSelection | null;
-  auto: boolean;
-  autoReason?: string | null;
-  onSelectAuto: () => void;
-  routed: { reason: string; incumbent: { providerID: string; modelID: string } | null } | null;
-  onRoutedUndone: () => void;
   plan: PlanToggleState;
   onTogglePlan: () => void;
   activeProviderID: string | null;
@@ -250,7 +235,6 @@ type ComposerRenderProps = {
   onOpenModels: () => void;
   onSelectModel: (m: ModelSelection | null) => void;
   onSelectEffort: (m: ModelSelection) => void;
-  presetLabel?: string;
   optSavingPct?: number | null;
   scheduleCount: number;
   onSchedules: () => void;
@@ -288,7 +272,6 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     setVoiceNotes,
     cwd = "",
     optSavingPct,
-    presetLabel,
     configDefaultModel,
     refreshing,
     canStartNew = true,
@@ -310,140 +293,76 @@ export function useComposerController(config: ComposerControllerConfig): Compose
   const submitRef = useRef<(textOverride?: string, attachmentsOverride?: Attachment[]) => void>(() => {});
 
   // ---- Model catalog (shared module cache — no per-session flash) ----
-  const { models, defaultModel } = useModelCatalog();
+  const { models, defaultModel: opencodeDefaultModel } = useModelCatalog();
+  const defaultModel = configDefaultModel ?? opencodeDefaultModel;
 
   // ---- Pending attachments + agent @-mentions (consumed by the host's send) ----
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [agentMentions, setAgentMentions] = useState<AgentMention[]>([]);
 
-  // ===== Per-session model override (BET-1245/1247/1248/1281) =====
-  // Seeded from the box-backed per-session choice, falling back to the global
-  // default. Auto seeds the override to null (the chip reads "Auto" until the
-  // router resolves one). The exact behaviour ChatPanel had — moved verbatim.
+  // ===== Per-session model (BET-1281) =====
+  // Derived, never chosen here: the box-backed choice, else the model that last answered, else the default for a chat
+  // with no reply yet. A pick shows at once and is dropped when the box's record comes back.
   const sessionChoice = useSessionModelChoice(sessionId);
-  const [autoActive, setAutoActive] = useState<boolean>(() => sessionChoice.kind === "auto");
-  const [modelOverride, setModelOverride] = useState<ModelSelection | null>(() =>
-    modelFromChoice(sessionChoice, configDefaultModel),
-  );
-  const [routed, setRouted] = useState<{
-    reason: string;
-    incumbent: { providerID: string; modelID: string } | null;
-  } | null>(null);
-  const [routedModel, setRoutedModel] = useState<ModelSelection | null>(null);
-  const [routedReason, setRoutedReason] = useState<string | null>(null);
-  const routedModelRef = useRef<ModelSelection | null>(null);
+  const [picked, setPicked] = useState<{ sessionId: string; choice: ModelChoice } | null>(null);
   useEffect(() => {
-    routedModelRef.current = routedModel;
-  }, [routedModel]);
-  // The single producer of `routed`: apply a boundary-routing decision, carrying
-  // forward the user's current in-memory effort so a just-chosen effort is not
-  // dropped by a route (BET-1274 10c).
-  const applyRouted = useCallback((model: ModelSelection | null, reason: string) => {
-    const incumbent = routedModelRef.current;
-    setRouted({
-      reason,
-      incumbent: incumbent
-        ? { providerID: incumbent.providerID, modelID: incumbent.modelID }
-        : null,
-    });
-    routedModelRef.current = model;
-    setRoutedModel(model);
-    setRoutedReason(reason);
-    const override =
-      model && modelOverride?.variant ? { ...model, variant: modelOverride.variant } : model;
-    setModelOverride(override);
-    return override;
-  }, [modelOverride]);
-  // The user re-picked Auto while a routed model may exist — the next turn
-  // re-decides (user-requested boundary). Detected as an autoActive flip.
-  const pendingAutoUserRef = useRef(false);
-  const priorAutoRef = useRef(autoActive);
-  useEffect(() => {
-    if (autoActive && !priorAutoRef.current && routedModelRef.current) {
-      pendingAutoUserRef.current = true;
+    setPicked(null);
+  }, [sessionChoice]);
+  const choice = picked?.sessionId === sessionId ? picked.choice : sessionChoice;
+  // undefined = the transcript isn't loaded, so what last answered isn't known.
+  const lastAnsweredKey = useMemo(() => {
+    if (!messages) return undefined;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const info = messages[i].info;
+      if (info.role === "assistant" && info.providerID && info.modelID) return `${info.providerID}\n${info.modelID}`;
     }
-    priorAutoRef.current = autoActive;
-  }, [autoActive]);
-  // Keep the panel's local override + Auto flag in sync with the box-backed
-  // choice (BET-1281). Runs on mount and whenever the memoized choice changes.
-  useEffect(() => {
-    setAutoActive(sessionChoice.kind === "auto");
-    setModelOverride(modelFromChoice(sessionChoice, configDefaultModel));
-    priorAutoRef.current = sessionChoice.kind === "auto";
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionChoice, configDefaultModel]);
-  // Reset per-session routed state on session change (and on /clear).
-  useEffect(() => {
-    setRoutedModel(null);
-    setRoutedReason(null);
-    routedModelRef.current = null;
-    pendingAutoUserRef.current = false;
-  }, [sessionId]);
+    return null;
+  }, [messages]);
+  const lastAnswered = useMemo<ModelSelection | null | undefined>(() => {
+    if (!lastAnsweredKey) return lastAnsweredKey as null | undefined;
+    const [providerID, modelID] = lastAnsweredKey.split("\n");
+    return { providerID, modelID };
+  }, [lastAnsweredKey]);
+  const modelOverride = useMemo(
+    () => effectiveModel(choice, lastAnswered, configDefaultModel),
+    [choice, lastAnswered, configDefaultModel],
+  );
+  // What a successor session takes over: the model this chat runs on, not a default it never used.
+  const carriedChoice = useMemo<ModelChoice>(
+    () =>
+      choice.kind === "server-default" && lastAnswered && modelOverride
+        ? { kind: "model", model: modelOverride }
+        : choice,
+    [choice, lastAnswered, modelOverride],
+  );
   // What is staged in the box belongs to the CONVERSATION: a handoff moves the panel to a new session and keeps it.
   useEffect(() => {
     setAttachments([]);
     setAgentMentions([]);
   }, [conversationId]);
 
-  // If the saved model references one that isn't in the current list, clear it
-  // (BET-1281) — otherwise the server rejects the prompt with a not-found error.
-  // Never on an empty list: that is an unreadable catalog, not a removed model.
-  useEffect(() => {
-    if (!models) return;
-    if (!shouldClearMissingModel(models, sessionBoxSelection(sessionId))) return;
-    setSessionChoice(sessionId, { kind: "server-default" });
-    setModelOverride(null);
-  }, [models, sessionId, sessionChoice]);
-
-  // A manual model choice is THE off switch for Auto (BET-1247/1274): writes the
-  // three-state choice, flips the UI off Auto, ends any routed pill state.
-  const selectModel = useCallback(
-    (m: ModelSelection | null) => {
-      setModelOverride(m);
-      setSessionChoice(sessionId, m ? { kind: "model", model: m } : { kind: "server-default" });
-      setAutoActive(false);
-      setRouted(null);
+  const saveChoice = useCallback(
+    (next: ModelChoice) => {
+      setPicked({ sessionId, choice: next });
+      setSessionChoice(sessionId, next);
     },
     [sessionId],
   );
-  // The user explicitly re-picked Auto (BET-1248).
-  const onSelectAuto = useCallback(() => {
-    setSessionChoice(sessionId, { kind: "auto" });
-    setAutoActive(true);
-    setModelOverride(null);
-    setRouted(null);
-    if (routedModelRef.current) pendingAutoUserRef.current = true;
-  }, [sessionId]);
-  // Effort / ⚡ fast write a VARIANT, not a model choice — must not change the
-  // ModelChoice kind and must not turn Auto off (BET-1274 10c). Verbatim.
+  // null is the "Server default" row: the default is saved BY NAME, since a message with no model keeps the chat's last one.
+  const selectModel = useCallback(
+    (m: ModelSelection | null) => {
+      const target = m ?? defaultModel;
+      saveChoice(target ? { kind: "model", model: target } : { kind: "server-default" });
+    },
+    [defaultModel, saveChoice],
+  );
+  // Effort / ⚡ fast: the variant (or the fast twin) of the chat's model.
   const onSelectEffort = useCallback(
     (value: ModelSelection) => {
-      const choice = sessionChoice;
-      if (choice.kind === "model") {
-        const merged = { ...choice.model, ...value };
-        setSessionChoice(sessionId, { kind: "model", model: merged });
-        setModelOverride(merged);
-      } else if (choice.kind === "auto") {
-        setModelOverride((prev) => (prev ? { ...prev, variant: value.variant } : prev));
-      } else {
-        setSessionChoice(sessionId, {
-          kind: "model",
-          model: { providerID: value.providerID, modelID: value.modelID, variant: value.variant },
-        });
-        setModelOverride({ ...value });
-      }
+      saveChoice({ kind: "model", model: choice.kind === "model" ? { ...choice.model, ...value } : { ...value } });
     },
-    [sessionId, sessionChoice],
+    [choice, saveChoice],
   );
-  // Undo a routed model choice through the SAME per-session override path.
-  const undoRouted = useCallback(() => {
-    if (!routed?.incumbent) return;
-    selectModel({
-      providerID: routed.incumbent.providerID,
-      modelID: routed.incumbent.modelID,
-    });
-    setRouted(null);
-  }, [routed, selectModel]);
 
   // The active model used for the NEXT prompt — capability lookups + the pill.
   const activeModel = useMemo<OpencodeModel | null>(
@@ -619,11 +538,6 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     models,
     modelOverride,
     defaultModel,
-    auto: autoActive,
-    autoReason: routedReason,
-    onSelectAuto,
-    routed,
-    onRoutedUndone: () => void undoRouted(),
     plan,
     onTogglePlan: togglePlan,
     activeProviderID: activeModel?.providerID ?? null,
@@ -635,7 +549,6 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     onOpenModels: () => {},
     onSelectModel: selectModel,
     onSelectEffort,
-    presetLabel,
     optSavingPct,
     scheduleCount,
     onSchedules,
@@ -673,18 +586,10 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     models,
     defaultModel,
     modelOverride,
-    setModelOverride,
     sessionChoice,
-    autoActive,
-    setAutoActive,
+    carriedChoice,
     activeModel,
     selectModel,
-    applyRouted,
-    routedModelRef,
-    pendingAutoUserRef,
-    setRouted,
-    setRoutedModel,
-    setRoutedReason,
     plan,
     planOn,
     setPlanOn,

@@ -34,13 +34,7 @@ export function ModelMenu({
   defaultRow,
   disabledKeys,
   onEnableDeprecated,
-  // BET-1246 — the three-state Auto row (BET-1245's `{ kind: "auto" }` choice).
-  autoActive = false,
-  onSelectAuto,
-  presetLabel,
-  autoReason,
   footerNote,
-  hideDefaultRow = false,
 }: {
   groups: Array<[string, OpencodeModel[]]> | null;
   modelOverride: ModelSelection | null;
@@ -49,34 +43,6 @@ export function ModelMenu({
   onClose: () => void;
   open: boolean;
   anchorRef: RefObject<HTMLElement>;
-  /**
-   * BET-1246: true when this session's three-state choice is `{ kind: "auto" }`
-   * (BET-1245) — the Auto pinned row renders selected and the Server-default row
-   * (and every model row) renders unselected. Mutually exclusive with a model
-   * override by construction.
-   */
-  autoActive?: boolean;
-  /**
-   * BET-1246: called when the user chooses the Auto row. When this is OMITTED
-   * the Auto row is NOT rendered at all (so a control can never render dead —
-   * see the "NEVER STUB A CONTROL" rule). The delegate model picker (Cards.tsx)
-   * omits it: auto-routing is a MAIN-conversation concept, so that surface keeps
-   * today's single pinned Server-default row.
-   */
-  onSelectAuto?: () => void;
-  /**
-   * BET-1246: the active routing preset's display label (e.g. "Balanced"),
-   * shown in the Auto row's sub-line when Auto is active.
-   */
-  presetLabel?: string;
-  /**
-   * BET-1246: the routing decision's human-readable reason (what `routing:choose`
-   * returned). Shown in the Auto row's sub-line when Auto is
-   * active and a decision exists.
-   */
-  autoReason?: string;
-  /** No "Server default" row: for a setting that has no such choice (an agent's model: a model or Auto). */
-  hideDefaultRow?: boolean;
   /** A muted line above "Manage models…" (the "Update your box…" note on an older box). */
   footerNote?: string;
   /**
@@ -84,7 +50,7 @@ export function ModelMenu({
    * means "no override". A second consumer (the delegate model picker) needs
    * it to mean "inherit this session's build model" rather than "set in
    * Settings". Omitted → today's exact strings ("Server default" /
-   * "<model> · set in Settings" / "opencode decides").
+   * "<model> · set in Settings"). Without it the row is drawn only when there is a default model to select.
    */
   defaultRow?: { label?: string; sub?: string };
   /**
@@ -119,33 +85,13 @@ export function ModelMenu({
     () => resolveActiveModel(allModels, null, defaultModel),
     [allModels, defaultModel],
   );
-  const serverSub = serverModel
-    ? `${serverModel.name} · set in Settings`
-    : "opencode decides";
-  // BET-1246: the Server-default row is selected only when Auto is NOT active
-  // and no model override is set — the three states are mutually exclusive.
-  const serverSelected = !autoActive && modelOverride == null;
+  // With no default known there is nothing the row could select, so it isn't drawn.
+  const showDefault = defaultRow != null || defaultModel != null;
+  const serverSelected = modelOverride == null;
   // `defaultRow` overrides ONLY this pinned row's label/sub — the copy that
   // signals "no override". Omitted, today's exact strings stand.
   const defaultLabel = defaultRow?.label ?? "Server default";
-  const defaultSub = defaultRow?.sub ?? serverSub;
-
-  // BET-1246: the Auto row is the first pinned row, above Server default. It is
-  // present only in the composer (caller supplied `onSelectAuto`) and never in
-  // the delegate model picker (which omits it — auto-routing is a main
-  // concept). The sub-line is a single composed string from what is known:
-  //   - Auto active + a decision  → `${presetLabel} · ${autoReason}`
-  //   - Auto active, no decision  → `${presetLabel} · chooses when the turn starts`
-  //   - Auto not active           → static "Chooses a model per task…"
-  // The reason text is what the caller supplied (what `routing:choose` returned);
-  // the renderer never composes that sentence itself.
-  const showAuto = typeof onSelectAuto === "function";
-  const autoSelected = Boolean(autoActive);
-  const autoSub = !autoSelected
-    ? "Chooses a model per task, never mid-turn"
-    : autoReason
-      ? `${presetLabel ?? "Auto"} · ${autoReason}`
-      : `${presetLabel ?? "Auto"} · chooses when the turn starts`;
+  const defaultSub = defaultRow?.sub ?? `${serverModel?.name ?? defaultModel?.modelID} · set in Settings`;
 
   const filtered = useMemo(
     () => (groups == null ? null : filterModelGroups(groups, query)),
@@ -164,19 +110,10 @@ export function ModelMenu({
     );
   };
 
-  // The flattened option list the roving highlight indexes over: the Auto row
-  // (index 0, when present) then the server-default row, then every visible
-  // model row, in group order. Adding Auto as the first entry shifts every
-  // model row's index by one; the `moveMenuHighlight` arithmetic and the
-  // `optionIndexById` lookup below handle the shift unchanged.
+  // The flattened option list the roving highlight indexes over: the
+  // server-default row (when present), then every visible model row, in group order.
   const flatOptions: Array<{ id: string; select: () => void }> = [];
-  if (showAuto) {
-    flatOptions.push({
-      id: "auto",
-      select: () => { onSelectAuto!(); onClose(); },
-    });
-  }
-  if (!hideDefaultRow) {
+  if (showDefault) {
     flatOptions.push({
       id: "server-default",
       select: () => { onSelect(null); onClose(); },
@@ -326,25 +263,7 @@ export function ModelMenu({
       }
       header={
         <>
-          {showAuto && (
-            <MenuOption
-              id="auto"
-              selected={autoSelected}
-              active={highlight === optionIndexById.get("auto")}
-              label="Auto — Manta picks per task"
-              sub={autoSub}
-              trailing={
-                <Tag numeric tone={autoSelected ? "accent" : "default"}>
-                  auto
-                </Tag>
-              }
-              onSelect={() => {
-                onSelectAuto!();
-                onClose();
-              }}
-            />
-          )}
-          {!hideDefaultRow && (
+          {showDefault && (
             <MenuOption
               id="server-default"
               selected={serverSelected}

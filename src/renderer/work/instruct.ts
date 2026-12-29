@@ -8,7 +8,7 @@
 // Throws the sentence that says why not.
 
 import { uncertainChatSendCopy } from "../chatUtils";
-import { readSessionAuto, resolveSessionChoice } from "../modelPrefs";
+import { resolveSessionChoice } from "../modelPrefs";
 import { mintMessageId, sendWithRetry, transientSendFailureCopy } from "../sendRetry";
 import { useStore } from "../store";
 
@@ -52,7 +52,7 @@ async function conversationModel(sessionId: string): Promise<{ providerID: strin
   } catch (e) {
     throw new Error(`couldn’t read the conversation’s model: ${e instanceof Error ? e.message : String(e)}`);
   }
-  const choice = resolveSessionChoice(prefs?.sessions ?? {}, sessionId, readSessionAuto(sessionId));
+  const choice = resolveSessionChoice(prefs?.sessions ?? {}, sessionId);
   return choice.kind === "model" ? choice.model : undefined;
 }
 
