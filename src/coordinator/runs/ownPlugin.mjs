@@ -1,7 +1,7 @@
 // The user's own servers beside Freestyle (`main.mjs` loads this as its `plugin` when there is one): one set of task machines per
 // server, each `plugin.mjs` with its own state file over `machines/ownServer.mjs`, and a small chooser above. Freestyle keeps its
-// own set, file, limits and spend; a server has no spend, and no limit but the user's number of tasks (`maxTasks`, sent with each launch). A server that is silent for 10 minutes loses its running tasks; one
-// that was removed loses them at once, and is forgotten, its file and its line here, once their results are delivered.
+// own set, file, limits and spend; a server has no spend, and no limit but the user's number of tasks (`maxTasks`, sent with each
+// launch). A server that is silent for 10 minutes loses its running tasks; one that was removed loses them at once, and is forgotten, its file and its line here, once their results are delivered.
 //
 // `config.machines.own`: { servers: [{ id, address }], listed: the ids the box lists now, or null when its list can't be read,
 // lostMs?, acquireMs? }. The way to a server is the server process's (`events.serverCommand`).
