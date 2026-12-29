@@ -2,25 +2,20 @@
 // result. Real delegate engine + real request delivery + real git worktrees; only OpenCode and tmux are scripted, every store is disposable.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, symlink, rm } from "node:fs/promises";
+import { mkdtemp, symlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDelegateEngine, resolveDirectoryOwner, deliverJobResult, settleLeftoverReservation } from "../delegate.mjs";
 import { checkoutSessionFakes } from "../fixtures/delegateWorldFakes.mjs";
+import { SLUG, askInLead, pilotProject } from "../fixtures/trackedLaunchWorld.mjs";
 import { createRequestStore } from "./store.mjs";
 import { createRequestDelivery, currentRequestLaunch } from "./delivery.mjs";
 import { git } from "./snapshots.mjs";
 
-const SLUG = "pilot-1234567890";
-const author = ["-c", "user.name=Test", "-c", "user.email=test@test.invalid"];
-
 async function world(t, { links = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), "launch-failures-"));
-  const project = join(root, "project");
-  await git(root, ["init", "-q", "-b", "main", project]);
-  await writeFile(join(project, "AGENTS.md"), "rules\n");
-  if (links) await symlink("AGENTS.md", join(project, "CLAUDE.md")); // the ordinary setup that broke every tracked launch
-  await git(project, ["add", "."]); await git(project, [...author, "commit", "-qm", "start"]);
+  // (the link is the ordinary setup that broke every tracked launch)
+  const project = await pilotProject(root, "AGENTS.md", "rules\n", (at) => (links ? symlink("AGENTS.md", join(at, "CLAUDE.md")) : undefined));
   const store = createRequestStore({ path: join(root, "state.sqlite"), now: () => 10 });
   const messages = new Map(), sessions = new Map(), posted = [], warnings = [];
   let jobs = [], seq = 0;
@@ -50,12 +45,7 @@ async function world(t, { links = false } = {}) {
   sessions.set("lead", { id: "lead", directory: project });
   t.after(async () => { delivery.close(); store.close(); await rm(root, { recursive: true, force: true }); });
 
-  const ask = "Fix the build";
-  store.enroll({ sessionId: "lead", projectSlug: SLUG, enabled: true });
-  store.reserveHuman({ sessionId: "lead", messageId: "human", text: ask, createdAt: 10 });
-  store.delivered({ sessionId: "lead", messageId: "human", origin: "user" });
-  store.classify({ sessionId: "lead", messageId: "human", intents: [{ kind: "new", span: { start: 0, end: ask.length, quote: ask }, title: "Fix the build" }] });
-  const source = { userMessageId: "human", start: 0, end: ask.length, quote: ask };
+  const { source } = askInLead(store, "Fix the build", "Fix the build");
   // The lead's `delegate` tool call, verified against the transcript the way the box verifies it; `launch` is what the tool runs.
   const dispatch = (callID, launch, args = {}) => {
     const input = { prompt: "Fix the build", source, ...args };

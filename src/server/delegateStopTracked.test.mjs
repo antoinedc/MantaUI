@@ -3,33 +3,23 @@
 // Real agent_handoff -> real delegate start -> real request delivery; only OpenCode / tmux / git worktrees are scripted and every store is disposable.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm, cp } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { createAgentsEngine } from "./agents.mjs";
-import { createDelegateEngine, runningJobCount } from "./delegate.mjs";
-import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
-import { MODES } from "../shared/autonomyShared.mjs";
+import { runningJobCount } from "./delegate.mjs";
+import { checkoutSessionFakes } from "./fixtures/delegateWorldFakes.mjs";
+import { SLUG, askInLead, pilotBox, pilotEngines, pilotLaunchFakes, pilotProject, runningCalls } from "./fixtures/trackedLaunchWorld.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createRequestDelivery } from "./requests/delivery.mjs";
 import { git } from "./requests/snapshots.mjs";
 import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
 
-const SLUG = "pilot-1234567890";
 const JOB_ID = /^job_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const author = ["-c", "user.name=Test", "-c", "user.email=test@test.invalid"];
 
 async function world(t) {
   const root = await mkdtemp(join(tmpdir(), "delegate-stop-tracked-"));
-  const home = join(root, "home"), agentRoot = join(home, ".manta", "agents"), templates = join(root, "templates");
-  await mkdir(templates, { recursive: true });
-  for (const slug of ["dev", "manta", "architect"]) await cp(fileURLToPath(new URL(`./agentTemplates/${slug}`, import.meta.url)), join(templates, slug), { recursive: true });
-  const project = join(root, "project");
-  await git(root, ["init", "-q", "-b", "main", project]);
-  await writeFile(join(project, "table.txt"), "unsorted\n");
-  await git(project, ["add", "."]);
-  await git(project, [...author, "commit", "-qm", "start"]);
+  const box = await pilotBox(root);
+  const project = await pilotProject(root, "table.txt", "unsorted\n");
   const store = createRequestStore({ path: join(root, "state.sqlite"), now: () => 10 });
   const messages = new Map(), sessions = new Map(), synthetic = [], aborted = [];
   let jobs = [], seq = 0, abortFails = null;
@@ -37,49 +27,24 @@ async function world(t) {
   const delivery = createRequestDelivery({ store, path: join(root, "state.sqlite"), snapshotRoot: join(root, "snapshots"), listMessages: async (id) => messages.get(id) ?? [], readJobs: async () => jobs, isLed: async (sid) => sid === "lead",
     repositoryOf: async () => ({ slug: SLUG, canonicalId: "path:synthetic-project" }) });
   const deps = {
-    home, requestDelivery: delivery,
+    home: box.home, requestDelivery: delivery,
     load: async () => structuredClone(jobs), save: async (next) => { jobs = structuredClone(next); },
-    listProjects: async () => [{ tmuxSession: "pilot", windows: [{ index: 0, opencodeSessionId: "lead", paneCurrentPath: project }] }],
-    configGet: async () => ({ chatAutoAllow: true }), autonomyPolicy: async () => MODES.balanced,
-    listModels: async () => [], chooseSubagentModel: async () => null,
-    gitRun: async (args) => ({ stdout: await git(args[1], args.slice(2)) }),
+    ...pilotLaunchFakes({ project, messages }),
     gitAddWorktree: async ({ cwd }) => { const path = join(root, `worktree-${++seq}`), branch = `task-${seq}`; await git(cwd, ["worktree", "add", "-b", branch, path]); return { path, branch }; },
     gitRemoveWorktree: async () => ({ removed: true }),
     createChildSession: async (input) => { const s = { ...input, directory: jobs.find((j) => j.childSessionID === input.id).executionDirectory }; sessions.set(input.id, s); return s; },
-    moveSession: async (id, directory) => { sessions.get(id).directory = directory; },
-    readSession: async (id) => sessions.has(id) ? { state: "found", session: sessions.get(id) } : { state: "missing" },
-    listActiveIds: async () => [...active], listChildSessions: async () => [], listInbox: async () => [],
+    ...checkoutSessionFakes(sessions), listActiveIds: async () => [...active],
     sendChildPrompt: async (input) => { prompts.push(input); messages.set(input.sessionId, []); },
-    newWindow: async () => ({ windowIndex: ++seq }), stampOwner: async () => {},
-    listMessages: async (id) => messages.get(id) ?? [], clearProgress: async () => {},
-    postSynthetic: async (sid, body) => { synthetic.push({ sid, body }); }, killWindow: async () => {}, getWindowOption: async () => "job",
+    newWindow: async () => ({ windowIndex: ++seq }),
+    postSynthetic: async (sid, body) => { synthetic.push({ sid, body }); },
     abortSession: async (sid) => { aborted.push(sid); if (abortFails) throw abortFails; },
     replacementChain: (sid) => chains[sid] ?? [sid], sleep: async () => {},
   };
-  const delegate = createDelegateEngine(deps);
-  sessions.set("lead", { id: "lead", directory: project });
-  const agents = createAgentsEngine({ root: agentRoot, templatesDir: templates, home,
-    editConfig: fakeConfigWriter({ cfg: { agent: {} }, edits: [], reloads: 0 }), reload: async () => ({ ok: true }), retryDelayMs: 0,
-    oc: { listMessages: deps.listMessages, readSession: deps.readSession, listQuestions: async () => [] },
-    delegate, requestDelivery: delivery, tmux: { listProjects: deps.listProjects },
-    registry: { identify: async () => ({ slug: SLUG }), lookup: async () => ({ slug: SLUG }), get: async () => ({ slug: SLUG, displayName: "Pilot", paths: [project] }), list: async () => [{ slug: SLUG, displayName: "Pilot", paths: [project] }] },
-    configGet: deps.configGet, autonomyPolicy: deps.autonomyPolicy, jobSessionState: async () => "none", log: { warn: () => {} }, pendingModel: async () => "anthropic/claude-haiku-4-5",
-  });
-  await agents.init();
+  const { delegate, agents } = await pilotEngines({ box, project, deps, sessions, delivery });
   t.after(async () => { delivery.close(); store.close(); await rm(root, { recursive: true, force: true }); });
 
-  const ask = "Make the table sortable";
-  store.enroll({ sessionId: "lead", projectSlug: SLUG, enabled: true });
-  store.reserveHuman({ sessionId: "lead", messageId: "human", text: ask, createdAt: 10 });
-  store.delivered({ sessionId: "lead", messageId: "human", origin: "user" });
-  store.classify({ sessionId: "lead", messageId: "human", intents: [{ kind: "new", span: { start: 0, end: ask.length, quote: ask }, title: "Sortable table" }] });
-  const source = { userMessageId: "human", start: 0, end: ask.length, quote: ask };
-  // a tool call as the box sees it while it runs: the assistant message of the calling session holds the running tool part
-  const call = (tool, sessionID, args) => {
-    const body = { ...args, sessionID, messageID: `message-${++seq}`, callID: `call-${seq}` };
-    messages.set(sessionID, [...(messages.get(sessionID) ?? []), { info: { id: body.messageID, role: "assistant", agent: "build", time: { created: 11 } }, parts: [{ type: "tool", tool, callID: body.callID, state: { status: "running", input: args, time: { start: 11 } } }] }]);
-    return body;
-  };
+  const { source } = askInLead(store, "Make the table sortable", "Sortable table");
+  const call = runningCalls(messages, () => ++seq);
   return { deps, delegate, agents, call, source, synthetic, aborted, prompts, jobs: () => jobs,
     failAbort: (e) => { abortFails = e; }, listMessages: deps.listMessages, project,
     /** The child session of a started task is busy in opencode (what a steer needs). */
@@ -87,6 +52,9 @@ async function world(t) {
     /** Sessions that are parts of one chat (a handoff chain, a cleared lead chat): each can act for the others. */
     chat: (...sessions) => { for (const sid of sessions) chains[sid] = sessions; } };
 }
+
+/** The lead chat hands the sortable table to Dev. */
+const handToDev = (w) => w.agents.handoff(w.call("agent_handoff", "lead", { agent: "dev", title: "Make the table sortable", brief: "Sort the table.", source: w.source }));
 
 // POST /api/delegate/:id/stop as the route answers it: the path matcher, then the stop answer
 async function stopThroughRoute(w, path, body) {
@@ -97,7 +65,7 @@ async function stopThroughRoute(w, path, body) {
 
 test("a chat that handed work to an agent sees it in delegate_list with its title and agent, stops it by its job_<uuid> id, and gets one cancellation and a free slot", async (t) => {
   const w = await world(t);
-  const handed = await w.agents.handoff(w.call("agent_handoff", "lead", { agent: "dev", title: "Make the table sortable", brief: "Sort the table.", source: w.source }));
+  const handed = await handToDev(w);
   assert.equal(handed.ok, true, JSON.stringify(handed));
   assert.match(handed.jobId, JOB_ID, "a request-tracked task takes the id its durable reservation minted");
   assert.equal(await runningJobCount(w.deps), 1, "it holds a background slot");
@@ -143,7 +111,7 @@ test("a chat that handed work to an agent sees it in delegate_list with its titl
 
 test("when the task's session can't be interrupted the chat is told, the task is not reported as stopped and keeps its slot", async (t) => {
   const w = await world(t);
-  const handed = await w.agents.handoff(w.call("agent_handoff", "lead", { agent: "dev", title: "Make the table sortable", brief: "Sort the table.", source: w.source }));
+  const handed = await handToDev(w);
   assert.equal(handed.ok, true, JSON.stringify(handed));
   w.failAbort(new Error("fetch failed"));
   const refused = await stopThroughRoute(w, `/api/delegate/${handed.jobId}/stop`, w.call("delegate_stop", "lead", { id: handed.jobId }));
@@ -163,7 +131,7 @@ const steerThroughRoute = (w, path, body) => {
 
 /** A task handed to an agent by the lead chat, its session busy in opencode (what a steer needs), no message sent to it yet. */
 async function busyTask(w) {
-  const handed = await w.agents.handoff(w.call("agent_handoff", "lead", { agent: "dev", title: "Make the table sortable", brief: "Sort the table.", source: w.source }));
+  const handed = await handToDev(w);
   w.busy(handed.jobId);
   w.prompts.length = 0;
   return handed;
@@ -171,7 +139,7 @@ async function busyTask(w) {
 
 test("a chat can send a message into a task it handed to an agent while it runs: it reaches the task's own turn, once, and the task keeps running", async (t) => {
   const w = await world(t);
-  const handed = await w.agents.handoff(w.call("agent_handoff", "lead", { agent: "dev", title: "Make the table sortable", brief: "Sort the table.", source: w.source }));
+  const handed = await handToDev(w);
   assert.equal(handed.ok, true, JSON.stringify(handed));
   const child = w.jobs().find((j) => j.id === handed.jobId).childSessionID;
   w.busy(handed.jobId);
@@ -209,7 +177,7 @@ test("a steer from a chat that did not start the task, from a call that isn't th
 
 test("a task that is between steps can't take a message: the chat is told, nothing is queued behind its back", async (t) => {
   const w = await world(t);
-  const handed = await w.agents.handoff(w.call("agent_handoff", "lead", { agent: "dev", title: "Make the table sortable", brief: "Sort the table.", source: w.source }));
+  const handed = await handToDev(w);
   w.prompts.length = 0;
   const answer = await steerThroughRoute(w, `/api/delegate/${handed.jobId}/send`, w.call("delegate_send", "lead", { id: handed.jobId, prompt: "hello" }));
   assert.equal(answer.status, 409);
@@ -237,7 +205,7 @@ test("a task that finishes while the steer is being verified is told as a 409, n
 
 test("every session of the chat that started a task can stop and steer it: a handoff successor, and a lead chat that was cleared; a chat outside it still can't", async (t) => {
   const w = await world(t);
-  const handed = await w.agents.handoff(w.call("agent_handoff", "lead", { agent: "dev", title: "Make the table sortable", brief: "Sort the table.", source: w.source }));
+  const handed = await handToDev(w);
   w.busy(handed.jobId);
   w.chat("lead", "lead_next");
   const path = (action) => `/api/delegate/${handed.jobId}/${action}`;

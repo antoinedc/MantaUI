@@ -1792,6 +1792,8 @@ test("agents.refresh: starts the Architect's task for @slug under the run's head
     assert.equal(input.isolation, "none");
     await f.engine.refresh("dev", { runId: "run2", runSessionId: "ses_run2" });
     assert.equal(f.w.newSessions.length, 1, "and not again once it exists");
+    await f.engine.checkup({ runId: "run3", runSessionId: "ses_run3" });
+    assert.deepEqual([f.w.startJobs[2].title, f.w.startJobs[2].model], ["Team check-up", "anthropic/claude-opus-5"], "the check-up names it too");
     // refusals
     f.w.startResult = { ok: false, error: "All background slots on this box are busy right now." };
     await assert.rejects(f.engine.refresh("dev", { runId: "r", runSessionId: "s" }), /busy right now/);
