@@ -73,3 +73,42 @@ test("a ChatGPT login that can't be read keeps the task on the box, and another 
   await assert.rejects(plan(null), (e) => e.stays && /ChatGPT login can't be read/.test(e.message));
   await assert.rejects(of("acme", [record("acme", "openai-compatible")], { oauthToken: async () => "tok" }), /signed in with an account/);
 });
+
+const acme = (over) => of("acme", [record("acme", "openai-compatible", over)]);
+
+test("a secret nested in a setting never reaches the config, and harmless token and key settings stay", async () => {
+  const settings = { baseURL: "https://api.example.com/v1", apiKey: "config-key-acme", extra: { deeper: [{ clientSecret: "nested-marker-1", access_token: "nested-marker-2", apikey: "nested-marker-3" }] }, maxTokens: 8000, thinking: { budgetTokens: 1000 }, promptCacheKey: "cache-1" };
+  const variants = [{ id: "high", settings: { auth: { token: "nested-marker-4" }, max_output_tokens: 5 } }];
+  const { config } = await acme({ settings, variants });
+  assert.doesNotMatch(JSON.stringify(config), /nested-marker/);
+  const m1 = config.providers.acme.models.m1;
+  assert.deepEqual([m1.settings.maxTokens, m1.settings.thinking, m1.settings.promptCacheKey, m1.variants[0].settings.max_output_tokens], [8000, { budgetTokens: 1000 }, "cache-1", 5]);
+});
+
+test("a body that names a secret, at any depth, keeps the task on the box", async () => {
+  for (const over of [{ body: { metadata: { api_key: "v" } } }, { body: { a: [{ Authorization: "v" }] } }, { variants: [{ id: "high", body: { x: { password: "v" } } }] }]) {
+    await assert.rejects(acme(over), (e) => e.stays && /body holds a secret/.test(e.message), JSON.stringify(over));
+  }
+  await acme({ body: { max_tokens: 5, thinking: { budget_tokens: 2 }, prompt_cache_key: "c" } });
+});
+
+test("addresses that carry or are a private one are not public", async () => {
+  for (const [address, family] of [["64:ff9b::a00:1", 6], ["2002:a00:1::1", 6], ["198.18.0.1", 4], ["224.0.0.1", 4], ["255.255.255.255", 4]]) {
+    await assert.rejects(of("acme", [record("acme", "openai-compatible")], { lookup: async () => [{ address, family }] }), /not a public one/, address);
+  }
+});
+
+test("a gateway that takes its destination from a header stays on the box", async () => {
+  const at = (host, headers) => acme({ settings: { baseURL: `https://${host}/v1`, apiKey: "config-key-acme" }, headers });
+  for (const [host, headers] of [
+    ["gateway.helicone.ai", {}],
+    ["api.portkey.ai", {}],
+    ["llm.example.com", { "Helicone-Auth": "v" }],
+    ["llm.example.com", { "x-portkey-provider": "openai" }],
+    ["llm.example.com", { "X-Upstream-Host": "api.other.example" }],
+    ["llm.example.com", { "x-route": "https://api.other.example/v1" }],
+  ]) {
+    await assert.rejects(at(host, headers), (e) => e.stays && /destination from a header/.test(e.message), `${host} ${JSON.stringify(headers)}`);
+  }
+  await at("openrouter.ai", { "HTTP-Referer": "https://opencode.ai/", "X-Title": "opencode" });
+});

@@ -3,8 +3,9 @@
 // Built from what OpenCode really uses (`GET /api/model` and its stored credential), so a provider needs no block in the user's config.
 // Paths, headers and the precedence below were observed on OpenCode 2.6.7.
 import { lookup as dnsLookup } from "node:dns/promises";
-import { BlockList, isIP } from "node:net";
+import { isIP } from "node:net";
 import { decodeJwtClaims } from "./codexRefresh.mjs";
+import { notPublic } from "../shared/publicAddress.mjs";
 
 export const PLACEHOLDER = "placeholder-replaced-at-the-edge";
 /** `stays`: the message is the one reason the task runs on the box; it names no secret, so it may be logged. */
@@ -35,10 +36,6 @@ const PACKAGES = {
   xai: { ...responses, http: true },
 };
 
-const notPublic = new BlockList();
-for (const [net, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16]]) notPublic.addSubnet(net, bits);
-for (const [net, bits] of [["::", 127], ["fc00::", 7], ["fe80::", 10]]) notPublic.addSubnet(net, bits, "ipv6");
-
 async function publicUrl(baseURL, key, lookup) {
   let url;
   try {
@@ -56,10 +53,36 @@ async function publicUrl(baseURL, key, lookup) {
   return url;
 }
 
-const SECRET_NAME = /key|token|secret|auth|password|credential|header/i;
+/** A name that says its value is a secret: "apiKey", "access_token", "Authorization"; not "maxTokens" or "promptCacheKey". */
+function namesSecret(name) {
+  const n = name.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return /secret|passw|passphrase|credential|authorization|authentication|bearer|cookie|header|^auth$/.test(n) || (/(token|key)$/.test(n) && !/(cache|max)(token|key)$/.test(n));
+}
+
+/** `value` without any entry, at any depth, whose name says it is a secret. */
+function withoutSecrets(value) {
+  if (Array.isArray(value)) return value.map(withoutSecrets);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).filter(([k]) => !namesSecret(k)).map(([k, v]) => [k, withoutSecrets(v)]));
+}
+
 // (`transport` is the route's: a model's own would win over the provider's and open a WebSocket)
-const plainSettings = (settings) => Object.fromEntries(Object.entries(settings ?? {}).filter(([k]) => !SECRET_NAME.test(k) && k !== "baseURL" && k !== "transport"));
+const plainSettings = (settings) => Object.fromEntries(Object.entries(withoutSecrets(settings ?? {})).filter(([k]) => k !== "baseURL" && k !== "transport"));
+/** A body is sent as it is, so one that names a secret can't be cut: its task stays. */
+function plainBody(body) {
+  if (JSON.stringify(withoutSecrets(body)) !== JSON.stringify(body)) throw stays("its model's body holds a secret");
+  return body;
+}
 const some = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && !(typeof v === "object" && v && !Object.keys(v).length)));
+
+/**
+ * A gateway that takes where to send a call from a header of the caller's (#440 review): Freestyle's rule lets a machine's own
+ * headers pass, so its key could be sent to any address. Known by its host, by its own headers, or by a header naming a destination.
+ */
+function steeredByHeader(host, headers) {
+  if (/(^|\.)(helicone\.ai|portkey\.ai)$/.test(host)) return true;
+  return Object.entries(headers).some(([name, value]) => /^(x-)?(helicone|portkey)-|(target|upstream|forward|destination|custom|base)-?(url|host)/.test(name) || (name !== "http-referer" && name !== "referer" && /^https?:\/\//i.test(value)));
+}
 
 /** The model as the machine's config defines it: an allowlist, without any `headers`. */
 function definitionOf(m) {
@@ -71,8 +94,8 @@ function definitionOf(m) {
     limit: m.limit,
     compatibility: m.compatibility,
     settings: plainSettings(m.settings),
-    body: m.body,
-    variants: m.variants?.map((v) => some({ id: v.id, settings: plainSettings(v.settings), body: v.body })),
+    body: plainBody(m.body),
+    variants: m.variants?.map((v) => some({ id: v.id, settings: plainSettings(v.settings), body: plainBody(v.body) })),
   });
 }
 
@@ -119,6 +142,7 @@ export async function resolveRoute(model, { models, apiKey, oauthToken, chatgpt,
 
   const configured = { ...found.headers, ...found.variants?.find((v) => v.id === variant)?.headers };
   const headers = Object.fromEntries(Object.entries(configured).map(([k, v]) => [k.toLowerCase(), String(v)]));
+  if (steeredByHeader(url.hostname, headers)) throw stays("its gateway takes its destination from a header, which a machine could change");
   // (the key wins over a configured header of the same name)
   headers[kind.header] = kind.header === "authorization" ? `Bearer ${key}` : key;
   if (Object.values(headers).some((v) => !/^[\x20-\x7e]+$/.test(v))) throw stays("its provider has a header or key that can't be sent");
