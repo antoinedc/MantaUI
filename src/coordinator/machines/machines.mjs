@@ -184,8 +184,8 @@ export function createMachines({
     return Boolean(key && rec.account && rec.account !== key && !(rec.state === "paused" && now() >= rec.deleteAt));
   };
 
-  function assertRoom(room, size, maxRunSeconds) {
-    const { maxMachines, dailyUsd } = settings();
+  function assertRoom(room, size, maxRunSeconds, { maxMachines } = settings()) {
+    const { dailyUsd } = settings();
     if (Object.values(records).filter((r) => r.state !== "paused").length >= maxMachines) throw new Error(`refused: the limit of ${maxMachines} task machines is reached`);
     if (room.more < 1) throw new Error(`refused: ${room.why}`);
     const run = { cpu: size.cpu, memoryGiB: size.memoryGiB, storageGiB: size.storageGiB, since: now(), maxRunSeconds };
@@ -214,7 +214,9 @@ export function createMachines({
       const maxRunSeconds = Math.ceil(limitMs / 1000) + RUN_MARGIN_SECONDS;
       let billing;
       try {
-        billing = assertRoom(room, image, maxRunSeconds);
+        // (`maxNewMachines`: a limit on new machines only; a kept one is woken above it)
+        const { maxMachines, maxNewMachines = Infinity } = settings();
+        billing = assertRoom(room, image, maxRunSeconds, { maxMachines: Math.min(maxMachines, maxNewMachines) });
       } catch (e) {
         failed(e);
       }

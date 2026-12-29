@@ -82,13 +82,13 @@ export function createPlugin(args) {
     if (set) {
       // (a repair may have moved where the server reaches this box: read at its next enrolment)
       set.machines.url = set.address = address;
-      // (refuses a machine or a wake beyond it, two at once too; a running task is never asked about)
-      if (maxTasks) set.settings.maxMachines = maxTasks;
+      // (refuses a new machine beyond it, two at once too; a kept one is woken above it)
+      if (maxTasks) set.settings.maxNewMachines = maxTasks;
       return set;
     }
     const call = (argv, stdin, options = {}) => events.serverCommand({ serverId: id, argv, stdin, ...options });
     const provider = createOwnServerProvider({ call, box: base.box, log });
-    const settings = { projects: {}, maxMachines: maxTasks || Infinity, dailyUsd: Infinity };
+    const settings = { projects: {}, maxMachines: Infinity, maxNewMachines: maxTasks || Infinity, dailyUsd: Infinity };
     const machines = { url: address, box: base.box, home: base.home, releaseRoot: base.releaseRoot, stateFile: join(dirname(base.stateFile), `coordinator-machines-own-${id}.json`), settings, acquireMs: own.acquireMs ?? ACQUIRE_MS };
     set = { id, address, machines, provider, settings, plugin: create({ ...args, provider, config: { ...config, machines } }) };
     sets.set(id, set);
@@ -218,12 +218,14 @@ export function createPlugin(args) {
       await recipe(set, projectId, repoDir);
       return set.plugin.prepare({ projectId, repoDir });
     },
-    /** A server's: → also `room`, how many more it takes now. Throws when it is silent. */
+    /** A server's: → also `room`, how many more it takes now, and `taken`, the runs holding a place there. Throws when it is silent. */
     async capacity(projectId, server) {
       if (!server) return main.capacity(projectId);
       const set = setOf(server);
       const { machines } = await set.plugin.capacity(projectId);
-      return { machines, spentUsd: 0, room: (await set.provider.room()).more };
+      const room = (await set.provider.room()).more;
+      const taken = Object.values(set.plugin.records()).filter((r) => r.state !== "paused").map((r) => r.runKey);
+      return { machines, spentUsd: 0, room, taken };
     },
     admit(submission) {
       const { server, ...rest } = submission;

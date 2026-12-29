@@ -87,6 +87,17 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       log(`[workers] the servers can't be asked about: ${e?.message ?? e}`);
       return [];
     });
+  /**
+   * A server's `room` for this run. With the user's number, the places taken or being taken there count against it: `taken` (the
+   * coordinator's) and the launches on their way, each run once.
+   */
+  const roomFor = (view, { room, taken = [] }, key) => {
+    if (!view.maxTasks) return room;
+    const held = new Set([...taken, ...(placing.get(view.id) ?? [])]);
+    held.delete(key);
+    return Math.max(0, Math.min(room, view.maxTasks - held.size));
+  };
+  const place = (serverId, key) => placing.set(serverId, (placing.get(serverId) ?? new Set()).add(key));
   const commitHere = (dir, sha) => git(dir, ["cat-file", "-e", `${sha}^{commit}`]).then(() => true, () => false);
 
   /** `work` again, with growing pauses, until it succeeds or is no longer wanted. */
@@ -291,8 +302,9 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
   /**
    * The user's own servers, asked before Freestyle → `{ on: "machine", server, score, passed }` or `{ on: "box", why }`; null without
    * a server. The ready ones are asked in FR-11's order, and the first with the project prepared and a place takes the task.
+   * `claim`: a launch, which holds its place under the user's number from here on; `toServer` lets it go.
    */
-  async function onServer(job, slug, baseExists, views) {
+  async function onServer(job, slug, baseExists, views, { claim = false } = {}) {
     if (!views.length) return null;
     const facts = { reachable: true, walls: true, snapshotReady: true, room: 1, baseExists };
     const could = placeOnServer(job, facts);
@@ -303,9 +315,13 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       const there = thereOf(view);
       const scored = `${view.id} (score ${view.score.toFixed(2)})`;
       try {
-        const [{ ready }, { room }] = await within(Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory, server: there }), link.capacity(slug, there)]), factsMs);
-        const placed = placeOnServer(job, { ...facts, snapshotReady: ready, room });
-        if (placed.on === "machine") return { on: "machine", server: there, scored, passed };
+        const [{ ready }, capacity] = await within(Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory, server: there }), link.capacity(slug, there)]), factsMs);
+        const placed = placeOnServer(job, { ...facts, snapshotReady: ready, room: roomFor(view, capacity, job.place?.key) });
+        if (placed.on === "machine") {
+          // (no await since the count: two launches can't both take the last place)
+          if (claim && view.maxTasks) place(view.id, job.place.key);
+          return { on: "machine", server: there, scored, passed };
+        }
         passed.push(`${scored}: ${placed.why}`);
       } catch (e) {
         passed.push(`${scored}: did not answer: ${e?.message ?? e}`);
@@ -313,6 +329,9 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     }
     return { on: "box", why: `no server: ${passed.join("; ")}` };
   }
+
+  /** `answer`, a submission to the server a launch chose: the place it held is let go, however it ends. */
+  const toServer = (job, server, answer) => answer.finally(() => placing.get(server.id)?.delete(job.place.key));
 
   /** A launch that started on a server: its one line (a refused one is said by `inTime`). */
   async function sentTo(job, placed, answer) {
@@ -361,7 +380,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     // `refuse` tells the coordinator to keep a follow-up off that server
     if (own && !own.refuse) {
       attemptThere.server = own.id;
-      placing.set(own.id, (placing.get(own.id) ?? new Set()).add(job.place.key));
+      place(own.id, job.place.key);
     }
     try {
       res = await link.submit({ jobId, attempt, params, login, packSources, ...(own ? { server: own } : {}) });
@@ -387,7 +406,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       const views = await seen();
       for (const view of views.filter((v) => v.state === TAKES_NEW)) {
         try {
-          if ((await within(link.capacity(undefined, { id: view.id, address: view.address }), askMs)).room > 0) return true;
+          if (roomFor(view, await within(link.capacity(undefined, { id: view.id, address: view.address }), askMs)) > 0) return true;
         } catch (e) {
           log(`[workers] the server can't be asked for room: ${e?.message ?? e}`);
         }
@@ -433,8 +452,8 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
         const slug = await projectOf(directory);
         const options = { model, agent, permission, baseSha: baseCommit, text: prompt };
         const asTask = { ...job, launch: { ...job.launch, model } };
-        const own = await onServer(asTask, slug, await commitHere(directory, baseCommit), await seen());
-        if (own?.on === "machine") return sentTo(job, own, submit(job, slug, options, late, longer, there, own.server));
+        const own = await onServer(asTask, slug, await commitHere(directory, baseCommit), await seen(), { claim: true });
+        if (own?.on === "machine") return sentTo(job, own, toServer(job, own.server, submit(job, slug, options, late, longer, there, own.server)));
         if (own && settings()?.enabled !== true) return { accepted: false, why: own.why };
         const listed = recipeOf(settings(), slug);
         const [ready, capacity, baseExists] = await Promise.all([
@@ -468,8 +487,8 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
           return submit(job, slug, options, late, longer, there, { ...thereOf(view), ...(why ? { refuse: why } : {}) });
         }
         // nobody holds it any more: placed as a new task would be
-        const own = holder ? null : await onServer(job, slug, await commitHere(directory, tip), views);
-        if (own?.on === "machine") return sentTo(job, own, submit(job, slug, options, late, longer, there, own.server));
+        const own = holder ? null : await onServer(job, slug, await commitHere(directory, tip), views, { claim: true });
+        if (own?.on === "machine") return sentTo(job, own, toServer(job, own.server, submit(job, slug, options, late, longer, there, own.server)));
         if (!recipeOf(settings(), slug)) return { accepted: false, why: own?.why ?? "the project is not listed" };
         return submit(job, slug, options, late, longer, there);
       });

@@ -772,3 +772,59 @@ test("the user's number for a server goes with a launch and a follow-up there", 
   const sentServer = { id: "a", address: "https://box.example", maxTasks: 2 };
   assert.deepEqual([...launch.sent, ...followUp.sent], [sentServer, sentServer]);
 });
+
+// ---- a burst: places being taken count against the user's number ----
+
+const later = { ...task, id: "j2", childSessionID: "ses_2", place: { ...task.place, key: "j2:1" } };
+/** Two launches, the second asked while the first is still on its way (`at`: what holds it). → the servers they were sent to. */
+async function overlapping({ servers, settings, at, taken = [] }) {
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  let arrived;
+  const held = new Promise((resolve) => (arrived = resolve));
+  let holding = true;
+  const hold = async (step) => {
+    if (step !== at || !holding) return;
+    holding = false;
+    arrived();
+    await gate;
+  };
+  const sent = [];
+  const { remote } = withServers(() => servers, {
+    ...(settings ? { settings } : {}),
+    packFor: async () => void (await hold("preparing")),
+    link: {
+      capacity: async (_slug, server) => (server ? { room: 1, machines: 0, spentUsd: 0, taken } : { machines: 0, spentUsd: 0 }),
+      submit: async (x) => (sent.push(x.server?.id ?? "freestyle"), await hold("submitting"), { ok: true, fresh: true }),
+    },
+  });
+  const first = remote.launch(task, opts);
+  await held;
+  const room = await remote.room(later);
+  const second = await remote.launch(later, opts);
+  release();
+  assert.deepEqual([(await first).accepted, second.accepted], [true, true]);
+  return { sent: sent.sort(), room };
+}
+const one = () => view("a", { maxTasks: 1 });
+const listed = () => ({ enabled: true, projects: { p: { setup: "true" } }, agents: "all", maxMachines: 3, dailyUsd: 30 });
+
+test("the launch overlapping the one that takes a server's last place goes to another server", async () => {
+  for (const at of ["preparing", "submitting"]) {
+    const { sent } = await overlapping({ servers: [one(), view("b", { running: 3 })], at });
+    assert.deepEqual(sent, ["a", "b"], at);
+  }
+});
+
+test("or to Freestyle", async () => {
+  for (const at of ["preparing", "submitting"]) {
+    const { sent } = await overlapping({ servers: [one()], settings: listed, at });
+    // (a held launch may not have submitted yet: it is the server's all the same)
+    assert.deepEqual(sent, ["a", "freestyle"], at);
+  }
+});
+
+test("a place both on its way and already counted there is one place", async () => {
+  const { sent } = await overlapping({ servers: [view("a", { maxTasks: 2 })], at: "submitting", taken: ["j1:1"] });
+  assert.deepEqual(sent, ["a", "a"]);
+});
