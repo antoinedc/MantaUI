@@ -123,7 +123,9 @@ struct SessionListView: View {
                 destination(for: target)
             }
             .navigationDestination(for: HomeRoute.self) { route in
-                homeDestination(route)
+                // An alert replaces one side chat with another at the same depth: without its own
+                // identity the new screen could keep the old one's conversation and send to it.
+                homeDestination(route).id(route)
             }
             // The sheet hangs off the stack's CONTENT, not off the stack
             // itself. A single view can only run one presentation, and the
@@ -512,7 +514,7 @@ struct SessionListView: View {
             return
         }
         if let sessionId = target.sessionId, !sessionId.isEmpty, !onScreenThread.contains(sessionId) {
-            let door = await lineDoor(.session(sessionId), limit: LineAnswer.windowLimit)
+            let door = await lineDoor(.session(sessionId))
             guard routes.isCurrent(ticket) else { return }
             if await openDoor(door, ticket: ticket, onTop: false) { return }
             guard routes.isCurrent(ticket) else { return }
@@ -593,8 +595,12 @@ struct SessionListView: View {
 
     // MARK: - Side chats
 
-    private func lineDoor(_ lookup: AskLookup, limit: Duration = LineAnswer.limit) async -> LineDoor {
+    private func lineDoor(_ lookup: AskLookup) async -> LineDoor {
         let api = AsksAPI.live()
+        var limit = LineAnswer.limit
+        if case .session(let id) = lookup, SessionRouteLogic.window(forSessionID: id, in: store.projects) != nil {
+            limit = LineAnswer.windowLimit
+        }
         return LineDoor.of(await LineAnswer.of(lookup, limit: limit, find: { try await api.find($0) }))
     }
 
@@ -656,7 +662,7 @@ struct SessionListView: View {
         }
         let ticket = routes.begin()
         Task {
-            let door = await lineDoor(.session(sessionId), limit: LineAnswer.windowLimit)
+            let door = await lineDoor(.session(sessionId))
             guard routes.isCurrent(ticket) else { return }
             if await openDoor(door, ticket: ticket, onTop: true) { return }
             guard routes.isCurrent(ticket) else { return }
