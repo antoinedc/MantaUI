@@ -323,7 +323,9 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     if (could.on !== "machine") return could;
     if (!slug) return { on: "box", why: "the folder is not a project" };
     const passed = views.filter((v) => v.state !== TAKES_NEW).map((v) => `${v.id}: ${v.reason ?? v.state}`);
-    for (const view of rankServers(views.filter((v) => v.state === TAKES_NEW).map((v) => ({ ...v, placing: placing.get(v.id)?.size ?? 0 })))) {
+    // (a server whose update failed doesn't know routes yet: it would turn any model but Claude down)
+    const open = (v) => v.state === TAKES_NEW && (job.launch?.model?.providerID === "anthropic" || v.reason !== "update_failed");
+    for (const view of rankServers(views.filter(open).map((v) => ({ ...v, placing: placing.get(v.id)?.size ?? 0 })))) {
       const there = thereOf(view);
       const scored = `${view.id} (score ${view.score.toFixed(2)})`;
       try {
