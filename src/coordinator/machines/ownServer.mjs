@@ -108,16 +108,17 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
       if (/there is no such server|the server was removed/.test(error?.message)) return "refused";
       // a server's room comes back by itself: not the full account `machines.mjs` frees a resting machine for and pauses over
       // ("busy" turns the run down without counting against the server, as a full one does)
-      return error?.routeRefused || /has no room/.test(error?.message) ? "busy" : null;
+      return error?.routeRefused || /has no room|has not enough free disk/.test(error?.message) ? "busy" : null;
     },
     checkLogin,
     knowsRoutes,
     /** → the server's own readings, `walls` (its safety check since it started) among them. */
     readings: () => verb(["readings"]),
     sizes: ({ cpu, memoryGiB }) => ({ cpu, memoryGiB, storageGiB: STORAGE_GIB }),
-    async room({ id } = {}) {
-      const { room } = await verb(["room"]);
-      return { more: room, why: "the server has no room for another workspace", machine: id ? await get(id) : null };
+    async room({ id, image } = {}) {
+      // (an older release names no image: only its `make` says then that the disk is too small for the copy)
+      const { room, noDiskFor } = await verb(["room"]);
+      return { more: noDiskFor?.includes(image) ? 0 : room, why: "the server has no room for another workspace", machine: id ? await get(id) : null };
     },
 
     /** `prepare`: the project's bundle goes to the server, which installs it inside a walled workspace of its own, `name`. */

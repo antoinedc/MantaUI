@@ -9,7 +9,8 @@
 //       key; it is at its limit; "busy": it has no room just now (a user's own server), which pauses nothing and frees no machine; null is
 //       anything else, and what isn't known.
 //   sizes({ cpu, memoryGiB }) → { cpu, memoryGiB, storageGiB }     what a machine asked for that much really has.
-//   room({ id }?) → { more, why, machine }    how many more may run now, and why when none; `machine` is the one `id` names, or null.
+//   room({ id, image }?) → { more, why, machine }    how many more may run now (from `image`, where that matters), and why when none;
+//       `machine` is the one `id` names, or null.
 //
 //   buildImage({ name, image, size, limitMs, project: { id, repoDir, ref }, files, made }) → the image's id
 //       on a machine of its own called `name`, from `files` (name → bytes) and the project's `ref`. `made(id)` is called with that
