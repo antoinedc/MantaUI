@@ -1,10 +1,13 @@
 // The own-server provider against `manta-workspace`'s own verbs, with a stand-in for the system's programs.
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { createWorkspaces } from "../../../scripts/worker/server/workspace.mjs";
+import { createLoginProxy } from "../../../scripts/worker/server/login-proxy.mjs";
+import { resolveRoute } from "../../server/modelRoute.mjs";
 import { createOwnServerProvider } from "./ownServer.mjs";
 import { providerContract } from "./providerContract.mjs";
 
@@ -167,4 +170,72 @@ test("a route the server would refuse is turned down before a workspace is made,
   }
   assert.deepEqual(asked, []);
   assert.throws(() => provider.checkLogin({ token: "with a space" }), (e) => provider.refusal(e) === null);
+});
+
+test("a renewal for another address leaves a running workspace its login, said once; a start with it fails", async () => {
+  const lines = [];
+  const answers = { login: false };
+  const provider = createOwnServerProvider({ call: async () => ({ ok: true, knows: ["routes"], ...answers }), box: "box-1", log: (...a) => lines.push(a.join(" ")) });
+  await provider.login("t-1", route);
+  await provider.login("t-1", route);
+  assert.equal(lines.length, 1);
+  assert.doesNotMatch(lines[0], /MARKER/);
+  await assert.rejects(provider.wake("t-1", { limitMs: 1000, login: route, ready: () => {} }), /another model's login/);
+});
+
+test("end to end: each provider's call leaves the server for its own host and path with its own login, and a follow-up on another provider replaces it", async (t) => {
+  const s = server();
+  const seen = [];
+  const upstream = http.createServer((req, res) => (seen.push(req.headers), res.end("ok")));
+  const listen = (srv) => new Promise((r) => srv.listen(0, "127.0.0.1", () => r(srv.address().port)));
+  const port = await listen(upstream);
+  const lines = [];
+  const send = (o, cb) => (lines.push(`to ${o.protocol}//${o.hostname}${o.path}`), http.request({ ...o, protocol: "http:", hostname: "127.0.0.1", port, agent: undefined, lookup: undefined }, cb));
+  const proxy = createLoginProxy({ dir: s.paths.run, send, log: (l) => lines.push(l) });
+  const at = `http://127.0.0.1:${await listen(proxy)}`;
+  t.after(() => [proxy, upstream].forEach((x) => (x.closeAllConnections(), x.close())));
+
+  // the box's side: OpenCode's own list and its stored logins
+  const pkg = (name) => `@opencode/ai/providers/${name}`;
+  const models = async () => [
+    { providerID: "acme", id: "m", package: pkg("openai-compatible"), settings: { baseURL: "https://models.example.com/api/v1", apiKey: "MARKER-ACME-KEY" }, headers: { "X-Team": "MARKER-TEAM-MARKER-TEAM" } },
+    { providerID: "openai", id: "g", package: pkg("openai"), settings: { baseURL: "https://chatgpt.com/backend-api/codex" } },
+    { providerID: "claudish", id: "c", package: pkg("anthropic-compatible"), settings: { baseURL: "https://claudish.example.org/v1", apiKey: "MARKER-CLAUDISH-KEY" } },
+  ];
+  const deps = { models, outsideModels: models, apiKey: async () => "", oauthToken: async (id) => (id === "openai" ? "signed-in" : ""), chatgpt: async () => ({ access: "MARKER-CHATGPT", accountId: "MARKER-ACCOUNT" }), lookup: async () => [{ address: "93.184.216.34", family: 4 }] };
+  const loginOf = (providerID, modelID) => resolveRoute({ providerID, modelID }, deps);
+
+  const provider = createOwnServerProvider({ call: s.call, box: "box-1", log: (...a) => lines.push(a.join(" ")) });
+  const image = s.image(provider.imageName("proj", "0".repeat(64), "abc123"));
+  const text = (file) => readFileSync(file, "utf8");
+  const unit = () => text(join(s.paths.units, "manta-ws@t-1.service.d/workspace.conf"));
+  /** The model call as the workspace's engine makes it: from its unit's own config, with its placeholder. */
+  const call = async (path, header) => {
+    const line = unit().split("\n").find((l) => l.includes("OPENCODE_CONFIG_CONTENT="));
+    const [{ settings }] = Object.values(JSON.parse(JSON.parse(line.slice("Environment=".length).replaceAll("%%", "%")).slice("OPENCODE_CONFIG_CONTENT=".length)).providers);
+    const { placeholder } = JSON.parse(text(join(s.paths.run, "t-1.json")));
+    const base = settings.baseURL.replace("http://127.0.0.1:8790", at);
+    seen.length = 0;
+    const res = await fetch(`${base}${path}`, { method: "POST", headers: { [header]: header === "authorization" ? `Bearer ${placeholder}` : placeholder }, body: "{}" });
+    return res.status;
+  };
+
+  await provider.make({ name: "t-1", image, limitMs: 60_000, login: await loginOf("acme", "m"), made: () => {} });
+  await provider.start("t-1", { url: "https://box.example", code: "c", workerId: "w1" });
+  assert.equal(await call("/chat/completions", "authorization"), 200);
+  assert.equal(lines.at(-1), "to https://models.example.com/api/v1/chat/completions");
+  assert.deepEqual([seen[0].authorization, seen[0]["x-team"]], ["Bearer MARKER-ACME-KEY", "MARKER-TEAM-MARKER-TEAM"]);
+
+  for (const [id, model, path, header, to, want] of [
+    ["openai", "g", "/responses", "authorization", "https://chatgpt.com/backend-api/codex/responses", { authorization: "Bearer MARKER-CHATGPT", "chatgpt-account-id": "MARKER-ACCOUNT" }],
+    ["claudish", "c", "/messages", "x-api-key", "https://claudish.example.org/v1/messages", { "x-api-key": "MARKER-CLAUDISH-KEY" }],
+  ]) {
+    await provider.rest("t-1", { forMs: 60_000, expiring: () => {} });
+    await provider.wake("t-1", { limitMs: 60_000, login: await loginOf(id, model), ready: () => {} });
+    assert.equal(await call(path, header), 200);
+    assert.equal(lines.at(-1), `to ${to}`);
+    assert.deepEqual(Object.fromEntries(Object.keys(want).map((k) => [k, seen[0][k]])), want);
+    assert.doesNotMatch(JSON.stringify(seen[0]), /MARKER-(ACME|TEAM)/);
+  }
+  assert.doesNotMatch([...lines, unit(), text(join(s.paths.state, "workspaces/t-1.json"))].join("\n"), /MARKER/);
 });

@@ -171,7 +171,7 @@ export function startCoordinator({ config, handlers = {}, fetchForge, boxSession
     prepare: (source) => call("POST", "/prepare", source),
     /** → { machines: running or being made, spentUsd: what today can come to, with one more machine: the project's, or the cheapest }. */
     capacity: (projectId, server) => {
-      const query = new URLSearchParams({ ...(projectId ? { projectId } : {}), ...(server ? { server: server.id, address: server.address } : {}) }).toString();
+      const query = new URLSearchParams({ ...(projectId ? { projectId } : {}), ...(server ? { server: server.id, address: server.address, ...(server.route ? { route: "1" } : {}) } : {}) }).toString();
       return call("GET", query ? `/capacity?${query}` : "/capacity");
     },
     /** With servers of the user's own: who has a workspace of the job → "freestyle", a server's id, or null. */

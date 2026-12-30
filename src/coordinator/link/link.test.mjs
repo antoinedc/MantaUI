@@ -151,6 +151,15 @@ test("with servers of the user's own, the server can ask who holds a job and wha
   assert.equal(existsSync(join(dir, "coordinator-own-servers.json")), false);
 });
 
+test("a question about a server's room says when it is for a model route", { timeout: 30_000 }, async (t) => {
+  const plugin = fileURLToPath(new URL("./testPlugin.fixture.mjs", import.meta.url));
+  const link = startCoordinator({ config: { ...config(temp(t)), plugin }, log: () => {} });
+  t.after(() => link.close());
+  const server = { id: "s1", address: "https://box.example" };
+  assert.deepEqual(await link.capacity("p", { ...server, route: true }), { projectId: "p", server: { ...server, route: true } });
+  assert.deepEqual(await link.capacity("p", server), { projectId: "p", server });
+});
+
 test("a login is answered ok only when something applied it", async (t) => {
   let applied = true;
   const got = [];

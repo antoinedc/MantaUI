@@ -4,6 +4,7 @@ import { readJson } from "./common.mjs";
 
 export function createPlugin({ core, gateway, events }) {
   return {
+    capacity: (projectId, server) => ({ projectId, server }), // what it was asked
     async engine(req, res) {
       const { workerId, jobId, say } = await readJson(req);
       if (say) return void res.end(JSON.stringify(events.emit("conv", { text: say })));

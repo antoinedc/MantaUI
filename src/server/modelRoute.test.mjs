@@ -141,3 +141,9 @@ test("the box's model list not being ready keeps the task on the box", async () 
 test("Helicone's older domain is a gateway too", async () => {
   await assert.rejects(of("acme", [record("acme", "openai-compatible", { settings: { baseURL: "https://oai.hconeai.com/v1", apiKey: "config-key-acme" } })]), /destination from a header/);
 });
+
+test("OpenCode's built-in Kong and Bifrost, whose key goes in a header of their own, stay on the box", async () => {
+  for (const [id, header] of [["kong", "apikey"], ["bifrost", "x-bf-vk"]]) {
+    await assert.rejects(of(id, [record(id, "openai-compatible")]), (e) => e.stays && e.message.includes(`header of its own (${header})`));
+  }
+});

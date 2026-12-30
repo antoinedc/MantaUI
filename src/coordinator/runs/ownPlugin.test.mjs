@@ -490,7 +490,7 @@ async function slowServer(t, { plain = false, quick = false, extra = {}, home } 
     if (verb === "start" || verb === "wake") for (const id of workerIds) plugin.worker("online", id); // its worker says hello
     if (verb === "rest") workspaces.get(name).state = "resting";
     if (verb === "remove") workspaces.delete(name);
-    return { ok: true, room: w.room, images: w.image ? [{ name: w.image, setup: "true" }] : [], workspaces: [...workspaces.values()], workspace: workspaces.get(name) ?? null };
+    return { ok: true, knows: w.knows, room: w.room, images: w.image ? [{ name: w.image, setup: "true" }] : [], workspaces: [...workspaces.values()], workspace: workspaces.get(name) ?? null };
   };
   const server = { id: "s1", address: "https://box.example" };
   const machines = { url: server.address, box: "box-1", releaseRoot: repo, stateFile: join(dir, "machines.json"), settings: { projects: { p: { setup: "true" } }, maxMachines: 3, dailyUsd: 30 } };
@@ -678,4 +678,17 @@ test("a model route is given again whole to a task whose service is down, and a 
   sent.length = 0;
   await plugin.checkLost();
   assert.deepEqual(sent, [{ key: "job:1", ...renewed }]);
+});
+
+test("capacity asks a server about routes only when a route is to go there", async (t) => {
+  for (const [knows, routes] of [[["commands", "routes"], true], [["commands"], false], [undefined, false]]) {
+    const w = await slowServer(t, { quick: true });
+    t.mock.timers.reset();
+    w.knows = knows;
+    const server = { id: "s1", address: "https://box.example" };
+    assert.equal((await w.plugin.capacity("p", { ...server, route: true })).routes, routes);
+    w.asked.length = 0;
+    assert.equal("routes" in (await w.plugin.capacity("p", server)), false);
+    assert.deepEqual(w.asked, ["room"]);
+  }
 });

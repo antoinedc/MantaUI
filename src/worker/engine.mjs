@@ -18,6 +18,8 @@ const CALL_TIMEOUT_MS = 30_000;
 const END_WAIT_MS = 10_000; // how long a killed engine may take to be gone
 const AGENT_WAIT_MS = 15_000;
 const PLACEHOLDER = "placeholder-replaced-at-the-edge";
+/** A ChatGPT plan's address, or the login proxy of a server of the user's own that stands for it. */
+const CHATGPT = /^(https:\/\/chatgpt\.com|http:\/\/127\.0\.0\.1:\d+)\/backend-api\/codex(\/|$)/;
 const PLACEHOLDER_LOGIN = "manta-placeholder";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const enc = encodeURIComponent;
@@ -198,22 +200,25 @@ export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_00
 
   /**
    * A ChatGPT plan's model is served only to a ChatGPT login, so the engine is given one of placeholders (the edge puts the real one
-   * on each request). Only for such a task: a stored login would take the place of an OpenAI API key's route.
+   * on each request; the login proxy knows a workspace by its own placeholder, which is the configured key there). Only for such a task: a stored login would take the place of an OpenAI API key's route.
    */
   async function chatgptLogin({ providerID }, model, signal) {
     if (providerID !== "openai") return;
-    const wanted = String(model.settings?.baseURL ?? "").startsWith("https://chatgpt.com/");
+    const wanted = CHATGPT.test(model.settings?.baseURL ?? "");
     const { data } = await call("GET", "/api/credential", { signal });
     const ours = data.filter((c) => c.integrationID === "openai" && c.label === PLACEHOLDER_LOGIN);
     if (!wanted) {
       for (const c of ours) await call("DELETE", `/api/credential/${enc(c.id)}`, { signal });
     } else if (!ours.length) {
-      const value = { type: "oauth", methodID: "chatgpt-browser", refresh: "placeholder", access: PLACEHOLDER, expires: 4102444800000, metadata: { accountID: PLACEHOLDER } };
+      const value = { type: "oauth", methodID: "chatgpt-browser", refresh: "placeholder", access: model.settings.apiKey ?? PLACEHOLDER, expires: 4102444800000, metadata: { accountID: PLACEHOLDER } };
       await call("POST", "/api/credential", { signal, body: { integrationID: "openai", label: PLACEHOLDER_LOGIN, activate: true, value } });
     }
   }
 
-  /** A session that already has this id is left as it is. */
+  /**
+   * A session that already has this id keeps its conversation, and the engine keeps its model too: a follow-up that names another one
+   * is switched to it, or does not start.
+   */
   async function createSession({ id, directory, model, agent, ruleset, title }, { signal } = {}) {
     if (agent) await knowsAgent(agent, directory, signal);
     const ref = modelRef(model);
@@ -223,6 +228,13 @@ export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_00
       signal,
       body: { id, location: { directory }, model: ref, ...(agent ? { agent } : {}), ...(ruleset ? { permissions: ruleset } : {}), ...(title ? { title } : {}) },
     });
+    if (ref) {
+      const path = `/api/session/${enc(id)}`;
+      const { data } = await call("GET", path, { signal });
+      const has = data.model;
+      // (no variant and "default" are the same one)
+      if (has?.providerID !== ref.providerID || has.id !== ref.id || (has.variant || "default") !== (ref.variant || "default")) await call("POST", `${path}/model`, { signal, body: { model: ref } });
+    }
     return id;
   }
 

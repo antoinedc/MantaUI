@@ -158,8 +158,9 @@ export function parseToken(text) {
 
 /**
  * `login`'s standard input: the Claude token on a line of its own, or a model route as JSON, `{ domain, path, headers, provider,
- * base }`. `headers` hold the key and go to the login proxy only; `provider` and `base` (the path of its base URL) are what the
- * engine is pointed at the proxy with. A refusal never quotes the input.
+ * base, transport?, encoding? }`. `headers` hold the key and go to the login proxy only; `provider` and `base` (the path of its base URL) are what the
+ * engine is pointed at the proxy with, and `transport` and `encoding` how it must call from its first call on (the config file that
+ * says so too is read a moment after the engine starts). A refusal never quotes the input.
  */
 export function parseLogin(text) {
   if (!text.startsWith("{")) return { token: parseToken(text) };
@@ -178,10 +179,12 @@ export function parseLogin(text) {
     plainPath(j.path) && j.path.startsWith("/") &&
     plainPath(j.base) && (j.base === "" || j.base.startsWith("/")) &&
     /^[A-Za-z0-9._\/:@-]{1,128}$/.test(j.provider ?? "") &&
+    [undefined, "http"].includes(j.transport) &&
+    [undefined, "zstd"].includes(j.encoding) &&
     headers.length > 0 &&
     headers.every(([k, v]) => /^[a-z0-9!#$%&'*+.^_`|~-]+$/.test(k) && typeof v === "string" && /^[\x20-\x7e]+$/.test(v));
   if (!ok) throw refused();
-  return { route: { upstream: `https://${j.domain}`, path: j.path, headers: Object.fromEntries(headers) }, engine: { provider: j.provider, base: j.base } };
+  return { route: { upstream: `https://${j.domain}`, path: j.path, headers: Object.fromEntries(headers) }, engine: { provider: j.provider, base: j.base, ...(j.transport ? { transport: j.transport } : {}), ...(j.encoding ? { encoding: j.encoding } : {}) } };
 }
 
 /** `prepare`'s standard input: where the project's bundle is on the box, and how it is installed. */
@@ -379,7 +382,8 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     const proxy = `http://127.0.0.1:${config.proxyPort}`;
     // over every other config of the engine, also the project's own: a task's repository can't point its model elsewhere. The unit is
     // readable by anyone on the server, so the placeholder is only named, never written here
-    const modelAt = rec.engine && { providers: { [rec.engine.provider]: { settings: { baseURL: `${proxy}${rec.engine.base}`, apiKey: `{file:${HOME}/${MODEL_KEY}}` } } } };
+    const { provider, base, ...how } = rec.engine ?? {};
+    const modelAt = rec.engine && { providers: { [provider]: { settings: { baseURL: `${proxy}${base}`, apiKey: `{file:${HOME}/${MODEL_KEY}}`, ...how } } } };
     const lines = [
       "[Unit]",
       // never without its port held
@@ -399,7 +403,8 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       ...(rec.boxHome ? [`BindPaths=/run/manta-secrets-%N:${rec.boxHome}/.manta-secrets`] : []),
       `Environment=MANTA_OPENCODE_BIN=${rel}/opencode/opencode`,
       `Environment=MANTA_WORKER_LOOPBACK_PORT=${rec.port}`,
-      `Environment=MANTA_CLAUDE_LOGIN_PROXY=${proxy}`,
+      // (not with a route: the Claude add-on would take any provider's /v1/messages there for Claude's)
+      ...(modelAt ? [] : [`Environment=MANTA_CLAUDE_LOGIN_PROXY=${proxy}`]),
       // (quoted as systemd reads it; `%` would be one of its specifiers)
       ...(modelAt ? [`Environment=${JSON.stringify(`OPENCODE_CONFIG_CONTENT=${JSON.stringify(modelAt)}`).replaceAll("%", "%%")}`] : []),
       // the last word on what is opened, whoever made the list
@@ -696,10 +701,12 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   async function login({ name }, stdin) {
     const { token, route, engine } = parseLogin(await stdin());
     const rec = await need(name);
+    // where the login goes (`at` holds no secret). A running engine keeps the config it started with: a login for elsewhere isn't its
+    const at = route && `${route.upstream}${route.path}`;
+    if (rec.state === "running" && rec.at !== at) return { name, login: false };
     // what the service's next start points the engine with
-    if (JSON.stringify(rec.engine) !== JSON.stringify(engine)) {
-      if (engine) rec.engine = engine;
-      else delete rec.engine;
+    if (rec.at !== at || JSON.stringify(rec.engine) !== JSON.stringify(engine)) {
+      Object.assign(rec, { at, engine }); // (undefined for Claude: not written)
       await save(rec);
     }
     // root's folder, which the proxy's group may only read
