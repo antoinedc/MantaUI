@@ -565,9 +565,10 @@ const MACHINE_WHERE_WAS =
 // The same, for a later round of a read-only task, which works in no branch of its own.
 const FOLDER_NOTE = "Folders and files named in earlier rounds may not exist here.";
 // A read-only task on a machine is told what it reads: a copy misses what git does, and a search there finds nothing without saying why.
-const COPY_NOTE =
-  "It has a fresh copy of the project at its latest commit: git-ignored files and files outside the project aren't here. " +
-  'If something you need is missing, name it and end blocked, never "nothing found".';
+const COPY = "It has a fresh copy of the project at its latest commit: git-ignored files and files outside the project aren't here.";
+const COPY_NOTE = `${COPY} If something you need is missing, name it and end blocked, never "nothing found".`;
+// (a routine's run is not left blocked: it is done again on the box, routines.mjs `needsBox`)
+const COPY_NOTE_ROUTINE = `${COPY} If something you need is missing, call \`routine_report\` with \`needsBox\`, never "nothing found".`;
 const FOLDER_ON_MACHINE = `This round runs on a separate machine. ${COPY_NOTE} ${FOLDER_NOTE}`;
 const FOLDER_ON_BOX = `This round runs on Manta's box, in the project's folder. ${FOLDER_NOTE}`;
 const boxWhere = (worktree, branch) =>
@@ -2832,7 +2833,7 @@ export async function compactJobsStore(deps = {}) {
 // A record superseded by a confirmed successor is history, so it also drops what only a continuation or a resume of ITS OWN round could use
 // (`permission`, `basePermission`, `projectPatterns`, `autonomyPolicy` — the successor inherited its own copies) and the progress strip.
 // `permission` is the biggest field in the store (~11 KB a record), but a record whose next round may run on a machine keeps it
-// (`mayUseAMachine`: on a named model, with a worktree or read-only; a routine's read-only run stays on the box): that machine is made
+// (`mayUseAMachine`: on a named model, with a worktree or read-only; what follows a routine's read-only run on the box stays there): that machine is made
 // from it, its Manta tools and its "Never" rules included.
 // `prompt` and `result` stay: they are the round's own text (the learner and the cards read them).
 const SUPERSEDED_DROPS = ["permission", "basePermission", "projectPatterns", "projectSecrets", "autonomyPolicy", "activity"];
@@ -9020,7 +9021,7 @@ async function placeTask(job, deps, local = {}) {
     model,
     agent: job.agent,
     // (not kept on the record: the box, when it takes the task after all, reads the folder itself)
-    prompt: job.isolation === "none" ? `${job.launch.text}\n\nThis task runs on a separate machine. ${COPY_NOTE}` : job.launch.text,
+    prompt: job.isolation === "none" ? `${job.launch.text}\n\nThis task runs on a separate machine. ${job.routine ? COPY_NOTE_ROUTINE : COPY_NOTE}` : job.launch.text,
     // (a task on a machine has no subagents)
     permission: [...(standard ?? job.permission), { permission: "subagent", pattern: "*", action: "deny" }],
     baseCommit: job.baseSha,

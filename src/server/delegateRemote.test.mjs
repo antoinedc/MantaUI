@@ -23,6 +23,7 @@ import {
   startQueued,
   startSweeper,
 } from "./delegate.mjs";
+import { buildRoutineRuleset } from "./routines.mjs";
 import { MODES } from "./autonomy.mjs";
 import { validateEntry } from "./projectActions.mjs";
 import { createRepeatGate } from "./work/recovery/repeatGate.mjs";
@@ -3056,6 +3057,28 @@ test("a read-only task goes to a machine from the folder's commit when git statu
   assert.equal(job.launch.text, plain.launch.text, "not kept: the box would read it too");
   assert.deepEqual(opts.permission.slice(0, -1), plain.permission, "read-only on the machine too");
   assert.ok(w.calls.git.some((c) => c.includes("status --porcelain --untracked-files=all")), "untracked files count");
+});
+
+test("a cleared routine with no agent goes to a machine with the box's rules, the user's Never list last, and is told needsBox instead of ending blocked", async () => {
+  for (const [access, isolation] of [["read", "none"], ["edit", "worktree"]]) {
+    const over = { isolation, permission: buildRoutineRuleset(access), routine: { routineId: "r", runId: "u" } };
+    const w = neverWorld();
+    folder(w, { head: FOLDER_HEAD });
+    const local = neverWorld();
+    local.deps.remote = undefined;
+    local.engine = local.newEngine();
+    const plain = await start(local, over);
+    const job = await start(w, over);
+    assert.equal(job.place?.on, "machine", access);
+    const [[, , opts]] = w.remote.named("launch");
+    assert.deepEqual(opts.permission.slice(0, -1), plain.permission, `${access}: the same rules as on the box`);
+    assert.ok(refuses(opts.permission, "scripts/deploy-web.sh"), `${access}: the deploy Never holds`);
+    assert.equal(opts.permission.findLast((r) => ["*", "edit"].includes(r.permission) && r.pattern === "**").action, access === "read" ? "deny" : "allow");
+    if (access === "read") {
+      assert.match(opts.prompt, /aren't here\. If something you need is missing, call `routine_report` with `needsBox`, never "nothing found"/);
+      assert.doesNotMatch(opts.prompt, /end blocked/);
+    }
+  }
 });
 
 test("a read-only task stays with a folder that holds work in no commit, or that can't be read", async () => {
