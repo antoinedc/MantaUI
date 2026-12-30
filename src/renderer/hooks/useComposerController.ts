@@ -68,6 +68,13 @@ import { useVoice, type Voice } from "./useVoice";
 import type { VoiceNoteRecord } from "../../shared/types";
 import type { PendingVoiceNote } from "../VoiceNote";
 
+/** The host's send. `firstTurn`: a new session's own model and plan mode, sent as given. */
+export type ComposerSubmit = (
+  textOverride?: string,
+  attachmentsOverride?: Attachment[],
+  opts?: { firstTurn?: { model?: ModelSelection; plan: boolean } },
+) => void;
+
 // The prompt-history key scope: the owning tmux session + window index.
 export type HistoryScope = {
   tmuxSession: string | null;
@@ -183,7 +190,7 @@ export type ComposerController = {
   // MUTABLE ref: the host assigns its latest `submit` into `.current` each render
   // (the always-current-ref pattern) and the voice / drain paths read it.
   voice: Voice;
-  submitRef: React.MutableRefObject<(textOverride?: string, attachmentsOverride?: Attachment[]) => void>;
+  submitRef: React.MutableRefObject<ComposerSubmit>;
   // Typeahead (the host reads these for the drain/quote paths).
   typeahead: ReturnType<typeof useTypeahead>["typeahead"];
   setTypeaheadFromHook: ReturnType<typeof useTypeahead>["setTypeahead"];
@@ -290,7 +297,7 @@ export function useComposerController(config: ComposerControllerConfig): Compose
   // ---- Input value + the send-ref the SSE bus / voice drives ----
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [input, setInput] = useState("");
-  const submitRef = useRef<(textOverride?: string, attachmentsOverride?: Attachment[]) => void>(() => {});
+  const submitRef = useRef<ComposerSubmit>(() => {});
 
   // ---- Model catalog (shared module cache — no per-session flash) ----
   const { models, defaultModel: opencodeDefaultModel } = useModelCatalog();
