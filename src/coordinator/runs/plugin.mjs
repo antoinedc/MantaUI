@@ -4,6 +4,8 @@
 // Two facts about a run are kept on its row, so a restart of either side changes no answer: `fresh` (its machine was made for this
 // attempt) and `abandoned` (the task runs on the box instead).
 import { clearImmediate, setImmediate } from "node:timers";
+import { canRun } from "../../shared/workerProtocol/knows.mjs";
+import { BadInput } from "../../shared/workerProtocol/frames.mjs";
 import { initialRun } from "../../shared/workerProtocol/runReducer.mjs";
 import { createFreestyleClient } from "../machines/client.mjs";
 import { freestyleFromConfig } from "../machines/freestyle.mjs";
@@ -299,7 +301,12 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
     submitted: (key, login) =>
       inTurn(jobOf(key), async () => {
         const row = store.getRun(key);
-        if (!row.abandoned && row.run.status === "queued") await giveMachine(key, row, login);
+        if (!row.abandoned && row.run.status === "queued") {
+          await giveMachine(key, row, login);
+          // its worker has said hello: one that can't run this is never offered it, so the launch is turned down here
+          const { workerId } = records()[key];
+          if (!canRun(row.params, store.getWorker(workerId)?.knows)) throw new BadInput("unavailable", "its machine's version of Manta can't run this task");
+        }
         return { fresh: store.getRun(key).fresh !== false };
       }),
   };

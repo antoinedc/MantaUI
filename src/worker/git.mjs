@@ -6,7 +6,7 @@
 //       restored, only with `workdir.kept`: "applied" (the saved files are back, uncommitted) | "there" (the folder already had the branch: it
 //       is the truth) | "moved" (the branch is not at the saved HEAD) | "failed" (the commit did not come, or did not apply).
 //       An apply that can't be undone rejects ("half_restored"), then and on every later try; `keep` sends nothing of such a folder
-//   deliver({ jobId, attempt, path, branch, baseSha }) → { headSha, commits, delivered }     delivered:false = the upload failed
+//   deliver({ jobId, attempt, path, branch, baseSha, signal? }) → { headSha, commits, delivered }     delivered:false = the upload failed
 //   stranded({ path, branch, baseSha }) → string[]                                          commits that are on no branch `deliver` sends
 //   keep({ jobId, attempt, baseSha, path?, signal })                                        what the task left, sent to a reference of the box:
 //       { kept: { sha, left?, notes? } | null }   null = nothing was left
@@ -275,7 +275,7 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
     return { ...done, restored: (await revParse(repo, kept.sha)) ? await restore(kept.sha, signal) : "failed" };
   }
 
-  async function deliver({ jobId, attempt, path, branch, baseSha }) {
+  async function deliver({ jobId, attempt, path, branch, baseSha, signal }) {
     // the task's own branch, whatever the agent has checked out
     const own = `refs/heads/${branch}`;
     const headSha = await revParse(path, own);
@@ -288,10 +288,10 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
     if (headSha === (sent ?? baseSha)) return done;
     return scratch("work", async (file) => {
       // with no commit after the base, the head commit alone
-      await git(path, ["bundle", "create", file, own, commits ? `^${baseSha}` : `^${headSha}^@`]);
+      await git(path, ["bundle", "create", file, own, commits ? `^${baseSha}` : `^${headSha}^@`], { signal });
       let res;
       try {
-        res = await put(HTTP.work, { jobId, attempt }, file, headSha);
+        res = await put(HTTP.work, { jobId, attempt }, file, headSha, signal);
       } catch (e) {
         log("warn", `the commits of ${branch} could not be sent: ${e?.cause?.code ?? e?.name}`);
         return { ...done, delivered: false };

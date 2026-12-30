@@ -615,7 +615,7 @@ test("execFile's timeout kills the command once: the look-alike does not run a s
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const killsFile = join(dir, "kills");
   const path = join(dir, "kill-counting-helper.mjs");
-  // a stand-in helper that speaks the protocol: it starts nothing, counts the kill requests, acknowledges, and "exits" 600 ms after
+  // a stand-in helper that speaks the protocol: it starts nothing, counts the kill requests, acknowledges, and "exits" 3 s after
   writeFileSync(
     path,
     `import net from "node:net"; import { appendFileSync } from "node:fs";
@@ -629,16 +629,16 @@ test("execFile's timeout kills the command once: the look-alike does not run a s
            const type = buf[0];
            buf = buf.subarray(5 + buf.readUInt32BE(1));
            if (type === 0x53) send(s, 0x50, JSON.stringify({ pid: process.pid }));
-           if (type === 0x4b) { appendFileSync(${JSON.stringify(killsFile)}, "k"); send(s, 0x41); setTimeout(() => { send(s, 0x59, '{"code":1,"signal":null}'); send(s, 0x58, '{"code":1,"signal":null}'); s.end(); }, 600); }
+           if (type === 0x4b) { appendFileSync(${JSON.stringify(killsFile)}, "k"); send(s, 0x41); setTimeout(() => { send(s, 0x59, '{"code":1,"signal":null}'); send(s, 0x58, '{"code":1,"signal":null}'); s.end(); }, 3000); }
          }
        });
      }).listen(process.argv[3], () => process.stdout.write("ready\\n"));
      process.stdin.on("end", () => process.exit(0)); process.stdin.resume();`,
   );
-  const { cp, h } = await withHelper(t, { helperPath: path, killGraceMs: 200, restartDelayMs: () => 3_600_000 });
+  const { cp, h } = await withHelper(t, { helperPath: path, killGraceMs: 2000, restartDelayMs: () => 3_600_000 });
   await until(() => h.status().state === "ready", "the stand-in helper to be ready");
   const r = await new Promise((res) => cp.execFile("whatever", [], { timeout: 150 }, (e) => res({ code: e?.code, killed: e?.killed, signal: e?.signal })));
-  assert.deepEqual(r, { code: 1, killed: true, signal: null }, "ended at the (stand-in) command's exit, 600 ms after the kill, not at the 200 ms grace");
+  assert.deepEqual(r, { code: 1, killed: true, signal: null }, "ended at the (stand-in) command's exit, 3 s after the kill, not at the 2 s grace");
   assert.equal(readFileSync(killsFile, "utf8"), "k", "one kill request");
 });
 

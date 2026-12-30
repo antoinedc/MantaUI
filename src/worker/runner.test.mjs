@@ -1,7 +1,7 @@
 // The runner's branches the real engine can't easily be made to take (runner.e2e.mjs covers it on the real one): the real worker and
 // coordinator cores and real git, with a fake engine and a moved clock.
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -818,6 +818,58 @@ describe("saved work of an earlier round", () => {
   });
 });
 
+describe("usage over the rounds of one conversation", () => {
+  const nextRound = async (id) => {
+    stack.results.clear();
+    stack.submit(id, "go on", { attempt: 2 });
+    await stack.until(() => engine.sessions.get(SID(id)).active, 10_000, "round two");
+  };
+  const booked = () => stack.store.usage().map((u) => [u.attempt, u.model]);
+
+  it("books each step once, on its own round, also over a daemon restart", async () => {
+    await running("again");
+    engine.reply(SID("again"), "round one");
+    await stack.result("again", 10_000);
+    await nextRound("again");
+    stack.killDaemon();
+    await stack.startDaemon();
+    engine.reply(SID("again"), "round two", "succeeded", { model: { providerID: "p", id: "other" } });
+    await stack.result("again", 10_000);
+    expect(booked()).toEqual([[1, "p/m"], [2, "p/other"]]);
+  });
+
+  it("counts once, in the later round, a step the earlier one could not send", async () => {
+    await running("unsent");
+    const { records } = engine;
+    engine.records = async () => {
+      throw new Error("the history can't be read");
+    };
+    engine.reply(SID("unsent"), "round one");
+    stack.coordinator.command("unsent:1", "stop");
+    await stack.result("unsent", 10_000);
+    expect(booked()).toEqual([]);
+    engine.records = records;
+    await nextRound("unsent");
+    engine.reply(SID("unsent"), "round two", "succeeded", { model: { providerID: "p", id: "other" } });
+    await stack.result("unsent", 10_000);
+    expect(booked()).toEqual([[2, "p/m"], [2, "p/other"]]);
+  });
+
+  it("does not book again what a round of an older worker ran, which kept no list of what it sent", async () => {
+    await running("old");
+    engine.reply(SID("old"), "round one");
+    await stack.result("old", 10_000);
+    stack.killDaemon();
+    rmSync(join(root, "runner", "usage"), { recursive: true, force: true });
+    await stack.startDaemon();
+    stack.advance(1000); // the next round begins later than the step ran
+    await nextRound("old");
+    engine.reply(SID("old"), "round two", "succeeded", { model: { providerID: "p", id: "other" } });
+    await stack.result("old", 10_000);
+    expect(booked()).toEqual([[1, "p/m"], [2, "p/other"]]);
+  });
+});
+
 describe("subagents", () => {
   const CHILD = "ses_child000000000000000000000";
   async function withChild(id) {
@@ -1135,6 +1187,101 @@ describe("saving what was left", () => {
     engine.reply(SID("woke"), "committed what I could");
     expect((await stack.result("woke", 10_000)).git.kept).toEqual(SAVED);
     expect(tries).toHaveLength(1);
+  });
+});
+
+describe("sending the commits at the end", () => {
+  const sent = { headSha: "c".repeat(40), commits: 0, delivered: true };
+  /** An upload that only ends when it is cut off. */
+  const hang = ({ signal }) => new Promise((_, fail) => signal?.addEventListener("abort", () => fail(new Error("cut off"))));
+  /** The box's answers to the tries, in order; the last one goes on. → the arguments of every try */
+  function deliveries(...list) {
+    const tries = [];
+    git.deliver = async (args) => {
+      tries.push(args);
+      return (list.length > 1 ? list.shift() : list[0])(args);
+    };
+    return tries;
+  }
+  const pause = () => new Promise((r) => setTimeout(r, 1500));
+  /** `id` ends its turn at `minute` of its one hour, and its first try at sending is under way. */
+  async function sending(id, tries, minute = 58) {
+    await running(id, { limits: { ceilingMs: HOUR, stallMs: 4 * HOUR } });
+    stack.advance(minute * MIN);
+    engine.reply(SID(id), "done");
+    await stack.until(() => tries.length === 1, 10_000, "the first try");
+  }
+  const result = async (id) => {
+    const r = await stack.result(id, 10_000);
+    expect(r).toMatchObject({ outcome: "done", resultText: "done" });
+    return r;
+  };
+
+  it("ends 5 minutes past the task's time limit, and there is still time to save and to send the answer", async () => {
+    const tries = deliveries(hang);
+    git.keep = async () => ({ kept: { sha: "b".repeat(40) } });
+    await sending("hung", tries);
+    stack.advance(6 * MIN); // minute 64
+    await pause();
+    expect(stack.results.has("hung")).toBe(false);
+    stack.advance(2 * MIN); // minute 66
+    const r = await result("hung");
+    expect(r.git).toMatchObject({ delivered: false, kept: { sha: "b".repeat(40) } });
+    expect(tries).toHaveLength(1);
+    expect(tries[0].signal.aborted).toBe(true);
+  });
+
+  it("gives a second try only the time left", async () => {
+    let fail;
+    const tries = deliveries(() => new Promise((_, no) => (fail = () => no(new Error("cut")))), hang);
+    await sending("slow", tries, 50);
+    stack.advance(10 * MIN); // minute 60
+    fail();
+    await stack.until(() => tries.length === 2, 10_000, "the second try");
+    stack.advance(4 * MIN); // minute 64
+    await pause();
+    expect(stack.results.has("slow")).toBe(false);
+    stack.advance(2 * MIN);
+    expect((await result("slow")).git.delivered).toBe(false);
+  });
+
+  it("stops waiting for a link that is down at that time", async () => {
+    const tries = deliveries(() => Promise.reject(new Error("no link")), () => sent);
+    await running("late", { limits: { ceilingMs: HOUR, stallMs: 4 * HOUR } });
+    stack.advance(58 * MIN);
+    stack.silence(true);
+    engine.reply(SID("late"), "done");
+    await stack.until(() => tries.length === 1, 10_000, "the first try");
+    stack.advance(8 * MIN); // minute 66
+    await pause();
+    stack.silence(false);
+    stack.redial();
+    expect((await result("late")).git.delivered).toBe(false);
+    expect(tries).toHaveLength(1);
+  });
+
+  it("still tries once, briefly, when the task only ends after that time", async () => {
+    const tries = deliveries(() => new Promise((r) => setTimeout(() => r(sent), 1500)));
+    await running("over", { limits: { ceilingMs: HOUR, stallMs: 4 * HOUR } });
+    stack.advance(HOUR + 11 * MIN);
+    const r = await stack.result("over", 10_000);
+    expect(r.git.delivered).toBe(true);
+    expect(tries).toHaveLength(1);
+  });
+
+  it("cuts an upload an earlier tool step left hanging, so it can't block the save or the answer", async () => {
+    const tries = deliveries(hang, () => sent);
+    await running("stepped", { limits: { ceilingMs: HOUR, stallMs: 4 * HOUR } });
+    const path = join(root, "work", "stepped.1");
+    execFileSync("git", ["-C", path, "commit", "-q", "--allow-empty", "-m", "work"]);
+    engine.emit({ kind: "toolEnded", sessionId: SID("stepped"), callId: "c1", raw: null });
+    await stack.until(() => tries.length === 1, 10_000, "the step's upload");
+    stack.advance(58 * MIN);
+    engine.reply(SID("stepped"), "done");
+    await pause();
+    stack.advance(8 * MIN); // minute 66
+    await result("stepped");
+    expect(tries[0].signal.aborted).toBe(true);
   });
 });
 

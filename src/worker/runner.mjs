@@ -25,6 +25,10 @@ const SILENT_MS = 10 * 60_000;
  *  itself is only up for 15 minutes past it, counted from before the task started (`RUN_MARGIN_SECONDS`). */
 const SAVE_MS = 15 * 60_000;
 const SAVE_PAST_LIMIT_MS = 10 * 60_000;
+/** Sending the task's commits ends this long past the limit, which leaves the save and the result their time. A task that only ends after
+ *  that still gets one short try. */
+const DELIVER_PAST_LIMIT_MS = 5 * 60_000;
+const DELIVER_LEAST_MS = 60_000;
 const sleep = (ms, signal) =>
   new Promise((done) => {
     if (signal?.aborted) return done();
@@ -133,6 +137,21 @@ export function createRunner({
     convs.set(convId, value);
     writeJson(convsFile, Object.fromEntries(convs));
   };
+
+  // ---- the usage that went out, per session ----
+  // Every round of a conversation is a new task record and reads the session's whole history again. `sent`: the steps any round has
+  // reported. `before`: what ran earlier than this was reported by rounds that kept no such list (a kept workspace of an older worker).
+  const usageDir = join(dir, "usage");
+  mkdirSync(usageDir, { recursive: true, mode: 0o700 });
+  const usageFile = (sessionId) => join(usageDir, `${sessionId}.json`);
+  const usages = new Map();
+  /** Made at a round's launch, before it says anything; a later round finds it. */
+  function usageOf(t) {
+    let usage = usages.get(t.sessionId) ?? readJson(usageFile(t.sessionId), null);
+    if (!usage) writeJson(usageFile(t.sessionId), (usage = { before: t.attempt > 1 ? t.startedAt : 0, sent: [] }));
+    usages.set(t.sessionId, usage);
+    return usage;
+  }
 
   // ---- what this process knows ----
   const live = new Map(); // task key → { lastProgressAt, progressAt, tools, label, waitingShown, boundary }
@@ -282,6 +301,8 @@ export function createRunner({
   async function reportStep(t, messageId, step) {
     let entry = t.usage.steps[messageId];
     if (entry?.sent) return;
+    const usage = usageOf(t);
+    if (!entry && (step.at < usage.before || usage.sent.includes(messageId))) return; // an earlier round's
     const { input, output, reasoning, cacheWrite } = step.tokens;
     if (!entry) {
       entry = t.usage.steps[messageId] = { seq: ++t.usage.next, sent: false };
@@ -289,6 +310,8 @@ export function createRunner({
       save(t);
     }
     await emit("job.usage", { ...ids(t), usageSeq: entry.seq, model: step.model, tokens: step.tokens, ...(step.usd === null ? {} : { usd: step.usd }) });
+    usage.sent.push(messageId);
+    writeJson(usageFile(t.sessionId), usage);
     entry.sent = true;
     save(t);
     const max = limitsOf(t).maxTokens;
@@ -362,11 +385,15 @@ export function createRunner({
 
   const gitOut = async (path, ...args) => (await run("git", ["-C", path, ...args])).stdout.trim();
   const deliveryOf = (t) => ({ jobId: t.jobId, attempt: t.attempt, path: t.path, branch: t.params.workdir.branch, baseSha: t.baseSha });
+  /** What calls off every delivery of a task that is under way or waiting. */
+  const cutters = new Map();
   /** One delivery at a time per task. */
   function deliver(t) {
     const q = `deliver ${t.key}`;
     const before = queues.get(q)?.tail ?? Promise.resolve();
-    const result = before.then(() => git.deliver(deliveryOf(t)));
+    if (!cutters.has(t.key)) cutters.set(t.key, new AbortController());
+    const { signal } = cutters.get(t.key);
+    const result = before.then(() => git.deliver({ ...deliveryOf(t), signal }));
     queues.set(q, { tail: result.catch(() => {}), next: null });
     return result;
   }
@@ -435,14 +462,22 @@ export function createRunner({
     return null;
   }
 
-  /** The task's last commits leave the machine. */
+  /** The task's last commits leave the machine. All of it, tries and waits, ends at one deadline, an earlier step's upload included. */
   async function finalDelivery(t, signal) {
     const none = { branch: null, baseSha: null, headSha: null, delivered: false, commits: 0 };
     if (!t.path || !t.params.workdir.branch) return none;
     const branch = t.params.workdir.branch;
-    const sent = await connectedTries(t, signal, "delivery", async () => {
-      const r = await deliver(t);
-      return r.delivered ? r : undefined;
+    const until = Math.max(ceilingAt(t) + DELIVER_PAST_LIMIT_MS, now() + DELIVER_LEAST_MS);
+    const sent = await withDeadline(signal, until, (limited) => {
+      const cut = () => {
+        cutters.get(t.key)?.abort();
+        cutters.delete(t.key);
+      };
+      limited.addEventListener("abort", cut, { once: true });
+      return connectedTries(t, limited, "delivery", async () => {
+        const r = await deliver(t);
+        return r.delivered ? r : undefined;
+      }).finally(() => limited.removeEventListener("abort", cut));
     });
     if (sent) return { branch, baseSha: t.baseSha, headSha: sent.headSha, delivered: true, commits: sent.commits };
     let headSha = null;
@@ -758,6 +793,7 @@ export function createRunner({
         await secrets?.bring({ jobId: t.jobId, attempt: t.attempt }, { signal });
         await engine.createSession({ id: s.id, directory: t.path, model: s.model, agent: s.agent, ruleset: s.ruleset, title: s.title }, { signal });
         keepConv(t.convId, { sessionId: s.id, key: t.key });
+        usageOf(t);
         // the first message has no parts of its own: every file it brings is one
         const files = (s.prompt.attachments ?? []).map((a) => ({ type: "file", url: `manta-attachment:${a.sha256}`, name: a.name }));
         const text = [s.prompt.text, RESTORE_NOTES[t.restored], t.installFailed && INSTALL_FAILED_NOTE].filter(Boolean).join("\n\n");
