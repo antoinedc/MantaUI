@@ -119,7 +119,7 @@ import { maxRunningJobs, trackerMaxRunning } from "./jobLimit.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
 import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS, keptRecord } from "./jobRetention.mjs";
 import { END_LINE_PREFIX, BEFORE_RUNNING_AGAIN, commandsLines, firstLine, endLineOf, cutShellCallsOf, redactCommandSecrets, runningCommandsOf } from "../shared/jobEndFacts.mjs";
-import { decideEnd, ownCommands, WAIT_MS, wakeText, wakeUnanswered } from "../shared/jobEnd.mjs";
+import { checkInText, decideEnd, ownCommands, WAIT_MS, wakeText, wakeUnanswered } from "../shared/jobEnd.mjs";
 import { waitingWords } from "../shared/jobQueue.mjs";
 import { resultLineOf, RESULT_LINE_MAX } from "./work/runItem.mjs";
 import { shellCapMetadataOf, shellCapStampOf } from "./shellCapTrial.mjs";
@@ -4746,6 +4746,8 @@ async function ownedCommands(shells, sessions, deps, { known = [], startedBefore
   return ownCommands(shells.map((x) => ({ ...x, command: lines.get(x.id) })), sessions, { startedBefore });
 }
 
+const checkInId = (job, idleSince) => `msg_${createHash("sha256").update(`${job.id}:${idleSince}:checkin`).digest("hex").slice(0, 32)}`;
+
 const mergeById = (a, b) => [...new Map([...a, ...b].map((c) => [c.id, c])).values()];
 
 /**
@@ -4774,7 +4776,7 @@ async function lookForCommands(job, idleSince, deps) {
       const items = (await limited.listInbox(sid, opts)) ?? [];
       // (only the task's own: its turns never read a subagent's inbox, so that notice would tell it again after every answer)
       if (sid === job.childSessionID) for (const i of items) if (isKilledNotice(i)) killed.push({ id: i.id, command: i.description ?? i.payload?.description ?? "", status: "running", sessionID: sid });
-      return items.filter((i) => !isKilledNotice(i) && (i?.type !== "user" || i.id === noWakeId(job, idleSince)));
+      return items.filter((i) => !isKilledNotice(i) && (i?.type !== "user" || i.id === noWakeId(job, idleSince) || i.id === checkInId(job, idleSince)));
     };
   }
   if (typeof limited.listChildSessions === "function") {
@@ -4809,21 +4811,26 @@ async function noteCommandWait(job, wait, deps) {
   deps.jobViews?.notify(job.id);
 }
 
-/** Rule 6's message. `wait` (with `nudged`) is recorded once it is sent; until then the next pass sends it again, under the same id. */
-async function sendNoWake(job, wait, deps) {
-  if (typeof deps.sendChildPrompt !== "function") return;
+/** Rule 6's message. */
+const sendNoWake = (job, wait, deps) => {
   const text =
     "Commands you started in the background are no longer running, and you were never told how they ended (OpenCode may have restarted).\n\n" +
     `${wait.commands.map((c) => `- ${c.command}`).join("\n")}\n\n${BEFORE_RUNNING_AGAIN}`;
+  return tellWaiting(job, wait, { text, messageID: noWakeId(job, wait.idleSince) }, deps);
+};
+
+/** One message to a task that waits. `wait` (with `nudged` or `checkedIn`) is recorded once it is sent; until then the next pass sends it again, under the same id. */
+async function tellWaiting(job, wait, { text, messageID }, deps) {
+  if (typeof deps.sendChildPrompt !== "function") return;
   await withSessionResources(job.childSessionID, async () => {
     const live = ((await peekJobs(deps)) ?? []).find((j) => j.id === job.id);
     if (live?.status !== "running" || live.childSessionID !== job.childSessionID || deps.deferSettlement?.(live.childSessionID)) return;
     try {
-      await deps.sendChildPrompt({ sessionId: job.childSessionID, text, messageID: noWakeId(job, wait.idleSince), delivery: "steer" });
+      await deps.sendChildPrompt({ sessionId: job.childSessionID, text, messageID, delivery: "steer" });
     } catch (e) {
       // (409: opencode already holds a message under this id)
       if (e?.status !== 409) {
-        console.warn(`[delegate] couldn't tell ${job.id} its commands are gone; the next pass tries again:`, e?.message ?? e);
+        console.warn(`[delegate] couldn't tell ${job.id} about its commands; the next pass tries again:`, e?.message ?? e);
         return;
       }
     }
@@ -4951,6 +4958,11 @@ async function holdForCommands(job, idleSince, deps) {
       await noteMovedOn(job, idleSince, deps);
       return { hold: true };
     }
+  }
+  if (end.action === "checkin") {
+    await noteCommandWait(job, { ...end.waiting, checkedIn: undefined }, deps);
+    await tellWaiting(job, end.waiting, { text: checkInText(end.commands, clockOf(deps)), messageID: checkInId(job, idleSince) }, deps);
+    return { hold: true };
   }
   await noteCommandWait(job, end.action === "nudge" ? { ...end.waiting, nudged: false } : end.waiting, deps);
   if (end.action === "nudge") await sendNoWake(job, end.waiting, deps);

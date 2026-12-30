@@ -294,6 +294,22 @@ describe("the end of a turn", () => {
     expect((await stack.result("nudge", 10_000)).resultText).toBe("they had passed");
   });
 
+  it("asks a task to look at a command that still runs after 15 minutes, once, and stops nothing", async () => {
+    const s = await running("look");
+    s.commands = [command("sh_1")];
+    engine.reply(SID("look"), "waiting for tests");
+    await settleTime();
+    stack.advance(15 * 60_000 + 1000);
+    await stack.until(() => engine.prompts.length === 2, 10_000, "the question");
+    expect(engine.prompts[1].text).toContain("- npm test");
+    await settleTime();
+    expect(engine.prompts).toHaveLength(2);
+    expect(s.commands).toHaveLength(1);
+    s.commands = [];
+    engine.reply(SID("look"), "it was stuck: stopped it");
+    expect((await stack.result("look", 10_000)).resultText).toBe("it was stuck: stopped it");
+  });
+
   it("holds while the command list can't be read, and says so when it still can't at the hour", async () => {
     await running("blind");
     engine.unreadable = true;

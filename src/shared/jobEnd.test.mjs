@@ -1,7 +1,7 @@
 // One table per rule of docs/reviews/2026-12-23-fix-design-task-waits-for-its-commands.md (rules 1–8).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { decideEnd, GONE_GRACE_MS, ownCommands, stoppedLine, WAIT_MS, WAKE_CHECK_MS, wakeUnanswered } from "./jobEnd.mjs";
+import { CHECK_IN_MS, checkInText, decideEnd, GONE_GRACE_MS, ownCommands, stoppedLine, WAIT_MS, WAKE_CHECK_MS, wakeUnanswered } from "./jobEnd.mjs";
 
 const T = 1_000_000_000; // the last turn ended
 const cmd = (id, command = "npm test", startedAt = T - 60_000) => ({ id, command, startedAt });
@@ -26,7 +26,7 @@ describe("rule 1: a good turn is not the end while something is still coming", (
 
 describe("rule 2: the hour runs from the end of the last turn", () => {
   table([
-    ["59:59 after the turn: hold", { commands: [cmd("a")], now: T + WAIT_MS - 1000 }, "hold"],
+    ["59:59 after the turn: hold", { commands: [cmd("a")], waiting: { idleSince: T, commands: [cmd("a")], goneAt: null, nudged: false, checkedIn: true }, now: T + WAIT_MS - 1000 }, "hold"],
     ["an hour after it: the task is woken", { commands: [cmd("a")], now: T + WAIT_MS }, "wake"],
     ["a task with its own wait limit stops at that", { commands: [cmd("a")], waitMs: 60_000, now: T + 60_000 }, "wake"],
     ["a later turn starts a new wait, however old the command", { commands: [cmd("a", "serve", T - 5 * WAIT_MS)], idleSince: T + WAIT_MS, now: T + WAIT_MS + 1000 }, "hold"],
@@ -46,6 +46,31 @@ describe("rule 3: at the hour or the time limit it ends, naming what still runs"
     const first = decide({ commands: [cmd("a")] });
     const last = decide({ readable: false, commands: [cmd("half-read")], waiting: first.waiting, now: T + WAIT_MS });
     like(last, { action: "stop", commands: [cmd("a")], checked: false });
+  });
+});
+
+describe("a command that still runs after a quarter of an hour: the task is asked to look", () => {
+  const at = T + CHECK_IN_MS;
+  table([
+    ["just before: hold", { commands: [cmd("a")], now: at - 1 }, "hold"],
+    ["then: asked, naming them", { commands: [cmd("a")], now: at }, "checkin", { commands: [cmd("a")] }],
+    ["not while a stop or pause is on its way", { commands: [cmd("a")], now: at, mayWake: false }, "hold"],
+    ["not while a notice is on its way", { commands: [cmd("a")], inbox: 1, now: at }, "hold"],
+    ["not when the list can't be read", { readable: false, now: at }, "hold"],
+  ]);
+
+  it("asked once per turn end; its answer starts a new wait", () => {
+    const asked = decide({ commands: [cmd("a")], now: at }).waiting;
+    const held = decide({ commands: [cmd("a")], waiting: asked, now: at + 60_000 });
+    assert.equal(held.action, "hold");
+    assert.equal(decide({ commands: [cmd("a")], waiting: held.waiting, now: T + WAIT_MS }).action, "wake", "no answer: the hour still ends it");
+    const answered = { commands: [cmd("a")], waiting: held.waiting, idleSince: at + 90_000 };
+    assert.equal(decide({ ...answered, now: T + WAIT_MS }).action, "checkin");
+    assert.equal(decide({ ...answered, now: at + 91_000 }).action, "hold");
+  });
+
+  it("says how long each has run", () => {
+    assert.match(checkInText([cmd("a"), cmd("b", "serve", null)], at), /- npm test \(started 16 minutes ago\)\n- serve\n/);
   });
 });
 
