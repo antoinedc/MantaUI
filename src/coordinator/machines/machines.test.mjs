@@ -266,7 +266,7 @@ test("a lone commit on another branch is not called a file", async () => {
 
 /** Nothing seen, and yet not known to be nothing. */
 const UNKNOWN = [
-  ["a task branch that can't be read", { ...SAVED, branch: "task/j1", headSha: null, delivered: false }],
+  ["a task branch that can't be read", { ...SAVED, branch: "task/j1", headSha: null, delivered: false, commits: 0 }],
   ["something a clean status hides", { ...SAVED, left: { count: 1, files: [{ path: "sub", bytes: 0 }] } }],
 ];
 for (const [what, git] of UNKNOWN) {
