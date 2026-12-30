@@ -479,7 +479,8 @@ export function createMachines({
   /** One try, if this record is due one and a machine may be started for it: else it waits, and no try is spent. */
   async function tryFetch(runKey) {
     const rec = records[runKey];
-    if (!rec || busy.has(runKey) || !due(rec, now()) || blocked()) return;
+    // (a machine whose pause is not through yet may still be running: nothing else is started until the sweep has paused it)
+    if (!rec || busy.has(runKey) || !due(rec, now()) || blocked() || Object.values(records).some((r) => r.fetching)) return;
     await exclusive(runKey, async () => {
       // from here a follow-up can give the try up, also before the machine is started
       const abort = new AbortController();
@@ -535,10 +536,12 @@ export function createMachines({
       log("warn", `run ${runKey}: what it left is not wholly saved (try ${rec.rescue.tries} of ${TRIES})`);
       if (rec.rescue.tries >= TRIES) givenUp(rec, got?.left);
     }
-    state.save();
+    // the outcome is stored before the pause is asked for: one that fails is finished by the sweep, on these terms
     const next = keep ? until : Math.min(until, now() + KEEP_SECONDS.saved * 1000);
+    Object.assign(rec, { keep, deleteAt: next });
+    if (got?.done) tell(rec, { outcome: "saved", commitsElsewhere: keep, ...(got.sha ? { sha: got.sha } : {}) });
+    state.save();
     await pauseRecord(rec, keep, null, next);
-    if (got?.done && records[runKey] === rec && rec.rescue?.done === "saved") tell(rec, { outcome: "saved", commitsElsewhere: keep, ...(got.sha ? { sha: got.sha } : {}) });
   }
 
   /** Every due fetch, one machine at a time. A sweep doesn't wait for it. */

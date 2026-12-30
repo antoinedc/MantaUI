@@ -94,7 +94,7 @@ export function createFreestyleClient({ keyFile, key: given, load = () => import
     async exec(id, command, { stdin, timeoutMs = 60000 } = {}) {
       const r = await call("exec", (f) => f.vms.ref(id).exec({ command, linuxUser: "root", timeoutMs, ...(stdin ? { stdin: Buffer.from(stdin).toString("base64") } : {}) }), { once: true });
       // what a command read from stdin is secret: nothing it printed goes into the error
-      if (r.statusCode !== 0) throw new Error(`freestyle exec failed with status ${r.statusCode}${stdin ? "" : `: ${`${r.stdout ?? ""}\n${r.stderr ?? ""}`.slice(-1500)}`}`);
+      if (r.statusCode !== 0) throw Object.assign(new Error(`freestyle exec failed with status ${r.statusCode}${stdin ? "" : `: ${`${r.stdout ?? ""}\n${r.stderr ?? ""}`.slice(-1500)}`}`), { exit: r.statusCode });
       return (r.stdout ?? "").trim();
     },
     writeFile: (id, path, bytes) => call("writeFile", (f) => f.vms.ref(id).fs.writeFile(path, bytes), { waitsMs: writeWaitsMs }),

@@ -30,6 +30,8 @@ const BASES = [
   { snapshotId: "freestyle/ubuntu-lg", cpu: 8, memoryGiB: 16, storageGiB: 64 },
 ];
 
+/** An operation that failed, by its name and status only: what a command printed goes to no log. */
+const safe = (what, e) => new Error(`${what} failed (${e.exit !== undefined ? `status ${e.exit}` : (e.status ?? e.name)})`);
 const sh = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const slugPart = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 16).replace(/-$/, "") || "project";
@@ -173,7 +175,7 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", runnin
       // Freestyle starts a paused machine again on traffic of any connection it holds open: the worker and its connections end first.
       // No secret file stays in the saved memory (the folder itself does, for the engine that is left running).
       const forgetSecrets = `if [ -d ${SECRET_FILES} ]; then find ${SECRET_FILES} -mindepth 1 -delete; fi`;
-      if ((await client.getVm(id))?.state === "running") await client.exec(id, `systemctl stop manta-worker && ${forgetSecrets} && ss -K -tn state established >/dev/null`).catch(unsure);
+      if ((await client.getVm(id))?.state === "running") await client.exec(id, `systemctl stop manta-worker && ${forgetSecrets} && ss -K -tn state established >/dev/null`).catch((e) => unsure(safe("stopping its worker", e)));
       try {
         await client.pauseVm(id);
       } catch (e) {

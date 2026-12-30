@@ -949,3 +949,99 @@ test("a follow-up arriving as a try is starting, before the machine is woken, go
   const rec = w.saved().machines["job-1:2"];
   assert.deepEqual([rec.state, rec.rescue, rec.fetching, fetched], ["running", undefined, undefined, 0]);
 });
+
+test("a cleanup command that fails puts none of its output in the log, at the pause nor when the sweep pauses again", async () => {
+  const w = world();
+  await w.acquire();
+  const enrols = w.f.hooks.exec;
+  w.f.hooks.exec = (vmId, command, o) => {
+    if (command.startsWith("systemctl stop manta-worker")) throw Object.assign(new Error("freestyle exec failed with status 1: MARKER-output"), { exit: 1 });
+    return enrols(vmId, command, o);
+  };
+  await w.m.pause("job-1:1", { git: LEFT });
+  w.vm().state = "running"; // Freestyle woke it
+  await w.m.sweep();
+  assert.equal(w.vm().state, "paused");
+  assert.ok(w.logs.some((l) => /may not stay paused.*status 1/.test(l)), w.logs.join("\n"));
+  assert.doesNotMatch(w.logs.join("\n"), /MARKER-output/);
+});
+
+// ---- a pause that fails after a fetch ----
+
+/** Two ended tasks with work left, and a fetch that saves whatever it is asked for. */
+async function twoEnded(extra = {}) {
+  const fetchLeft = async (rec) => {
+    w.fetched.push(rec.runKey);
+    await w.f.client.startVm(rec.vmId);
+    return { done: true, sha: "5".repeat(40), commitsElsewhere: false };
+  };
+  const w = world({ fetchLeft, ...extra });
+  w.fetched = [];
+  w.runs = {};
+  for (const key of ["job-1:1", "job-2:1"]) {
+    await w.acquire(key);
+    await w.m.pause(key, { git: LEFT });
+    w.runs[key] = { live: false, git: LEFT };
+  }
+  return w;
+}
+const settled = async () => {
+  for (let i = 0; i < 200; i++) await new Promise((resolve) => setImmediate(resolve));
+};
+const up = (w) => [...w.f.vms.values()].filter((v) => v.state === "running").length;
+
+test("a pause that fails after a fetch: no other fetch starts, the outcome is kept over a restart, and is told exactly once", async () => {
+  const w = await twoEnded();
+  const pauseVm = w.f.client.pauseVm;
+  let down = true;
+  w.f.client.pauseVm = async (id) => {
+    if (down) throw new Error("freestyle did not answer");
+    return pauseVm(id);
+  };
+  await w.m.sweep();
+  await settled();
+  const news = () => Object.values(w.saved().news ?? {});
+  assert.deepEqual([w.fetched, up(w)], [["job-1:1"], 1]);
+  const stored = w.saved().machines["job-1:1"];
+  assert.deepEqual([stored.keep, stored.rescue.done, stored.deleteAt], [false, "saved", w.t + 4 * HOUR]);
+  assert.deepEqual(news().map((n) => [n.key, n.outcome, n.sha, n.deleteAt]), [["job-1:1", "saved", "5".repeat(40), w.t + 4 * HOUR]]);
+
+  w.boot(); // started again, the provider still not answering
+  await w.m.sweep().catch(() => {});
+  await settled();
+  assert.deepEqual([w.fetched, up(w)], [["job-1:1"], 1]);
+
+  down = false;
+  await w.m.sweep();
+  await settled();
+  const first = w.saved().machines["job-1:1"];
+  assert.deepEqual([first.fetching, first.keep, first.deleteAt, w.fetched, up(w)], [undefined, false, w.t + 4 * HOUR, ["job-1:1", "job-2:1"], 0]);
+  assert.deepEqual(news().map((n) => n.key).sort(), ["job-1:1", "job-2:1"]);
+});
+
+test("a pause that fails after the last try failed: the machine keeps its 7 days, and the failure is told once", async () => {
+  const w = world({ fetchLeft: async () => ({ done: false }) });
+  w.runs = {};
+  await w.acquire();
+  await w.m.pause("job-1:1", { git: LEFT });
+  w.runs["job-1:1"] = { live: false, git: LEFT };
+  const data = w.saved();
+  const { deleteAt } = data.machines["job-1:1"];
+  data.machines["job-1:1"].rescue = { tries: 1, at: w.t - 2 * HOUR }; // the first try failed
+  writeFileSync(w.file, JSON.stringify(data));
+  w.boot();
+  const pauseVm = w.f.client.pauseVm;
+  w.f.client.pauseVm = async () => {
+    throw new Error("freestyle did not answer");
+  };
+  await w.m.sweep();
+  await settled();
+  w.f.client.pauseVm = pauseVm;
+  w.boot();
+  await w.m.sweep();
+  await w.m.sweep();
+  await settled();
+  const rec = w.saved().machines["job-1:1"];
+  assert.deepEqual([rec.fetching, rec.keep, rec.deleteAt, rec.rescue.done, up(w)], [undefined, true, deleteAt, "failed", 0]);
+  assert.deepEqual(Object.values(w.saved().news).map((n) => [n.key, n.outcome]), [["job-1:1", "failed"]]);
+});
