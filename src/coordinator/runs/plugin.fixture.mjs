@@ -1,7 +1,9 @@
 // Test fixture: `plugin.mjs` in the coordinator's process over the fake Freestyle. The account outlives the process (it is a file), as the
 // real one does; `control.json` breaks or holds one of its operations, and every enrolment, stop and start of a machine is written to
-// `machines.log` for the test, which plays the machines.
-import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+// `machines.log` for the test, which plays the machines. The script a fetch runs on a machine runs here, as sent, with this computer's
+// Git on the folder `sandbox/<vmId>`, which stands for that machine's project.
+import { execFileSync } from "node:child_process";
+import { appendFileSync, createReadStream, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { createFakeFreestyle } from "../machines/fakeFreestyle.mjs";
 import { createPlugin as createRunsPlugin } from "./plugin.mjs";
@@ -45,7 +47,17 @@ export function createPlugin(deps) {
       }
       const made = name === "createVm";
       if (made || name === "snapshotVm") saved.made += 1; // both take the fake's next number
-      const value = await op(...args);
+      const fetches = name === "exec" && /node \S+rescueSave\.mjs$/.test(args[1]);
+      let value;
+      if (name === "readFile") value = createReadStream(join(dir, "uploads", args[0], basename(args[1])));
+      else value = await op(...args);
+      if (fetches) {
+        const sent = join(dir, "uploads", args[0]);
+        const input = JSON.parse(args[2].stdin);
+        const folder = join(dir, "sandbox", args[0]);
+        note({ op: "fetch", vmId: args[0] });
+        value = execFileSync(process.execPath, [join(sent, "rescueSave.mjs")], { input: JSON.stringify({ ...input, saver: join(sent, "saveWork.mjs"), repo: folder, copy: `${folder}.git`, out: join(sent, "kept.bundle") }), encoding: "utf8" }).trim();
+      }
       // what an image's builder is sent lies in files (it can be 100 MB and more), and the newest image's in `image/`
       if (name === "writeFile") {
         const at = join(dir, "uploads", args[0]);
@@ -62,6 +74,7 @@ export function createPlugin(deps) {
       if (name === "deleteSnapshot") note({ op: "image-deleted" });
       if (made) saved.creates.push(args[0].slug);
       save();
+      if (fetches) return value;
       if (name === "exec" && args[2]?.stdin) note({ op: "enrol", vmId: args[0], ...JSON.parse(args[2].stdin) });
       else if (name === "exec" && /systemctl (start|stop) manta-worker/.test(args[1])) note({ op: /systemctl start/.test(args[1]) ? "start" : "stop", vmId: args[0] });
       else if (name === "deleteVm") note({ op: "delete", vmId: args[0] });

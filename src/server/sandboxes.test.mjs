@@ -11,7 +11,7 @@ const NOW = Date.parse("2026-12-26T12:00:00Z");
 const SETTINGS = { enabled: true, projects: "all", agents: "all", maxMachines: 3, dailyUsd: 60 };
 
 /** One paused machine that holds work; `over` changes it. */
-const kept = (deleteAt, over = {}) => ({ state: "paused", keep: true, deleteAt, billing: { cpu: 0, memoryGiB: 0, storageGiB: 36, since: NOW, maxRunSeconds: 3600, daily: true }, ...over });
+const kept = (deleteAt, over = {}) => ({ state: "paused", keep: true, rescue: { tries: 2, done: "failed" }, deleteAt, billing: { cpu: 0, memoryGiB: 0, storageGiB: 36, since: NOW, maxRunSeconds: 3600, daily: true }, ...over });
 
 function read({ data = {}, settings = SETTINGS, key = "sk-SECRET", address = "https://box.example", live = async () => ({ machines: 0, spentUsd: 1 }), ...more } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "m-sandbox-"));

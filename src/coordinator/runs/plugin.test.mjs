@@ -564,8 +564,9 @@ async function endedWith(t, over, confirmed = "c".repeat(40)) {
   box.finishGit = null;
   return box;
 }
+/** A day later with no fetch made: what is not saved is listed by then. */
 const unsavedList = async (box) =>
-  (await readFreestyleSandbox({ settings: () => null, settingsFileThere: () => false, keyCopy: join(box.dir, "none"), publicUrl: () => "", stateFile: join(box.dir, "machines.json"), live: async () => null, taskOf: async () => null, log: () => {} })).unsaved.count;
+  (await readFreestyleSandbox({ settings: () => null, settingsFileThere: () => false, keyCopy: join(box.dir, "none"), publicUrl: () => "", stateFile: join(box.dir, "machines.json"), live: async () => null, taskOf: async () => null, now: () => Date.now() + 25 * HOURS, log: () => {} })).unsaved.count;
 const HELD = { sha: "c".repeat(40) };
 const HOURS = 3_600_000;
 
