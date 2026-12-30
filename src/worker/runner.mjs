@@ -25,6 +25,10 @@ const SILENT_MS = 10 * 60_000;
  *  itself is only up for 15 minutes past it, counted from before the task started (`RUN_MARGIN_SECONDS`). */
 const SAVE_MS = 15 * 60_000;
 const SAVE_PAST_LIMIT_MS = 10 * 60_000;
+/** Sending the task's commits ends this long past the limit, which leaves the save and the result their time. A task that only ends after
+ *  that still gets one short try. */
+const DELIVER_PAST_LIMIT_MS = 5 * 60_000;
+const DELIVER_LEAST_MS = 60_000;
 const sleep = (ms, signal) =>
   new Promise((done) => {
     if (signal?.aborted) return done();
@@ -355,11 +359,15 @@ export function createRunner({
 
   const gitOut = async (path, ...args) => (await run("git", ["-C", path, ...args])).stdout.trim();
   const deliveryOf = (t) => ({ jobId: t.jobId, attempt: t.attempt, path: t.path, branch: t.params.workdir.branch, baseSha: t.baseSha });
+  /** What calls off every delivery of a task that is under way or waiting. */
+  const cutters = new Map();
   /** One delivery at a time per task. */
   function deliver(t) {
     const q = `deliver ${t.key}`;
     const before = queues.get(q)?.tail ?? Promise.resolve();
-    const result = before.then(() => git.deliver(deliveryOf(t)));
+    if (!cutters.has(t.key)) cutters.set(t.key, new AbortController());
+    const { signal } = cutters.get(t.key);
+    const result = before.then(() => git.deliver({ ...deliveryOf(t), signal }));
     queues.set(q, { tail: result.catch(() => {}), next: null });
     return result;
   }
@@ -428,14 +436,22 @@ export function createRunner({
     return null;
   }
 
-  /** The task's last commits leave the machine. */
+  /** The task's last commits leave the machine. All of it, tries and waits, ends at one deadline, an earlier step's upload included. */
   async function finalDelivery(t, signal) {
     const none = { branch: null, baseSha: null, headSha: null, delivered: false, commits: 0 };
     if (!t.path || !t.params.workdir.branch) return none;
     const branch = t.params.workdir.branch;
-    const sent = await connectedTries(t, signal, "delivery", async () => {
-      const r = await deliver(t);
-      return r.delivered ? r : undefined;
+    const until = Math.max(ceilingAt(t) + DELIVER_PAST_LIMIT_MS, now() + DELIVER_LEAST_MS);
+    const sent = await withDeadline(signal, until, (limited) => {
+      const cut = () => {
+        cutters.get(t.key)?.abort();
+        cutters.delete(t.key);
+      };
+      limited.addEventListener("abort", cut, { once: true });
+      return connectedTries(t, limited, "delivery", async () => {
+        const r = await deliver(t);
+        return r.delivered ? r : undefined;
+      }).finally(() => limited.removeEventListener("abort", cut));
     });
     if (sent) return { branch, baseSha: t.baseSha, headSha: sent.headSha, delivered: true, commits: sent.commits };
     let headSha = null;
