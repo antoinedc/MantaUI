@@ -212,7 +212,7 @@ test("a deletion git cannot make is not called restored", { skip: root }, async 
 test("git exiting 0 with a file it left behind is not called restored", async (t) => {
   const w = await world(t, { seeded: true });
   const saved = await deletion(w);
-  fakeGit(t, onApply(`echo sub/gone.txt > '${join(w.repo, "sub", "gone.txt")}'; echo "warning: unable to unlink" >&2; exit 0`));
+  fakeGit(t, onApply(`mkdir -p '${join(w.repo, "sub")}'; echo sub/gone.txt > '${join(w.repo, "sub", "gone.txt")}'; echo "warning: unable to unlink" >&2; exit 0`));
   assert.equal((await w.checkout({ sha: saved.sha, head: w.base })).restored, "failed");
   cleanAt(w, w.base);
   assert.match(w.warnings.join("\n"), /could not be applied/);
