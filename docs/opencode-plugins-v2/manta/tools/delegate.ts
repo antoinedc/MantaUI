@@ -21,8 +21,9 @@ export function queuedText(position: unknown, jobId: unknown, disk = false): str
 
 // The `onBox` argument of `delegate` and `delegate_send` (the V1 twin imports it too), as `agent_handoff` words it.
 export const ON_BOX_DESCRIPTION =
-  "Optional: true keeps this task on the box, for work that needs Docker or a private network, to open a pull request with no `git_publish` tool, " +
-  "or when the user says so. Otherwise a suitable task may run on another server or machine. The task keeps it, follow-ups included.";
+  "Optional: true keeps this task on the box. Only for work that needs something that exists nowhere else: files outside the repository, a database or login of this box, " +
+  "or a connection only it has (such as a tunnel to the user's computer), to open a pull request with no `git_publish` tool, or when the user says so. " +
+  "Not for Docker, builds, tests or emulators: other machines run those, and a task kept here can wait in line behind the box's other tasks. The task keeps it, follow-ups included.";
 
 // The `base` argument of `delegate` (the V1 twin imports it, so the two never drift).
 export const BASE_DESCRIPTION =

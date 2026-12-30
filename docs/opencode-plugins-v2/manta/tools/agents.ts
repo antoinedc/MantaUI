@@ -153,7 +153,9 @@ export const tools: ToolDef[] = [
         onBox: {
           type: "boolean",
           description:
-            "Optional: true keeps this task on the box, for work that needs Docker or a private network, or when the user says so. Otherwise a suitable task may run on another server or machine. " +
+            "Optional: true keeps this task on the box. Only for work that needs something that exists nowhere else: files outside the repository, a database or login of this box, " +
+            "or a connection only it has (such as a tunnel to the user's computer), or when the user says so. " +
+            "Not for Docker, builds, tests or emulators: other machines run those, and a task kept here can wait in line behind the box's other tasks. " +
             "The task keeps it, follow-ups included.",
         },
         ...requestFields(),
