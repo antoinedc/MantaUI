@@ -14,6 +14,7 @@ const UNKNOWN_RUN_GRACE_MS = 300000; // between acquire and the run's submission
 export const SWEEP_MS = 600000;
 /** How long making or waking a machine may take. Most are ready in under 10 s; the slow ones on a loaded account pass 30 s (Dec 2026). */
 export const ACQUIRE_MS = 90000;
+const MAKE_TRIES = 8;
 const PROBE_MS = 30000; // how often the provider is asked about a machine whose link is silent
 const NAMED_FILES = 3;
 /** The steps of making and of waking a machine, in order: each one's name once done, and what a time-out says while it runs. */
@@ -238,7 +239,19 @@ export function createMachines({
     }
   }
 
-  async function acquire({ runKey, projectId, login, limitMs }) {
+  /** A new machine that is faulty (`faultyMachine` on the error) is deleted and another one is made, within the one deadline. */
+  async function acquire(asked) {
+    const until = Date.now() + acquireMs;
+    for (let tries = 1; ; tries++) {
+      try {
+        return await acquireOne(asked, until);
+      } catch (e) {
+        if (!e.faultyMachine || tries === MAKE_TRIES || until - Date.now() < acquireMs / 3) throw e;
+        log("warn", `run ${asked.runKey}: its new machine was faulty, another one is made (${e.message})`);
+      }
+    }
+  }
+  async function acquireOne({ runKey, projectId, login, limitMs }, until) {
     return ahead((held) => told(exclusive(runKey, async () => {
       const jobId = jobOf(runKey);
       if (!(limitMs > 0)) throw new Error("acquire needs the task's time limit");
@@ -247,7 +260,6 @@ export function createMachines({
       const image = images.ready(projectId);
       if (!image) throw new Error(`no snapshot of project ${projectId} is ready`);
       provider.checkLogin(login);
-      const until = Date.now() + acquireMs;
       const clock = stopwatch(MAKE_STEPS);
       const failed = (e) => {
         log("warn", `run ${runKey}: ${clock.line("no machine after")}`);
