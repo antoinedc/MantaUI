@@ -1,6 +1,6 @@
 // What a worker can be sent beyond the first protocol. An older worker refuses unknown file paths, so it says in `hello` which
-// of `commands`, `paths`, `secrets`, `skills`, `path` and `architect` it knows, and is sent only those.
-export const KNOWS = Object.freeze(["commands", "paths", "secrets", "skills", "path", "architect"]);
+// of `commands`, `paths`, `secrets`, `skills`, `path`, `architect` and `kept` it knows, and is sent only those.
+export const KNOWS = Object.freeze(["commands", "paths", "secrets", "skills", "path", "architect", "kept"]);
 
 /** (the name is written out: this package imports nothing outside its folder) */
 export const isArchitectRun = (params) => params?.session?.agent === "agent-architect";
@@ -23,6 +23,10 @@ export function sentTo(params, knows = []) {
   if (sent.pathFirst && !knows.includes("path")) {
     const { pathFirst: _, ...rest } = sent;
     sent = rest;
+  }
+  if (sent.workdir?.kept && !knows.includes("kept")) {
+    const { kept: _, ...workdir } = sent.workdir;
+    sent = { ...sent, workdir };
   }
   if (!sent.pack) return sent;
   const takes = ({ path }) => Object.entries(PACK_NEEDS).every(([folder, word]) => !path.startsWith(folder) || knows.includes(word));

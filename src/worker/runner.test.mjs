@@ -794,6 +794,19 @@ describe("an install that fails at a task's start", () => {
   });
 });
 
+describe("saved work of an earlier round", () => {
+  for (const [restored, said] of [["applied", /are back in this folder, still uncommitted/], ["moved", /were not applied here; the box still holds them/], ["failed", /were not applied here; the box still holds them/], ["there", null], [undefined, null]]) {
+    it(`is said in the first message: ${restored ?? "none offered"}`, async () => {
+      const real = git.checkout.bind(git);
+      git.checkout = async (args) => ({ ...(await real(args)), ...(restored ? { restored } : {}) });
+      await running(`kept-${restored}`);
+      const { text } = engine.prompts[0];
+      if (said) expect(text).toMatch(said);
+      expect(text.match(/Note from Manta/g) ?? []).toHaveLength(said ? 1 : 0);
+    });
+  }
+});
+
 describe("subagents", () => {
   const CHILD = "ses_child000000000000000000000";
   async function withChild(id) {

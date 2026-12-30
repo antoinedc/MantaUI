@@ -2,7 +2,9 @@
 // machine has no forge login, its clone's remotes point nowhere, and nothing here commits to a branch: what is in no commit is saved
 // beside them (`keep`, saveWork.mjs).
 //
-//   checkout({ jobId, attempt, workdir, signal }) → { path, baseSha }
+//   checkout({ jobId, attempt, workdir, signal }) → { path, baseSha, restored? }
+//       restored, only with `workdir.kept`: "applied" (the saved files are back, uncommitted) | "there" (the folder already had the branch: it
+//       is the truth) | "moved" (the branch is not at the saved HEAD) | "failed" (the commit did not come, or did not apply)
 //   deliver({ jobId, attempt, path, branch, baseSha }) → { headSha, commits, delivered }     delivered:false = the upload failed
 //   stranded({ path, branch, baseSha }) → string[]                                          commits that are on no branch `deliver` sends
 //   keep({ jobId, attempt, baseSha, path?, signal })                                        what the task left, sent to a reference of the box:
@@ -146,11 +148,37 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
   const lines = async (dir, args) => (await git(dir, args)).split("\n").filter(Boolean);
   const detached = async (dir) => !(await git(dir, ["branch", "--show-current"]));
 
+  /** Lay a saved state over the fresh checkout of its HEAD, as `apply` of keptWork.mjs does on the box. A failure leaves the checkout clean. */
+  async function restore(sha, signal) {
+    const untracked = async () => (await git(repo, ["ls-files", "--others", "-z"])).split("\0").filter(Boolean);
+    const before = new Set(await untracked());
+    try {
+      const added = (await git(repo, ["diff-tree", "-r", "--no-renames", "--name-only", "--diff-filter=A", "-z", "HEAD", sha], { signal })).split("\0").filter(Boolean);
+      try {
+        await git(repo, ["read-tree", "--reset", "-u", `${sha}^{tree}`], { signal });
+        await git(repo, ["reset", "-q", `${sha}^2`, "--", "."], { signal });
+        return "applied";
+      } catch (e) {
+        // the new files first (a half-done read-tree leaves them untracked), then every tracked one as HEAD has it
+        for (const path of added.filter((p) => !before.has(p))) {
+          await rm(join(repo, path), { recursive: true, force: true }).catch((x) => (x.code === "ENOTDIR" ? null : Promise.reject(x)));
+        }
+        await git(repo, ["reset", "-q", "--hard", "HEAD"]);
+        throw e;
+      }
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      log("warn", `the saved work could not be applied: ${e?.stderr?.trim() || e?.message}`);
+      return "failed";
+    }
+  }
+
   async function checkout({ jobId, attempt, workdir, signal }) {
-    const { source, branch, baseSha } = workdir;
+    const { source, branch, baseSha, kept } = workdir;
     if (source !== "bundle") throw failure("unsupported", `this worker only takes code as a bundle, not from "${source}"`);
     if (!SHA.test(baseSha ?? "")) throw failure("bad_request", "the base of the run is not a commit id");
     if (typeof branch !== "string" || branch.startsWith("-")) throw failure("bad_request", "the branch of the run is not a branch name");
+    if (kept && !(SHA.test(kept.sha) && SHA.test(kept.head))) throw failure("bad_request", "the saved work of the run is not a commit id");
     if (!existsSync(join(repo, ".git"))) {
       await mkdir(repo, { recursive: true });
       await git(repo, ["init", "-q"]);
@@ -161,11 +189,18 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
     for (const key of ["name", "email"]) {
       if (workdir.author) await git(repo, ["config", "--local", "--", `user.${key}`, workdir.author[key]]);
     }
-    if (!(await revParse(repo, baseSha))) {
-      await download(repo, HTTP.base, { jobId, attempt }, await tips(repo), signal);
-      if (!(await revParse(repo, baseSha))) throw failure("download", "the fetched code does not hold the run's base commit");
-    }
     const tip = await revParse(repo, `refs/heads/${branch}`);
+    const fetchBase = async () => download(repo, HTTP.base, { jobId, attempt }, await tips(repo), signal);
+    if (!(await revParse(repo, baseSha))) {
+      await fetchBase();
+      if (!(await revParse(repo, baseSha))) throw failure("download", "the fetched code does not hold the run's base commit");
+    } else if (kept && !tip && !(await revParse(repo, kept.sha))) {
+      // the code is here already: a saved state that doesn't come is not worth the round
+      await fetchBase().catch((e) => {
+        if (signal?.aborted) throw e;
+        log("warn", `the saved work could not be fetched: ${e?.message}`);
+      });
+    }
     // switching away from a detached HEAD an earlier round left would drop its commits out of sight: they get a branch
     const loose = tip && (await detached(repo)) ? await revParse(repo, "HEAD") : null;
     if (loose) await git(repo, ["branch", "-f", `manta-left-${loose.slice(0, 10)}`, loose]);
@@ -175,7 +210,12 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
       await git(repo, ["checkout", "-q", branch], { signal });
       await git(repo, ["merge", "-q", "--ff-only", baseSha], { signal });
     } else throw failure("rewritten", `branch ${branch} and the run's base have gone different ways; it is left as it is`);
-    return { path: repo, baseSha };
+    const done = { path: repo, baseSha };
+    if (!kept) return done;
+    // a new machine has a repository from its image: it is the task's branch that says whether a round has worked here
+    if (tip) return { ...done, restored: "there" };
+    if ((await revParse(repo, "HEAD")) !== kept.head) return { ...done, restored: "moved" };
+    return { ...done, restored: (await revParse(repo, kept.sha)) ? await restore(kept.sha, signal) : "failed" };
   }
 
   async function deliver({ jobId, attempt, path, branch, baseSha }) {

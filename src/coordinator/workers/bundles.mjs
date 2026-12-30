@@ -197,16 +197,27 @@ export function createBundles({ store, repoDir, git = createGitRunner({ defaultT
     return false;
   };
 
-  /** The bundle that brings a clone holding `have` up to the run's base; `send(stream, size)` sends it. → false: nothing is missing. */
+  /**
+   * The bundle that brings a clone holding `have` up to the run's base, with the saved work the run starts with (`workdir.kept`, the box's
+   * own word) when the box still has it; `send(stream, size)` sends it. → false: nothing is missing.
+   */
   async function base(run, have, send) {
     const { dir: repo, branch, baseSha, ref } = plan(run);
+    const kept = run.params.workdir.kept?.sha;
     return offer(run, send, async (dir) => {
       await git(["check-ref-format", "--branch", branch]);
       const q = await quarantine(dir, repo);
       const held = await known(q, have);
-      if (await covered(q, baseSha, held)) return null;
-      await git(["-C", q, "update-ref", ref, baseSha]);
-      return write(q, dir, [ref], held.map((sha) => `^${sha}`));
+      const refs = [];
+      if (!(await covered(q, baseSha, held))) {
+        await git(["-C", q, "update-ref", ref, baseSha]);
+        refs.push(ref);
+      }
+      if (SHA.test(kept ?? "") && (await tryOut(q, "cat-file", "-e", `${kept}^{commit}`)) !== null && !(await covered(q, kept, held))) {
+        await git(["-C", q, "update-ref", "refs/quarantine/restore", kept]);
+        refs.push("refs/quarantine/restore");
+      }
+      return refs.length ? write(q, dir, refs, held.map((sha) => `^${sha}`)) : null;
     });
   }
 

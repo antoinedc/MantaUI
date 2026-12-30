@@ -31,6 +31,7 @@ const nullable = (check) => {
 const int = (v) => (Number.isSafeInteger(v) && v >= 0 ? null : "must be a non-negative integer");
 const pint = (v) => (Number.isSafeInteger(v) && v >= 1 ? null : "must be a positive integer");
 const nstr = nullable(str);
+const commitId = (v) => (typeof v === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(v) ? null : "must be a full commit id");
 const num = (v) => (typeof v === "number" && Math.abs(v) <= Number.MAX_SAFE_INTEGER ? null : "must be a number in the safe range");
 const bool = (v) => (typeof v === "boolean" ? null : "must be a boolean");
 const any = () => null;
@@ -89,8 +90,9 @@ const limitsShape = { ceilingMs: int, stallMs: int, waitMs: int, maxTokens: int,
 // "bundle" = commits fetched from the coordinator over HTTPS; "remote" = clone from repoUrl with the machine's own login.
 const workdir = shape(
   { source: oneOf("local", "bundle", "remote") },
+  // kept: what an earlier round left uncommitted, saved on the box (`sha`) over its HEAD (`head`); in the base bundle, applied on a fresh checkout
   // author: who commits are made as (the box's own setting for this project); set in the clone, so work from a machine looks like work from the box
-  { localPath: str, repoUrl: str, branch: str, baseSha: str, setup: str, author: shape({ name: str, email: str }) },
+  { localPath: str, repoUrl: str, branch: str, baseSha: str, setup: str, author: shape({ name: str, email: str }), kept: shape({ sha: commitId, head: commitId }) },
 );
 const offerParams = shape(
   {
