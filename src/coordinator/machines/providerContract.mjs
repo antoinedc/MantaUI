@@ -5,7 +5,8 @@
 //   stranger(name) → id of a machine of that name that the provider didn't make,
 //   strangerImage() → { id, slug } of an image it didn't make,
 //   answers: { refused, full, other }, lists of functions, each arranging what the account answers to the next `make`,
-//   timers(id) → { stopsAfterMs, goneAfterMs }, what the machine does with this server down }
+//   timers(id) → { stopsAfterMs, goneAfterMs }, what the machine does with this server down,
+//   looksThrough(), for a provider that can fetch: the script run on a machine says it looked and found nothing }
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -111,6 +112,26 @@ export function providerContract(title, harness) {
     await w.provider.wake(id, { limitMs: 2 * HOUR, ageMs: 2000, tag: "job-1:2", login: LOGIN, ready: () => {} });
     t = w.timers(id);
     assert.ok(t.stopsAfterMs <= 2 * HOUR && t.goneAfterMs < Infinity && t.goneAfterMs > 0);
+  });
+
+  is("what a task left is fetched from a resting machine with the worker off, and its expiry holds; or the provider says it can't", async (w) => {
+    const { id } = await w.make();
+    await w.rest(id);
+    const ask = { files: { "saveWork.mjs": Buffer.from("x") }, input: {}, limitMs: 600000, forMs: 24 * HOUR, ageMs: 1000, signal: new AbortController().signal, receive: async (report, stream) => ({ report, stream }) };
+    if (!w.provider.canFetch()) {
+      await assert.rejects(w.provider.fetchWork(id, ask), /can't be fetched/);
+      assert.equal((await w.provider.get(id)).state, "paused");
+      return;
+    }
+    w.looksThrough();
+    assert.deepEqual(await w.provider.fetchWork(id, ask), { report: { looked: true, nothing: true }, stream: null });
+    assert.equal((await w.provider.get(id)).state, "running", "the caller rests it");
+    const t = w.timers(id);
+    assert.ok(t.stopsAfterMs <= 600000 && t.goneAfterMs <= 24 * HOUR);
+    await w.rest(id);
+    // given up before it began: the machine is not started
+    await assert.rejects(w.provider.fetchWork(id, { ...ask, signal: AbortSignal.abort(new Error("given up")) }), /given up/);
+    assert.equal((await w.provider.get(id)).state, "paused");
   });
 
   is("a running machine given more time stops by itself that much later", async (w) => {

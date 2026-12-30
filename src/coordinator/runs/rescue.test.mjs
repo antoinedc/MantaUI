@@ -230,3 +230,37 @@ test("an error on the way pauses the machine again, and its folder of the fetch 
   assert.ok(box.account().vms.find((v) => v.slug.includes("-task-")).execs.some((e) => /^pkill .*rm -rf \/var\/tmp\/manta-rescue$/.test(e.command)));
   assert.doesNotMatch(box.logs.join("\n"), /MARKER-output/);
 });
+
+test("a restart after the machine's own time cap paused it mid-try: it no longer counts as running", LONG, async (t) => {
+  const { box } = await ended(t);
+  box.control({ hold: "writeFile" });
+  await box.sweep();
+  await until(() => box.machineLog().some((l) => l.op === "held"));
+  const account = box.account();
+  account.vms.find((v) => v.slug.includes("-task-")).state = "paused";
+  writeFileSync(join(box.dir, "account.json"), JSON.stringify(account));
+  await box.kill();
+  box.control({});
+  await until(() => !record(box).fetching);
+  assert.equal((await box.link.capacity()).machines, 0);
+});
+
+test("another task's follow-up takes the place a fetch holds: the fetch is given up and spends no try", LONG, async (t) => {
+  const { box, vm } = await ended(t);
+  // a second task, ended with nothing left
+  await box.submit("j2");
+  await until(() => box.vms().length === 2);
+  await (await box.worker(box.vms().find((v) => v.id !== vm.id).id)).end("j2", 1);
+  await until(() => box.results.length === 2);
+  await until(() => box.vms().every((v) => v.state === "paused"));
+  await box.link.settings({ projects: { "proj-1": { setup: "true" } }, maxMachines: 1, dailyUsd: 30 });
+  box.control({ hold: "writeFile" });
+  await box.sweep();
+  await until(() => box.machineLog().some((l) => l.op === "held"));
+  const next = box.submit("j2", 2);
+  await until(() => Object.keys(state(box).machines).includes("j2:2"));
+  box.control({});
+  assert.equal((await next).ok, true);
+  const first = Object.values(state(box).machines).find((r) => r.runKey === "j1:1");
+  assert.deepEqual([first.rescue, first.fetching, first.keep, box.vms().find((v) => v.id === vm.id).state], [undefined, undefined, true, "paused"]);
+});

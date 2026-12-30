@@ -3981,3 +3981,50 @@ test("box full: a tracked machine task's follow-up holds nothing of its request 
   await settled();
   assert.deepEqual([next().status, next().requestTracking?.operationId, [...held]], ["running", "op2", ["op2"]]);
 });
+
+// ---- while the box still tries to fetch the files by itself, and what it finds ----
+
+const TRIES_AGAIN = { retry: true, keptUntil: KEPT_UNTIL, note: machineNote.note };
+
+test("while a try is still to come the lead is told so, with the workspace's date; without one nothing is promised", async () => {
+  assert.equal(await saidOfFiles(inNoCommit("a", "b"), TRIES_AGAIN), "2 files are in no commit (a, b). Not saved yet: Manta tries again by itself; its workspace is kept until 2027-01-05.");
+  // lost contact: nobody could look, so only the machine's own note is there
+  assert.equal(await saidOfFiles({ uncommitted: undefined }, TRIES_AGAIN), `${machineNote.note} Not saved yet: Manta tries again by itself.`);
+  const left = { count: 1, files: [{ path: "dump.bin", bytes: 2048 }] };
+  assert.equal(
+    await saidOfFiles({ ...inNoCommit("a", "dump.bin"), ...whole, left }, TRIES_AGAIN),
+    `1 of 2 files is saved on the box until 2027-01-28. Not saved yet: dump.bin (2 KB). Manta tries again by itself; its workspace is kept until 2027-01-05. ${IGNORED}`,
+  );
+  // saved whole: nothing is left to try for
+  assert.equal(await saidOfFiles({ ...inNoCommit("a"), ...whole }, TRIES_AGAIN), `The file it left is saved on the box until 2027-01-28; a follow-up starts with it. ${IGNORED}`);
+  assert.doesNotMatch(await saidOfFiles(inNoCommit("a"), machineNote), /tries again/);
+});
+
+/** A task on a machine that ended with a file not saved and a try still to come, its result already posted. */
+async function endedUnsaved() {
+  const w = world();
+  const job = await start(w);
+  await report(w, job, { git: { ...result().git, ...inNoCommit("a") }, ...TRIES_AGAIN });
+  assert.equal(w.job(job.id).completionDelivery, "delivered");
+  return { w, job, key: w.job(job.id).place.key };
+}
+
+test("a late success updates the task's record and posts nothing", async () => {
+  const { w, job, key } = await endedUnsaved();
+  await w.engine.remoteRescued(key, { outcome: "saved", sha: "c".repeat(40), commitsElsewhere: false, deleteAt: KEPT_UNTIL });
+  const now = w.job(job.id);
+  assert.match(now.place.note, /^Manta has since saved what this task left: saved on the box at `c{40}` /);
+  assert.equal(now.place.onlyThere, false);
+  assert.equal(texts(w).length, 1, "only the result itself");
+});
+
+test("a final failure is told to the chat once, however often the news comes", async () => {
+  const { w, job, key } = await endedUnsaved();
+  const news = { outcome: "failed", left: 2, deleteAt: KEPT_UNTIL };
+  await w.engine.remoteRescued(key, news);
+  await w.engine.remoteRescued(key, news);
+  const posts = w.calls.synth.slice(1);
+  assert.equal(new Set(posts.map((p) => p.body.id)).size, 1, "one message: the same id each time");
+  assert.equal(posts[0].body.text, `[background job "${job.name}": unsaved work]\n\nManta tried again by itself and couldn't save everything this task left. 2 of its files are still only there. What is missing is deleted with its workspace on 2027-01-05, unless the task is continued first.`);
+  assert.doesNotMatch(w.job(job.id).place.note, /tries again/);
+});
