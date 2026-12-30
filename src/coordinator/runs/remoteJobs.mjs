@@ -108,6 +108,8 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
   };
   const place = (serverId, key) => placing.set(serverId, (placing.get(serverId) ?? new Set()).add(key));
   const commitHere = (dir, sha) => git(dir, ["cat-file", "-e", `${sha}^{commit}`]).then(() => true, () => false);
+  /** For a commit of a saved state: false only when git says it isn't there (exit 1). Any other failure is no answer, and throws. */
+  const objectHere = (dir, sha) => git(dir, ["cat-file", "-e", sha]).then(() => true, (e) => (/^git exited 1:/.test(e?.message) ? false : Promise.reject(e)));
 
   /** `work` again, with growing pauses, until it succeeds or is no longer wanted. */
   async function retry(what, work, wanted = () => true, hide = String) {
@@ -430,7 +432,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
   /** What an earlier round left uncommitted, as the box saved it (`workdir.kept`); undefined without one. Throws when git can't be asked. */
   async function savedWork(dir, taskId) {
     const saved = await keptWork.find(dir, taskId);
-    if (!saved || !(await commitHere(dir, saved.sha)) || !(await commitHere(dir, saved.head))) return undefined;
+    if (!saved || !(await objectHere(dir, saved.sha)) || !(await objectHere(dir, saved.head))) return undefined;
     return { sha: saved.sha, head: saved.head };
   }
 
@@ -545,6 +547,9 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
         return submit(job, slug, options, late, longer, there);
       });
     },
+
+    /** Does a machine or server still have a workspace of the task? Throws when that can't be asked. */
+    holds: async (jobId) => (await within(link.holder(jobId), askMs)) !== null,
 
     /** Is a launch on its way to that server? */
     placing: (serverId) => Boolean(placing.get(serverId)?.size),

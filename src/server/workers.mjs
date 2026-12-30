@@ -446,6 +446,10 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
       if (!res.accepted) boxed.add(job.childSessionID);
       return claim(res);
     },
+    async holds(jobId) {
+      if (!ensure()) throw new Error(UNREACHABLE);
+      return jobs.holds(jobId);
+    },
     async nextRound(job, options) {
       if (!ensure()) return { accepted: false, why: UNREACHABLE };
       sendSettings();

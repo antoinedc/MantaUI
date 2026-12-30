@@ -62,6 +62,8 @@ function fakeRemote() {
     session: null, // a session id of its own, when set
     roomAnswer: "yes",
     room: async () => r.roomAnswer,
+    held: false, // a workspace of the task is still there
+    holds: async () => r.held,
     async launch(job, opts) {
       r.calls.push(["launch", job.place.key, opts]);
       if (r.refuse) return { accepted: false, why: r.refuse };

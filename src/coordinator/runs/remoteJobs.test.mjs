@@ -840,7 +840,7 @@ const gitWithSaved = ({ saved = true, missing = null, broken = false, asked = []
     if (broken) throw Object.assign(new Error("Command failed"), { stderr: "fatal: not a git repository\n" });
     return saved && args.at(-1) === "refs/manta/kept/j1" ? `${SAVED}\n` : "";
   }
-  if (args[0] === "cat-file" && args[2] === `${missing}^{commit}`) throw new Error("no such object");
+  if (args[0] === "cat-file" && args[2] === missing) throw new Error("git exited 1: ");
   if (args[0] === "log") return "unsaved work of task j1\n\nbranch: task/j1\n";
   return args[1] === `${SAVED}^1` ? `${HEAD}\n` : "tip\n";
 };

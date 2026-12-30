@@ -7109,9 +7109,11 @@ async function restoreKept(job, kept, deps) {
     // a machine's save names whatever its agent had checked out, maybe a branch the box has checked out too: the task's own is used
     const branch = kept.machine ? job.branch : kept.branch;
     const tip = branch ? String((await deps.gitRun(["-C", dir, "for-each-ref", "--format=%(objectname)", `refs/heads/${branch}`]))?.stdout ?? "").trim() : "";
-    const what = !branch ? ["--detach", job.worktree, kept.head] : tip ? [job.worktree, branch] : ["-b", branch, job.worktree, kept.head];
+    // with no branch for a machine's save, the task's own last commit starts it: the save's head may be a commit of another branch
+    const start = kept.machine ? (job.endHead ?? job.baseSha) : kept.head;
+    const what = !branch ? ["--detach", job.worktree, kept.head] : tip ? [job.worktree, branch] : ["-b", branch, job.worktree, start];
     await addRunWorktree(job, deps, what);
-    if (tip && tip !== kept.head) return { ok: true, kept: "moved", keptRef: kept.ref };
+    if (branch && (tip || start) !== kept.head) return { ok: true, kept: "moved", keptRef: kept.ref };
     try {
       await deps.keptWork.apply(job.worktree, kept);
     } catch (e) {
@@ -9494,6 +9496,8 @@ async function roundToMachine(job, old, input, deps, inLine) {
   try {
     model = await roundMachineModel(job, old, deps);
     if (!model || (await deps.remote.room({ ...job, launch: { ...job.launch, model } })) !== "yes") return null;
+    // a workspace of an earlier round that is still held has older files than the box's folder, and would be woken for this one
+    if (job.isolation !== "none" && (await deps.remote.holds(root))) return null;
     if (!standard && !hasRules(job)) {
       rebuilt = await rebuiltRoundRules(old, job, sessionId, deps);
       if (!rebuilt.ok) {

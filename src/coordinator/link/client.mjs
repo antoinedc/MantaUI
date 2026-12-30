@@ -174,7 +174,7 @@ export function startCoordinator({ config, handlers = {}, fetchForge, boxSession
       const query = new URLSearchParams({ ...(projectId ? { projectId } : {}), ...(server ? { server: server.id, address: server.address, ...(server.route ? { route: "1" } : {}) } : {}) }).toString();
       return call("GET", query ? `/capacity?${query}` : "/capacity");
     },
-    /** With servers of the user's own: who has a workspace of the job → "freestyle", a server's id, or null. */
+    /** Who has a workspace of the job → "freestyle", a server's id, or null. */
     holder: async (jobId) => (await call("GET", `/holder?jobId=${encodeURIComponent(jobId)}`)).holder,
     /** With servers of the user's own: → { <serverId>: { running, unsaved, copies, lostAt } } (`ownPlugin.mjs`). */
     ownServers: async () => (await call("GET", "/own-servers")).servers,
