@@ -250,6 +250,13 @@ test("a paused machine stays paused: its worker and open connections are ended f
   assert.deepEqual(order().slice(2), ["startVm", "login check", "systemctl start manta-worker"]);
 });
 
+test("why a machine is kept names no file the box holds a whole save of", async () => {
+  const w = world();
+  await w.acquire();
+  const { note } = await w.m.pause("job-1:1", { git: { ...LEFT, commits: 1, delivered: false, kept: { sha: "c".repeat(40) } } });
+  assert.match(note, /^Not everything this task made is saved: its commits could not be sent back\. /);
+});
+
 for (const [what, keep, git] of [["a clean one", false, SAVED], ["one kept for uncommitted files", true, LEFT]]) {
   test(`a machine that woke after its pause is paused again by the sweep, delete date and reason unchanged: ${what}`, async () => {
     const w = world();
