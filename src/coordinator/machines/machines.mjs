@@ -537,7 +537,7 @@ export function createMachines({
   function fetchDue() {
     if (!fetchLeft || passing || !provider.canFetch()) return;
     passing = (async () => {
-      for (const runKey of Object.keys(records)) await tryFetch(runKey).catch((e) => log("error", `run ${runKey}: what it left was not fetched: ${e.status ?? e.code ?? e.message}`));
+      for (const runKey of Object.keys(records)) await tryFetch(runKey).catch((e) => log("error", `run ${runKey}: what it left was not fetched: ${e.status ?? e.code ?? e.name}`));
     })().finally(() => (passing = null));
   }
 
