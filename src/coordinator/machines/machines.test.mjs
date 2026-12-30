@@ -250,6 +250,38 @@ test("a paused machine stays paused: its worker and open connections are ended f
   assert.deepEqual(order().slice(2), ["startVm", "login check", "systemctl start manta-worker"]);
 });
 
+test("why a machine is kept names no file the box holds a whole save of", async () => {
+  const w = world();
+  await w.acquire();
+  const { note } = await w.m.pause("job-1:1", { git: { ...LEFT, commits: 1, delivered: false, kept: { sha: "c".repeat(40) } } });
+  assert.match(note, /^Not everything this task made is saved: its commits could not be sent back\. /);
+});
+
+test("a lone commit on another branch is not called a file", async () => {
+  const w = world();
+  await w.acquire();
+  const { note } = await w.m.pause("job-1:1", { git: { ...SAVED, uncommitted: { count: 1, paths: ["1 commit on branch scratch"] } } });
+  assert.match(note, /^Not everything this task made is saved: it has 1 commit on branch scratch, not on the task's branch\. Its workspace is kept paused until /);
+});
+
+/** Nothing seen, and yet not known to be nothing. */
+const UNKNOWN = [
+  ["a task branch that can't be read", { ...SAVED, branch: "task/j1", headSha: null, delivered: false, commits: 0 }],
+  ["something a clean status hides", { ...SAVED, left: { count: 1, files: [{ path: "sub", bytes: 0 }] } }],
+];
+for (const [what, git] of UNKNOWN) {
+  test(`${what}: kept by the removal of a running machine and by the sweep`, async () => {
+    for (const how of [(w) => w.m.remove("job-1:1"), (w) => w.m.sweep()]) {
+      const w = world();
+      await w.acquire();
+      w.runs["job-1:1"] = { live: false, git };
+      await how(w);
+      assert.equal(w.vm().state, "paused");
+      assert.equal(w.saved().machines["job-1:1"].keep, true);
+    }
+  });
+}
+
 for (const [what, keep, git] of [["a clean one", false, SAVED], ["one kept for uncommitted files", true, LEFT]]) {
   test(`a machine that woke after its pause is paused again by the sweep, delete date and reason unchanged: ${what}`, async () => {
     const w = world();

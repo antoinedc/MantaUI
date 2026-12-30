@@ -95,7 +95,7 @@ export function createPlugin({ core, store, gateway, config, provider, listWith,
       await images.ensure(params.projectId, { repoDir: params.workdir.localPath, ref: "HEAD" });
       await machines.acquire({ runKey, projectId: params.projectId, login, limitMs: params.limits.ceilingMs });
     },
-    /** → `{ note }` when the machine is kept for work that is nowhere else, `{}` otherwise. Never throws: the result must go on. */
+    /** → `{ note, keptUntil }` when the machine is kept for work that is nowhere else, `{}` otherwise. Never throws: the result must go on. */
     async result({ key, git }) {
       if (!state.data.machines[key]) return {};
       machines.worked(key);
@@ -107,7 +107,7 @@ export function createPlugin({ core, store, gateway, config, provider, listWith,
             (e) => (log("error", `run ${key}: its half-restored machine is not deleted yet: ${e.message}`), {}),
           )
         : machines.pause(key, { keep: workLeftOn(git), git }).then(
-            ({ note }) => (note ? { note } : {}),
+            ({ note, deleteAt }) => (note ? { note, keptUntil: deleteAt } : {}),
             (e) => (log("error", `run ${key}: its machine is not paused: ${e.message}`), {}),
           );
       return Promise.race([paused, new Promise((resolve) => (timer = setTimeout(resolve, PAUSE_WAIT_MS, {})))]).finally(() => clearTimeout(timer));
