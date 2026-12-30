@@ -10,7 +10,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { TOOL_SILENCE_MS, TOOL_TIMEOUT_GRACE_MS } from "../server/jobLiveness.mjs";
-import { decideEnd, stoppedLine, WAIT_MS, wakeText, wakeUnanswered } from "../shared/jobEnd.mjs";
+import { checkInText, decideEnd, stoppedLine, WAIT_MS, wakeText, wakeUnanswered } from "../shared/jobEnd.mjs";
 import { COULDNT_CHECK_COMMANDS, firstLine, redactCommandSecrets } from "../shared/jobEndFacts.mjs";
 import { UNREACHABLE_GRACE_MS } from "../shared/workerProtocol/constants.mjs";
 import { BadInput } from "../shared/workerProtocol/frames.mjs";
@@ -602,6 +602,11 @@ export function createRunner({
   const nudge = (t, commands) =>
     engine.prompt(t.sessionId, { id: `msg_nudge${sha(`${t.key} ${t.waiting.idleSince}`).slice(0, 24)}`, parts: [{ type: "text", text: nudgeText(commands) }] });
 
+  const checkIn = (t, commands) => {
+    liveOf(t.key).lastProgressAt = now(); // its time without progress starts now
+    return engine.prompt(t.sessionId, { id: `msg_checkin${sha(`${t.key} ${t.waiting.idleSince}`).slice(0, 24)}`, parts: [{ type: "text", text: checkInText(commands, now()) }] });
+  };
+
   /**
    * The hour is over: the commands are stopped, then the task is told once, so it can commit. Every step is kept, so a daemon started again
    * goes on where this one was: stopped once (`from`), sent under one id (the engine takes it once).
@@ -672,6 +677,7 @@ export function createRunner({
       return;
     }
     if (end.action === "nudge") return void (await nudge(t, end.commands));
+    if (end.action === "checkin") return void (await checkIn(t, end.commands));
     if (end.action === "wake") return void (await wake(t));
     if (!(await conclude(t, read, version))) later(settleMs, () => judge(key));
   }

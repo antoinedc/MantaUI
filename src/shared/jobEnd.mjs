@@ -7,6 +7,8 @@
 //   hold    not over; look again (30 s, or at the next event)
 //   nudge   the commands are gone and the task was never woken: send ONE message naming `commands`, under an id made of task and `idleSince`
 //           ("already there" counts as sent)
+//   checkin its commands still run CHECK_IN_MS after its last turn: send ONE message naming `commands` (`checkInText`), under an id made of
+//           task and `idleSince`. Nothing is stopped: the task looks whether they get anywhere, and its next turn end starts a new wait
 //   wake    the hour is over: once, stop `commands`, then send `wakeText(commands)` so the task can commit. Before the stop `waiting.wake.from`
 //           is null: stop them, keep the engine's idle time read after the stop in `from`, send under an id made of the task, set `sent`
 //   stop    the wait is over: end normally, stop `commands` and name them (`checked: false`: the list couldn't be read, say so)
@@ -21,6 +23,8 @@
 import { firstLine, redactCommandSecrets, stillRunningText } from "./jobEndFacts.mjs";
 
 export const WAIT_MS = 3_600_000;
+// A command can hang without a sign (its output often goes to a file), so the task itself is asked to look.
+export const CHECK_IN_MS = 900_000;
 export const WAKE_CHECK_MS = 30_000;
 // Commands that are gone without a word (OpenCode restarted): the task is told, and has this long to answer when they
 // went before its hour was over. Gone at the hour is the end of the wait (OpenCode unloads an idle folder then).
@@ -29,7 +33,7 @@ export const GONE_GRACE_MS = 300_000;
 /**
  * @typedef {{ id: string|null, command: string, startedAt: number|null }} Command
  * @typedef {{ commands: Command[], since: number, from: number|null, sent: boolean }} Wake
- * @typedef {{ idleSince: number, commands: Command[]|null, goneAt: number|null, nudged: boolean, wake?: Wake }} Waiting
+ * @typedef {{ idleSince: number, commands: Command[]|null, goneAt: number|null, nudged: boolean, checkedIn?: boolean, wake?: Wake }} Waiting
  */
 
 /** A wake was decided and no turn has ended since it was sent: the last turn end is still the one before it, or the stop's own. */
@@ -37,6 +41,9 @@ export function wakeUnanswered(waiting, idleSince) {
   const wake = waiting?.wake;
   return !!wake && !(wake.sent && idleSince !== wake.from);
 }
+
+export const checkInText = (commands, now) =>
+  `Commands you started in the background are still running:\n${commands.map((c) => `- ${c.command}${c.startedAt === null ? "" : ` (started ${Math.round((now - c.startedAt) / 60_000)} minutes ago)`}`).join("\n")}\n\nCheck now whether each one still gets anywhere: its output or log file, its processes, the machine it runs on. If one is stuck, waits for something that isn't coming, or its log already shows a failure, stop it and deal with the cause. Stop a server you no longer need. If it is making progress, end your turn: you are told when it finishes.`;
 
 export const wakeText = (commands) =>
   `The commands you started in the background were stopped after an hour of waiting for them:\n${commands.map((c) => `- ${c.command}`).join("\n")}\n\nCommit your work now, say what is unverified, and don't start another long wait. Your last message is your result.`;
@@ -54,7 +61,7 @@ export const wakeText = (commands) =>
  * @param {Waiting|null} [a.waiting] from the previous answer
  * @param {number} [a.waitMs] how long a task waits (`limits.waitMs`); an hour
  * @param {boolean} [a.mayWake] false: a stop or pause is on its way
- * @returns {{ action: "settle"|"hold"|"nudge"|"wake"|"stop", reason: string, waiting: Waiting|null, commands?: Command[], checked?: boolean }}
+ * @returns {{ action: "settle"|"hold"|"nudge"|"checkin"|"wake"|"stop", reason: string, waiting: Waiting|null, commands?: Command[], checked?: boolean }}
  */
 export function decideEnd({ turnEnd, active, commands, inbox, idleSince, now, ceilingAt, readable, waiting = null, waitMs = WAIT_MS, mayWake = true }) {
   const answer = (action, reason, keep = null, more = {}) => ({ action, reason, waiting: keep, ...more });
@@ -93,7 +100,11 @@ export function decideEnd({ turnEnd, active, commands, inbox, idleSince, now, ce
   if (limit) return answer("stop", limit, null, { commands: seen ?? [], checked: readable }); // rule 3
 
   const keep = { idleSince: /** @type {number} */ (idleSince), commands: seen, goneAt, nudged: same?.nudged ?? false };
-  if (!unwoken) return answer("hold", readable ? "waiting" : "unreadable", keep); // rule 1
+  if (!unwoken) {
+    if (same?.checkedIn) keep.checkedIn = true;
+    else if (running.length && inbox === 0 && mayWake && now - idleSince >= CHECK_IN_MS) return answer("checkin", "still-running", { ...keep, checkedIn: true }, { commands: running });
+    return answer("hold", readable ? "waiting" : "unreadable", keep); // rule 1
+  }
   keep.goneAt = goneAt ?? now;
   if (!keep.nudged && now - keep.goneAt >= WAKE_CHECK_MS) return answer("nudge", "no-wake", { ...keep, nudged: true }, { commands: seen });
   return answer("hold", "no-wake", keep);

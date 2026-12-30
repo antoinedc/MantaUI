@@ -82,6 +82,8 @@ and worktree all belong to it.
     with no second hour: `done`, that turn's text, `Stopped after waiting for it: …` for what the hour stopped and anything running then. A wake that
     can't be delivered or gets no turn within 5 minutes ends it as before. The task is only told once its commands are seen stopped (otherwise: retried within the same 5 minutes); killed-command notices start no other wait after a wake; a last turn that fails stays `failed` and its result carries the last report and the stopped line. No wake at the time limit, on a stop or pause, or when the list can't be
     read: the task ends `done` with that line, or `Couldn't check…`. Just before an end, `ending` is set (the lock a send takes) and activity and inbox are read once more: a busy task is held, so an accepted message is answered.
+  - **The look after 15 minutes** (`checkin`, `CHECK_IN_MS`): commands that still run 15 minutes after the last turn may hang without a sign (output often goes to a file), so
+    the task is asked once per turn end to check them. Nothing is stopped; its answer's turn end starts a new wait. So the hour is reached only when that message can't be delivered or isn't answered.
   - **A woken turn that is cut.** The turn end the task moved on from is kept (`movedOnFrom`: a look saw a later turn, or, with its commands gone, the history has one). Idle on that end again = a cut run: `judgeLostRun`, so the one automatic resume starts.
   - **No wake** (commands gone, same turn end, e.g. an OpenCode restart): after two looks 30 s apart one message, under an id made of job and turn end.
   - **Stops.** The terminal write records `stopOwed {why, at}`; `finishOwedStop` carries it out: at once after a wait, Stop, time limit or stall

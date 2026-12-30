@@ -7168,6 +7168,21 @@ test("wait: commands that are gone without waking the task: after a second look 
   assert.equal(t.job().result, "Ran it again: green.");
 });
 
+test("wait: a command that still runs after 15 minutes: the task is asked once to look at it, and nothing is stopped", async () => {
+  const t = await waitingWorld();
+  await t.pass();
+  t.at(14 * MINUTE);
+  await t.pass();
+  assert.equal(t.w.calls.send.length, opening);
+  t.at(16 * MINUTE);
+  await t.pass();
+  await t.pass();
+  assert.equal(t.w.calls.send.length, opening + 1, "once");
+  assert.match(t.w.calls.send.at(-1).text, /still running:\n- sleep 360; echo gate/);
+  assert.equal(t.w.shells.length, 1);
+  assert.equal(t.job().status, "running");
+});
+
 test("wait: the same message sent again after a crash is the same id, and 'already there' counts as sent", async () => {
   const t = await waitingWorld();
   await t.pass();
