@@ -108,7 +108,7 @@ import { displayTitle, firstSentence, sanitizeTitle } from "./jobTitle.mjs";
 import { checkoutState, hasNothingToBranchFrom, headIsReferenced } from "./gitState.mjs";
 import { ensureParentFolder } from "./parentFolder.mjs";
 import { parseWorktrees, worktreeRootFromEnv } from "./local.mjs";
-import { allBackFromMachine, branchForMachine, earlierConversation, FRESH_NOTE, leftOnlyThere, NO_SUMMARY, ON_MACHINE, onBox } from "../coordinator/runs/recovery.mjs";
+import { allBackFromMachine, branchForMachine, earlierConversation, endedUncommitted, FRESH_NOTE, leftOnlyThere, NO_SUMMARY, ON_MACHINE, onBox } from "../coordinator/runs/recovery.mjs";
 import { deriveWorktree } from "../shared/worktree.mjs";
 import { offBox, onMachine } from "../shared/jobPlace.mjs";
 import { takesBoxSlot } from "../shared/jobLimit.mjs";
@@ -7105,8 +7105,10 @@ async function restoreWorktree(job, deps) {
 async function restoreKept(job, kept, deps) {
   const dir = job.parentDirectory;
   try {
-    const tip = kept.branch ? String((await deps.gitRun(["-C", dir, "for-each-ref", "--format=%(objectname)", `refs/heads/${kept.branch}`]))?.stdout ?? "").trim() : "";
-    const what = !kept.branch ? ["--detach", job.worktree, kept.head] : tip ? [job.worktree, kept.branch] : ["-b", kept.branch, job.worktree, kept.head];
+    // a machine's save names whatever its agent had checked out, maybe a branch the box has checked out too: the task's own is used
+    const branch = kept.machine ? job.branch : kept.branch;
+    const tip = branch ? String((await deps.gitRun(["-C", dir, "for-each-ref", "--format=%(objectname)", `refs/heads/${branch}`]))?.stdout ?? "").trim() : "";
+    const what = !branch ? ["--detach", job.worktree, kept.head] : tip ? [job.worktree, branch] : ["-b", branch, job.worktree, kept.head];
     await addRunWorktree(job, deps, what);
     if (tip && tip !== kept.head) return { ok: true, kept: "moved", keptRef: kept.ref };
     try {
@@ -7722,12 +7724,15 @@ async function runBoxRound(job, sessionDirectory, deps, { mayWait = false } = {}
         return { ok: false, status: 409, error: gutted };
       }
       await lockRunWorktree(job, deps); // a kept worktree: the new round is in progress in it
+      let unapplied = null; // a machine's save was never in this folder: it stays, and the task is told where
       try {
-        await deps.keptWork?.retire(job.parentDirectory, rootJobOf(job));
+        const kept = await deps.keptWork?.find(job.parentDirectory, rootJobOf(job));
+        if (kept?.machine) unapplied = { kept: "moved", keptRef: kept.ref };
+        else if (kept) await deps.keptWork.retire(job.parentDirectory, rootJobOf(job));
       } catch (e) {
         console.warn(`[delegate] couldn't set aside the saved work of ${job.id} (its folder is in use):`, e?.message ?? e);
       }
-      job = await tellAboutFolder(job, null, deps);
+      job = await tellAboutFolder(job, unapplied, deps);
     }
     // 2. its window
     let placed;
@@ -9322,6 +9327,35 @@ async function endTakenBack(job, deps) {
 const KEPT_HERE = "the lead kept it on the box";
 const ONLY_THERE = "work of the task may be only on the machine it last ran on, so the box can't go on with it";
 
+/** Put on the round's record which saved state its machine is offered, before it is sent: its result lets go of that one only. */
+async function noteOfferedState(job, deps) {
+  if (!job.place || job.isolation === "none" || !deps.keptWork) return job;
+  let offered;
+  try {
+    offered = (await deps.keptWork.find(job.parentDirectory, rootJobOf(job)))?.sha;
+  } catch (e) {
+    console.warn(`[delegate] reading the saved work offered to ${job.id} failed; it won't be let go:`, e?.message ?? e);
+  }
+  if (offered === job.place.offered) return job;
+  return (await patchJob(job.id, (j) => ({ place: { ...j.place, offered } }), deps)) ?? job;
+}
+
+/** The saved state a round was offered is let go once its files were in the round's folder and nothing of them is left there uncommitted. */
+async function letGoOfSavedState(job, result, deps) {
+  const git = result.git;
+  const offered = job.place.offered;
+  if (!offered || !deps.keptWork) return;
+  if (git?.restored !== "applied" && git?.restored !== "there") return;
+  if (["prepare-failed", "launch-failed", "cancelled-before-start"].includes(result.endCode) || git.halfRestored) return;
+  if (!(git.delivered || git.commits === 0) || git.uncommitted?.count !== 0 || git.kept) return;
+  try {
+    const kept = await deps.keptWork.find(job.parentDirectory, rootJobOf(job));
+    if (kept?.sha === offered) await deps.keptWork.retire(job.parentDirectory, rootJobOf(job));
+  } catch (e) {
+    console.warn(`[delegate] letting go of the saved work of ${job.id} failed; it stays:`, e?.message ?? e);
+  }
+}
+
 /** Send a follow-up or resumed round to its task's machine. Turned down, it goes to the box only when nothing is left on a machine. */
 async function startRemoteRound(job, deps, { reconciled = false, waited = false } = {}) { // `waited`: it was in line until now
   // a read-only round reads what the project's folder holds now: with work there in no commit, it stays with the folder
@@ -9346,6 +9380,7 @@ async function startRemoteRound(job, deps, { reconciled = false, waited = false 
     }
   }
   await deps.notesTrial?.roundStarted(job);
+  job = await noteOfferedState(job, deps);
   // never to a machine without rules; and not to the box instead, whose new session would be made from none
   const res = !hasRules(job) ? { accepted: false, why: NO_RULES }
     : job.onBox ? { accepted: false, why: KEPT_HERE }
@@ -9442,7 +9477,8 @@ async function roundToMachine(job, old, input, deps, inLine) {
   if (!tip) return null;
   const root = rootJobOf(job);
   try {
-    if (job.isolation !== "none" && deps.keptWork && (await deps.keptWork.find(job.parentDirectory, root))) return null; // the machine would start without it
+    // saved work goes with the round (`nextRound` offers it), but not when the box can't look: its folder stays
+    if (job.isolation !== "none") await deps.keptWork?.find(job.parentDirectory, root);
   } catch (e) {
     console.warn(`[delegate] the round ${job.id} stays on the box:`, e?.message ?? e);
     return null;
@@ -9693,6 +9729,7 @@ async function remoteResult(jobId, attempt, result, deps) {
   const reads = job.isolation === "none";
   const note = offBox(job) ? [reads ? null : keptNote(result), result.notSent].filter(Boolean).join("\n") || undefined : undefined;
   const left = offBox(job) ? (reads ? false : leftOnlyThere(result)) : undefined;
+  const savedUncommitted = left === false && !reads && endedUncommitted(result);
   // (part of this record never reached the box: no whole-record read may call its repeat safe. A run cancelled before its start did nothing)
   const incomplete = offBox(job) && result.complete === false && result.endCode !== "cancelled-before-start";
   const machine = result.machine ? await machineRecord(job, result.machine, true, deps) : null;
@@ -9710,10 +9747,11 @@ async function remoteResult(jobId, attempt, result, deps) {
       endHead: /^[0-9a-f]{40}$/.test(git?.headSha ?? "") ? git.headSha : null,
       filesChanged: await remoteFilesChanged(job, result, deps),
       failure: offBox(job) ? remoteFailure(job, result) : undefined,
-      fields: { ...(machine ? { machine } : {}), ...(incomplete ? { recordIncomplete: true } : {}), ...(typeof result.note === "string" && result.note ? { cutWarning: result.note } : {}), ...(git?.headSha ? { endHead: git.headSha } : {}), ...(git?.branch && !reads ? { branch: git.branch } : {}), place: { ...job.place, ...(note ? { note } : {}), ...(left === undefined ? {} : { onlyThere: left }) } },
+      fields: { ...(machine ? { machine } : {}), ...(incomplete ? { recordIncomplete: true } : {}), ...(typeof result.note === "string" && result.note ? { cutWarning: result.note } : {}), ...(git?.headSha ? { endHead: git.headSha } : {}), ...(git?.branch && !reads ? { branch: git.branch } : {}), place: { ...job.place, ...(note ? { note } : {}), ...(left === undefined ? {} : { onlyThere: left }), ...(savedUncommitted ? { uncommitted: true } : {}) } },
     },
   });
   if (!res.ok) throw new Error(`the result of ${job.id} was not stored: ${res.skipped}`);
+  await letGoOfSavedState(job, result, deps);
 }
 
 /** A first attempt whose machine could not be prepared (nothing of the task ran) runs once on the box, on the same record. */

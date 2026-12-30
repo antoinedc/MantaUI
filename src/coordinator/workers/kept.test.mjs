@@ -62,6 +62,7 @@ test("uncommitted work reaches the box and comes back on a fresh checkout; the b
   assert.ok(Number(git(s.rig.repo, "log", "-1", "--format=%ct", REF)) >= before);
   assert.equal(s.rig.store.getDelivered("j1:1"), null, "the branch was not moved");
   const { fresh, found } = await restore(s);
+  assert.equal(found.machine, true);
   assert.equal(found.branch, s.a.branch);
   assert.equal(found.head, s.rig.baseSha);
   assert.equal(readFileSync(join(fresh, "a.txt"), "utf8"), "changed\n");
@@ -87,7 +88,7 @@ test("a machine date in the past does not shorten the 30 days", async (t) => {
   git(s.repo, "update-ref", REF, head);
   assert.equal((await s.put([REF], head)).status, 200);
   assert.ok(Number(git(s.rig.repo, "log", "-1", "--format=%ct", REF)) > 1700000000);
-  assert.match(git(s.rig.repo, "log", "-1", "--format=%B", REF), /branch: HEAD$/, "not a branch name: not taken over");
+  assert.match(git(s.rig.repo, "log", "-1", "--format=%B", REF), /branch: HEAD\nfrom: machine$/, "not a branch name: not taken over");
 });
 
 test("a branch the box refused, commits of other branches and a detached HEAD are carried by the reference", async (t) => {

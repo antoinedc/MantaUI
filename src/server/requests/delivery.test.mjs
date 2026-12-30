@@ -742,16 +742,17 @@ test("a task that starts in a folder with no repository, or a repository with no
 test("a task on a machine that left work only there is recorded as ended with uncommitted changes, though the checkout read here is clean", async (t) => {
   const w = await world(t); w.classify();
   const uncommitted = () => kindsOf(w).filter((k) => k === "ended-uncommitted").length;
-  const end = async (name, onlyThere, dirty = false) => {
+  const end = async (name, onlyThere, dirty = false, more = {}) => {
     const dir = await repo(w, name);
     const { job } = await trackedJob(w, dir, `${name}-launch`);
     if (dirty) await writeFile(join(dir, "wip.txt"), "wip\n");
-    await w.delivery.afterJobEnded({ ...job, status: "done", place: { on: "machine", onlyThere } });
+    await w.delivery.afterJobEnded({ ...job, status: "done", place: { on: "machine", onlyThere, ...more } });
     return uncommitted();
   };
   assert.equal(await end("back", false), 0);
   assert.equal(await end("left", true), 1);
   assert.equal(await end("both", true, true), 2, "one record for a task that is both");
+  assert.equal(await end("saved", false, false, { uncommitted: true }), 3, "the box has it all, and it was still uncommitted");
 });
 
 test("the work-ended fact carries the commands the job's session still had running when it ended, and nothing more when none were", async (t) => {

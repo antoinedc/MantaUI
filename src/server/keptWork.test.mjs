@@ -86,6 +86,7 @@ test("a commit no branch holds is saved and comes back detached", async (t) => {
   const kept = await keptWork.find(s.repo, "bbbb2222");
   assert.equal(kept.branch, null);
   assert.equal(kept.head, head);
+  assert.equal(kept.machine, undefined, "saved by the box");
 });
 
 for (const [name, reason, make] of [
