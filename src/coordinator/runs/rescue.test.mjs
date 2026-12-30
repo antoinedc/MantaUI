@@ -2,7 +2,8 @@
 // that goes to the machine run on a real folder with real Git.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { readFreestyleSandbox } from "../../server/sandboxes.mjs";
@@ -171,7 +172,7 @@ test("over the daily limit it waits and spends no try; listed after a day; fetch
 });
 
 test("the key removed: nothing is tried; put back: fetched", LONG, async (t) => {
-  const dir = join((await import("node:os")).tmpdir(), `dev-mantaui-rescue-${process.pid}`);
+  const dir = join(tmpdir(), `dev-mantaui-rescue-${process.pid}`);
   mkdirSync(dir, { recursive: true });
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const [keyFile, usedKeyFile] = [join(dir, "key"), join(dir, "key.used")];
@@ -446,4 +447,24 @@ test("a state saved after the rescue is given to the follow-up as usual", LONG, 
   const newer = run(box.repo, "-c", "user.name=n", "-c", "user.email=e@x", "commit-tree", `${box.baseSha}^{tree}`, "-p", box.baseSha, "-m", "newer");
   run(box.repo, "update-ref", "refs/manta/kept/j1", newer);
   assert.equal((await followUp(box, 2)).workdir.kept.sha, newer);
+});
+
+test("what the Servers page lists: tries used up, or no try possible for a day since the end or the last one", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-listed-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const now = Date.now();
+  const ago = (hours) => now - hours * HOURS;
+  for (const [what, over, paused, expected] of [
+    ["none yet, just ended", { endedAt: ago(1) }, false, 0],
+    ["none possible for a day", { endedAt: ago(25) }, false, 1],
+    ["one just failed", { endedAt: ago(25), rescue: { tries: 1, at: ago(1) } }, false, 0],
+    ["the next blocked for a day", { endedAt: ago(30), rescue: { tries: 1, at: ago(25) } }, false, 1],
+    ["used up", { endedAt: ago(2), rescue: { tries: 2, at: ago(1), done: "failed" } }, false, 1],
+    ["saved", { endedAt: ago(30), rescue: { tries: 1, at: ago(29), done: "saved" } }, false, 0],
+    ["a paused task", { endedAt: ago(30), rescue: { tries: 2, at: ago(29), done: "failed" } }, true, 0],
+  ]) {
+    const file = join(dir, "machines.json");
+    writeFileSync(file, JSON.stringify({ machines: { "j1:1": { state: "paused", keep: true, deleteAt: now + HOURS, ...over } }, builds: {} }));
+    assert.equal(await listed({ dir }, { paused, now: () => now }), expected, what);
+  }
 });
