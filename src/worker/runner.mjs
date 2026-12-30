@@ -131,6 +131,21 @@ export function createRunner({
     writeJson(convsFile, Object.fromEntries(convs));
   };
 
+  // ---- the usage that went out, per session ----
+  // Every round of a conversation is a new task record and reads the session's whole history again. `sent`: the steps any round has
+  // reported. `before`: what ran earlier than this was reported by rounds that kept no such list (a kept workspace of an older worker).
+  const usageDir = join(dir, "usage");
+  mkdirSync(usageDir, { recursive: true, mode: 0o700 });
+  const usageFile = (sessionId) => join(usageDir, `${sessionId}.json`);
+  const usages = new Map();
+  /** Made at a round's launch, before it says anything; a later round finds it. */
+  function usageOf(t) {
+    let usage = usages.get(t.sessionId) ?? readJson(usageFile(t.sessionId), null);
+    if (!usage) writeJson(usageFile(t.sessionId), (usage = { before: t.attempt > 1 ? t.startedAt : 0, sent: [] }));
+    usages.set(t.sessionId, usage);
+    return usage;
+  }
+
   // ---- what this process knows ----
   const live = new Map(); // task key → { lastProgressAt, progressAt, tools, label, waitingShown, boundary }
   const liveOf = (key) => {
@@ -279,6 +294,8 @@ export function createRunner({
   async function reportStep(t, messageId, step) {
     let entry = t.usage.steps[messageId];
     if (entry?.sent) return;
+    const usage = usageOf(t);
+    if (!entry && (step.at < usage.before || usage.sent.includes(messageId))) return; // an earlier round's
     const { input, output, reasoning, cacheWrite } = step.tokens;
     if (!entry) {
       entry = t.usage.steps[messageId] = { seq: ++t.usage.next, sent: false };
@@ -286,6 +303,8 @@ export function createRunner({
       save(t);
     }
     await emit("job.usage", { ...ids(t), usageSeq: entry.seq, model: step.model, tokens: step.tokens, ...(step.usd === null ? {} : { usd: step.usd }) });
+    usage.sent.push(messageId);
+    writeJson(usageFile(t.sessionId), usage);
     entry.sent = true;
     save(t);
     const max = limitsOf(t).maxTokens;
@@ -766,6 +785,7 @@ export function createRunner({
         await secrets?.bring({ jobId: t.jobId, attempt: t.attempt }, { signal });
         await engine.createSession({ id: s.id, directory: t.path, model: s.model, agent: s.agent, ruleset: s.ruleset, title: s.title }, { signal });
         keepConv(t.convId, { sessionId: s.id, key: t.key });
+        usageOf(t);
         // the first message has no parts of its own: every file it brings is one
         const files = (s.prompt.attachments ?? []).map((a) => ({ type: "file", url: `manta-attachment:${a.sha256}`, name: a.name }));
         const text = t.installFailed ? `${s.prompt.text}\n\n${INSTALL_FAILED_NOTE}` : s.prompt.text;
