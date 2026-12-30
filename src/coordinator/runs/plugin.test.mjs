@@ -10,6 +10,7 @@ import { readFreestyleSandbox } from "../../server/sandboxes.mjs";
 import { hourlyUsd } from "../machines/spend.mjs";
 import { createRemoteJobs } from "./remoteJobs.mjs";
 import { createBox, LOGIN, until } from "./rig.mjs";
+import { leftOnlyThere } from "./recovery.mjs";
 import { keepNamedFiles } from "../../server/promptAttachments.mjs";
 import { createKeptWork } from "../../server/keptWork.mjs";
 import { stateHome, uploadRoot } from "../../shared/paths.mjs";
@@ -608,6 +609,54 @@ for (const gone of [false, true]) {
     assert.deepEqual((await offeredWorkdir(box, 2)).kept, kept);
   });
 }
+
+/** What a worker of before this release says of a folder it never opened, whatever is in it. */
+const UNOPENED = { branch: null, baseSha: null, headSha: null, delivered: false, commits: 0, uncommitted: { count: 0, paths: [] } };
+
+test("a reused workspace an older worker could not open is not taken for empty: 7 days, through removal and the box taking over", LONG, async (t) => {
+  const box = await createBox(t);
+  await keptRound(box);
+  box.prepareFails = "the branch could not be opened";
+  box.finishGit = UNOPENED;
+  assert.equal((await box.submit("j1", 2)).fresh, false);
+  await until(() => box.results.length === 2);
+  await until(() => box.vms()[0]?.state === "paused" && record(box)[0].state === "paused");
+  const [rec] = record(box);
+  assert.equal(rec.keep, true);
+  assert.ok(rec.deleteAt > Date.now() + 6 * 86_400_000);
+  const result = box.results[1];
+  assert.equal(result.endCode, "prepare-failed");
+  assert.equal("uncommitted" in result.git, false, "nobody looked: nothing says it was clean");
+  assert.match(result.note, /its uncommitted files could not be checked/);
+  assert.equal(leftOnlyThere(result), true, "the box does not take the task over");
+  await box.link.remove("j1:2");
+  assert.equal(box.vms().length, 1);
+});
+
+test("a new workspace that could not be prepared, and a reused one that opened and was saved whole, keep the short time", LONG, async (t) => {
+  const box = await createBox(t);
+  box.knows = ["kept"];
+  await box.ready();
+  box.prepareFails = "no such commit";
+  box.finishGit = UNOPENED;
+  await box.submit();
+  await until(() => box.results.length === 1);
+  await until(() => box.vms()[0]?.state === "paused" && record(box)[0].state === "paused");
+  assert.equal(record(box)[0].keep, false);
+  assert.deepEqual(box.results[0].git.uncommitted, { count: 0, paths: [] });
+
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const db = new DatabaseSync(join(box.dir, "c.sqlite"));
+  db.exec("pragma busy_timeout = 10000"); // (the coordinator is writing to it too)
+  db.prepare("insert into delivery (run_key, head) values (?, ?)").run("kept:j1:2", HELD.sha);
+  db.close();
+  box.prepareFails = null;
+  box.finishGit = { uncommitted: { count: 1, paths: ["a.txt"] }, kept: HELD };
+  assert.equal((await box.submit("j1", 2)).fresh, false);
+  await endRound(box, 2);
+  await until(() => box.vms()[0]?.state === "paused" && record(box)[0].state === "paused");
+  assert.equal(record(box)[0].keep, false);
+});
 
 for (const restored of ["applied", "there", "moved", "failed"]) {
   test(`what became of the saved work reaches the server: ${restored}`, LONG, async (t) => {
