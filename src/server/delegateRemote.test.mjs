@@ -2498,6 +2498,16 @@ test("a save that is not whole, or holds commits that never arrived, keeps the r
   }
 });
 
+test("work that nobody could see keeps the round off the box: a branch that can't be read, something a clean status hides", async () => {
+  const clean = { uncommitted: { count: 0, paths: [] } };
+  for (const over of [{ ...clean, headSha: null, delivered: false, commits: 0, kept: undefined }, { ...clean, kept: undefined, left: { count: 1, files: [{ path: "sub", bytes: 0 }] } }]) {
+    const { w, job } = await savedOnMachine(savedGit(over));
+    assert.equal(w.job(job.id).place.onlyThere, true, JSON.stringify(over));
+    const res = await w.engine.continueJob(job.id, { prompt: "more", sessionID: PARENT });
+    assert.match(res.error, /no machine in time.*only on the machine/);
+  }
+});
+
 test("a machine's save that names another branch is put on the task's own", async () => {
   for (const [tip, applied] of [[HEAD, 1], [LATER, 0]]) {
     const { w, job, saved } = await savedOnMachine(savedGit(), { branch: "main" });
