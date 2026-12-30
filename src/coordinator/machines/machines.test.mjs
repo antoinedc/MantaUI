@@ -81,6 +81,23 @@ test("a machine whose calls leave without the login is deleted, its worker never
   assert.deepEqual(w.saved().machines, {});
 });
 
+const NO_NAMES = "HTTP status 000, address ";
+test("a new machine that reaches nothing by name is deleted and another one is made; after eight the launch fails", async () => {
+  const w = world();
+  loginAnswers(w, NO_NAMES, NO_NAMES, NO_NAMES, NO_NAMES);
+  const { vmId } = await w.acquire();
+  assert.equal(w.f.calls.filter(([n]) => n === "createVm").length, 3);
+  assert.deepEqual([...w.f.vms.keys()], [vmId], "the faulty ones are gone");
+  assert.equal(workerStarts(w), 1);
+
+  const none = world();
+  loginAnswers(none, ...Array(20).fill(NO_NAMES));
+  await assert.rejects(none.acquire(), /can't reach the model's address/);
+  assert.equal(none.f.calls.filter(([n]) => n === "createVm").length, 8);
+  assert.equal(none.f.vms.size, 0);
+  assert.deepEqual(none.saved().machines, {});
+});
+
 test("a check that passes on the second try starts the worker once", async () => {
   const w = world();
   loginAnswers(w, NOT_ADDED);

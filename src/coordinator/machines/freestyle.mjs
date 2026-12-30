@@ -121,6 +121,8 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", runnin
     for (let tries = 1; ; tries++) {
       const failed = await client.exec(vmId, command, { timeoutMs: 15000 });
       if (!failed) return;
+      // no answer and no address: the machine reaches nothing by name, and stays so (Freestyle, 30 Dec 2026: 3 of 8 new ones)
+      if (tries > 1 && /^HTTP status 000, address\s*$/.test(failed)) throw Object.assign(new Error(`the machine can't reach the model's address (${failed.trim()})`), { faultyMachine: true });
       if (tries === LOGIN_TRIES) throw new Error(`the model login is not added to this machine's calls (${failed})`);
       await sleep(loginRetryMs);
     }
