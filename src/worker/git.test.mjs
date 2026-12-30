@@ -183,6 +183,25 @@ test("deliver: an upload that fails says so and is tried again by the next call"
   assert.equal((await machine.deliver(args)).delivered, true);
 });
 
+test("deliver: an upload that is called off ends at once, and the next git operation runs", async (t) => {
+  const { served, root, repo, args } = await checkedOut(t);
+  commit(repo, "a.txt", "a\n");
+  let started;
+  const begun = new Promise((r) => (started = r));
+  // a box that takes the upload and never answers
+  const api = (path, init) =>
+    init?.method === "PUT"
+      ? new Promise((_, fail) => (started(), init.signal?.addEventListener("abort", () => fail(new Error("aborted")))))
+      : served.api(path, init);
+  const stuck = createGit({ repo, api, tmp: join(root, "tmp") });
+  const off = new AbortController();
+  const delivery = stuck.deliver({ ...args, signal: off.signal });
+  await begun;
+  off.abort();
+  assert.equal((await delivery).delivered, false);
+  assert.deepEqual(await stuck.stranded(args), []);
+});
+
 test("deliver: only the task's own branch leaves the machine, whatever is checked out", async (t) => {
   const { remote, served, machine, repo, base, args } = await checkedOut(t);
   const nothing = { headSha: base, commits: 0, delivered: true };
