@@ -319,7 +319,10 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
     });
   }
 
-  /** Per other local branch (and a detached HEAD): how many of its commits are in neither the task's branch nor anything fetched. */
+  /**
+   * Per other local branch (and a detached HEAD): how many of its commits are in neither the task's branch nor anything fetched.
+   * And how many stash entries there are: they are on no branch at all.
+   */
   async function stranded({ path, branch, baseSha }) {
     const own = `refs/heads/${branch}`;
     const fetched = await fetchedTips();
@@ -335,6 +338,8 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
       const n = Number(await git(path, ["rev-list", "--count", rev, "--not", ...have, "--remotes", ...also]));
       if (n) found.push(`${n} commit${n === 1 ? "" : "s"} on ${name}`);
     }
+    const stashed = (await lines(path, ["stash", "list", "--format=%H"])).length;
+    if (stashed) found.push(`${stashed} stash ${stashed === 1 ? "entry" : "entries"}`);
     return found;
   }
 

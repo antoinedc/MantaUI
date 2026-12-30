@@ -279,8 +279,8 @@ function onCmd(s, fx, ev) {
   }
 }
 
-/** A line of `git.uncommitted.paths` that counts the commits of another branch (`stranded` in the worker's git.mjs), not a file. */
-export const isStranded = (path) => /^\d+ commits? on (branch |a detached HEAD$)/.test(path);
+/** A line of `git.uncommitted.paths` that counts commits of another branch or stash entries (`stranded` in the worker's git.mjs), not a file. */
+export const isStranded = (path) => /^\d+ (commits? on (branch |a detached HEAD$)|stash (entry|entries)$)/.test(path);
 
 /** What the saver found it can't save (files, submodules), whether or not the box then took the save (an older worker says it in `kept`). */
 export const leftOut = (git) => git?.kept?.left ?? git?.left;
