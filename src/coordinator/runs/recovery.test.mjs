@@ -13,6 +13,8 @@ test("work left on a machine keeps the task there, also past a round that never 
   const unsaved = leftOnlyThere({ git: { commits: 1, delivered: false, uncommitted: { count: 0, paths: [] } } });
   const never = leftOnlyThere({ git: null, endCode: "cancelled-before-start" });
   assert.deepEqual([unsaved, never, leftOnlyThere({ git: null, endCode: "machine-lost" })], [true, undefined, false]);
+  // the machine of a half-restored folder is given up, and held only part of what the box has
+  assert.equal(leftOnlyThere({ git: { commits: 0, delivered: false, halfRestored: true }, endCode: "prepare-failed" }), false);
   const jobs = [round("a", undefined, { onlyThere: true }), round("b", "a", {})];
   assert.equal(allBackFromMachine(jobs, round("c", "b", {})), false);
   assert.equal(allBackFromMachine([round("a", undefined, { onlyThere: false }), jobs[1]], round("c", "b", {})), true);

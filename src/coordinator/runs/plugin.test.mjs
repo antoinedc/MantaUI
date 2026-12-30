@@ -10,6 +10,7 @@ import { hourlyUsd } from "../machines/spend.mjs";
 import { createRemoteJobs } from "./remoteJobs.mjs";
 import { createBox, LOGIN, until } from "./rig.mjs";
 import { keepNamedFiles } from "../../server/promptAttachments.mjs";
+import { createKeptWork } from "../../server/keptWork.mjs";
 import { stateHome, uploadRoot } from "../../shared/paths.mjs";
 import { startWorker } from "../../worker/index.mjs";
 import { fakeEngine, fakeRunner } from "../../worker/testRunner.mjs";
@@ -494,6 +495,101 @@ test("a follow-up whose kept machine can't run it is refused too, and the machin
   assert.equal(box.results.length, 1);
   // the task's conversation is still the one the first round wrote
   assert.deepEqual((await box.engine("/_remote/sessions")).body.sessions.map((x) => x.id), ["ses_j1"]);
+});
+
+/** `j1`'s follow-up, with a state the box saved for it on a reference of the project. → what was saved, and the launch's answer */
+async function followUpWithSaved(box, s) {
+  const git = async (args, { env } = {}) => ({ stdout: execFileSync("git", args, { env: { ...process.env, GIT_AUTHOR_NAME: "n", GIT_AUTHOR_EMAIL: "e@x", GIT_COMMITTER_NAME: "n", GIT_COMMITTER_EMAIL: "e@x", ...env }, encoding: "utf8", stdio: "pipe" }) });
+  const folder = join(box.dir, "folder");
+  execFileSync("git", ["-C", box.repo, "worktree", "add", "-q", "--detach", folder, box.baseSha]);
+  writeFileSync(join(folder, "a.txt"), "not committed\n");
+  assert.equal(await createKeptWork({ git }).save({ worktree: folder, taskId: "j1", savedAt: Date.now() }), null);
+  const sha = execFileSync("git", ["-C", box.repo, "rev-parse", "refs/manta/kept/j1"]).toString().trim();
+  const answer = await s.remote.nextRound(
+    { id: "j1", name: "j1", agent: "agent-qa", isolation: "worktree", parentDirectory: box.repo, childSessionID: "ses_j1", branch: "task/j1", baseSha: box.baseSha, permission: [], launch: { model: { providerID: "anthropic", modelID: "claude-x" } }, place: { on: "machine", key: "j1:2", conv: "conv-j1" } },
+    { text: "go on" },
+  );
+  return { kept: { sha, head: box.baseSha }, answer };
+}
+const offeredWorkdir = async (box, attempt) => {
+  const worker = await box.worker();
+  await until(() => [...worker.tasks.values()].some((a) => a.jobId === "j1" && a.attempt === attempt && a.step === "launch"));
+  return JSON.parse(box.sql("select data from run where key = ?", `j1:${attempt}`)[0].data).params.workdir;
+};
+
+test("saved work and a worker without `kept`, on a new machine: refused at its hello, nothing waits and the machine goes", LONG, async (t) => {
+  const box = await createBox(t);
+  await box.ready();
+  const s = server(box);
+  const { answer } = await followUpWithSaved(box, s);
+  assert.equal(answer.accepted, false);
+  assert.match(answer.why, /version of Manta can't run/);
+  assert.deepEqual(s.abandoned, ["j1:2"]);
+  await until(() => box.vms().length === 0);
+  assert.equal((await box.link.liveRuns?.())?.length ?? 0, 0);
+  assert.deepEqual(box.results, []);
+});
+
+test("saved work and a worker without `kept`, on the machine that has the task's folder: the round runs", LONG, async (t) => {
+  const box = await createBox(t);
+  const vm = await keptRound(box);
+  const s = server(box);
+  const { answer } = await followUpWithSaved(box, s);
+  assert.equal(answer.accepted, true, answer.why);
+  assert.deepEqual(box.vms().map((v) => [v.id, v.state]), [[vm.id, "running"]]);
+  await endRound(box, 2);
+  assert.equal("restored" in box.results[1].git, false);
+});
+
+for (const restored of ["applied", "there", "moved", "failed"]) {
+  test(`what became of the saved work reaches the server: ${restored}`, LONG, async (t) => {
+    const box = await createBox(t);
+    box.knows = ["kept"];
+    await box.ready();
+    const s = server(box);
+    const { kept, answer } = await followUpWithSaved(box, s);
+    assert.equal(answer.accepted, true, answer.why);
+    assert.deepEqual((await offeredWorkdir(box, 2)).kept, kept);
+    box.finishGit = { restored };
+    await endRound(box, 2, { count: 1 });
+    assert.equal(box.results[0].git.restored, restored);
+  });
+}
+
+test("a half-restored folder: its machine is deleted, and the next follow-up starts fresh with the saved work offered again", LONG, async (t) => {
+  const box = await createBox(t);
+  box.knows = ["kept"];
+  await box.ready();
+  const s = server(box);
+  const { kept, answer } = await followUpWithSaved(box, s);
+  assert.equal(answer.accepted, true, answer.why);
+  await offeredWorkdir(box, 2);
+  const [first] = box.vms();
+  box.finishGit = { halfRestored: true, uncommitted: undefined };
+  await endRound(box, 2, { count: 1 });
+  await until(() => box.vms().length === 0);
+  assert.equal(box.results[0].note, undefined, "nothing is said to be only there");
+
+  box.finishGit = null;
+  const next = await s.remote.nextRound(
+    { id: "j1", name: "j1", agent: "agent-qa", isolation: "worktree", parentDirectory: box.repo, childSessionID: "ses_j1", branch: "task/j1", baseSha: box.baseSha, permission: [], launch: { model: { providerID: "anthropic", modelID: "claude-x" } }, place: { on: "machine", key: "j1:3", conv: "conv-j1" } },
+    { text: "again" },
+  );
+  assert.equal(next.accepted, true, next.why);
+  assert.notEqual(box.vms()[0].id, first.id);
+  const worker = await box.worker();
+  await until(() => [...worker.tasks.values()].some((a) => a.attempt === 3 && a.step === "launch"));
+  assert.deepEqual(JSON.parse(box.sql("select data from run where key = ?", "j1:3")[0].data).params.workdir.kept, kept);
+});
+
+test("a machine of a rewritten branch is kept, not deleted", LONG, async (t) => {
+  const box = await createBox(t);
+  await box.ready();
+  await box.submit();
+  box.finishGit = { uncommitted: undefined };
+  await endRound(box);
+  await until(() => box.vms()[0]?.state === "paused");
+  assert.equal(record(box)[0].keep, true);
 });
 
 test("every project: one without a recipe gets its image and runs a task", LONG, async (t) => {

@@ -3,6 +3,7 @@ import { permissionKeyToV2 } from "../../shared/opencodeV2.mjs";
 import { placeOnServer, placeRun, UNSAFE_SERVER } from "./placement.mjs";
 import { rankServers, takesFollowUp, TAKES_NEW } from "./serverState.mjs";
 import { recipeOf } from "./settings.mjs";
+import { createKeptWork } from "../../server/keptWork.mjs";
 import { ACQUIRE_MS } from "../machines/machines.mjs";
 
 /** The home folder of the worker's user on a machine (scripts/worker/snapshot/provision.sh). */
@@ -366,7 +367,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     return result;
   }
 
-  async function submit(job, slug, { model, agent, permission, baseSha, text }, late, longer, attemptThere, own = null) {
+  async function submit(job, slug, { model, agent, permission, baseSha, text, kept }, late, longer, attemptThere, own = null) {
     const { jobId, attempt } = runOf(job.place.key);
     // (a launch asked again after a restart may name a server for a task of Freestyle's: it stays where it is, within today's limit)
     if (own && (await link.holder(jobId)) !== "freestyle") longer();
@@ -383,7 +384,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       // (a task that came back to a machine after a round on the box starts a conversation of its own)
       convId: job.place.conv ?? `job-${jobId}`,
       projectId: slug,
-      workdir: { source: "bundle", localPath: directory, branch, baseSha, setup, author: await author(directory) },
+      workdir: { source: "bundle", localPath: directory, branch, baseSha, setup, author: await author(directory), ...(kept ? { kept } : {}) },
       session: {
         id: job.childSessionID,
         agent,
@@ -423,6 +424,14 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     if (!res.ok) return { accepted: false, why: redact(`${res.code}: ${res.error}`, login) };
     void renew(job.place.key); // it may have changed while the machine was being made or woken
     return { accepted: true, sessionId: job.childSessionID, fresh: res.fresh === true };
+  }
+
+  const keptWork = createKeptWork({ git: async ([, dir, ...args]) => ({ stdout: await git(dir, args) }) });
+  /** What an earlier round left uncommitted, as the box saved it (`workdir.kept`); undefined without one. Throws when git can't be asked. */
+  async function savedWork(dir, taskId) {
+    const saved = await keptWork.find(dir, taskId);
+    if (!saved || !(await commitHere(dir, saved.sha)) || !(await commitHere(dir, saved.head))) return undefined;
+    return { sha: saved.sha, head: saved.head };
   }
 
   let answering = true; // one log line per change
@@ -512,7 +521,14 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
         const branch = branchOf(job);
         // the round starts from what was delivered, so a new machine has it; a commit whose upload failed is not here
         const tip = await git(directory, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]).then((o) => o.trim(), async () => (job.endHead && (await commitHere(directory, job.endHead)) ? job.endHead : job.baseSha));
-        const options = { model: job.launch.model, agent: job.agent, permission: job.permission, baseSha: tip, text };
+        // (a read-only task has no files of its own. A failed look is not "nothing saved": the round would start without them)
+        let kept;
+        try {
+          if (job.isolation !== "none") kept = await savedWork(directory, runOf(job.place.key).jobId);
+        } catch (e) {
+          return { accepted: false, why: `its saved files can't be read: ${e?.stderr?.trim() || e?.message || e}` };
+        }
+        const options = { model: job.launch.model, agent: job.agent, permission: job.permission, baseSha: tip, text, kept };
         const views = await seen();
         // the follow-up is judged by whoever holds the task's workspace
         const holder = views.length ? await link.holder(runOf(job.place.key).jobId) : null;

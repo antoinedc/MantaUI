@@ -115,7 +115,7 @@ export async function createBox(t, { settings = {}, server = {}, machines = {}, 
       const journal = createJournal({ fs: nodeFs(), dir: join(dir, `journal-${workerId}`) });
       await journal.load();
       core = machineCore({
-        journal, workerId,
+        journal, workerId, knows: box.knows,
         transmit: (f) => ws?.readyState === 1 && ws.send(encode(f)),
         perform: (a) => {
           if (a.step === "setLimits") self.limits.push(a.limits);
@@ -125,7 +125,7 @@ export async function createBox(t, { settings = {}, server = {}, machines = {}, 
             if (a.step === "prepare") box.prepareFails ? later(key, "outcome", { outcome: "failed", endCode: "prepare-failed", endReason: box.prepareFails }) : later(key, "prepared");
             if (a.step === "launch") later(key, "launched");
             if (a.step === "abort") later(key, "aborted");
-            if (a.step === "finish") later(key, "finished", { git: git ?? { branch: `task/${a.jobId}`, baseSha, headSha: baseSha, delivered: true, commits: 0, uncommitted: { count: 0, paths: [] } }, complete: true });
+            if (a.step === "finish") later(key, "finished", { git: { ...(git ?? { branch: `task/${a.jobId}`, baseSha, headSha: baseSha, delivered: true, commits: 0, uncommitted: { count: 0, paths: [] } }), ...box.finishGit }, complete: true });
           }
           return Promise.resolve();
         },
@@ -163,6 +163,10 @@ export async function createBox(t, { settings = {}, server = {}, machines = {}, 
     refusing: false,
     /** Set: why a machine can't be prepared. */
     prepareFails: null,
+    /** What the workers say in `hello` that they know beyond the first protocol; none, unless set before a machine is made. */
+    knows: null,
+    /** Set: fields the workers add to the `git` of their result. */
+    finishGit: null,
     /** A read of the coordinator's store. */
     sql(query, ...args) {
       const { DatabaseSync } = process.getBuiltinModule("node:sqlite");

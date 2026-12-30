@@ -36,7 +36,7 @@ function setup(over = {}, extra = {}) {
     home: "/home/me",
     projectOf: async () => "p",
     author: async () => ({ name: "n", email: "e@x" }),
-    git: async () => "tip\n",
+    git: async (at, args) => (args[0] === "for-each-ref" ? "" : "tip\n"),
     loginFor: async () => ({ token: "box-login" }),
     packFor: async () => undefined,
     log: () => {},
@@ -829,6 +829,55 @@ test("a place both on its way and already counted there is one place", async () 
 });
 
 // ---- a model other than Claude ----
+// ---- the files an earlier round left uncommitted, saved on the box ----
+
+const SAVED = "a".repeat(40);
+const HEAD = "b".repeat(40);
+/** The project's git with a saved state for task `j1`; `missing`: a commit that isn't there; `broken`: its reference can't be read. */
+const gitWithSaved = ({ saved = true, missing = null, broken = false, asked = [] } = {}) => async (dir, args) => {
+  asked.push([dir, ...args]);
+  if (args[0] === "for-each-ref") {
+    if (broken) throw Object.assign(new Error("Command failed"), { stderr: "fatal: not a git repository\n" });
+    return saved && args.at(-1) === "refs/manta/kept/j1" ? `${SAVED}\n` : "";
+  }
+  if (args[0] === "cat-file" && args[2] === `${missing}^{commit}`) throw new Error("no such object");
+  if (args[0] === "log") return "unsaved work of task j1\n\nbranch: task/j1\n";
+  return args[1] === `${SAVED}^1` ? `${HEAD}\n` : "tip\n";
+};
+const offered = (calls) => calls.find(([n]) => n === "submit")[1].params.workdir.kept;
+/** A follow-up with its own job id: the saved state goes by the task's first one, which the run's key names. */
+const again = { ...roundTwo, id: "j9" };
+
+test("a follow-up is offered the saved files on a new sandbox and on a new own server; a first launch never", async () => {
+  const sandbox = setup({}, { git: gitWithSaved() });
+  assert.equal((await sandbox.remote.nextRound(again, { text: "on" })).accepted, true);
+  assert.deepEqual(offered(sandbox.calls), { sha: SAVED, head: HEAD });
+
+  const params = [];
+  const own = withServers(() => [view("a")], { git: gitWithSaved(), link: { submit: async (x) => (params.push(x), { ok: true }) } });
+  assert.equal((await own.remote.nextRound(again, { text: "on" })).accepted, true);
+  assert.deepEqual([params[0].server.id, params[0].params.workdir.kept], ["a", { sha: SAVED, head: HEAD }]);
+
+  const first = setup({}, { git: gitWithSaved() });
+  assert.equal((await first.remote.launch(job, opts)).accepted, true);
+  assert.equal(offered(first.calls), undefined);
+});
+
+test("no saved state, a commit that isn't there, or a read-only task: nothing is offered", async () => {
+  for (const [name, git, over] of [["none", gitWithSaved({ saved: false }), {}], ["no state commit", gitWithSaved({ missing: SAVED }), {}], ["no head commit", gitWithSaved({ missing: HEAD }), {}], ["read-only", gitWithSaved(), { isolation: "none" }]]) {
+    const { remote, calls } = setup({}, { git });
+    assert.equal((await remote.nextRound({ ...again, ...over }, { text: "on" })).accepted, true, name);
+    assert.equal("kept" in calls.find(([n]) => n === "submit")[1].params.workdir, false, name);
+  }
+});
+
+test("the saved files can't be looked up: the round is not started on a machine without them", async () => {
+  const { remote, calls } = setup({}, { git: gitWithSaved({ broken: true }) });
+  const answer = await remote.nextRound(again, { text: "on" });
+  assert.deepEqual(answer, { accepted: false, why: "its saved files can't be read: fatal: not a git repository" });
+  assert.equal(calls.some(([n]) => n === "submit"), false);
+});
+
 const ROUTE = { domain: "api.example.com", path: "/v1/chat/completions", headers: { "x-tenant": "tenant-secret-1", authorization: "Bearer key-secret-1" }, config: { providers: {} } };
 const OTHER = { providerID: "acme", modelID: "m1" };
 const followUp = (model = OTHER) => ({ ...job, launch: { model }, permission: [], place: { on: "machine", key: "j1:2" } });

@@ -26,6 +26,7 @@ export function earlierConversation(messages) {
  * holds. A machine that is lost has nothing left to protect; any other result with no git report may have.
  */
 export function leftOnlyThere({ git, endCode }) {
+  if (git?.halfRestored) return false; // its machine is given up: the box has all of what was put there
   if (git) return workLeftOn(git);
   if (endCode === "cancelled-before-start") return undefined;
   return endCode !== "machine-lost";

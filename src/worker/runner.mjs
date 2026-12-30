@@ -782,6 +782,7 @@ export function createRunner({
       } catch (e) {
         if (e.code === "rewritten" || e.code === "half_restored") {
           t.unopened = true; // the folder holds an earlier round's commits or files: what is in it is not known to be saved
+          if (e.code === "half_restored") t.halfRestored = true;
           save(t);
         }
         await failStep(t, "prepare-failed", e, signal);
@@ -914,7 +915,7 @@ export function createRunner({
       if (signal?.aborted) return;
       const decided = jobOf(t.key)?.pending?.resultText;
       const machine = await health(t);
-      await report(t.key, "finished", { ...(machine ? { machine } : {}), git: { ...delivery, ...(uncommitted ? { uncommitted } : {}), ...(kept ? { kept } : {}) }, complete, ...(decided ? {} : { resultText: t.lastText }) });
+      await report(t.key, "finished", { ...(machine ? { machine } : {}), git: { ...delivery, ...(uncommitted ? { uncommitted } : {}), ...(kept ? { kept } : {}), ...(t.restored ? { restored: t.restored } : {}), ...(t.halfRestored ? { halfRestored: true } : {}) }, complete, ...(decided ? {} : { resultText: t.lastText }) });
     },
   };
 

@@ -201,12 +201,32 @@ test("saved work is offered only to a worker that knows `kept`", () => {
     const core = createCoordinatorCore({ store, ulid: id, setTimer() {}, clearTimer() {}, now: () => 1, accept: { min: "1.0.0", max: "1.0.0" }, kinds: ["local"], desired: { build: "1.0.0", sha256: "", url: "" }, transmit: (w, f) => sent.push(f), close() {}, host: { pick: () => [], onResult() {}, callTool() {} } });
     core.addWorker({ id: "w1", kind: "local" });
     const key = core.submit({ jobId: "j", attempt: 1, params: { ...OFFER_PARAMS, convId: "c", workdir } });
+    store.tx(() => store.putRun({ ...store.getRun(key), fresh: false })); // the machine still has the task's folder
     const conn = core.connected("w1");
     core.onFrame(conn, { v: 1, type: "hello", id: id(), body: { protocol: 1, build: "1.0.0", workerId: "w1", kind: "local", credMode: "local", os: "", arch: "", knows, capacity: { slots: 1, ptys: 0 }, opencode: { version: "2", records: "r" }, lastAck: 0, runs: [], convs: [], ptys: [] } });
     core.offer(key, "w1");
     const offered = sent.find((f) => f.type === "offer").body.params.workdir;
     assert.deepEqual(offered, want ? workdir : OFFER_PARAMS.workdir, String(knows));
     assert.deepEqual(store.getRun(key).params.workdir.kept, kept, "the run keeps it for a later worker");
+  }
+});
+
+test("a worker without `kept` is not offered saved work where the task's folder isn't", () => {
+  const workdir = { ...OFFER_PARAMS.workdir, kept: { sha: "a".repeat(40), head: "b".repeat(40) } };
+  for (const fresh of [true, undefined]) {
+    const store = memStore();
+    const sent = [];
+    let n = 0;
+    const id = () => String(++n).padStart(26, "0");
+    const core = createCoordinatorCore({ store, ulid: id, setTimer() {}, clearTimer() {}, now: () => 1, accept: { min: "1.0.0", max: "1.0.0" }, kinds: ["local"], desired: { build: "1.0.0", sha256: "", url: "" }, transmit: (w, f) => sent.push(f), close() {}, host: { pick: () => [], onResult() {}, callTool() {} } });
+    core.addWorker({ id: "w1", kind: "local" });
+    const key = core.submit({ jobId: "j", attempt: 1, params: { ...OFFER_PARAMS, convId: "c", workdir } });
+    store.tx(() => store.putRun({ ...store.getRun(key), fresh }));
+    const conn = core.connected("w1");
+    core.onFrame(conn, { v: 1, type: "hello", id: id(), body: { protocol: 1, build: "1.0.0", workerId: "w1", kind: "local", credMode: "local", os: "", arch: "", knows: ["skills"], capacity: { slots: 1, ptys: 0 }, opencode: { version: "2", records: "r" }, lastAck: 0, runs: [], convs: [], ptys: [] } });
+    core.offer(key, "w1");
+    assert.equal(sent.some((f) => f.type === "offer"), false, String(fresh));
+    assert.equal(store.getRun(key).run.status, "queued");
   }
 });
 

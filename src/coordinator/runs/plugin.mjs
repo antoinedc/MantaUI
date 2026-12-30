@@ -305,7 +305,7 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
           await giveMachine(key, row, login);
           // its worker has said hello: one that can't run this is never offered it, so the launch is turned down here
           const { workerId } = records()[key];
-          if (!canRun(row.params, store.getWorker(workerId)?.knows)) throw new BadInput("unavailable", "its machine's version of Manta can't run this task");
+          if (!canRun(row.params, store.getWorker(workerId)?.knows, store.getRun(key).fresh === false)) throw new BadInput("unavailable", "its machine's version of Manta can't run this task");
         }
         return { fresh: store.getRun(key).fresh !== false };
       }),

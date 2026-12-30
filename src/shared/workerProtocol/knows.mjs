@@ -4,8 +4,13 @@ export const KNOWS = Object.freeze(["commands", "paths", "secrets", "skills", "p
 
 /** (the name is written out: this package imports nothing outside its folder) */
 export const isArchitectRun = (params) => params?.session?.agent === "agent-architect";
-/** An older worker takes the Architect's own tools out of its session, so it isn't offered that run: a launch on a task machine is refused once that worker has said hello (coordinator/runs/plugin.mjs) and the box takes the task. */
-export const canRun = (params, knows = []) => !isArchitectRun(params) || knows.includes("architect");
+/**
+ * An older worker takes the Architect's own tools out of its session, and starts without saved files it can't put back: it isn't offered
+ * such a run. A launch on a task machine is refused once that worker has said hello (coordinator/runs/plugin.mjs) and the box takes the
+ * task. `ownFolder`: the machine still has the task's folder, which is the truth, so the saved files are not needed there.
+ */
+export const canRun = (params, knows = [], ownFolder = false) =>
+  (!isArchitectRun(params) || knows.includes("architect")) && (!params?.workdir?.kept || ownFolder || knows.includes("kept"));
 
 /** The home folders of the box's skills: they travel as one git snapshot (`params.skills`, its commit). */
 export const SKILL_FOLDERS = Object.freeze([".config/opencode/skills", ".agents/skills", ".claude/skills"]);

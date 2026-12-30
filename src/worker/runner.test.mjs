@@ -803,6 +803,10 @@ describe("saved work of an earlier round", () => {
       const { text } = engine.prompts[0];
       if (said) expect(text).toMatch(said);
       expect(text.match(/Note from Manta/g) ?? []).toHaveLength(said ? 1 : 0);
+      engine.reply(SID(`kept-${restored}`), "done");
+      const { git: sent } = await stack.result(`kept-${restored}`, 10_000);
+      expect(sent.restored).toBe(restored);
+      expect("restored" in sent).toBe(restored !== undefined);
     });
   }
 
@@ -814,6 +818,7 @@ describe("saved work of an earlier round", () => {
     const r = await stack.result("half", 10_000);
     expect(r).toMatchObject({ outcome: "failed", endCode: "prepare-failed" });
     expect(r.git.uncommitted ?? null).toBe(null);
+    expect(r.git.halfRestored).toBe(true); // the box gives the machine up
     expect(engine.prompts).toHaveLength(0);
   });
 });

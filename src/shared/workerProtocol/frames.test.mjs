@@ -296,6 +296,16 @@ test("draft + stamp build frames that validate", () => {
   assert.deepEqual(Object.keys(f), ["v", "type", "id", "seq", "body"]);
 });
 
+test("job.result: git.restored and git.halfRestored are optional, and a field nobody knows is ignored", () => {
+  const f = clone(valid["job.result"]);
+  const withGit = (more) => validate({ ...f, body: { ...f.body, git: { ...f.body.git, ...more } } }).ok;
+  for (const restored of ["applied", "there", "moved", "failed"]) assert.equal(withGit({ restored }), true, restored);
+  assert.equal(withGit({}), true);
+  assert.equal(withGit({ halfRestored: true, somethingLater: "x" }), true);
+  assert.equal(withGit({ restored: "maybe" }), false);
+  assert.equal(withGit({ halfRestored: "yes" }), false);
+});
+
 test("job.result: git.kept is optional; a saved state without its commit, or with a wrong `left`, is refused", () => {
   const f = clone(valid["job.result"]);
   const withKept = (kept) => validate({ ...f, body: { ...f.body, git: { ...f.body.git, kept } } }).ok;

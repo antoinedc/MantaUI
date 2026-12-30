@@ -29,6 +29,7 @@ the page lists a Freestyle task only when that failed too. Own servers are saved
   migration) and ignores a claim that differs.
 - **Follow-up:** optional `workdir.kept: { sha, head }`; `base.bundle` includes that commit. Applied only on a fresh checkout whose branch is at `head`.
   Otherwise nothing is applied and the task is told. The reference is dropped only at a later confirmed end, never when it is sent.
+  The result says `git.restored`; a folder only partly restored is `git.halfRestored`, and its machine is deleted. An older worker takes such a run only where the task's folder still is.
 - **Clean end after an earlier save:** the old state is retired, so it is never applied later over newer work.
 - **Not saved, or not whole:** the rescue table below. Until a rescue succeeds: kept 7 days.
 - **Quota:** an attempt over 1 GB of uploads has its credential revoked today. A `kept` upload that would pass it is refused (429) instead; the worker

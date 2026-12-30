@@ -433,7 +433,7 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
         log("warn", `run ${key} is not offered to ${workerId}, which was made for ${jobId}`);
         return false;
       }
-      if (!canRun(row.params, knows)) {
+      if (!canRun(row.params, knows, row.fresh === false)) {
         log("warn", `run ${key} is not offered to ${workerId}, whose version of Manta can't run it`);
         return false;
       }
