@@ -154,6 +154,12 @@ describe("a provider's panel", () => {
     expect(panels()[0].querySelector(".wm-sandbox-keep")?.textContent ?? "").toBe(sentence);
   });
 
+  it("files deleted today: the row says Today", async () => {
+    const deleteAt = at("2026-12-26T12:40:00");
+    await open(listOf([sandbox({ unsaved: { count: 1, first: [{ ...task(1), deleteAt }] } })]));
+    expect(texts(panels()[0], ".wm-sandbox-unsaved tbody td")).toEqual([`Today, ${clock(deleteAt)}`]);
+  });
+
   it("nothing ever ran: says so, with today's spend as a reading", async () => {
     await open(listOf([fresh()]));
     expect(texts(panels()[0], ".wm-sandbox-figs")).toEqual(["Nothing has run here yet"]);

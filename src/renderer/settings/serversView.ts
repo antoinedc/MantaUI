@@ -209,6 +209,7 @@ function unsavedView(s: Sandbox, now: number): SandboxView["unsaved"] {
   if (!count) return null;
   const one = count === 1;
   const more = count - first.length;
+  const isToday = (ms: number) => new Date(ms).toDateString() === new Date(now).toDateString();
   // (off by a setting: no key is missing)
   const keep =
     s.state === "off" && s.why !== "settings"
@@ -216,7 +217,7 @@ function unsavedView(s: Sandbox, now: number): SandboxView["unsaved"] {
       : `Manta couldn’t save everything from ${one ? "this task" : "these tasks"} by itself: what’s missing is deleted on ${one ? "that date" : "the date shown"}, unless you ask Manta to continue the task first.`;
   return {
     heading: `${tasks(count)} ended, but couldn’t be fully saved`,
-    rows: first.map((r) => ({ title: r.title, project: r.project, deletedOn: serverTime(r.deleteAt, now) })),
+    rows: first.map((r) => ({ title: r.title, project: r.project, deletedOn: `${isToday(r.deleteAt) ? "Today, " : ""}${serverTime(r.deleteAt, now)}` })),
     keep: `${more > 0 ? `${more} more later. ` : ""}${keep}`,
   };
 }
