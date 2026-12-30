@@ -16,18 +16,21 @@ const branch = "task/one";
 /** The status of a folder, the index and the folder each by its own letter. */
 const status = (dir) => git(dir, "status", "--porcelain", "--untracked-files=all");
 
-async function world(t, { seeded = false } = {}) {
+async function world(t, { seeded = false, prepare } = {}) {
   const root = mkdtempSync(join(tmpdir(), "manta-restore-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const box = makeRemote(join(root, "box"));
   mkdirSync(join(box.dir, "sub"));
   for (const name of ["edit.txt", "gone.txt", "staged.txt", "sub/gone.txt"]) box.commit(name, `${name}\n`);
+  prepare?.(box);
   const base = box.head();
   const kept = createKeptWork({ git: async (args, { env } = {}) => ({ stdout: execFileSync("git", args, { env: { ...process.env, ...env }, encoding: "utf8", stdio: "pipe" }) }) });
   /** What a task left in a folder of the box at `base`, saved → its commit. */
   async function save(taskId, mess) {
     const folder = join(root, `folder-${taskId}`);
     git(box.dir, "worktree", "add", "-q", "--detach", folder, base);
+    // left alone by the task, as in a folder older than the second it was checked out in: the save keeps the committed bytes
+    if (existsSync(join(folder, "win.md"))) git(folder, "update-index", "--assume-unchanged", "win.md");
     mess(folder);
     assert.equal(await kept.save({ worktree: folder, taskId, savedAt: Date.now() }), null);
     return { folder, sha: git(box.dir, "rev-parse", `refs/manta/kept/${taskId}`) };
@@ -231,4 +234,24 @@ test("a failed apply that cannot be undone fails the checkout, is not saved, and
   await assert.rejects(w.checkout(), { code: "half_restored" });
   assert.deepEqual(await w.machine.keep({ jobId: "j", attempt: 3, baseSha: w.base }), { kept: null });
   assert.equal(w.asked.length, asked, "nothing was sent");
+});
+
+/** A file committed with CRLF under a rule that says LF: git itself reports it as changed when it reads it again. */
+function unnormalised(box) {
+  box.commit("win.md", "a\r\nb\r\n");
+  box.commit(".gitattributes", "*.md text eol=lf\n");
+}
+
+test("a repository with a file git sees as changed in any checkout is restored all the same", async (t) => {
+  const w = await world(t, { prepare: unnormalised });
+  assert.equal(git(w.box.dir, "rev-parse", `${w.left.sha}:win.md`), git(w.box.dir, "rev-parse", `${w.base}:win.md`));
+  assert.equal((await w.checkout({ sha: w.left.sha, head: w.base })).restored, "applied");
+  assert.equal(readFileSync(join(w.repo, "edit.txt"), "utf8"), "edited\n");
+});
+
+test("and a failed apply there is still undone", async (t) => {
+  const w = await world(t, { seeded: true, prepare: unnormalised });
+  fakeGit(t, onApply("exit 128"));
+  assert.equal((await w.checkout({ sha: w.left.sha, head: w.base })).restored, "failed");
+  assert.equal(readFileSync(join(w.repo, "edit.txt"), "utf8"), "edit.txt\n");
 });

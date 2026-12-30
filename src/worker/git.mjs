@@ -155,19 +155,27 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
 
   const halfRestored = () => failure("half_restored", "the saved files were only partly put back in this folder and could not be undone; the task was not started");
 
-  /** Is every file of `tree` in the folder as it has it, and nothing at `gone`? git can exit 0 after a file it could not unlink. */
-  const holds = (tree, gone) =>
+  /** The files of the folder that are not as `tree` has them, read again from their content. */
+  const differing = (tree) =>
     scratch("check", async (index) => {
       const at = async (...args) => (await exec(["-C", repo, ...SAFE_CONFIG, ...args], { env: { GIT_INDEX_FILE: index } })).stdout;
       await at("read-tree", tree);
       await at("update-index", "-q", "--refresh");
-      if (await at("diff-files", "--name-only", "--ignore-submodules=all", "-z")) return false;
-      for (const path of gone) {
-        const found = await lstat(join(repo, path)).catch((e) => (e.code === "ENOENT" || e.code === "ENOTDIR" ? null : Promise.reject(e)));
-        if (found && !found.isDirectory()) return false; // (a folder: the path became one, or was a submodule's)
-      }
-      return true;
+      return (await at("diff-files", "--name-only", "--ignore-submodules=all", "-z")).split("\0").filter(Boolean);
     });
+
+  /**
+   * Is the folder as `tree` has it, and nothing at `gone`? git can exit 0 after a file it could not unlink. `allowed`: the files that
+   * already read as changed in the clean checkout (line endings the repository never normalised).
+   */
+  async function holds(tree, gone, allowed) {
+    if ((await differing(tree)).some((p) => !allowed.has(p))) return false;
+    for (const path of gone) {
+      const found = await lstat(join(repo, path)).catch((e) => (e.code === "ENOENT" || e.code === "ENOTDIR" ? null : Promise.reject(e)));
+      if (found && !found.isDirectory()) return false; // (a folder: the path became one, or was a submodule's)
+    }
+    return true;
+  }
 
   /**
    * Lay a saved state over the fresh checkout of its HEAD, as `apply` of keptWork.mjs does on the box. → "applied", or "failed" with the
@@ -184,10 +192,15 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
     };
     let added;
     let deleted;
+    let odd; // read as changed before anything was touched
+    let untouched; // of those, what the save doesn't write
     try {
       const before = new Set(await paths("ls-files", "--others"));
       added = (await changed("A")).filter((p) => !before.has(p)); // what came with the machine stays
       deleted = await changed("D");
+      odd = new Set(await differing("HEAD^{tree}"));
+      const written = new Set(await changed("AMT"));
+      untouched = new Set([...odd].filter((p) => !written.has(p)));
       await writeFile(marker, "");
     } catch (e) {
       return failed(e); // nothing was touched
@@ -196,7 +209,7 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
     try {
       await git(repo, ["read-tree", "--reset", "-u", `${sha}^{tree}`], { signal });
       await git(repo, ["reset", "-q", `${sha}^2`, "--", "."], { signal });
-      if (!(await holds(`${sha}^{tree}`, deleted))) throw new Error("git left files as they were");
+      if (!(await holds(`${sha}^{tree}`, deleted, untouched))) throw new Error("git left files as they were");
     } catch (e) {
       why = e;
       try {
@@ -206,7 +219,7 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
         }
         await git(repo, ["update-index", "-q", "--refresh"]); // or `reset --hard` rewrites files that are already right
         await git(repo, ["reset", "-q", "--hard", "HEAD"]);
-        if (!(await holds("HEAD^{tree}", added))) throw new Error("the folder still differs from its commit");
+        if (!(await holds("HEAD^{tree}", added, odd))) throw new Error("the folder still differs from its commit");
       } catch (x) {
         log("warn", `the saved work could not be applied (${why.stderr?.trim() || why.message}), nor undone: ${x.stderr?.trim() || x.message}`);
         throw halfRestored();
