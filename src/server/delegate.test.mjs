@@ -1189,6 +1189,21 @@ test("tickActivity stamps job.model from the transcript and publishes delegate.u
   assert.notEqual(h.jobs[0].activity, null, "activity changed too in this tick");
 });
 
+test("tickActivity leaves a follow-up's model alone until its own round has replied", async () => {
+  const running = runningJob(0);
+  running.startedAt = 1000;
+  running.model = "opencode-go/deepseek-v4.1-flash";
+  const h = harness([running]);
+  const at = (created, m) => ({ ...m, info: { ...m.info, time: { created } } });
+  const messages = [at(500, modelMessage("openai", "gpt-6.1-terra"))];
+  h.deps.listMessages = async () => messages;
+  await tickActivity(h.deps);
+  assert.equal(h.jobs[0].model, "opencode-go/deepseek-v4.1-flash");
+  messages.push(at(1500, modelMessage("anthropic", "claude-haiku-5-5")));
+  await tickActivity(h.deps);
+  assert.equal(h.jobs[0].model, "anthropic/claude-haiku-5-5");
+});
+
 test("tickActivity does NOT publish when neither activity nor model changed", async () => {
   const running = runningJob(0);
   running.model = null;
