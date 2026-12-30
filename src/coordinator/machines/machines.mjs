@@ -2,7 +2,7 @@
 // Every machine carries its own expiry (`provider.mjs`), so nothing stays when this server is down. A machine that
 // may hold work saved nowhere else (`workLeftOn`) is kept paused 7 days, whatever happens to its task.
 import { ulid as newUlid } from "../../shared/workerProtocol/ids.mjs";
-import { workLeftOn } from "../../shared/workerProtocol/runReducer.mjs";
+import { isStranded, workLeftOn } from "../../shared/workerProtocol/runReducer.mjs";
 import { book, worstCase } from "./spend.mjs";
 import { addCost, addHours, ledgerOf, workEnd } from "./usage.mjs";
 
@@ -55,8 +55,10 @@ function whyKept(git) {
   const why = [];
   if (git.commits > 0 && !git.delivered) why.push("its commits could not be sent back");
   const left = git.uncommitted;
+  // (files the box holds a whole save of are no reason)
+  const saved = git.kept && !git.kept.left && !left?.paths.some(isStranded);
   if (!left) why.push("its uncommitted files could not be checked");
-  else if (left.count > 0) {
+  else if (left.count > 0 && !saved) {
     const named = left.paths.slice(0, NAMED_FILES);
     const more = left.count - named.length;
     why.push(`${left.count} files are in no commit (${named.join(", ")}${more > 0 ? ` and ${more} more` : ""})`);

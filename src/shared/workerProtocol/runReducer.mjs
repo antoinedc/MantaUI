@@ -279,11 +279,21 @@ function onCmd(s, fx, ev) {
   }
 }
 
+/** A line of `git.uncommitted.paths` that counts the commits of another branch (`stranded` in the worker's git.mjs), not a file. */
+export const isStranded = (path) => /^\d+ commits? on (branch |a detached HEAD$)/.test(path);
+
 /**
- * Is there work on the machine that exists nowhere else? Commits the coordinator doesn't have, files nobody committed, or nobody could
- * look. Such a machine is kept, never deleted with the others, and nothing is ever committed for the agent (D16).
+ * Does the box hold every file the task left in no commit? A `git.kept` is one the box confirmed (the gateway drops any other claim),
+ * whole when nothing is in `left`. Not when commits of other branches are in no delivery, or the task's branch could not be read.
  */
-export const workLeftOn = (git) => !git || (git.commits > 0 && !git.delivered) || git.uncommitted?.count !== 0;
+const filesSaved = (git) => Boolean(git.kept?.sha && !git.kept.left && git.uncommitted && (git.delivered || git.headSha) && !git.uncommitted.paths?.some(isStranded));
+
+/**
+ * Is there work on the machine that exists nowhere else? Commits the coordinator doesn't have (also when a save carries them: nothing can
+ * start from those yet), files the box has no save of, or nobody could look. Such a machine is kept, never deleted with the others, and
+ * nothing is ever committed for the agent (D16).
+ */
+export const workLeftOn = (git) => !git || (git.commits > 0 && !git.delivered) || Boolean(git.kept?.left) || (git.uncommitted?.count !== 0 && !filesSaved(git));
 
 function onTimer(s, fx, ev) {
   if (!s.timers.includes(ev.name)) return; // stale timer, already cleared

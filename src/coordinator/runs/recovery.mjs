@@ -36,7 +36,7 @@ export function leftOnlyThere({ git, endCode }) {
 }
 
 /** Did a result leave something in no commit, wherever it is now? The request's timeline says so also when the box holds it all. */
-export const endedUncommitted = ({ git }) => !!git && !git.halfRestored && workLeftOn(git);
+export const endedUncommitted = ({ git }) => !!git && !git.halfRestored && ((git.commits > 0 && !git.delivered) || git.uncommitted?.count !== 0);
 
 /**
  * Is everything the rounds before `job` made on the box's side of the branch? Read off the last one that said: a round on the box, or a

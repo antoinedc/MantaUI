@@ -285,7 +285,8 @@ export function createPlugin(args) {
       if (!store.getRun(row.key)?.installFailed) return out;
       // any note replaces the box's own warning about unsaved files, so none is started here when there are some
       if (!out.note && workLeftOn(row.git)) return out;
-      return { ...out, note: [out.note, INSTALL_FAILED_NOTE].filter(Boolean).join(" ") };
+      // (`also`: the part of the note the box still says when it words the one about the files itself)
+      return { ...out, note: [out.note, INSTALL_FAILED_NOTE].filter(Boolean).join(" "), also: INSTALL_FAILED_NOTE };
     },
     remove: (key) => pluginFor(key).remove(key),
     limits: (key, next) => pluginFor(key).limits(key, next),

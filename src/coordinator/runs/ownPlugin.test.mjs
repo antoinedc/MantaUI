@@ -372,11 +372,11 @@ test("a good copy changes nothing", async (t) => {
 test("the result of a task whose packages did not install says so, after any other note", async (t) => {
   const w = submissions(t, { failed: true });
   await w.submit("job:1");
-  assert.deepEqual(await w.plugin.result({ key: "job:1", git: CLEAN_GIT }), { note: RESULT_NOTE });
+  assert.deepEqual(await w.plugin.result({ key: "job:1", git: CLEAN_GIT }), { note: RESULT_NOTE, also: RESULT_NOTE });
   w.note = "2 files are in no commit.";
   const unsaved = { ...CLEAN_GIT, uncommitted: { count: 2, paths: ["a", "b"] } };
-  assert.deepEqual(await w.plugin.result({ key: "job:1", git: unsaved }), { note: `2 files are in no commit. ${RESULT_NOTE}` });
-  assert.deepEqual(await w.plugin.result({ key: "job:1", endCode: "machine-lost", git: null }), { note: `${LOST_NOTE} ${RESULT_NOTE}` });
+  assert.deepEqual(await w.plugin.result({ key: "job:1", git: unsaved }), { note: `2 files are in no commit. ${RESULT_NOTE}`, also: RESULT_NOTE });
+  assert.deepEqual(await w.plugin.result({ key: "job:1", endCode: "machine-lost", git: null }), { note: `${LOST_NOTE} ${RESULT_NOTE}`, also: RESULT_NOTE });
   // the box writes its own warning about unsaved files only when there is no note
   w.note = undefined;
   assert.deepEqual(await w.plugin.result({ key: "job:1", git: unsaved }), {});
@@ -478,7 +478,7 @@ async function slowServer(t, { plain = false, quick = false, extra = {}, home, a
   const rows = new Map();
   const workspaces = new Map();
   const held = {}; // verb → answers it
-  const w = { asked: [], workspaces, room: 1 };
+  const w = { asked: [], workspaces, room: 1, dir };
   let plugin;
   const workerIds = [];
   const serverCommand = async ({ argv: [verb, name, ...rest] }) => {
@@ -636,6 +636,20 @@ test("the number is for new tasks: one with its work on the server resumes above
   await w.pause("a:2", unsaved);
   w.room = 0; // short of memory
   await assert.rejects(w.start("a:3", 1), /has no room/);
+});
+
+test("an own server follows the same rule: a task saved whole is kept the short time, any other 7 days", async (t) => {
+  const w = await slowServer(t, { quick: true });
+  const unsaved = { ...CLEAN_GIT, headSha: "a".repeat(40), uncommitted: { count: 1, paths: ["x"] } };
+  const saved = { ...unsaved, kept: { sha: "c".repeat(40) } };
+  const part = { ...saved, kept: { ...saved.kept, left: { count: 1, files: [{ path: "x", bytes: 1 }] } } };
+  for (const [job, git] of [["whole", saved], ["part", part], ["none", unsaved], ["nogit", null]]) {
+    await w.start(job, null);
+    await w.pause(`${job}:1`, git);
+  }
+  const file = join(w.dir, "coordinator-machines-own-s1.json");
+  const recs = JSON.parse(readFileSync(file, "utf8")).machines;
+  assert.deepEqual(Object.values(recs).map((r) => [r.runKey, r.keep, Math.round((r.deleteAt - Date.now()) / 3_600_000)]), [["whole:1", false, 4], ["part:1", true, 168], ["none:1", true, 168], ["nogit:1", true, 168]]);
 });
 
 test("capacity says which runs hold a place there", async (t) => {

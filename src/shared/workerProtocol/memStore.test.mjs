@@ -47,3 +47,21 @@ test("workLeftOn: only a machine that surely holds nothing of its own may go", (
   assert.equal(workLeftOn({ ...git, commits: 0, delivered: false }), false, "nothing was made");
   for (const g of [null, { ...git, delivered: false }, { ...git, uncommitted: undefined }, { ...git, uncommitted: { count: 1, paths: ["x"] } }]) assert.equal(workLeftOn(g), true);
 });
+
+test("workLeftOn: files in no commit are not left on the machine once the box holds a whole save of them", () => {
+  const sha = "a".repeat(40);
+  const git = { commits: 1, delivered: true, headSha: sha, uncommitted: { count: 2, paths: ["x", "y"] }, kept: { sha } };
+  assert.equal(workLeftOn(git), false);
+  assert.equal(workLeftOn({ ...git, kept: { sha, notes: ["a merge was half done"] } }), false);
+  const left = { count: 1, files: [{ path: "dump.bin", bytes: 1 }] };
+  for (const [why, over] of [
+    ["not saved", { kept: undefined }],
+    ["saved in part", { kept: { sha, left } }],
+    ["saved in part, nothing else uncommitted", { kept: { sha, left }, uncommitted: { count: 0, paths: [] } }],
+    ["commits that were not delivered, which the save carries", { delivered: false }],
+    ["commits on another branch", { uncommitted: { count: 3, paths: ["2 commits on branch scratch", "x", "y"] } }],
+    ["a commit on a detached HEAD", { uncommitted: { count: 1, paths: ["1 commit on a detached HEAD"] } }],
+    ["nobody could look", { uncommitted: undefined }],
+    ["the task's branch could not be read", { delivered: false, commits: 0, headSha: null }],
+  ]) assert.equal(workLeftOn({ ...git, ...over }), true, why);
+});

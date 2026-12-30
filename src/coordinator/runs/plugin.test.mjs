@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import test from "node:test";
 import { keyHash } from "../machines/account.mjs";
+import { readFreestyleSandbox } from "../../server/sandboxes.mjs";
 import { hourlyUsd } from "../machines/spend.mjs";
 import { createRemoteJobs } from "./remoteJobs.mjs";
 import { createBox, LOGIN, until } from "./rig.mjs";
@@ -542,6 +543,66 @@ test("saved work and a worker without `kept`, on the machine that has the task's
   await endRound(box, 2);
   assert.equal("restored" in box.results[1].git, false);
 });
+
+/** `j1`'s first round ends with one file in no commit and `over` in its git report; the box has confirmed the save `confirmed`, if any. */
+async function endedWith(t, over, confirmed = "c".repeat(40)) {
+  const box = await createBox(t);
+  box.knows = ["kept"];
+  await box.ready();
+  await box.submit();
+  if (confirmed) {
+    const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+    const db = new DatabaseSync(join(box.dir, "c.sqlite"));
+    db.prepare("insert into delivery (run_key, head) values (?, ?)").run("kept:j1:1", confirmed);
+    db.close();
+  }
+  box.finishGit = { uncommitted: { count: 1, paths: ["a.txt"] }, ...over };
+  await endRound(box);
+  await until(() => box.vms()[0]?.state === "paused" && record(box)[0].state === "paused");
+  box.finishGit = null;
+  return box;
+}
+const unsavedList = async (box) =>
+  (await readFreestyleSandbox({ settings: () => null, settingsFileThere: () => false, keyCopy: join(box.dir, "none"), publicUrl: () => "", stateFile: join(box.dir, "machines.json"), live: async () => null, taskOf: async () => null, log: () => {} })).unsaved.count;
+const HELD = { sha: "c".repeat(40) };
+const HOURS = 3_600_000;
+
+test("a task saved whole: its machine is kept the short time, is not listed as unsaved, and nothing is said of it", LONG, async (t) => {
+  const box = await endedWith(t, { kept: HELD });
+  const [rec] = record(box);
+  assert.equal(rec.keep, false);
+  assert.ok(rec.deleteAt <= Date.now() + 4 * HOURS && rec.deleteAt > Date.now() + 3 * HOURS);
+  assert.equal(await unsavedList(box), 0);
+  assert.equal(box.results[0].note, undefined);
+});
+
+for (const [what, over, confirmed] of [
+  ["saved in part", { kept: { ...HELD, left: { count: 1, files: [{ path: "dump.bin", bytes: 1 }] } } }],
+  ["not saved (also: a worker that saves nothing)", {}],
+  ["a save the box never confirmed", { kept: HELD }, null],
+  ["a claim that differs from the box's own", { kept: { sha: "d".repeat(40) } }],
+  ["commits that were not delivered", { kept: HELD, delivered: false, commits: 1 }],
+]) {
+  test(`${what}: the machine is kept 7 days and listed, and the result says until when`, LONG, async (t) => {
+    const box = await endedWith(t, over, confirmed);
+    assert.equal(record(box)[0].keep, true);
+    assert.equal(await unsavedList(box), 1);
+    assert.ok(box.results[0].keptUntil > Date.now() + 6 * 86_400_000);
+    assert.equal(box.results[0].keptUntil, record(box)[0].deleteAt);
+  });
+}
+
+for (const gone of [false, true]) {
+  test(`a follow-up of a task saved whole, ${gone ? "after its machine is gone: a new one" : "before its machine is gone: that one"} is offered the files`, LONG, async (t) => {
+    const box = await endedWith(t, { kept: HELD });
+    const [vm] = box.vms();
+    if (gone) box.control({ gone: [vm.id] });
+    const { kept, answer } = await followUpWithSaved(box, server(box));
+    assert.equal(answer.accepted, true, answer.why);
+    assert.equal(box.vms()[0].id === vm.id, !gone);
+    assert.deepEqual((await offeredWorkdir(box, 2)).kept, kept);
+  });
+}
 
 for (const restored of ["applied", "there", "moved", "failed"]) {
   test(`what became of the saved work reaches the server: ${restored}`, LONG, async (t) => {
