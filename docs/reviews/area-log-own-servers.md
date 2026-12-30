@@ -36,6 +36,7 @@ Spec `docs/superpowers/specs/2026-12-24-own-servers.md`; build decisions `2026-1
 | 2026-12-27 | #486 A user's server almost unusable for 80 minutes, 13 memory kills | tasks may take all of a server's memory | specced, brief ready; no memory run yet | `2026-12-27-fix-design-own-server-memory.md` | lead launches @dev on the box (VM key); on return @tech-lead; until then two tasks can still take the pilot server down |
 | 2026-12-27 | The same, built | tasks may take all of a server's memory (fixed, general) | signed off, live unverified | `2026-12-27-owner-review-own-server-memory.md`; 95ce731d | lead merges, updates the box, runs the live check. The outage was not reproduced: the first memory kill on the pilot is the proof |
 | 2026-12-29 | A server with one place never rebuilds its project copy (refused at every launch) | a refused step is asked for again only where it loses again (fixed, general) | signed off, live unverified | `2026-12-29-owner-review-rebuild-on-one-room.md`; 26bcd046e2 | lead merges when the full check passes, updates the box, runs the live check; watch the disk on the first rebuild |
+| 2026-12-30 | A task skipped Freestyle and ran on the box when the user's server had too little disk for the project's copy | the question "is there room" and the refusal used different rules (fixed, general) | signed off, live unverified | `2026-12-30-owner-review-server-short-of-disk.md`; 8568d040a5 | lead merges, updates the box, runs the live check in the note |
 
 ## Cause groups
 
@@ -48,6 +49,7 @@ Spec `docs/superpowers/specs/2026-12-24-own-servers.md`; build decisions `2026-1
 | Root trusts what it unpacked | 1 | archive owners kept |
 | A safety check run under other conditions than the real thing | 1 | walls proven without the name-server exceptions a task gets |
 | A rule made for the box or Freestyle applied to a user's server | 4 | Freestyle's 20 s limit on making a workspace (fixed); **open:** "no room" taken for a full account (PR 3, step 2); a refused placeholder taken for a dead login; a Freestyle task's follow-up sent to the server |
+| Two answers to one question come from different rules | 1 | "room" from 10 GB free, the copy refused unless 10 GB stay free after it (fixed: one shared rule) |
 | A machine short of memory is taken for a dead opencode | 3 | the worker stopped with any process killed for memory; three unanswered checks counted as dead while the process exists (both fixed) |
 | Tasks may take all of a server's memory | 1 | no limit on the tasks' group, and a task counted at about half its real size (both fixed) |
 | A refused step is asked for again only where it loses again | 1 | a rebuild asked for by the launch that takes the only place (fixed) |
