@@ -25,7 +25,7 @@
 // goes through, the form is no longer pending, or 15 minutes have passed. A question outlives its turn: it is the user's, not the turn's.
 
 import fsPromises from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { accessSync, constants, readFileSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { join } from "node:path";
@@ -282,6 +282,26 @@ export function createTaskQuestions({
     });
     if (list) cache = list;
     return list ?? [];
+  }
+
+  /**
+   * Strict display reads: the same cached list (shared and frozen: copy before changing), parsed again only when the file changed. A
+   * missing file is empty, anything unreadable throws.
+   */
+  function readShared() {
+    return mutex.runExclusive(() => {
+      try {
+        try {
+          accessSync(file, constants.R_OK); // a permission change leaves the cache's key (mtime, size, inode) as it was
+        } catch (e) {
+          if (e?.code !== "ENOENT") throw e;
+        }
+        cache = snapshot.getStrict(file, []);
+      } catch {
+        throw new StoreError(STORE_UNREADABLE);
+      }
+      return cache;
+    });
   }
 
   function hint(q) {
@@ -1327,7 +1347,7 @@ export function createTaskQuestions({
   async function listOpen({ sessionID, strict = false } = {}) {
     // (a question whose answer is being sent has left the user's list: it comes back, with the reason, if the delivery fails)
     // `strict`: a store or jobs list that can't be read throws, instead of looking like "nothing is waiting"
-    const all = strict ? await mutate((list) => ({ write: false, result: [...list] })) : await readLoose();
+    const all = strict ? await readShared() : await readLoose();
     const open = all.filter((q) => q.state === "open" && !q.delivering);
     if (open.length === 0) return [];
     // a handoff re-points the task's records to the successor chat, not the questions: ask the task where it lives now
@@ -1380,7 +1400,7 @@ export function createTaskQuestions({
    * nothing: a store that can't be read throws, so it never looks like "no such question".
    */
   async function read(id) {
-    const q = await mutate((list) => ({ write: false, result: structuredClone(list.find((x) => x.id === id) ?? null) }));
+    const q = structuredClone((await readShared()).find((x) => x.id === id) ?? null);
     return q ? { question: wire(q), closed: closedReason(q) } : { question: null, closed: null };
   }
 
@@ -1397,7 +1417,7 @@ export function createTaskQuestions({
 
   /** What `listOpen` doesn't carry (legacyQuestions.mjs): which cards the box itself put up, and the forms of the open questions. */
   async function listFacts({ strict = false } = {}) {
-    const list = strict ? await mutate((l) => ({ write: false, result: [...l] })) : await readLoose();
+    const list = strict ? await readShared() : await readLoose();
     return { boxIds: new Set(list.filter((q) => q.box).map((q) => q.id)), formIds: new Set(list.filter((q) => q.state === "open" && q.formID).map((q) => q.formID)) };
   }
 
