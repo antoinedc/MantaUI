@@ -213,7 +213,7 @@ function unsavedView(s: Sandbox, now: number): SandboxView["unsaved"] {
   // (off by a setting: no key is missing)
   const keep =
     s.state === "off" && s.why !== "settings"
-      ? `Without the key, Manta can’t reach ${one ? "this sandbox" : "these sandboxes"}. Save the key again before ${one ? "that date" : "the date shown"} and Manta tries again by itself.`
+      ? `Without the key, Manta can’t reach ${one ? "this sandbox" : "these sandboxes"}: what’s missing is deleted on ${one ? "that date" : "the date shown"}, unless you save the key again and ask Manta to continue the task first.`
       : `Manta couldn’t save everything from ${one ? "this task" : "these tasks"} by itself: what’s missing is deleted on ${one ? "that date" : "the date shown"}, unless you ask Manta to continue the task first.`;
   return {
     heading: `${tasks(count)} ended, but couldn’t be fully saved`,

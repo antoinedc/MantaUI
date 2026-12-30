@@ -87,7 +87,7 @@ Lists a Freestyle task when both tries failed, or 24 hours after its end if no t
 | Part | One | Several |
 |---|---|---|
 | Under it | Manta couldn’t save everything from this task by itself: what’s missing is deleted on that date, unless you ask Manta to continue the task first. | Manta couldn’t save everything from these tasks by itself: what’s missing is deleted on the date shown, unless you ask Manta to continue the task first. |
-| Provider off | Without the key, Manta can’t reach this sandbox. Save the key again before that date and Manta tries again by itself. | Without the key, Manta can’t reach these sandboxes. Save the key again before the date shown and Manta tries again by itself. |
+| Provider off | Without the key, Manta can’t reach this sandbox: what’s missing is deleted on that date, unless you save the key again and ask Manta to continue the task first. | Without the key, Manta can’t reach these sandboxes: what’s missing is deleted on the date shown, unless you save the key again and ask Manta to continue the task first. |
 
 **In the chat:** "All 4 files it left are saved on the box until 28 Jan" · "3 of 5 files are saved. Not saved: dump.bin (640 MB), …; its machine is kept until 5 Jan" ·
 "Not saved yet: Manta tries again by itself; its machine is kept until 5 Jan". A late success updates the task's record; a final failure is told to the chat once.

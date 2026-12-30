@@ -20,8 +20,8 @@ const task = (n: number) => ({ title: `Task ${n}`, project: "web-shop", deleteAt
 
 const ONE = "Manta couldn’t save everything from this task by itself: what’s missing is deleted on that date, unless you ask Manta to continue the task first.";
 const SEVERAL = "Manta couldn’t save everything from these tasks by itself: what’s missing is deleted on the date shown, unless you ask Manta to continue the task first.";
-const ONE_OFF = "Without the key, Manta can’t reach this sandbox. Save the key again before that date and Manta tries again by itself.";
-const SEVERAL_OFF = "Without the key, Manta can’t reach these sandboxes. Save the key again before the date shown and Manta tries again by itself.";
+const ONE_OFF = "Without the key, Manta can’t reach this sandbox: what’s missing is deleted on that date, unless you save the key again and ask Manta to continue the task first.";
+const SEVERAL_OFF = "Without the key, Manta can’t reach these sandboxes: what’s missing is deleted on the date shown, unless you save the key again and ask Manta to continue the task first.";
 
 const sandbox = (over: Partial<Sandbox> = {}): Sandbox => ({
   id: "freestyle", name: "Freestyle", secret: "MANTA_FREESTYLE_KEY", state: "ready", running: 8, maxRunning: 16, todayUsd: 12.40, dailyUsd: 60,
