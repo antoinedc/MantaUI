@@ -23,6 +23,9 @@ const MIN_STORAGE_GIB = 32;
 const LOGIN_TRIES = 3;
 /** Where the box's saving script and its bundle lie while it fetches what a task left (`rescue.mjs`). */
 const RESCUE_DIR = "/var/tmp/manta-rescue";
+/** What the machine's calls carry while it is up for that: a login that is none. */
+const NO_LOGIN = Object.freeze({ token: "none" });
+const OFF_MS = 90_000;
 /** Smallest first: a machine can grow, never shrink. */
 const BASES = [
   { snapshotId: "freestyle/ubuntu-sm", cpu: 2, memoryGiB: 4, storageGiB: 16 },
@@ -123,6 +126,19 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", runnin
     }
   }
 
+  /**
+   * Boot the machine afresh: the memory it was paused with is thrown away, and with it all the task started (the engine outlives the
+   * worker's unit, and with sudo or Docker a command can leave it too). The worker does not come up with the boot.
+   */
+  async function bootAfresh(id) {
+    // (the command may not answer once the machine is going down: its state says whether it did)
+    await client.exec(id, "systemctl disable -q manta-worker && systemctl poweroff", { timeoutMs: 30000 }).catch((e) => log("info", safe(`machine ${id}: switching it off`, e).message));
+    for (const end = Date.now() + OFF_MS; (await client.getVm(id))?.state !== "stopped"; await sleep(500)) {
+      if (Date.now() > end) throw new Error("the machine did not switch off");
+    }
+    await client.startVm(id);
+  }
+
   return {
     machineName: (kind, id) => `${prefix}${kind}-${id.slice(-12).toLowerCase()}`,
     imageName: (projectId, key, id) => `${owned}${slugPart(projectId)}-${key.slice(0, 8)}-${id}`,
@@ -179,7 +195,8 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", runnin
       try {
         await client.pauseVm(id);
       } catch (e) {
-        if ((await client.getVm(id))?.state !== "paused") throw e; // its own time cap may have paused it first
+        // its own time cap may have paused it first; a fetch cut off while it was booted afresh leaves it stopped, which is at rest too
+        if (!["paused", "stopped"].includes((await client.getVm(id))?.state)) throw e;
       }
     },
     async wake(id, { limitMs, ageMs, tag, login, ready }) {
@@ -203,10 +220,15 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", runnin
       // its expiry stays the keep time: whatever happens to this server, it goes then
       await client.updateVm(id, { autoDeleteSeconds: Math.ceil(forMs / 1000), maxRunSeconds: Math.ceil(limitMs / 1000), ttlSeconds: Math.ceil((ageMs + forMs) / 1000) + 6 * HOUR });
       signal.throwIfAborted();
+      // no model call while anything of the task can still run; `wake` puts the task's login back
+      await rotate(client, id, NO_LOGIN);
       // (never given up half way: a start that lands after the pause would leave it running)
       await client.startVm(id);
       try {
-        await step(() => client.exec(id, `systemctl stop manta-worker && rm -rf ${RESCUE_DIR} && install -d -o manta-worker -g manta-worker ${RESCUE_DIR}`, { timeoutMs: 60000 }));
+        await bootAfresh(id);
+        // what came up with the boot: the user's own timed commands, and containers set to start again
+        const quiet = "systemctl stop manta-worker; pkill -KILL -u manta-worker; if command -v docker >/dev/null; then docker ps -q | xargs -r docker kill >/dev/null; fi";
+        await step(() => client.exec(id, `${quiet}; rm -rf ${RESCUE_DIR} && install -d -o manta-worker -g manta-worker ${RESCUE_DIR}`, { timeoutMs: 60000 }));
         for (const [name, bytes] of Object.entries(files)) await step(() => client.writeFile(id, `${RESCUE_DIR}/${name}`, bytes));
         const stdin = JSON.stringify({ ...input, saver: `${RESCUE_DIR}/saveWork.mjs`, repo: `${WORKER_HOME}/project`, copy: `${WORKER_HOME}/remote.git`, out: `${RESCUE_DIR}/kept.bundle` });
         const said = await step(() => client.exec(id, `timeout -k 5 540 runuser -u manta-worker -- env HOME=${WORKER_HOME} PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 /usr/local/bin/node ${RESCUE_DIR}/rescueSave.mjs`, { stdin, timeoutMs: 550000 }));
@@ -222,7 +244,7 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", runnin
         }
       } finally {
         // the machine keeps its memory: nothing of this may go on when it is woken (`[e]`: not this command itself)
-        await client.exec(id, `pkill -KILL -f 'manta-rescu[e]/rescueSave'; rm -rf ${RESCUE_DIR}`, { timeoutMs: 15000 }).catch((e) => log("warn", `machine ${id}: the fetch's files are not removed (${e.status ?? e.name})`));
+        await client.exec(id, `pkill -KILL -u manta-worker; rm -rf ${RESCUE_DIR}`, { timeoutMs: 15000 }).catch((e) => log("warn", `machine ${id}: the fetch's files are not removed (${e.status ?? e.name})`));
       }
     },
     // counted from the start of this run, and honoured on a running machine

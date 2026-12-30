@@ -37,12 +37,16 @@ export function createFakeFreestyle({ now = Date.now } = {}) {
       vms.delete(vm.id);
       for (const [rid, r] of rules) if (r.source.vmId === vm.id) rules.delete(rid);
     },
-    pauseVm: async (id) => void (need(id).state = "paused"),
+    async pauseVm(id) {
+      if (need(id).state === "stopped") throw new Error("a stopped machine can't be paused");
+      need(id).state = "paused";
+    },
     startVm: async (id) => void (need(id).state = "running"),
     updateVm: async (id, patch) => void need(id).patches.push(patch),
     resizeVm: async (id, size) => void Object.assign(need(id), { cpu: size.cpu, memoryGiB: size.memory / 1024, storageGiB: size.storage / 1024 }),
     async exec(id, command, options = {}) {
       need(id).execs.push({ command, stdin: options.stdin });
+      if (command.includes("systemctl poweroff")) need(id).state = "stopped";
       return "";
     },
     writeFile: async (id, path, bytes) => void (need(id).files[path] = Buffer.from(bytes)),

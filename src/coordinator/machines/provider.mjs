@@ -28,7 +28,7 @@
 //   wake(id, { limitMs, ageMs, tag, login, ready })                limits, then the login, then `ready()`, then the start.
 //   canFetch() → boolean                     can what an ended task left be fetched from a paused machine?
 //   fetchWork(id, { files, input, limitMs, forMs, ageMs, signal, receive })     only when `canFetch()`: the paused machine is started
-//       for at most `limitMs` with its worker off, `files` (name → bytes) are put on it and `rescueSave.mjs` of them is run as the
+//       for at most `limitMs`, booted afresh so that nothing of its task runs, with its worker off and no model login; `files` (name → bytes) are put on it and `rescueSave.mjs` of them is run as the
 //       worker's user with `input`; `receive(report, stream)` gets what it said and the bundle, or null. → what `receive` gave. It is
 //       not paused again here (`rest`, the caller's), and `forMs` stays the time after which it goes by itself.
 //   extend(id, { limitMs })                   the running machine may now run `limitMs`, counted from the start of this run.
