@@ -116,7 +116,7 @@ export function providerContract(title, harness) {
 
   is("what a task left is fetched from a resting machine with the worker off, and its expiry holds; or the provider says it can't", async (w) => {
     const { id } = await w.make();
-    await w.rest(id);
+    await w.rest(id, 48 * HOUR);
     const ask = { files: { "saveWork.mjs": Buffer.from("x") }, input: {}, limitMs: 600000, forMs: 24 * HOUR, ageMs: 1000, signal: new AbortController().signal, receive: async (report, stream) => ({ report, stream }) };
     if (!w.provider.canFetch()) {
       await assert.rejects(w.provider.fetchWork(id, ask), /can't be fetched/);

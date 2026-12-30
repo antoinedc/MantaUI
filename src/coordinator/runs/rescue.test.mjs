@@ -264,3 +264,17 @@ test("another task's follow-up takes the place a fetch holds: the fetch is given
   const first = Object.values(state(box).machines).find((r) => r.runKey === "j1:1");
   assert.deepEqual([first.rescue, first.fetching, first.keep, box.vms().find((v) => v.id === vm.id).state], [undefined, undefined, true, "paused"]);
 });
+
+test("while the account takes nothing, it waits and spends no try", LONG, async (t) => {
+  const { box } = await ended(t);
+  box.control({ fail: { createVm: { status: 429, code: "LIMIT_EXCEEDED" } } });
+  await box.submit("j2").catch(() => {});
+  box.control({});
+  assert.equal((await box.link.capacity()).blocked, "full");
+  await box.sweep();
+  await box.sweep();
+  assert.deepEqual([fetches(box), record(box).rescue], [0, undefined]);
+  // (the pause is in memory: a start of the coordinator ends it)
+  await box.kill();
+  await until(() => record(box).rescue?.done === "saved");
+});
