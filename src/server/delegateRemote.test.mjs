@@ -2491,6 +2491,7 @@ function realRounds(w) {
     projectOf: async () => "p",
     author: async () => ({ name: "n", email: "e@x" }),
     git: async (_dir, args) => {
+      if (args[0] === "for-each-ref") return ""; // nothing was saved, which git says with no output
       const sha = refs.get(/^refs\/heads\/(.*)\^\{commit\}$/.exec(args.at(-1))?.[1]);
       if (!sha) throw new Error("no such branch");
       return `${sha}\n`;
