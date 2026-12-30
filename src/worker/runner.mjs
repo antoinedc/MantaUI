@@ -76,6 +76,13 @@ export async function recordSetup(path, setup) {
 }
 
 const INSTALL_FAILED_NOTE = "Note from Manta: this project's packages did not install when this task started, so they may be missing.";
+// by what `checkout` did with `workdir.kept` ("there" needs no word: the folder is its own truth)
+const NOT_RESTORED_NOTE = "Note from Manta: the files left uncommitted by the earlier round could not be restored here.";
+const RESTORE_NOTES = {
+  applied: "Note from Manta: the files left uncommitted by the earlier round are back in this folder, still uncommitted.",
+  moved: NOT_RESTORED_NOTE,
+  failed: NOT_RESTORED_NOTE,
+};
 const commandList = (commands) => commands.map((c) => ({ id: c.id ?? "", command: c.command, startedAt: c.startedAt ?? 0 }));
 const addCommands = (into, more) => [...into, ...commandList(more).filter((c) => !into.some((x) => x.id === c.id))];
 const nudgeText = (commands) =>
@@ -765,15 +772,16 @@ export function createRunner({
       try {
         const { jobId, attempt } = t;
         await secrets?.clear(); // none of an earlier round's while the project is prepared
-        const { path, baseSha } = await orAbort(git.checkout({ jobId, attempt, workdir: t.params.workdir }), signal);
-        Object.assign(t, { path, baseSha });
+        const { path, baseSha, restored } = await orAbort(git.checkout({ jobId, attempt, workdir: t.params.workdir }), signal);
+        // a daemon restarted during the setup checks out again and finds its own branch: what was done the first time stands
+        Object.assign(t, { path, baseSha, restored: t.restored ?? restored });
         save(t);
         await health(t); // the kill counter starts before the setup
         if (t.params.workdir.source !== "local") await setup(t, signal); // a folder of this box is taken as it is
         if (!signal?.aborted) await report(t.key, "prepared");
       } catch (e) {
-        if (e.code === "rewritten") {
-          t.unopened = true; // the folder holds an earlier round's commits: what is in it is not known to be saved
+        if (e.code === "rewritten" || e.code === "half_restored") {
+          t.unopened = true; // the folder holds an earlier round's commits or files: what is in it is not known to be saved
           save(t);
         }
         await failStep(t, "prepare-failed", e, signal);
@@ -788,7 +796,7 @@ export function createRunner({
         usageOf(t);
         // the first message has no parts of its own: every file it brings is one
         const files = (s.prompt.attachments ?? []).map((a) => ({ type: "file", url: `manta-attachment:${a.sha256}`, name: a.name }));
-        const text = t.installFailed ? `${s.prompt.text}\n\n${INSTALL_FAILED_NOTE}` : s.prompt.text;
+        const text = [s.prompt.text, RESTORE_NOTES[t.restored], t.installFailed && INSTALL_FAILED_NOTE].filter(Boolean).join("\n\n");
         const parts = await orAbort(localParts(t, [{ type: "text", text }, ...files], s.prompt.attachments), signal);
         await engine.prompt(s.id, { id: s.prompt.messageId, parts }, { signal });
         liveOf(t.key).lastProgressAt = now();

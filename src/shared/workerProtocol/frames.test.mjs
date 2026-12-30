@@ -152,6 +152,17 @@ test("all kinds and both credModes are valid here; refusing them is the gateway'
   assert.equal(validate(o).ok, true);
 });
 
+test("saved work is named by two full commit ids", () => {
+  const offered = (kept) => {
+    const f = clone(valid.offer);
+    f.body.params.workdir.kept = kept;
+    return validate(f).ok;
+  };
+  const sha = "a".repeat(40);
+  assert.equal(offered({ sha, head: "b".repeat(64) }), true);
+  for (const bad of [{ sha }, { head: sha }, { sha: "main", head: sha }, { sha, head: sha.slice(1) }]) assert.equal(offered(bad), false, JSON.stringify(bad));
+});
+
 test("enum and limit checks", () => {
   const cases = [
     ["job.result", (b) => (b.outcome = "exploded")],

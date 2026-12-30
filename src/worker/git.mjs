@@ -2,7 +2,10 @@
 // machine has no forge login, its clone's remotes point nowhere, and nothing here commits to a branch: what is in no commit is saved
 // beside them (`keep`, saveWork.mjs).
 //
-//   checkout({ jobId, attempt, workdir, signal }) → { path, baseSha }
+//   checkout({ jobId, attempt, workdir, signal }) → { path, baseSha, restored? }
+//       restored, only with `workdir.kept`: "applied" (the saved files are back, uncommitted) | "there" (the folder already had the branch: it
+//       is the truth) | "moved" (the branch is not at the saved HEAD) | "failed" (the commit did not come, or did not apply).
+//       An apply that can't be undone rejects ("half_restored"), then and on every later try; `keep` sends nothing of such a folder
 //   deliver({ jobId, attempt, path, branch, baseSha, signal? }) → { headSha, commits, delivered }     delivered:false = the upload failed
 //   stranded({ path, branch, baseSha }) → string[]                                          commits that are on no branch `deliver` sends
 //   keep({ jobId, attempt, baseSha, path?, signal })                                        what the task left, sent to a reference of the box:
@@ -15,7 +18,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
-import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -29,6 +32,8 @@ const NO_ADDRESS = "manta://no-address";
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 /** How many ref tips a request names as "already here". */
 const HAVE_LIMIT = 200;
+/** In `.git` from before the saved files are laid down until they are all there, or all gone again. */
+const HALF_RESTORED = "manta-restoring";
 /** For the one call of a save that reads every changed file. */
 const SAVE_TIMEOUT_MS = 10 * 60_000;
 /** Answers to a saved state that the same upload would get again: no such route, not this machine's task, refused, too large, over quota. */
@@ -116,6 +121,8 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
 
   async function keep({ jobId, attempt, baseSha, path = repo, signal }) {
     if (!existsSync(join(path, ".git")) || !(await revParse(path, "HEAD"))) return { kept: null }; // the code never came
+    // half of an earlier save: sent as a new one it would take the whole one's place
+    if (existsSync(join(path, ".git", HALF_RESTORED))) return { kept: null };
     // what the run's repository on the box holds: a bundle may build on these, and on nothing else
     const onBox = [];
     for (const rev of [baseSha, markOf(jobId, attempt)]) {
@@ -146,26 +153,111 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
   const lines = async (dir, args) => (await git(dir, args)).split("\n").filter(Boolean);
   const detached = async (dir) => !(await git(dir, ["branch", "--show-current"]));
 
+  const halfRestored = () => failure("half_restored", "the saved files were only partly put back in this folder and could not be undone; the task was not started");
+
+  /** The files of the folder that are not as `tree` has them, read again from their content. */
+  const differing = (tree) =>
+    scratch("check", async (index) => {
+      const at = async (...args) => (await exec(["-C", repo, ...SAFE_CONFIG, ...args], { env: { GIT_INDEX_FILE: index } })).stdout;
+      await at("read-tree", tree);
+      await at("update-index", "-q", "--refresh");
+      return (await at("diff-files", "--name-only", "--ignore-submodules=all", "-z")).split("\0").filter(Boolean);
+    });
+
+  /**
+   * Is the folder as `tree` has it, and nothing at `gone`? git can exit 0 after a file it could not unlink. `allowed`: the files that
+   * already read as changed in the clean checkout (line endings the repository never normalised).
+   */
+  async function holds(tree, gone, allowed) {
+    if ((await differing(tree)).some((p) => !allowed.has(p))) return false;
+    for (const path of gone) {
+      const found = await lstat(join(repo, path)).catch((e) => (e.code === "ENOENT" || e.code === "ENOTDIR" ? null : Promise.reject(e)));
+      if (found && !found.isDirectory()) return false; // (a folder: the path became one, or was a submodule's)
+    }
+    return true;
+  }
+
+  /**
+   * Lay a saved state over the fresh checkout of its HEAD, as `apply` of keptWork.mjs does on the box. → "applied", or "failed" with the
+   * checkout clean again. Rejects ("half_restored") when it can't be made clean: the folder is then not used or saved again.
+   */
+  async function restore(sha, signal) {
+    const marker = join(repo, ".git", HALF_RESTORED);
+    const paths = async (...args) => (await git(repo, [...args, "-z"], { signal })).split("\0").filter(Boolean);
+    const changed = (filter) => paths("diff-tree", "-r", "--no-renames", "--name-only", `--diff-filter=${filter}`, "HEAD", sha);
+    const failed = (e) => {
+      if (signal?.aborted) throw e;
+      log("warn", `the saved work could not be applied: ${e?.stderr?.trim() || e?.message}`);
+      return "failed";
+    };
+    let added;
+    let deleted;
+    let odd; // read as changed before anything was touched
+    let untouched; // of those, what the save doesn't write
+    try {
+      const before = new Set(await paths("ls-files", "--others"));
+      added = (await changed("A")).filter((p) => !before.has(p)); // what came with the machine stays
+      deleted = await changed("D");
+      odd = new Set(await differing("HEAD^{tree}"));
+      const written = new Set(await changed("AMT"));
+      untouched = new Set([...odd].filter((p) => !written.has(p)));
+      await writeFile(marker, "");
+    } catch (e) {
+      return failed(e); // nothing was touched
+    }
+    let why = null;
+    try {
+      await git(repo, ["read-tree", "--reset", "-u", `${sha}^{tree}`], { signal });
+      await git(repo, ["reset", "-q", `${sha}^2`, "--", "."], { signal });
+      if (!(await holds(`${sha}^{tree}`, deleted, untouched))) throw new Error("git left files as they were");
+    } catch (e) {
+      why = e;
+      try {
+        // the new files first (a half-done read-tree leaves them untracked), then every tracked one as HEAD has it
+        for (const path of added) {
+          await rm(join(repo, path), { recursive: true, force: true }).catch((x) => (x.code === "ENOTDIR" ? null : Promise.reject(x)));
+        }
+        await git(repo, ["update-index", "-q", "--refresh"]); // or `reset --hard` rewrites files that are already right
+        await git(repo, ["reset", "-q", "--hard", "HEAD"]);
+        if (!(await holds("HEAD^{tree}", added, odd))) throw new Error("the folder still differs from its commit");
+      } catch (x) {
+        log("warn", `the saved work could not be applied (${why.stderr?.trim() || why.message}), nor undone: ${x.stderr?.trim() || x.message}`);
+        throw halfRestored();
+      }
+    }
+    await rm(marker);
+    return why ? failed(why) : "applied";
+  }
+
   async function checkout({ jobId, attempt, workdir, signal }) {
-    const { source, branch, baseSha } = workdir;
+    const { source, branch, baseSha, kept } = workdir;
     if (source !== "bundle") throw failure("unsupported", `this worker only takes code as a bundle, not from "${source}"`);
     if (!SHA.test(baseSha ?? "")) throw failure("bad_request", "the base of the run is not a commit id");
     if (typeof branch !== "string" || branch.startsWith("-")) throw failure("bad_request", "the branch of the run is not a branch name");
+    if (kept && !(SHA.test(kept.sha) && SHA.test(kept.head))) throw failure("bad_request", "the saved work of the run is not a commit id");
     if (!existsSync(join(repo, ".git"))) {
       await mkdir(repo, { recursive: true });
       await git(repo, ["init", "-q"]);
     }
+    if (existsSync(join(repo, ".git", HALF_RESTORED))) throw halfRestored();
     await git(repo, ["check-ref-format", `refs/heads/${branch}`]).catch(() => Promise.reject(failure("bad_request", "the branch of the run is not a branch name")));
     await detachRemotes();
     // commits are made as the box makes them for this project
     for (const key of ["name", "email"]) {
       if (workdir.author) await git(repo, ["config", "--local", "--", `user.${key}`, workdir.author[key]]);
     }
-    if (!(await revParse(repo, baseSha))) {
-      await download(repo, HTTP.base, { jobId, attempt }, await tips(repo), signal);
-      if (!(await revParse(repo, baseSha))) throw failure("download", "the fetched code does not hold the run's base commit");
-    }
     const tip = await revParse(repo, `refs/heads/${branch}`);
+    const fetchBase = async () => download(repo, HTTP.base, { jobId, attempt }, await tips(repo), signal);
+    if (!(await revParse(repo, baseSha))) {
+      await fetchBase();
+      if (!(await revParse(repo, baseSha))) throw failure("download", "the fetched code does not hold the run's base commit");
+    } else if (kept && !tip && !(await revParse(repo, kept.sha))) {
+      // the code is here already: a saved state that doesn't come is not worth the round
+      await fetchBase().catch((e) => {
+        if (signal?.aborted) throw e;
+        log("warn", `the saved work could not be fetched: ${e?.message}`);
+      });
+    }
     // switching away from a detached HEAD an earlier round left would drop its commits out of sight: they get a branch
     const loose = tip && (await detached(repo)) ? await revParse(repo, "HEAD") : null;
     if (loose) await git(repo, ["branch", "-f", `manta-left-${loose.slice(0, 10)}`, loose]);
@@ -175,7 +267,12 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
       await git(repo, ["checkout", "-q", branch], { signal });
       await git(repo, ["merge", "-q", "--ff-only", baseSha], { signal });
     } else throw failure("rewritten", `branch ${branch} and the run's base have gone different ways; it is left as it is`);
-    return { path: repo, baseSha };
+    const done = { path: repo, baseSha };
+    if (!kept) return done;
+    // a new machine has a repository from its image: it is the task's branch that says whether a round has worked here
+    if (tip) return { ...done, restored: "there" };
+    if ((await revParse(repo, "HEAD")) !== kept.head) return { ...done, restored: "moved" };
+    return { ...done, restored: (await revParse(repo, kept.sha)) ? await restore(kept.sha, signal) : "failed" };
   }
 
   async function deliver({ jobId, attempt, path, branch, baseSha, signal }) {
