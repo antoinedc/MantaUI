@@ -391,7 +391,8 @@ test("placement sees the place a fetch holds as free, and a new task gets it", L
   const next = box.submit("j2", 1);
   await until(() => Object.keys(state(box).machines).includes("j2:1"));
   box.control({});
-  assert.equal((await next).ok, true);
+  const answer = await next;
+  assert.equal(answer.ok, true, JSON.stringify(answer) + box.logs.join("\n"));
   await until(() => !record(box).fetching);
   assert.deepEqual([record(box).rescue, box.vms().find((v) => v.id === vm.id).state, (await box.link.capacity()).machines], [undefined, "paused", 1]);
 });

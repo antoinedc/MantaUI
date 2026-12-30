@@ -98,6 +98,7 @@ export function createMachines({
   let timer = null;
   let sweeping = 0;
   let fetching = null; // the one try under way: { runKey, abort }
+  let placing = 0; // new work between asking for a place and holding it: no try starts meanwhile
   let passing = null;
 
   async function exclusive(runKey, fn) {
@@ -206,9 +207,39 @@ export function createMachines({
     assertAffordable(state, run, dailyUsd);
     return run;
   }
+  const fits = (...asked) => {
+    try {
+      assertRoom(...asked);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  /** New work takes a fetch's place before it is refused: the try under way ends, uncounted, and a pause not yet through is asked again. */
+  async function giveWay() {
+    await interrupt(null, { full: true });
+    for (const rec of Object.values(records)) {
+      if (!rec.fetching || busy.has(rec.runKey)) continue;
+      await exclusive(rec.runKey, () => pauseRecord(rec, rec.keep, null, rec.deleteAt)).catch((e) => log("warn", `run ${rec.runKey}: its machine is not paused (${e.status ?? e.name})`));
+    }
+  }
+  /** `work(held)`, with no try starting until it calls `held()` (its place is recorded) or ends. */
+  async function ahead(work) {
+    let waiting = true;
+    placing++;
+    const held = () => {
+      if (waiting) placing--;
+      waiting = false;
+    };
+    try {
+      return await work(held);
+    } finally {
+      held();
+    }
+  }
 
   async function acquire({ runKey, projectId, login, limitMs }) {
-    return told(exclusive(runKey, async () => {
+    return ahead((held) => told(exclusive(runKey, async () => {
       const jobId = jobOf(runKey);
       if (!(limitMs > 0)) throw new Error("acquire needs the task's time limit");
       if (records[runKey]?.state === "creating" || records[runKey]?.state === "doomed") await discard(records[runKey]); // left by a crash
@@ -222,15 +253,23 @@ export function createMachines({
         log("warn", `run ${runKey}: ${clock.line("no machine after")}`);
         throw e;
       };
-      const room = await timebox(provider.room(), acquireMs, tooLate(clock)).catch(failed);
+      const asked = () => timebox(provider.room(), acquireMs, tooLate(clock)).catch(failed);
+      const maxRunSeconds = Math.ceil(limitMs / 1000) + RUN_MARGIN_SECONDS;
+      // (`maxNewMachines`: a limit on new machines only; a kept one is woken above it)
+      const limits = () => {
+        const { maxMachines, maxNewMachines = Infinity } = settings();
+        return { maxMachines: Math.min(maxMachines, maxNewMachines) };
+      };
+      let room = await asked();
+      if (!fits(room, image, maxRunSeconds, limits())) {
+        await giveWay();
+        room = await asked();
+      }
       clock.done("account");
       // no await from here to the record: two acquires can't both take the last place
-      const maxRunSeconds = Math.ceil(limitMs / 1000) + RUN_MARGIN_SECONDS;
       let billing;
       try {
-        // (`maxNewMachines`: a limit on new machines only; a kept one is woken above it)
-        const { maxMachines, maxNewMachines = Infinity } = settings();
-        billing = assertRoom(room, image, maxRunSeconds, { maxMachines: Math.min(maxMachines, maxNewMachines) });
+        billing = assertRoom(room, image, maxRunSeconds, limits());
       } catch (e) {
         failed(e);
       }
@@ -240,6 +279,7 @@ export function createMachines({
       if (stamp()) rec.account = stamp();
       records[runKey] = rec;
       state.save();
+      held();
       enrolments.set(workerId, () => clock.done("enrolled"));
       try {
         await withinDeadline(workerId, until, async (signal, hello) => {
@@ -256,7 +296,8 @@ export function createMachines({
           const { id, kind } = await make().catch(async (e) => {
             if (rec.vmId || provider.refusal(e) !== "full") throw e;
             signal.throwIfAborted();
-            if (!(await freeOne())) throw e;
+            if (fetching) await giveWay();
+            else if (!(await freeOne())) throw e;
             signal.throwIfAborted();
             return make();
           });
@@ -282,7 +323,7 @@ export function createMachines({
       rec.agentSince = now(); // its worker is ready
       state.save();
       return { workerId, vmId: rec.vmId };
-    }));
+    })));
   }
 
   /**
@@ -330,17 +371,25 @@ export function createMachines({
 
   /** A follow-up round goes back to its paused machine, under the new run's key if it has one. */
   async function resume(previousKey, { runKey = previousKey, login, limitMs }) {
-    // a follow-up goes first: also over another task's fetch, when that holds the last place
-    await interrupt(previousKey, { full: Object.values(records).filter(isUp).length >= settings().maxMachines });
-    return told(exclusive(previousKey, () => (runKey === previousKey ? wake() : exclusive(runKey, wake))));
-    async function wake() {
+    // a follow-up goes first: over a fetch of its own machine here, over another's when that holds what it needs (`wake`)
+    return ahead(async (held) => {
+      await interrupt(previousKey);
+      return told(exclusive(previousKey, () => (runKey === previousKey ? wake(held) : exclusive(runKey, () => wake(held)))));
+    });
+    async function wake(held) {
       const rec = need(previousKey);
       if (rec.state !== "paused") throw new Error(`run ${previousKey}: its machine is not paused`);
       if (!(limitMs > 0)) throw new Error("resume needs the task's time limit");
       if (jobOf(runKey) !== jobOf(previousKey)) throw new Error(`run ${runKey}: that machine was made for ${jobOf(previousKey)}`);
-      const room = await provider.room({ id: rec.vmId });
+      // a fetch's pause that did not get through is finished first
+      if (rec.fetching) await pauseRecord(rec, rec.keep, null, rec.deleteAt);
+      let room = await provider.room({ id: rec.vmId });
       if (!room.machine) throw new Error(`run ${previousKey}: its machine is gone`);
       const maxRunSeconds = Math.ceil(limitMs / 1000) + RUN_MARGIN_SECONDS;
+      if (!fits(room, room.machine, maxRunSeconds)) {
+        await giveWay();
+        room = await provider.room({ id: rec.vmId });
+      }
       const billing = assertRoom(room, room.machine, maxRunSeconds);
       const { deleteAt } = rec;
       stopBilling(rec); // the storage of its time paused
@@ -354,6 +403,7 @@ export function createMachines({
       if (stamp()) rec.account = stamp();
       records[runKey] = rec;
       state.save();
+      held();
       const clock = stopwatch(WAKE_STEPS);
       try {
         await withinDeadline(rec.workerId, Date.now() + acquireMs, async (signal, hello) => {
@@ -499,7 +549,7 @@ export function createMachines({
     // (the server has the result first: what is found here is told after it)
     if (!run || run.live || run.delivered === false || jobLive(jobOf(runKey))) return;
     const room = await provider.room({ id: rec.vmId });
-    if (!room.machine || given.aborted) return;
+    if (!room.machine || given.aborted || placing) return;
     let billing;
     try {
       // (no await from here to the record)

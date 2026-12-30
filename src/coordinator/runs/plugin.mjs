@@ -284,7 +284,12 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
       const { cpu, memoryGiB, storageGiB } = size ?? {};
       const next = size ? [{ cpu, memoryGiB, storageGiB, since: now(), maxRunSeconds: NEXT_RUN_SECONDS }] : [];
       const until = account.pausedUntil();
-      return { machines: Object.values(data.machines).filter(isUp).length, spentUsd: worstCase(data.days, [...openRuns(), ...next], now()), ...(blocked ? { blocked, ...(until ? { until } : {}) } : {}) };
+      // a fetch of what an ended task left gives way to a task: neither its place nor its time to come is counted against one
+      // (it is counted as resting again, which is what it goes back to)
+      const fetches = new Map(Object.values(data.machines).filter((r) => r.fetching).map((r) => [r.billing, r]));
+      const rested = ({ size: s, deleteAt }) => ({ cpu: 0, memoryGiB: 0, storageGiB: s.storageGiB + s.memoryGiB, since: now(), maxRunSeconds: Math.max(0, deleteAt - now()) / 1000, daily: true });
+      const open = openRuns().map((b) => (fetches.has(b) ? rested(fetches.get(b)) : b));
+      return { machines: Object.values(data.machines).filter((r) => isUp(r) && !r.fetching).length, spentUsd: worstCase(data.days, [...open, ...next], now()), ...(blocked ? { blocked, ...(until ? { until } : {}) } : {}) };
     },
 
     /** Before anything of a submission is stored. → why it is refused, or null. */

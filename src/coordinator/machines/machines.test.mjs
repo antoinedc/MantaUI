@@ -7,7 +7,7 @@ import { createCoordinatorCore, memStore } from "../../shared/workerProtocol/ind
 import { createFakeFreestyle } from "./fakeFreestyle.mjs";
 import { createFreestyleProvider } from "./freestyle.mjs";
 import { createMachines } from "./machines.mjs";
-import { hourlyUsd } from "./spend.mjs";
+import { hourlyUsd, worstCase } from "./spend.mjs";
 import { openState } from "./state.mjs";
 import { usageNow } from "./usage.mjs";
 
@@ -1085,12 +1085,16 @@ test("a new task takes the money a fetch holds of the daily limit, and the limit
   const w = await fetching();
   // room for the new task's hour and margin, not for that and the fetch's ten minutes
   const size = { cpu: 8, memoryGiB: 16, storageGiB: 64 };
-  w.settings.dailyUsd = hourlyUsd(size) * 1.25 + hourlyUsd(size) / 12;
+  w.t += 13 * HOUR; // an hour before midnight: little of the day is left to count for what rests
+  const resting = worstCase(w.saved().days, Object.values(w.saved().machines).map((r) => r.billing), w.t);
+  w.settings.dailyUsd = resting + hourlyUsd(size) * 1.25 + hourlyUsd(size) / 12;
+  const limit = w.settings.dailyUsd;
   await w.m.sweep();
   await settled();
   await w.acquire("job-3:1", { limitMs: HOUR });
   await settled();
   assert.deepEqual([w.fetched, w.saved().machines["job-1:1"].rescue, up(w)], [["job-1:1"], undefined, 1]);
+  assert.ok(worstCase(w.saved().days, Object.values(w.saved().machines).map((r) => r.billing), w.t) <= limit);
 });
 
 test("a follow-up takes a machine whose pause after its fetch failed, also at a limit of one", async () => {
