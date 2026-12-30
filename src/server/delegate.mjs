@@ -2632,7 +2632,8 @@ export async function tickActivity(deps) {
         try {
           const messages = listMessages ? await listMessages(job.childSessionID) : [];
           activity = describeChatActivity(summarizeTranscript(messages));
-          model = effectiveModelFromMessages(messages);
+          // (a follow-up's transcript starts with the earlier rounds, which may have run on another model)
+          model = effectiveModelFromMessages(messages?.filter((m) => !(m?.info?.time?.created < job.startedAt)));
         } catch (e) {
           console.warn(`[delegate] activity poll failed for ${job.id}:`, e?.message ?? e);
           return;
