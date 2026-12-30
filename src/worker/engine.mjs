@@ -213,7 +213,10 @@ export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_00
     }
   }
 
-  /** A session that already has this id is left as it is. */
+  /**
+   * A session that already has this id keeps its conversation, and the engine keeps its model too: a follow-up that names another one
+   * is switched to it, or does not start.
+   */
   async function createSession({ id, directory, model, agent, ruleset, title }, { signal } = {}) {
     if (agent) await knowsAgent(agent, directory, signal);
     const ref = modelRef(model);
@@ -223,6 +226,13 @@ export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_00
       signal,
       body: { id, location: { directory }, model: ref, ...(agent ? { agent } : {}), ...(ruleset ? { permissions: ruleset } : {}), ...(title ? { title } : {}) },
     });
+    if (ref) {
+      const path = `/api/session/${enc(id)}`;
+      const { data } = await call("GET", path, { signal });
+      const has = data.model;
+      // (no variant and "default" are the same one)
+      if (has?.providerID !== ref.providerID || has.id !== ref.id || (has.variant || "default") !== (ref.variant || "default")) await call("POST", `${path}/model`, { signal, body: { model: ref } });
+    }
     return id;
   }
 
