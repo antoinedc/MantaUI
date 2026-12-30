@@ -73,13 +73,15 @@ function Unsaved({ name, unsaved }: { name: string; unsaved: NonNullable<Sandbox
   return (
     <div>
       <table className="wm-sandbox-table wm-sandbox-unsaved">
-        <caption className="sr-only">{name}: tasks with unsaved work, first to be deleted on top</caption>
+        <caption className="sr-only">
+          {name}: {unsaved.heading}, first to be deleted on top
+        </caption>
         <thead>
           <tr>
             <th scope="col" className="text-warn">
               {unsaved.heading}
             </th>
-            <th scope="col">Deleted on</th>
+            <th scope="col">Files deleted on</th>
           </tr>
         </thead>
         <tbody>
