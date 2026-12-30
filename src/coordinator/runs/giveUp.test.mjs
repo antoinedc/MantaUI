@@ -247,3 +247,105 @@ test("a machine lost after its link dropped: what it did then is unknown, so it 
   assert.equal(w.job().status, "failed");
   assert.ok(w.calls.synth[0].body.text.includes("Error: the run was cut off — the machine running it was lost. Something may already have been sent."), w.calls.synth[0].body.text);
 });
+
+// ---- a follow-up a machine turns down: the task's conversation stays with it ----
+
+const EARLIER = "Rewrote the tokenizer.";
+
+/** A task whose first round ran on a machine, which is now paused; `say` of it is in the coordinator's record. */
+async function ranOnMachine(t) {
+  const w = await handOff(t, { prepareFails: null, start: false });
+  const { box, jobs, deps } = w;
+  // the box's history of a session, as the coordinator answers for it
+  deps.listMessages = async (sid) => {
+    const res = await box.engine(`/api/session/${sid}/message`);
+    if (res.status !== 200) throw new Error("session not found");
+    return res.body.data.filter((r) => r.type === "assistant").map((r) => ({ info: { id: r.id, role: "assistant" }, parts: r.content.filter((c) => c.type === "text") }));
+  };
+  deps.redactText = async (s) => s;
+  w.engine = createDelegateEngine(deps);
+  const res = await startJob({ prompt: "Fix the parser", name: "fix it", parentSessionID: PARENT, parentDirectory: box.repo, isolation: "worktree", agent: "agent-dev", model: "anthropic/claude-haiku-4-5", actor: "agent" }, deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  w.first = res.job.id;
+  w.session = res.job.childSessionID;
+  const worker = await box.worker();
+  await until(() => [...worker.tasks.values()].some((a) => a.step === "launch"), 20_000);
+  await worker.part({ convId: jobs[0].place.conv ?? `job-${w.first}`, sessionId: w.session, messageId: "m2", messageSeq: 2, partId: "m2:0", ordinal: 0, rev: 1, final: true, part: { id: "m2", type: "assistant", content: [{ type: "text", text: EARLIER }] } });
+  await worker.end(w.first, 1);
+  await until(() => jobs[0].status === "done" && jobs[0].completionDelivery !== "pending", 20_000);
+  await until(() => box.vms()[0]?.state === "paused");
+  /** What the coordinator answers for the task's conversation: the status, and whether the first round's work is in it. */
+  w.history = async () => {
+    const r = await box.engine(`/api/session/${w.session}/message`);
+    return [r.status, JSON.stringify(r.body).includes(EARLIER)];
+  };
+  w.fillBox = () => jobs.push(...Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) => ({ id: `box${i}`, status: "running", origin: "delegate", childSessionID: `ses_box${i}`, completionOwner: "manta", engine: "v2", launchState: "placing-x" })));
+  w.freeSlot = () => jobs.splice(jobs.findIndex((j) => j.id === "box0"), 1);
+  w.followUp = (id = w.first, more = {}) => w.engine.continueJob(id, { prompt: "also the lexer", sessionID: PARENT, queueIfFull: true, ...more });
+  return w;
+}
+
+const REFUSALS = {
+  "the machine limit, taken by another task": {
+    why: /limit|machines/i,
+    async make({ box }) {
+      assert.equal((await box.submit("j2")).ok, true);
+      await box.link.settings({ projects: { "proj-1": { setup: "true" } }, maxMachines: 1, dailyUsd: 30 });
+    },
+  },
+  "a failed wake": {
+    why: /freestyle is down/,
+    make: ({ box }) => box.control({ fail: { startVm: "freestyle is down", createVm: "freestyle is down" } }),
+  },
+};
+
+/** The box took the follow-up: it was told the earlier work, and the coordinator no longer answers for the session. */
+async function tookItOver(w, why) {
+  await until(() => w.calls.send.length === 1, 20_000);
+  assert.ok(w.calls.send[0].text.includes(EARLIER), w.calls.send[0].text);
+  await until(async () => (await w.history())[0] === 404);
+  assert.ok(w.box.logs.some((l) => why.test(l)), `the machine turned it down for that reason: ${w.box.logs.filter((l) => !l.startsWith("info"))}`);
+}
+
+for (const [name, refusal] of Object.entries(REFUSALS)) {
+  test(`a follow-up turned down by ${name} waits with its conversation, and the box starts it with the earlier work`, LONG, async (t) => {
+    const w = await ranOnMachine(t);
+    await refusal.make(w);
+    w.fillBox();
+    const res = await w.followUp();
+    assert.deepEqual([res.ok, res.queued], [true, true], JSON.stringify(res));
+    await until(async () => (await w.history()).join() === "200,true");
+    assert.equal(w.calls.send.length, 0);
+    w.freeSlot();
+    await w.engine.startQueued();
+    await tookItOver(w, refusal.why);
+  });
+
+  test(`a follow-up turned down by ${name} with a slot free goes to the box with the earlier work`, LONG, async (t) => {
+    const w = await ranOnMachine(t);
+    await refusal.make(w);
+    const res = await w.followUp();
+    assert.equal(res.ok, true, JSON.stringify(res));
+    await tookItOver(w, refusal.why);
+  });
+}
+
+test("a follow-up turned down and then expired in line leaves the box's next round a session the coordinator no longer answers for", LONG, async (t) => {
+  const w = await ranOnMachine(t);
+  await REFUSALS["a failed wake"].make(w);
+  w.fillBox();
+  const waiting = await w.followUp();
+  assert.equal(waiting.queued, true, JSON.stringify(waiting));
+  await until(async () => (await w.history()).join() === "200,true");
+  // 24 h in line: it ends without having run
+  w.state.now += 25 * 3600_000;
+  await w.engine.startQueued();
+  await until(() => w.jobs.find((j) => j.id === waiting.job.id)?.status === "failed");
+  await until(() => w.jobs.find((j) => j.id === waiting.job.id).completionDelivery !== "pending", 20_000);
+  w.freeSlot();
+  const res = await w.followUp(waiting.job.id);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  await until(() => w.calls.send.length === 1, 20_000);
+  assert.ok(w.calls.send[0].text.includes(EARLIER), w.calls.send[0].text);
+  assert.deepEqual((await w.history())[0], 404);
+});
