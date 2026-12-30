@@ -1,6 +1,7 @@
 // Test double of client.mjs: machines, TLS rules and snapshots in memory, with the parts of Freestyle's behaviour the tests need
 // (slugs are unique, inline rules die with their machine, secrets read back as "***"). `hooks[op]` runs before an operation and
-// may throw; a string from `hooks.exec` is what the command printed. Every call is kept in `calls`.
+// may throw; a string from `hooks.exec` is what the command printed, and a value from `hooks.readFile` what is read. Every call is kept in `calls`.
+import { Readable } from "node:stream";
 
 export function createFakeFreestyle({ now = Date.now } = {}) {
   const vms = new Map();
@@ -45,6 +46,11 @@ export function createFakeFreestyle({ now = Date.now } = {}) {
       return "";
     },
     writeFile: async (id, path, bytes) => void (need(id).files[path] = Buffer.from(bytes)),
+    async readFile(id, path) {
+      const bytes = need(id).files[path];
+      if (!bytes) throw notFound();
+      return Readable.from([bytes]);
+    },
     listRules: async (vmId) => [...rules.values()].filter((r) => r.source.vmId === vmId).map((r) => ({ ...r, transform: r.transform.map((t) => ({ headers: Object.fromEntries(Object.keys(t.headers).map((k) => [k, "***"])) })) })),
     async updateRule(id, rule) {
       if (!rules.has(id)) throw notFound();
@@ -68,8 +74,8 @@ export function createFakeFreestyle({ now = Date.now } = {}) {
     client[name] = async (...args) => {
       calls.push([name, ...args]);
       const said = await hooks[name]?.(...args);
-      const result = await fn(...args);
-      return name === "exec" && typeof said === "string" ? said : result;
+      const result = name === "readFile" && said ? said : await fn(...args);
+      return (name === "exec" && typeof said === "string") || (name === "readFile" && said) ? said : result;
     };
   }
   return { client, api, vms, rules, snapshots, calls, hooks };

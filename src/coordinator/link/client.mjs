@@ -19,7 +19,7 @@ const BACKOFF = [250, 1000, 2000, 5000, 15000, 30000];
 /**
  * `config`: { api, dbPath, logDir, tmpDir, accept, desired, kinds, plugin, limits } (api: the server's own loopback address; limits:
  * over GATEWAY_LIMITS, for measurements).
- * `handlers`: result(key, result), usage(row) — taken when they resolve, sent again until then — and, live only: run, progress, conv,
+ * `handlers`: result(key, result), usage(row), rescued(key, news) — taken when they resolve, sent again until then — and, live only: run, progress, conv,
  * question, waiting; and connected({ reconnect }) each time the event stream opens. `fetchForge(directory)` → { repo, branch }: the server's own fetch of the forge.
  * `boxSession(sessionId)` → is it a session of this box's own engine (rejects when it can't say).
  * `runSecrets({ runKey, sessionId, projectId, name })` → the secret files that run's machine gets (rejects when it may not).
@@ -85,6 +85,7 @@ export function startCoordinator({ config, handlers = {}, fetchForge, boxSession
     }
     if (type === "result") await handlers.result?.(event.key, event.result);
     else if (type === "usage") await handlers.usage?.(event.usage);
+    else if (type === "rescued") await handlers.rescued?.(event.key, event.news);
     else return void (await handlers[type]?.(event));
     await call("POST", "/events/ack", { ids: [id] });
   }

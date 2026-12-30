@@ -70,9 +70,9 @@ export async function run(config) {
       callTool: (c) => tools.callTool(c),
       onResult: async (r) => {
         // the machines pause first: a kept machine's note goes with the result
-        const { note, keptUntil, also } = (forFolder(store.getRun(r.key)?.params) ? null : await plugin.result?.(r)) ?? {};
+        const { note, keptUntil, retry, also } = (forFolder(store.getRun(r.key)?.params) ? null : await plugin.result?.(r)) ?? {};
         const notSent = withNotTaken(store.getRun(r.key)?.notSent, store.getRun(r.key)?.notTaken);
-        await link.result({ ...r, ...(note ? { note } : {}), ...(keptUntil ? { keptUntil } : {}), ...(also ? { also } : {}), ...(notSent ? { notSent } : {}) });
+        await link.result({ ...r, ...(note ? { note } : {}), ...(keptUntil ? { keptUntil } : {}), ...(retry ? { retry } : {}), ...(also ? { also } : {}), ...(notSent ? { notSent } : {}) });
         const convId = store.getRun(r.key)?.convId;
         const ids = convId ? core.waitingMessages(convId) : [];
         if (ids.length && !forFolder(store.getRun(r.key)?.params)) link.emit("waiting", { key: r.key, convId, messageIds: ids });

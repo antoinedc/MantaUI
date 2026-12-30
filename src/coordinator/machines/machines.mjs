@@ -2,6 +2,7 @@
 // Every machine carries its own expiry (`provider.mjs`), so nothing stays when this server is down. A machine that
 // may hold work saved nowhere else (`workLeftOn`) is kept paused 7 days, whatever happens to its task.
 import { ulid as newUlid } from "../../shared/workerProtocol/ids.mjs";
+import { due, TRIES, TRY_MS } from "./rescue.mjs";
 import { branchUnread, leftOut, uncommittedFiles, workLeftOn } from "../../shared/workerProtocol/runReducer.mjs";
 import { book, worstCase } from "./spend.mjs";
 import { addCost, addHours, ledgerOf, workEnd } from "./usage.mjs";
@@ -42,6 +43,8 @@ function stopwatch(steps) {
     },
   };
 }
+/** Is this record's machine up: running, being made, or started again to fetch what its task left. */
+export const isUp = (rec) => rec.state !== "paused" || Boolean(rec.fetching);
 /** `runKey` is `<jobId>:<attempt>`; a task machine is made for one job. */
 const jobOf = (runKey) => {
   const at = runKey.lastIndexOf(":");
@@ -82,6 +85,9 @@ export function createMachines({
   refused = () => {}, stamp = () => null, settle = () => {}, jobLive = () => false,
   // a machine is at rest or gone: its place is free
   freed = () => {},
+  // one try to fetch what an ended task left (`rescue.mjs`), or null: nothing is fetched; and why the account takes no start now
+  fetchLeft = null,
+  blocked = () => null,
 }) {
   const records = state.data.machines;
   const busy = new Map(); // runKey an operation of this process is working on → resolves when it is done; the sweep leaves those alone
@@ -91,6 +97,8 @@ export function createMachines({
   const probes = new Map(); // workerId → the next question to the provider about a silent machine (null while one is out)
   let timer = null;
   let sweeping = 0;
+  let fetching = null; // the one try under way: { runKey, abort }
+  let passing = null;
 
   async function exclusive(runKey, fn) {
     if (busy.has(runKey)) throw new Error(`run ${runKey}: its machine is being worked on`);
@@ -192,7 +200,7 @@ export function createMachines({
 
   function assertRoom(room, size, maxRunSeconds, { maxMachines } = settings()) {
     const { dailyUsd } = settings();
-    if (Object.values(records).filter((r) => r.state !== "paused").length >= maxMachines) throw new Error(`refused: the limit of ${maxMachines} task machines is reached`);
+    if (Object.values(records).filter(isUp).length >= maxMachines) throw new Error(`refused: the limit of ${maxMachines} task machines is reached`);
     if (room.more < 1) throw new Error(`refused: ${room.why}`);
     const run = { cpu: size.cpu, memoryGiB: size.memoryGiB, storageGiB: size.storageGiB, since: now(), maxRunSeconds };
     assertAffordable(state, run, dailyUsd);
@@ -282,6 +290,8 @@ export function createMachines({
    * that, the provider deletes it. From then on its disk and saved memory are what is billed.
    */
   async function pauseRecord(rec, keep, git, until) {
+    // since when the task's end has left this here (a re-pause doesn't move it)
+    rec.endedAt ??= rec.state === "paused" ? rec.billing.since : now();
     // before the provider is asked: a slow pause is no work of the task's
     if (endWork(rec)) state.save();
     const seconds = until ? Math.max(60, Math.ceil((until - now()) / 1000)) : keep ? KEEP_SECONDS.unsaved : KEEP_SECONDS.saved;
@@ -295,17 +305,21 @@ export function createMachines({
     stopBilling(rec);
     const billing = { cpu: 0, memoryGiB: 0, storageGiB: rec.size.storageGiB + rec.size.memoryGiB, since: now(), maxRunSeconds: seconds, daily: true };
     Object.assign(rec, { state: "paused", keep, why: keep ? (until ? rec.why : whyKept(git)) : null, deleteAt: until ?? now() + seconds * 1000, billing });
+    delete rec.fetching;
     state.save();
     freed();
     return kept(rec);
   }
   const kept = (rec) => ({
     deleteAt: rec.deleteAt,
+    // is a try to fetch what it holds still to come?
+    retry: Boolean(fetchLeft && rec.keep && !rec.rescue?.done && provider.canFetch()),
     note: rec.keep ? `Not everything this task made is saved: ${rec.why}. Its workspace is kept paused until ${new Date(rec.deleteAt).toISOString().slice(0, 10)}, then deleted.` : null,
   });
 
   /** After a result: `{ keep: workLeftOn(result.git), git: result.git }`. Without `git` the machine is kept. */
   async function pause(runKey, { git = null, keep = workLeftOn(git) } = {}) {
+    await interrupt(runKey);
     return exclusive(runKey, async () => {
       const rec = need(runKey);
       // its delete failed: it is tried again, the machine never comes back
@@ -316,6 +330,8 @@ export function createMachines({
 
   /** A follow-up round goes back to its paused machine, under the new run's key if it has one. */
   async function resume(previousKey, { runKey = previousKey, login, limitMs }) {
+    // a follow-up goes first: also over another task's fetch, when that holds the last place
+    await interrupt(previousKey, { full: Object.values(records).filter(isUp).length >= settings().maxMachines });
     return told(exclusive(previousKey, () => (runKey === previousKey ? wake() : exclusive(runKey, wake))));
     async function wake() {
       const rec = need(previousKey);
@@ -331,6 +347,10 @@ export function createMachines({
       delete records[previousKey];
       // (`keep` stays until the next result says what is on the disk)
       Object.assign(rec, { runKey, state: "running", billing, limitMs });
+      // a new round: what was fetched, or tried, is of the one before
+      delete rec.rescue;
+      delete rec.endedAt;
+      delete rec.fetching;
       if (stamp()) rec.account = stamp();
       records[runKey] = rec;
       state.save();
@@ -421,6 +441,7 @@ export function createMachines({
    * run was given up, so it is deleted; a delete that fails is the sweep's.
    */
   async function remove(runKey, { whateverIsOnIt = false } = {}) {
+    await interrupt(runKey);
     return exclusive(runKey, async () => {
       const rec = records[runKey];
       if (!rec) return;
@@ -436,6 +457,90 @@ export function createMachines({
     });
   }
 
+  /** Ends the try under way on that run's machine (`full`: whichever's) and waits until its machine is paused again. */
+  async function interrupt(runKey, { full = false } = {}) {
+    if (!fetching || (fetching.runKey !== runKey && !full)) return;
+    const under = fetching.runKey;
+    fetching.abort.abort();
+    await busy.get(under);
+  }
+
+  /** What the server is still to be told of a fetch; `news` of the plugin. */
+  function tell(rec, news) {
+    state.data.news ??= {};
+    state.data.news[rec.runKey] = { key: rec.runKey, deleteAt: rec.deleteAt, ...news };
+    state.save();
+  }
+  function givenUp(rec, left) {
+    rec.rescue.done = "failed";
+    tell(rec, { outcome: "failed", ...(left ? { left } : {}) });
+  }
+
+  /** One try, if this record is due one and a machine may be started for it: else it waits, and no try is spent. */
+  async function tryFetch(runKey) {
+    const rec = records[runKey];
+    if (!rec || busy.has(runKey) || !due(rec, now()) || blocked()) return;
+    await exclusive(runKey, async () => {
+      const run = await lookup(runKey);
+      // (the server has the result first: what is found here is told after it)
+      if (!run || run.live || run.delivered === false || jobLive(jobOf(runKey))) return;
+      const room = await provider.room({ id: rec.vmId });
+      if (!room.machine) return;
+      let billing;
+      try {
+        // (no await from here to the record)
+        billing = assertRoom(room, room.machine, TRY_MS / 1000);
+      } catch (e) {
+        return void log("info", `run ${runKey}: what it left is fetched later: ${e.message}`);
+      }
+      const until = rec.deleteAt;
+      rec.endedAt ??= rec.billing.since;
+      // stored before the start, so that a restart never adds a try
+      rec.rescue = { tries: (rec.rescue?.tries ?? 0) + 1, at: now() };
+      stopBilling(rec);
+      Object.assign(rec, { billing, fetching: true });
+      state.save();
+      const abort = new AbortController();
+      fetching = { runKey, abort };
+      let got = null;
+      let full = false;
+      try {
+        got = await fetchLeft(rec, { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(TRY_MS)]), limitMs: TRY_MS, forMs: until - now(), ageMs: now() - rec.createdAt, stillMine: () => records[runKey] === rec && !abort.signal.aborted });
+      } catch (e) {
+        full = Boolean(provider.refusal(e));
+        refused(e);
+        // (never an error's text: it can hold what the machine printed)
+        if (!abort.signal.aborted) log("warn", `run ${runKey}: what it left could not be fetched (try ${rec.rescue.tries} of ${TRIES}): ${e.status ?? e.code ?? e.name}`);
+      } finally {
+        fetching = null;
+      }
+      let keep = true;
+      // given up for a follow-up, or the account had no room after all: that was no try
+      if (abort.signal.aborted || full) {
+        if (--rec.rescue.tries === 0) delete rec.rescue;
+      } else if (got?.done) {
+        rec.rescue.done = "saved";
+        keep = got.commitsElsewhere;
+        log("info", `run ${runKey}: what it left is ${got.sha ? "saved" : "nothing"}`);
+      } else {
+        log("warn", `run ${runKey}: what it left is not wholly saved (try ${rec.rescue.tries} of ${TRIES})`);
+        if (rec.rescue.tries >= TRIES) givenUp(rec, got?.left);
+      }
+      state.save();
+      const next = keep ? until : Math.min(until, now() + KEEP_SECONDS.saved * 1000);
+      await pauseRecord(rec, keep, null, next);
+      if (got?.done && records[runKey] === rec && rec.rescue?.done === "saved") tell(rec, { outcome: "saved", commitsElsewhere: keep, ...(got.sha ? { sha: got.sha } : {}) });
+    });
+  }
+
+  /** Every due fetch, one machine at a time. A sweep doesn't wait for it. */
+  function fetchDue() {
+    if (!fetchLeft || passing || !provider.canFetch()) return;
+    passing = (async () => {
+      for (const runKey of Object.keys(records)) await tryFetch(runKey).catch((e) => log("error", `run ${runKey}: what it left was not fetched: ${e.status ?? e.code ?? e.message}`));
+    })().finally(() => (passing = null));
+  }
+
   async function isGone(runKey) {
     const rec = records[runKey];
     return !rec || !(await provider.get(rec.vmId ?? rec.slug));
@@ -447,7 +552,10 @@ export function createMachines({
     if (!vm) return elsewhere(rec) ? "elsewhere" : forget(rec);
     const run = await lookup(rec.runKey);
     if (run?.live) return;
+    // cut off by a restart in the middle of a fetch: it is paused again, its terms unchanged
+    if (rec.fetching) return pauseRecord(rec, rec.keep, null, rec.deleteAt);
     if (rec.state === "paused") {
+      if (rec.keep && rec.rescue && !rec.rescue.done && rec.rescue.tries >= TRIES) givenUp(rec);
       const due = rec.keep ? rec.deleteAt : Math.min(rec.deleteAt, rec.billing.since + KEEP_SECONDS.saved * 1000); // one paused under a longer keep time too
       if (now() >= due) return discard(rec);
       // the provider may start a paused machine again, and nobody is billed for that here: it is paused again, its terms unchanged
@@ -496,6 +604,7 @@ export function createMachines({
       await provider.remove(vm.id).catch((e) => failed.push(e));
     }
     await images.sweep().catch((e) => failed.push(e));
+    fetchDue();
     if (failed.length) throw new AggregateError(failed, `sweep: ${failed.map((e) => e.message).join("; ")}`);
   }
 
@@ -556,6 +665,7 @@ export function createMachines({
       return sweepAndLog();
     },
     stop() {
+      fetching?.abort.abort();
       clearInterval(timer);
       timer = null;
       for (const workerId of [...probes.keys()]) stopAsking(workerId);

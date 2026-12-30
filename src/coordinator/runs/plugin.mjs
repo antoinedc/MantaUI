@@ -9,6 +9,7 @@ import { BadInput } from "../../shared/workerProtocol/frames.mjs";
 import { initialRun } from "../../shared/workerProtocol/runReducer.mjs";
 import { createFreestyleClient } from "../machines/client.mjs";
 import { freestyleFromConfig } from "../machines/freestyle.mjs";
+import { isUp } from "../machines/machines.mjs";
 import { createPlugin as createMachinesPlugin } from "../machines/plugin.mjs";
 import { hourlyUsd, worstCase } from "../machines/spend.mjs";
 import { openState } from "../machines/state.mjs";
@@ -283,7 +284,7 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
       const { cpu, memoryGiB, storageGiB } = size ?? {};
       const next = size ? [{ cpu, memoryGiB, storageGiB, since: now(), maxRunSeconds: NEXT_RUN_SECONDS }] : [];
       const until = account.pausedUntil();
-      return { machines: Object.values(data.machines).filter((r) => r.state !== "paused").length, spentUsd: worstCase(data.days, [...openRuns(), ...next], now()), ...(blocked ? { blocked, ...(until ? { until } : {}) } : {}) };
+      return { machines: Object.values(data.machines).filter(isUp).length, spentUsd: worstCase(data.days, [...openRuns(), ...next], now()), ...(blocked ? { blocked, ...(until ? { until } : {}) } : {}) };
     },
 
     /** Before anything of a submission is stored. → why it is refused, or null. */

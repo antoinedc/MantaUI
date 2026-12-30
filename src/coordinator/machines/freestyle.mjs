@@ -21,6 +21,8 @@ const SECRET_FILES = "/run/manta-secrets-manta-worker"; // manta-worker.service'
 const PART_BYTES = 32 * 1048576;
 const MIN_STORAGE_GIB = 32;
 const LOGIN_TRIES = 3;
+/** Where the box's saving script and its bundle lie while it fetches what a task left (`rescue.mjs`). */
+const RESCUE_DIR = "/var/tmp/manta-rescue";
 /** Smallest first: a machine can grow, never shrink. */
 const BASES = [
   { snapshotId: "freestyle/ubuntu-sm", cpu: 2, memoryGiB: 4, storageGiB: 16 },
@@ -185,6 +187,41 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", runnin
       await client.startVm(id);
       await checkLoginAdded(id, login);
       await client.exec(id, "systemctl start manta-worker");
+    },
+    canFetch: () => true,
+    async fetchWork(id, { files, input, limitMs, forMs, ageMs, signal, receive }) {
+      /** `work`, given up (not ended) when the try is. */
+      const step = (work) => {
+        signal.throwIfAborted();
+        let stop;
+        const stopped = new Promise((_, reject) => signal.addEventListener("abort", (stop = () => reject(signal.reason)), { once: true }));
+        return Promise.race([work(), stopped]).finally(() => signal.removeEventListener("abort", stop));
+      };
+      signal.throwIfAborted();
+      // its expiry stays the keep time: whatever happens to this server, it goes then
+      await client.updateVm(id, { autoDeleteSeconds: Math.ceil(forMs / 1000), maxRunSeconds: Math.ceil(limitMs / 1000), ttlSeconds: Math.ceil((ageMs + forMs) / 1000) + 6 * HOUR });
+      signal.throwIfAborted();
+      // (never given up half way: a start that lands after the pause would leave it running)
+      await client.startVm(id);
+      try {
+        await step(() => client.exec(id, `systemctl stop manta-worker && rm -rf ${RESCUE_DIR} && install -d -o manta-worker -g manta-worker ${RESCUE_DIR}`, { timeoutMs: 60000 }));
+        for (const [name, bytes] of Object.entries(files)) await step(() => client.writeFile(id, `${RESCUE_DIR}/${name}`, bytes));
+        const stdin = JSON.stringify({ ...input, saver: `${RESCUE_DIR}/saveWork.mjs`, repo: `${WORKER_HOME}/project`, copy: `${WORKER_HOME}/remote.git`, out: `${RESCUE_DIR}/kept.bundle` });
+        const said = await step(() => client.exec(id, `timeout -k 5 540 runuser -u manta-worker -- env HOME=${WORKER_HOME} PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 /usr/local/bin/node ${RESCUE_DIR}/rescueSave.mjs`, { stdin, timeoutMs: 550000 }));
+        const report = JSON.parse(said.split("\n").at(-1));
+        const stream = report.sha ? await step(() => client.readFile(id, `${RESCUE_DIR}/kept.bundle`)) : null;
+        const stop = () => stream?.destroy(signal.reason);
+        signal.addEventListener("abort", stop, { once: true });
+        try {
+          return await receive(report, stream);
+        } finally {
+          signal.removeEventListener("abort", stop);
+          stream?.destroy();
+        }
+      } finally {
+        // the machine keeps its memory: nothing of this may go on when it is woken (`[e]`: not this command itself)
+        await client.exec(id, `pkill -KILL -f 'manta-rescu[e]/rescueSave'; rm -rf ${RESCUE_DIR}`, { timeoutMs: 15000 }).catch((e) => log("warn", `machine ${id}: the fetch's files are not removed (${e.status ?? e.name})`));
+      }
     },
     // counted from the start of this run, and honoured on a running machine
     extend: async (id, { limitMs }) => void (await client.updateVm(id, { maxRunSeconds: limitMs / 1000 })),
