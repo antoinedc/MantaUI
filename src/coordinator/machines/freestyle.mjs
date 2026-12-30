@@ -226,8 +226,11 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", runnin
       await client.startVm(id);
       try {
         await bootAfresh(id);
-        // what came up with the boot: the user's own timed commands, and containers set to start again
-        const quiet = "systemctl stop manta-worker; pkill -KILL -u manta-worker; if command -v docker >/dev/null; then docker ps -q | xargs -r docker kill >/dev/null; fi";
+        // what came up with the boot: the user's own timed commands, and containers set to start again. With a container service,
+        // nothing is saved unless it says that no container is left running.
+        const list = "ids=$(docker ps -q) || exit 1";
+        const containers = `if command -v dockerd >/dev/null; then ${list}; [ -z "$ids" ] || docker kill $ids >/dev/null; ${list}; [ -z "$ids" ] || exit 1; fi`;
+        const quiet = `systemctl stop manta-worker; pkill -KILL -u manta-worker; ${containers}`;
         await step(() => client.exec(id, `${quiet}; rm -rf ${RESCUE_DIR} && install -d -o manta-worker -g manta-worker ${RESCUE_DIR}`, { timeoutMs: 60000 }));
         for (const [name, bytes] of Object.entries(files)) await step(() => client.writeFile(id, `${RESCUE_DIR}/${name}`, bytes));
         const stdin = JSON.stringify({ ...input, saver: `${RESCUE_DIR}/saveWork.mjs`, repo: `${WORKER_HOME}/project`, copy: `${WORKER_HOME}/remote.git`, out: `${RESCUE_DIR}/kept.bundle` });

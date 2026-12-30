@@ -75,8 +75,9 @@ export function createFetcher({ provider, store, tmpRoot, git = createGitRunner(
         // only over the state seen before the machine was started: one saved since stays the one follow-ups load
         const { sha } = await bundles.keep(jobId, run, stream, report.sha, () => stillMine() && !laterSave(), undefined, undefined, had);
         // saved in part: what there is is on the box now, and the rest is still only on the machine
-        if (report.left) return { done: false, left: Number.isInteger(report.left.count) && report.left.count > 0 ? report.left.count : 1 };
-        if (report.noBranch || (await missing(sha))) return { done: false };
+        // (the `sha` is given back all the same: whatever else is missing, the folder it came from is never to have it applied)
+        if (report.left) return { done: false, sha, left: Number.isInteger(report.left.count) && report.left.count > 0 ? report.left.count : 1 };
+        if (report.noBranch || (await missing(sha))) return { done: false, sha };
         const [, head, index] = (await out(dir, "rev-list", "--parents", "-n", "1", sha)).split(" ");
         const [, , ...others] = (await out(dir, "rev-list", "--parents", "-n", "1", index)).split(" ");
         let commitsElsewhere = false;
