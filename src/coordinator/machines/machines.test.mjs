@@ -1045,3 +1045,66 @@ test("a pause that fails after the last try failed: the machine keeps its 7 days
   assert.deepEqual([rec.fetching, rec.keep, rec.deleteAt, rec.rescue.done, up(w)], [undefined, true, deleteAt, "failed", 0]);
   assert.deepEqual(Object.values(w.saved().news).map((n) => [n.key, n.outcome]), [["job-1:1", "failed"]]);
 });
+
+// ---- a fetch gives way to new work ----
+
+/** Two ended tasks and a fetch that stays under way until it is given up. */
+async function fetching() {
+  const w = await twoEnded({
+    fetchLeft: async (rec, { signal }) => {
+      w.fetched.push(rec.runKey);
+      await w.f.client.startVm(rec.vmId);
+      await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    },
+  });
+  let most = 0;
+  const startVm = w.f.client.startVm;
+  const createVm = w.f.client.createVm;
+  const counting = (op) => async (...args) => {
+    const out = await op(...args);
+    most = Math.max(most, up(w));
+    return out;
+  };
+  Object.assign(w.f.client, { startVm: counting(startVm), createVm: counting(createVm) });
+  w.most = () => most;
+  return w;
+}
+
+test("a new task takes the place a fetch holds, over a backlog: the fetch is not counted and no other one gets in first", async () => {
+  const w = await fetching();
+  w.settings.maxMachines = 1;
+  await w.m.sweep();
+  await settled();
+  await w.acquire("job-3:1");
+  await settled();
+  assert.deepEqual([w.fetched, w.saved().machines["job-1:1"].rescue, w.saved().machines["job-2:1"].rescue], [["job-1:1"], undefined, undefined]);
+  assert.deepEqual([w.most(), up(w)], [1, 1]);
+});
+
+test("a new task takes the money a fetch holds of the daily limit, and the limit is not passed", async () => {
+  const w = await fetching();
+  // room for the new task's hour and margin, not for that and the fetch's ten minutes
+  const size = { cpu: 8, memoryGiB: 16, storageGiB: 64 };
+  w.settings.dailyUsd = hourlyUsd(size) * 1.25 + hourlyUsd(size) / 12;
+  await w.m.sweep();
+  await settled();
+  await w.acquire("job-3:1", { limitMs: HOUR });
+  await settled();
+  assert.deepEqual([w.fetched, w.saved().machines["job-1:1"].rescue, up(w)], [["job-1:1"], undefined, 1]);
+});
+
+test("a follow-up takes a machine whose pause after its fetch failed, also at a limit of one", async () => {
+  const w = await twoEnded();
+  w.settings.maxMachines = 1;
+  const pauseVm = w.f.client.pauseVm;
+  w.f.client.pauseVm = async () => {
+    throw new Error("freestyle did not answer");
+  };
+  await w.m.sweep();
+  await settled();
+  w.f.client.pauseVm = pauseVm;
+  const [{ workerId }] = Object.values(w.saved().machines);
+  w.f.hooks.startVm = () => void setImmediate(() => w.m.onWorker("online", workerId));
+  await w.m.resume("job-1:1", { runKey: "job-1:2", login: LOGIN, limitMs: HOUR });
+  assert.deepEqual([w.saved().machines["job-1:2"].state, up(w)], ["running", 1]);
+});

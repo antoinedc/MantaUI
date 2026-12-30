@@ -377,3 +377,21 @@ for (const [what, before, during] of [
     assert.equal(record(box).rescue.done, during === null ? "saved" : undefined);
   });
 }
+
+test("placement sees the place a fetch holds as free, and a new task gets it", LONG, async (t) => {
+  const { box, vm } = await ended(t);
+  await box.link.settings({ projects: { "proj-1": { setup: "true" } }, maxMachines: 1, dailyUsd: 30 });
+  const before = (await box.link.capacity()).spentUsd;
+  box.control({ hold: "writeFile" });
+  await box.sweep();
+  await until(() => box.machineLog().some((l) => l.op === "held"));
+  const during = await box.link.capacity();
+  assert.equal(during.machines, 0);
+  assert.ok(Math.abs(during.spentUsd - before) < 0.005, `the fetch's ten minutes are not counted against a task: ${before} → ${during.spentUsd}`);
+  const next = box.submit("j2", 1);
+  await until(() => Object.keys(state(box).machines).includes("j2:1"));
+  box.control({});
+  assert.equal((await next).ok, true);
+  await until(() => !record(box).fetching);
+  assert.deepEqual([record(box).rescue, box.vms().find((v) => v.id === vm.id).state, (await box.link.capacity()).machines], [undefined, "paused", 1]);
+});
