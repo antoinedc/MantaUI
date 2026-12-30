@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { createCapturedSettler } from "./settleCaptured.mjs";
 import { decisionEntries } from "./work/pingReads.mjs";
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, utimes, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMutex } from "./jsonStore.mjs";
@@ -155,6 +155,7 @@ async function rig({ jobs = [JOB()], context = null, policy = null } = {}) {
     notes.push({ sid, text, messageID });
   };
   const itemFacts = ({ itemId, project, number }) => items.find((i) => (itemId ? i.id === itemId : i.project === project && i.number === number)) ?? null;
+  let writes = 0;
   const tq = createTaskQuestions({
     itemFacts,
     post,
@@ -202,7 +203,12 @@ async function rig({ jobs = [JOB()], context = null, policy = null } = {}) {
     root,
     file,
     stored: async () => JSON.parse(await readFile(file, "utf-8")).questions,
-    write: (questions) => writeFile(file, JSON.stringify({ version: 1, questions })),
+    // each write gets its own mtime: two of the same length within one clock tick look unchanged to the cached copy (the server's own write clears it)
+    write: async (questions) => {
+      await writeFile(file, JSON.stringify({ version: 1, questions }));
+      writes += 1;
+      await utimes(file, writes, writes);
+    },
     async capture(form = FORM(), job = records[0]) {
       return tq.capture(form, job);
     },
