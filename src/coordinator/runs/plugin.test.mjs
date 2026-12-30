@@ -553,6 +553,7 @@ async function endedWith(t, over, confirmed = "c".repeat(40)) {
   if (confirmed) {
     const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
     const db = new DatabaseSync(join(box.dir, "c.sqlite"));
+    db.exec("pragma busy_timeout = 10000"); // (the coordinator is writing to it too)
     db.prepare("insert into delivery (run_key, head) values (?, ?)").run("kept:j1:1", confirmed);
     db.close();
   }
