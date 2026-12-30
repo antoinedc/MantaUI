@@ -359,6 +359,7 @@ import { gradeRun } from "./agentTrialGrader.mjs";
 import { createCheckModelResolver } from "./checkModel.mjs";
 import { scanSymlinks as scanTrialSymlinks } from "./knowledge/trial.mjs";
 import { createSecretScanner } from "./knowledge/secretScan.mjs";
+import { architectAnswerOffBox } from "./architectOffBox.mjs";
 import { createTaskQuestions } from "./taskQuestions.mjs";
 import { createQuestionProjectOf } from "./questionProject.mjs";
 import { createResearchEngine } from "./research.mjs";
@@ -6057,7 +6058,7 @@ const handleRequest = async (req, res) => {
       }
       const body = (await readJsonBody(req)) ?? {};
       const run = { "/api/agents/trial": agentTrials.create, "/api/agents/trial-wait": agentTrials.wait, "/api/agents/trial-read": agentTrials.read }[path];
-      respondJson(res, 200, await run(body));
+      respondJson(res, 200, await run(body, { fromMachine: workers.authorizes(req) }));
     } catch (e) {
       // class-2 (BET-1460): the manta plugin (agent_trial* tools) — relays the message to the model.
       respondJson(res, 500, { error: String(e?.message ?? e) });
@@ -6087,7 +6088,8 @@ const handleRequest = async (req, res) => {
         respondJson(res, 405, { error: "method not allowed" });
         return;
       }
-      respondJson(res, 200, await agentsEngine.agentRead((await readJsonBody(req)) ?? {}));
+      const answer = await agentsEngine.agentRead((await readJsonBody(req)) ?? {}, { fromMachine: workers.authorizes(req) });
+      respondJson(res, 200, workers.authorizes(req) ? await architectAnswerOffBox(answer, { scanner: trialScanner, read: true }) : answer);
     } catch (e) {
       // class-2 (BET-1460): the manta plugin (agent_read tool) — relays the message to the model.
       respondJson(res, 500, { error: String(e?.message ?? e) });
@@ -6107,7 +6109,7 @@ const handleRequest = async (req, res) => {
           : path.startsWith("/api/research-library/")
             ? await researchLibrary[path.slice("/api/research-library/".length)](body)
             : await researchEngine[path.slice("/api/research/".length)](body);
-      respondJson(res, 200, result);
+      respondJson(res, 200, path === "/api/agents/propose" && workers.authorizes(req) ? await architectAnswerOffBox(result, { scanner: trialScanner }) : result);
     } catch (e) {
       // class-2 (BET-1460): the manta plugin (agent_propose / research_* tools) — relays the message to the model.
       respondJson(res, 500, { error: String(e?.message ?? e) });

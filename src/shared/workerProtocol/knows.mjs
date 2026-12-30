@@ -1,6 +1,11 @@
 // What a worker can be sent beyond the first protocol. An older worker refuses unknown file paths, so it says in `hello` which
-// of `commands`, `paths`, `secrets`, `skills` and `path` it knows, and is sent only those.
-export const KNOWS = Object.freeze(["commands", "paths", "secrets", "skills", "path"]);
+// of `commands`, `paths`, `secrets`, `skills`, `path` and `architect` it knows, and is sent only those.
+export const KNOWS = Object.freeze(["commands", "paths", "secrets", "skills", "path", "architect"]);
+
+/** (the name is written out: this package imports nothing outside its folder) */
+export const isArchitectRun = (params) => params?.session?.agent === "agent-architect";
+/** An older worker takes the Architect's own tools out of its session, so it isn't offered that run: the launch gives up on it and the box takes the task. */
+export const canRun = (params, knows = []) => !isArchitectRun(params) || knows.includes("architect");
 
 /** The home folders of the box's skills: they travel as one git snapshot (`params.skills`, its commit). */
 export const SKILL_FOLDERS = Object.freeze([".config/opencode/skills", ".agents/skills", ".claude/skills"]);

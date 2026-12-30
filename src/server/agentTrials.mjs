@@ -22,6 +22,9 @@
 // no publishing or sending (the kinds deploy / publish / send / delete / spend are "never"), Manta's own side-effect tools
 // denied, no user questions (answered by the server), a 15-minute ceiling, and cleanup — also when the Architect's round ends.
 // What it does NOT do: run commands (an agent that needs them gets a partial test until a VM sandbox exists).
+//
+// A trial ASKED FROM A MACHINE (the Architect's task runs on one) still runs here, and its transcript goes back to that machine. So
+// its cases run only in the task's own project, with no shared knowledge and no plain web fetch (it would reach the box's network).
 
 import { execFile } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -39,6 +42,8 @@ import { buildReport, bytesOf, instructionFiles, withPart } from "./contextRepor
 import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
 import { countGrades } from "./agentTrialGrader.mjs";
 import { jobModelOf } from "./jobModel.mjs";
+import { onMachine } from "../shared/jobPlace.mjs";
+import { KNOWLEDGE_TASK_TOOLS } from "../shared/researchTools.mjs";
 import { goneModel } from "./modelGone.mjs";
 
 /**
@@ -145,10 +150,10 @@ const READ_TOOLS = ["read", "glob", "grep", "list"];
  * The trial's permission ruleset (Manta's spelling), last match wins: the agent's own task rules for its isolation (the base), no
  * secrets and the never-kinds (`jobRules`, plus the project's own commands), then the confinement — `..` and absolute-path patterns
  * denied for every file tool, `external_directory` denied except the draft's own folder (read-only), nothing written in any `.git`
- * — then NO shell (`bash` denied last) and Manta's own side-effect tools denied. Modelled on the knowledge layer's trial ruleset
+ * — then NO shell (`bash` denied last) and Manta's own side-effect tools denied (`fromMachine`: shared knowledge and `webfetch` too). Modelled on the knowledge layer's trial ruleset
  * (src/server/knowledge/trial.mjs). Pure.
  */
-export function buildTrialRuleset({ isolation, dir, home, policy, sessionID, projectPatterns = [] }) {
+export function buildTrialRuleset({ isolation, dir, home, policy, sessionID, projectPatterns = [], fromMachine = false }) {
   const base = isolation === "worktree" ? buildWorktreeAgentRuleset({ home }) : buildReadOnlyAgentRuleset({ agentDir: dir, home });
   const never = { ...policy, ...Object.fromEntries(NEVER_KINDS.map((k) => [k, "never"])) };
   const own = String(dir).replace(/\/+$/, "");
@@ -163,7 +168,8 @@ export function buildTrialRuleset({ isolation, dir, home, policy, sessionID, pro
     ...FILE_TOOLS.map((tool) => rule(tool, "*..*", "deny")),
     ...["edit", "write"].flatMap((tool) => [rule(tool, ".git", "deny"), rule(tool, ".git/**", "deny"), rule(tool, "**/.git/**", "deny")]),
   ];
-  const denies = [rule("bash", "*", "deny"), ...DENIED_TOOLS.map((permission) => rule(permission, "*", "deny")), rule("bash", "**", "deny")];
+  const denied = fromMachine ? [...DENIED_TOOLS, ...KNOWLEDGE_TASK_TOOLS, "webfetch"] : DENIED_TOOLS;
+  const denies = [rule("bash", "*", "deny"), ...denied.map((permission) => rule(permission, "*", "deny")), rule("bash", "**", "deny")];
   return normalizeJobRuleset([...withResearchToolAllows(base), ...jobRules(never, { home, agentDir: dir, projectPatterns, sessionID, noSecrets: true }), ...confine, ...denies], { allowQuestion: true });
 }
 
@@ -741,7 +747,7 @@ export function createAgentTrials({
       } catch {
         return await finish("failed", { error: "Not run: the autonomy settings couldn't be read" });
       }
-      // where a case runs: its own project, else the project the Architect's task is in, else the agent's first seat, else an empty folder
+      // where a case runs: its own project, else the project the Architect's task is in, else the agent's first seat (never from a machine), else an empty folder
       const slug = c.project ?? t.taskProject ?? t.seat ?? null;
       c.project = slug; // the project this case really ran in (its own, else the task's): saved with the result, so readers can filter by it
       const checkouts = slug ? await projectDirectories(slug) : [];
@@ -764,7 +770,7 @@ export function createAgentTrials({
       await writeState(t);
       if (t.jobId) await safelyAsync(() => progress(t.jobId, trialProgressLabel(idx, t.cases.length)));
       // the project's shared-knowledge briefing, as a real task of this project gets it (pinned to the PROJECT, never to the throwaway copy)
-      if (slug) await safelyAsync(() => knowledge?.assign?.({ sessionID: sessionId, slug }));
+      if (slug && !t.fromMachine) await safelyAsync(() => knowledge?.assign?.({ sessionID: sessionId, slug }));
       const given = await caseOpening(t, c, { slug, dir: ws.dir, plain: ws.plain, policy: policyNow });
       try {
         await oc.createSession({
@@ -773,7 +779,7 @@ export function createAgentTrials({
           title: `agent:trial · ${t.agentSlug ?? "agent"} · ${c.name}`,
           agent: arm.key,
           model,
-          permission: buildTrialRuleset({ isolation: arm.meta?.isolation === "worktree" ? "worktree" : "none", dir: arm.dir, home, policy: policyNow, sessionID: sessionId, projectPatterns: patterns }),
+          permission: buildTrialRuleset({ isolation: arm.meta?.isolation === "worktree" ? "worktree" : "none", dir: arm.dir, home, policy: policyNow, sessionID: sessionId, projectPatterns: patterns, fromMachine: t.fromMachine }),
           metadata: withInternalMarker({ manta: { agentTrial: t.id, agentTrialCase: c.name } }),
         });
         await oc.sendPrompt({ sessionId, text: given.text, agent: arm.key, model });
@@ -934,12 +940,14 @@ export function createAgentTrials({
     return { cases: out };
   }
 
-  async function create(input) {
+  /** `server.fromMachine`: the server's own word that a machine is calling (`workers.authorizes(req)`), never anything in the request. */
+  async function create(input, server = {}) {
     const b = keyedInput(input, ["action", "agent", "baseHash", "draft", "cases"]);
     const bound = await agents().bindArchitect(b, "agent_trial");
     if (bound.refused) return refuse(bound.refused);
     // No cap on the number of trials: the limits are the cases per trial, the cases running at once and the 15-minute ceiling.
-    return createChecked(input, bound);
+    // the record of the calling run says where it runs; the server's word covers a run whose record doesn't say so yet
+    return createChecked(input, bound, { fromMachine: server.fromMachine === true || onMachine(bound.job) });
   }
 
   /** The cases of this task's earlier trials of this agent, by case name (the first run's entry of each): what each was given. */
@@ -956,10 +964,24 @@ export function createAgentTrials({
   }
   const sameDef = (a, b) => a.task === b.task && a.expect === b.expect && isDeepStrictEqual(a.checks, b.checks) && (a.project === undefined || a.project === b.project);
 
-  async function createChecked(input, bound) {
+  async function createChecked(input, bound, { fromMachine }) {
     const rootJobId = bound.stamp.rootJobId;
     const checked = checkCases(input?.cases);
     if (checked.error) return refuse(checked.error);
+    // the project the Architect's own task is in: the one its record names (a handoff placed it), else the one owning its folder
+    let taskProject = typeof bound.job.project?.slug === "string" && PROJECT_RE.test(bound.job.project.slug) ? bound.job.project.slug : null;
+    if (!taskProject) {
+      try {
+        taskProject = (await projectOf(bound.job.parentDirectory)) ?? null;
+      } catch {
+        taskProject = null;
+      }
+    }
+    // checked before anything is looked up for a named project: the answer says nothing about any other one
+    if (fromMachine) {
+      const other = checked.cases.find((c) => c.project && c.project !== taskProject);
+      if (other) return refuse(`Case ${other.name}: this task runs on its own machine, so a trial can only run in a copy of the task's own project${taskProject ? ` (${taskProject})` : " (it is in none)"}; leave "project" out, or start this task again with onBox: true to try it in "${other.project}"`);
+    }
     for (const c of checked.cases) {
       if (c.project && (await projectDirectories(c.project)).length === 0) return refuse(`Case ${c.name}: I can't find a checkout of the project "${c.project}" on this box`);
     }
@@ -980,15 +1002,6 @@ export function createAgentTrials({
     }
     // a case runs in a copy of one of the agent's projects, or of the project the Architect's own task is in; nothing else
     const seats = Array.isArray(plan.seats) ? plan.seats : [];
-    // the project the Architect's own task is in: the one its record names (a handoff placed it), else the one owning its folder
-    let taskProject = typeof bound.job.project?.slug === "string" && PROJECT_RE.test(bound.job.project.slug) ? bound.job.project.slug : null;
-    if (!taskProject) {
-      try {
-        taskProject = (await projectOf(bound.job.parentDirectory)) ?? null;
-      } catch {
-        taskProject = null;
-      }
-    }
     const allowed = new Set([...seats, taskProject].filter(Boolean));
     for (const c of checked.cases) {
       if (c.project && !allowed.has(c.project)) return refuse(`Case ${c.name}: a trial can only run in a copy of one of the agent's projects (its seats: ${seats.length > 0 ? seats.join(", ") : "none yet"}) or of the project this task is in${taskProject ? ` (${taskProject})` : ""}; "${c.project}" is neither`);
@@ -1027,7 +1040,8 @@ export function createAgentTrials({
     let finish;
     const done = new Promise((resolve) => (finish = resolve));
     const liveHash = livePlan ? draftHash(livePlan.bundle) : null;
-    const effectiveProject = (c) => c.project ?? taskProject ?? (seats.length > 0 ? seats[0] : null);
+    const seat = !fromMachine && seats.length > 0 ? seats[0] : null; // the fallback of a case whose task is in no project
+    const effectiveProject = (c) => c.project ?? taskProject ?? seat;
     // every case is run `runsPerCase` times, each run on its own (own session, own private copy, own 15 minutes): the runs are the entries of `cases`
     const label = (i, arm) => (arm === "live" ? (runsPerCase > 1 ? ` (live agent, run ${i + 1})` : " (live agent)") : runsPerCase > 1 ? ` (run ${i + 1})` : "");
     const entry = (c, i, arm) => ({ ...c, def: { name: c.name, task: c.task, expect: c.expect, checks: c.checks, project: c.project }, case: c.name, arm, run: i + 1, name: `${c.name}${label(i, arm)}`, ...(arm === "live" ? { liveHash } : {}), state: "queued", finalAnswer: null, tools: [], filesChanged: 0, refused: [], wouldAsk: [], durationMs: null, error: null });
@@ -1054,8 +1068,9 @@ export function createAgentTrials({
       plan: { meta: plan.meta },
       arms: { draft: { id, key, dir: agentDir, meta: plan.meta }, ...(livePlan ? { live: { id: liveId, key: liveKey, dir: liveDir, meta: livePlan.meta } } : {}) },
       architectModel: jobModelOf(bound.job) ?? null, // the grader avoids it (and the run's own model) when another one is approved
-      seat: seats.length > 0 ? seats[0] : null,
+      seat,
       taskProject,
+      fromMachine,
       brief: plan.brief ? { project: plan.brief.project, text: plan.brief.text } : null, // the project brief the draft carries (checked again when it is proposed)
       aborted: false,
       settled: false,
@@ -1111,11 +1126,12 @@ export function createAgentTrials({
     const got = await bindTrial(input, "agent_trial_wait", ["trialId"]);
     if (got.error) return refuse(got.error);
     const t = got.trial;
+    const most = Number.isInteger(input.mostMs) && input.mostMs > 0 ? Math.min(waitMs, input.mostMs) : waitMs; // (a call from a machine is held for less)
     if (!t.settled && t.done) {
       let timer;
       await Promise.race([
         t.done,
-        new Promise((resolve) => (timer = setTimeoutFn(resolve, waitMs))), // (a pending request keeps the loop alive anyway)
+        new Promise((resolve) => (timer = setTimeoutFn(resolve, most))), // (a pending request keeps the loop alive anyway)
       ]);
       clearTimeoutFn(timer);
     }

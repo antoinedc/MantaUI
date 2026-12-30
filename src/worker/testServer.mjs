@@ -248,7 +248,7 @@ export async function startTestServer({ remote }) {
       packs.set(sha256(content), Buffer.from(content));
       return { path, sha256: sha256(content), bytes: Buffer.byteLength(content) };
     },
-    submit({ jobId = "job-1", attempt = 1, pack, ceilingMs = 600000 } = {}) {
+    submit({ jobId = "job-1", attempt = 1, pack, agent = "build", ceilingMs = 600000 } = {}) {
       const key = C.submit({
         jobId,
         attempt,
@@ -257,7 +257,7 @@ export async function startTestServer({ remote }) {
           convId: `conv-${jobId}`,
           projectId: "proj-1",
           workdir: { source: "bundle", branch: `manta/${jobId}`, baseSha: remote.head() },
-          session: { id: `ses-${jobId}`, agent: "build", model: "scripted", ruleset: [], prompt: { messageId: `first-${jobId}`, text: "do it" } },
+          session: { id: `ses-${jobId}`, agent, model: "scripted", ruleset: [], prompt: { messageId: `first-${jobId}`, text: "do it" } },
           limits: { ceilingMs, stallMs: 600000 },
           credMode: "edge",
           ...(pack ? { pack } : {}),

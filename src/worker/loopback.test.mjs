@@ -45,6 +45,15 @@ test("with a token, every call needs it, reads and the machine's own answers inc
   assert.equal(sent.length, 1);
 });
 
+test("the Architect's session keeps its own tools; every other task's keeps none", async (t) => {
+  for (const [architect, keep] of [[undefined, []], [() => false, []], [() => true, ["architect"]]]) {
+    const loopback = createLoopback({ core: { toolCall: () => assert.fail("sent") }, ready: Promise.resolve(), ulid: () => "c", conversationOf: async () => "conv-1", flush: async () => {}, rootConversation: () => "conv-1", ...(architect ? { architect } : {}) });
+    const url = await loopback.listen(0);
+    t.after(() => loopback.close());
+    assert.deepEqual(await (await fetch(`${url}/api/agents/tool-set?sessionID=ses-1`)).json(), { keep });
+  }
+});
+
 test("the Claude add-on's seat questions are answered on the machine: no seat, the login is live", async (t) => {
   const { sent, ask } = await setup(t, () => assert.fail("sent"));
   const none = [200, { seatId: null, live: true }];

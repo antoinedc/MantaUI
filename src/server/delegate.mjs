@@ -8528,8 +8528,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     // An agent with isolation "none" works read-only in the parent's own folder: no worktree is made at all.
     const readOnly = input?.isolation === "none";
     // With machines on, the record is written first and the machine asked (`placeTask`); the worktree is made only if the box keeps the task.
-    // (the Architect's read-only task stays on the box)
-    const placing = deps.remote && !(readOnly && input?.architect) && input?.onBox !== true ? await machineBase({ input, parentDirectory, checkout: tracked?.checkout }, deps) : null;
+    const placing = deps.remote && input?.onBox !== true ? await machineBase({ input, parentDirectory, checkout: tracked?.checkout }, deps) : null;
     if (machineOnly && !placing) return { ok: false, error: CAP_ERROR, ...(queuedStub ? { stillQueued: true } : {}) };
     const wt = placing
       ? { worktree: null, branch: null, baseSha: placing.sha, branchedFrom: placing.from, cwd: parentDirectory }

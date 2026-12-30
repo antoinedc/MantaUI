@@ -3,8 +3,10 @@
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import test from "node:test";
+import { ARCHITECT_SLUG } from "../../shared/agentsShared.mjs";
+import { isArchitectRun } from "../../shared/workerProtocol/knows.mjs";
 import { SPECIALIST_TASK_TOOLS } from "../../shared/researchTools.mjs";
-import { GIT_PUBLISH_TOOLS, SECRET_TOOLS, TRACKER_TOOLS, WORKTREE_AGENT_GRANTS } from "../../server/delegate.mjs";
+import { GIT_PUBLISH_TOOLS, SECRET_TOOLS, TRACKER_TOOLS, WORKTREE_AGENT_GRANTS, buildArchitectRuleset } from "../../server/delegate.mjs";
 import { routeOf } from "./tools.mjs";
 
 const PLUGIN = new URL("../../../docs/opencode-plugins-v2/manta/tools/", import.meta.url);
@@ -31,6 +33,13 @@ const ROUTES = {
   knowledge_search: "GET /api/knowledge/search",
   knowledge_read: "GET /api/knowledge/page",
   question_withdraw: "POST /api/agent/question-withdraw",
+  model_list: "GET /api/model-list",
+  agent_propose: "POST /api/agents/propose",
+  agent_read: "POST /api/agents/read",
+  skills_installed: "POST /api/agents/skills-installed",
+  agent_trial: "POST /api/agents/trial",
+  agent_trial_wait: "POST /api/agents/trial-wait",
+  agent_trial_read: "POST /api/agents/trial-read",
   git_publish: "POST /api/agent/publish",
   ...Object.fromEntries(TRACKER_TOOLS.map((t) => [t, t === "tracker_read" ? "POST /api/tracker/read" : `POST /api/tracker/${t.slice("tracker_".length)}`])),
 };
@@ -42,7 +51,7 @@ test("every tool a handed-off task may use passes from a machine, with all its a
   for (const file of readdirSync(PLUGIN).filter((f) => f !== "index.ts")) {
     for (const tool of (await import(new URL(file, PLUGIN))).tools ?? []) tools.set(tool.name, tool);
   }
-  const allowed = [...WORKTREE_AGENT_GRANTS.map((g) => g.permission), ...SPECIALIST_TASK_TOOLS, ...GIT_PUBLISH_TOOLS, ...TRACKER_TOOLS, ...SECRET_TOOLS, ...ALSO];
+  const allowed = [...WORKTREE_AGENT_GRANTS.map((g) => g.permission), ...SPECIALIST_TASK_TOOLS, ...GIT_PUBLISH_TOOLS, ...TRACKER_TOOLS, ...SECRET_TOOLS, ...ALSO, ...buildArchitectRuleset().filter((r) => r.action === "allow" && /_/.test(r.permission) && r.permission !== "external_directory").map((r) => r.permission)];
   for (const name of new Set(allowed)) {
     if (BUILT_IN.includes(name) || ON_MACHINE.includes(name)) continue;
     assert.ok(ROUTES[name], `${name} has no entry`);
@@ -52,6 +61,10 @@ test("every tool a handed-off task may use passes from a machine, with all its a
     const args = Object.keys(tools.get(name).input.properties ?? {}).filter((a) => !NOT_SENT[name]?.includes(a));
     assert.deepEqual(args.filter((a) => !route.args.includes(a)), [], `${name}: arguments lost`);
   }
+});
+
+test("the protocol names the Architect as the box does", () => {
+  assert.equal(isArchitectRun({ session: { agent: `agent-${ARCHITECT_SLUG}` } }), true);
 });
 
 test("the check before a shell command passes", () => {

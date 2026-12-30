@@ -339,6 +339,22 @@ test("what the add-ons ask before a step is answered on the machine, with the li
   assert.equal(server.toolCalls.length, 0);
 });
 
+test("the Architect's task keeps its own tools on the machine; another agent's doesn't", async (t) => {
+  const { server, machine, result } = await world(t);
+  const kept = [];
+  const m = machine();
+  const worker = m.start({
+    script: async ({ action }) => void kept.push(await (await fetch(`${worker.loopback()}/api/agents/tool-set?sessionID=${action.params.session.id}`)).json()),
+  });
+  writeEnroll(m.dir, server);
+  await until("the link", () => server.online());
+  server.submit({ agent: "agent-dev" });
+  await result();
+  server.submit({ attempt: 2, agent: "agent-architect" });
+  await result("job-1:2");
+  assert.deepEqual(kept, [{ keep: [] }, { keep: ["architect"] }]);
+});
+
 test("git_fetch is answered on the machine with a local copy", async (t) => {
   const { remote, server, machine, result } = await world(t);
   const m = machine();

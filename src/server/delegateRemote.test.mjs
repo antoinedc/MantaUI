@@ -3109,9 +3109,41 @@ test("a read-only task a machine turns down runs in the folder", async () => {
   assert.doesNotMatch(w.calls.send[0].text, COPY_SAID);
 });
 
-test("the Architect's read-only task is never offered to a machine", async () => {
+const architectTask = { ...readOnly, agent: "agent-architect", specialist: true, architect: { mode: "plan" }, autonomy: { load: async () => POLICY, check: () => null }, model: MODEL };
+
+test("the Architect's task goes to a machine with the box's rules, and a later round keeps its stamp and rules", async () => {
+  const local = handedOffWorld();
+  local.deps.remote = undefined;
+  local.engine = local.newEngine();
+  const plain = await start(local, architectTask);
   const w = handedOffWorld();
-  await start(w, { ...readOnly, agent: "agent-architect", specialist: true, architect: { mode: "plan" }, autonomy: { load: async () => POLICY, check: () => null }, model: MODEL });
+  folder(w, { head: FOLDER_HEAD });
+  const job = await start(w, architectTask);
+  assert.equal(job.place?.on, "machine");
+  assert.deepEqual([job.architect.mode, job.architect.rootJobId], ["plan", job.id]);
+  const [[, , opts]] = w.remote.named("launch");
+  assert.equal(opts.baseCommit, FOLDER_HEAD);
+  const own = (rules, id) => JSON.parse(JSON.stringify(rules).replaceAll(id, "SELF"));
+  assert.deepEqual(own(opts.permission.slice(0, -1), job.childSessionID), own(plain.permission, plain.childSessionID));
+  assert.equal(opts.permission.findLast((r) => ["*", "bash"].includes(r.permission)).action, "deny");
+  await report(w, job, { git: { branch: `${job.name}-${job.id}`, baseSha: FOLDER_HEAD, headSha: FOLDER_HEAD, delivered: true, commits: 0 } });
+  const res = await w.engine.continueJob(job.id, { prompt: "also the brief", sessionID: PARENT, architect: { mode: "build" } });
+  const round = w.job(res.job.id);
+  assert.equal(round.place.on, "machine");
+  assert.deepEqual([round.architect.mode, round.architect.rootJobId], ["build", job.id]);
+  assert.equal(w.sent[0].findLast((r) => r.permission === "agent_propose").action, "allow");
+});
+
+test("the Architect's task in a folder with no commit stays on the box", async () => {
+  const w = handedOffWorld();
+  const git = w.deps.gitRun;
+  w.deps.gitRun = async (args) => {
+    if (args.includes("rev-parse")) throw new Error("not a git repository");
+    return git(args);
+  };
+  w.engine = w.newEngine();
+  const job = await start(w, architectTask);
+  assert.equal(job.place, undefined);
   assert.equal(w.remote.calls.length, 0);
 });
 

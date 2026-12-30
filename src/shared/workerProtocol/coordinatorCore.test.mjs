@@ -173,6 +173,23 @@ test("a worker that doesn't know `skills` is offered none, and the run says whic
   }
 });
 
+test("a worker that can't run the Architect's task isn't offered it, and is offered every other one", () => {
+  for (const [agent, knows, offered] of [["agent-architect", ["skills", "path"], false], ["agent-architect", ["architect"], true], ["agent-dev", [], true]]) {
+    const store = memStore();
+    const sent = [];
+    let n = 0;
+    const id = () => String(++n).padStart(26, "0");
+    const core = createCoordinatorCore({ store, ulid: id, setTimer() {}, clearTimer() {}, now: () => 1, accept: { min: "1.0.0", max: "1.0.0" }, kinds: ["local"], desired: { build: "1.0.0", sha256: "", url: "" }, transmit: (w, f) => sent.push(f), close() {}, host: { pick: () => [], onResult() {}, callTool() {} } });
+    core.addWorker({ id: "w1", kind: "local" });
+    const key = core.submit({ jobId: "j", attempt: 1, params: { ...OFFER_PARAMS, convId: "c", session: { ...OFFER_PARAMS.session, agent } } });
+    const conn = core.connected("w1");
+    core.onFrame(conn, { v: 1, type: "hello", id: id(), body: { protocol: 1, build: "1.0.0", workerId: "w1", kind: "local", credMode: "local", os: "", arch: "", knows, capacity: { slots: 1, ptys: 0 }, opencode: { version: "2", records: "r" }, lastAck: 0, runs: [], convs: [], ptys: [] } });
+    core.offer(key, "w1");
+    assert.equal(sent.some((f) => f.type === "offer"), offered, `${agent} ${knows}`);
+    assert.equal(store.getRun(key).run.status, offered ? "offered" : "queued"); // still there to give up on
+  }
+});
+
 test("a machine's health is told only for the run this machine holds now", () => {
   const told = [];
   const { core, conn } = rig({ onHealth: (key, health) => told.push([key, health]) });

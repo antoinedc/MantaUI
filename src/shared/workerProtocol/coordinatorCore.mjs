@@ -22,7 +22,7 @@ import { BadPart } from "./records.mjs";
 import { createUlid } from "./ids.mjs";
 import { initialRun, reconcileAction, reduceRun } from "./runReducer.mjs";
 import { checkHello } from "./version.mjs";
-import { notTakenOf, sentTo } from "./knows.mjs";
+import { canRun, notTakenOf, sentTo } from "./knows.mjs";
 import { initialWorker, reduceWorker } from "./workerLinkReducer.mjs";
 
 export const runKey = ({ jobId, attempt }) => `${jobId}:${attempt}`;
@@ -431,6 +431,10 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
       if (!["queued", "waking"].includes(row?.run.status)) return false;
       if (jobId && jobId !== row.run.jobId) {
         log("warn", `run ${key} is not offered to ${workerId}, which was made for ${jobId}`);
+        return false;
+      }
+      if (!canRun(row.params, knows)) {
+        log("warn", `run ${key} is not offered to ${workerId}, whose version of Manta can't run it`);
         return false;
       }
       const params = sentTo(row.params, knows);

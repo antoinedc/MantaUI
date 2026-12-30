@@ -2393,6 +2393,21 @@ test("agent_propose is refused while the task has a question open, with a proces
   }
 });
 
+test("agent_propose is refused after a question that ends the task: `askedUser` alone doesn't say it was answered (a machine could go on after asking)", async () => {
+  const f = await proposeFixture();
+  try {
+    const mismatch = { researchSays: "The entry says to do B first.", matches: false, why: "The request asks for A instead.", basis: ["rl_subject"] };
+    f.w.jobs[0].askedUser = true;
+    f.w.jobs[0].decision = { questions: [{ question: "A or B?" }] };
+    assert.match((await propose(f, { fitCheck: mismatch })).error, /still open/);
+    assert.equal((await storeOrEmpty(f)).changes?.length ?? 0, 0);
+    delete f.w.jobs[0].decision; // the answer resumes the task without it
+    assert.equal((await propose(f, { fitCheck: mismatch })).ok, true);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 // ---- agent screens §5.1: a handoff into a project the specialist has no seat in seats it there ----
 
 test("a handoff into an unseated project creates the seat (added by handoff) and stamps the job; a second one stamps nothing; a refused or declined launch takes the seat back", async () => {
@@ -2965,6 +2980,35 @@ const readCall = (f, agent, { callerAgent = AGENT_KEY, status = "running", input
   ];
   return b;
 };
+
+test("agent_read from a machine returns only the learned rules for every project and for the task's own; from the box, all of them", async () => {
+  const f = await proposeFixture({ extra: { registry: SHOP_REGISTRY } });
+  try {
+    f.w.jobs[0].parentDirectory = "/repo/shop";
+    for (const scope of ["shop", "other", "_all"]) {
+      const quote = `the user's words about ${scope}`;
+      const w = await f.engine.learnedWrite({ slug: "dev", scope, rule: { rule: `Rule for ${scope}.`, why: "w", whyIsInferred: false, quote, sourceJobId: null } });
+      assert.equal(w.ok, true, w.error);
+    }
+    const scopes = async (opts, input) => {
+      const r = await f.engine.agentRead({ ...readCall(f, "dev"), ...input }, opts);
+      assert.equal(r.ok, true, r.error);
+      return r.learned.map((l) => l.scope).sort();
+    };
+    const all = ["every project", "other", "shop"];
+    assert.deepEqual(await scopes(), all);
+    assert.deepEqual(await scopes(undefined, { fromMachine: true, place: { on: "machine" } }), all, "the request can't set the mark");
+    assert.deepEqual(await scopes({ fromMachine: true }), ["every project", "shop"]);
+    f.w.jobs[0].place = { on: "machine", key: "j:1" };
+    assert.deepEqual(await scopes(), ["every project", "shop"]);
+    assert.deepEqual(await scopes({ fromMachine: false }, { fromMachine: false, place: null }), ["every project", "shop"], "nor clear it");
+    // a task in no project gets the rules for every project only
+    f.w.jobs[0].parentDirectory = "/somewhere/else";
+    assert.deepEqual(await scopes(), ["every project"]);
+  } finally {
+    await f.cleanup();
+  }
+});
 
 test("agent_read gives the Architect an agent's agent.md, its skill files and its brief for the task's project — and nothing else in its folder", async () => {
   const f = await proposeFixture({ extra: { registry: SHOP_REGISTRY } });

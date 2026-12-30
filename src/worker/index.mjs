@@ -25,7 +25,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { describeBuild } from "../cli/manta.mjs";
 import { createJournal, createUlid, createWorkerCore, FRAME_TYPES, HTTP, jobKey, nodeFs, PROTOCOL } from "../shared/workerProtocol/index.mjs";
-import { KNOWS } from "../shared/workerProtocol/knows.mjs";
+import { isArchitectRun, KNOWS } from "../shared/workerProtocol/knows.mjs";
 import { createAttachments } from "./attachments.mjs";
 import { createToolFiles } from "./files.mjs";
 import { createGit, runPath } from "./git.mjs";
@@ -257,6 +257,7 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
         // the runner throws for a session that is no conversation's: that is "none", which the add-on is told as such
         return own?.[0] ?? (await runner.conversationOf(sessionId).catch((e) => (say("warn", e.message), null)));
       },
+      architect: () => isArchitectRun(checkpoints("params").at(-1)?.[1]),
       rootConversation: () => checkpoints("params").at(-1)?.[1].convId ?? null, // a machine has one task
       flush: (convId) => runner.flush(convId),
       deliver: (convId) => runner.publishDelivery(convId),

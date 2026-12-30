@@ -79,6 +79,7 @@ async function rig(over = {}) {
     contextDirs: [],
     livePlan: null, // what the live agent's plan is (default: the same as the draft's)
     architectModel: null, // the Architect round's model, as its job record names it
+    place: null, // where the Architect's job record says it runs (null: on the box)
     graded: [], // what the grader was asked
     outcome: "succeeded", // how a session ends; "hang" never ends
     clock: 1_700_000_000_000,
@@ -111,7 +112,7 @@ async function rig(over = {}) {
       agents: () => ({
         bindArchitect: async (b, tool) => {
           const [jobId, rootJobId] = w.sessions[b.sessionID] ?? ["job1", "job1"];
-          return w.refused ? { refused: w.refused } : { job: { id: jobId, childSessionID: b.sessionID, parentDirectory: "/repo/shop", ...(w.architectModel ? { launch: { model: w.architectModel } } : {}) }, stamp: { rootJobId }, childSessionID: b.sessionID, tool };
+          return w.refused ? { refused: w.refused } : { job: { id: jobId, childSessionID: b.sessionID, parentDirectory: "/repo/shop", ...(w.architectModel ? { launch: { model: w.architectModel } } : {}), ...(w.place ? { place: w.place } : {}) }, stamp: { rootJobId }, childSessionID: b.sessionID, tool };
         },
         dispatchPrompt: ({ text, seat }) => `${text}\n\n---\nYour brief for this project:\n${seat}`,
         // (an update's second plan is the live agent as it is: `live`)
@@ -1077,6 +1078,25 @@ test("agent_trial_read pages the redacted transcript 20 000 characters at a time
     assert.match((await read({ trialId: "tr_nope" })).error, /trial/i);
     assert.match((await read({ sessionID: "ses_9" })).error, /another task|this task/i);
     assert.equal((await read({ offset: -1 })).ok, false);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a call from a machine is held for no longer than it says, and never longer than the wait limit", async () => {
+  const f = await rig();
+  try {
+    f.w.outcome = "hang";
+    const waited = async (waitMs, mostMs, n) => {
+      const held = [];
+      const t = f.make({ waitMs, setTimeoutFn: (fn, ms) => (held.push(ms), setTimeout(fn, 0)) });
+      const { trialId } = await t.create({ ...f.input(), callID: `call_c${n}` });
+      held.length = 0;
+      assert.equal((await t.wait({ sessionID: "ses_child", messageID: "msg_w", callID: `call_w${n}`, trialId, ...(mostMs ? { mostMs } : {}) })).state, "running");
+      return held[0];
+    };
+    assert.equal(await waited(240_000, 45_000, 1), 45_000);
+    assert.equal(await waited(30, 45_000, 2), 30);
   } finally {
     await f.cleanup();
   }
@@ -2180,6 +2200,93 @@ test("FR-A03 a run that fails AFTER producing an answer or a tool call is graded
     const empty = await f.t.create(f.input({ messageID: "msg_3", callID: "call_3" }));
     assert.equal((await settle(f.t, empty.trialId)).cases[0].blank, true);
     assert.equal(n, 2, "only the two runs with evidence were graded");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// ---- a trial asked from a machine: the machine learns nothing about other projects and gets no reach into the box's network ----
+
+const ON_MACHINE = { on: "machine", key: "job1:1" };
+const clonedFrom = (f) => f.w.git.filter((a) => a.includes("clone")).map((a) => a.at(-2));
+
+test("from a machine: a case naming another project is refused, a seat of the agent or not, and the refusal names no other project", async () => {
+  const f = await rig();
+  try {
+    f.w.place = ON_MACHINE;
+    f.w.plan = planFor({ kind: "update", seats: ["other", "third"] });
+    const ask = (project, n) => f.t.create(f.input({ messageID: `m${n}`, callID: `c${n}`, action: "update", agent: "seo-reviewer", baseHash: "x", cases: [f.caseOf("a", { project })] }));
+    const seat = await ask("other", 1);
+    assert.equal(seat.ok, false);
+    assert.match(seat.error, /own project \(shop\).*onBox: true/);
+    assert.doesNotMatch(seat.error, /third/);
+    // a project the box doesn't have is refused in the same words: nothing says whether it exists
+    const unknown = await ask("nowhere", 2);
+    assert.equal(unknown.error, seat.error.replaceAll('"other"', '"nowhere"'));
+    assert.deepEqual(await readdir(f.trialsRoot()).catch(() => []), [], "nothing was written");
+    const own = await ask("shop", 3);
+    assert.equal(own.ok, true, own.error);
+    await settle(f.t, own.trialId);
+    assert.deepEqual([...new Set(clonedFrom(f))], ["/repo/shop"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("from a machine: a case with no project never falls back to another one, not even the agent's first seat", async () => {
+  const f = await rig();
+  try {
+    f.w.place = ON_MACHINE;
+    f.w.projectOfDir = {}; // the task is in no project
+    f.w.plan = planFor({ seats: ["other"] });
+    const { trialId } = await f.t.create(f.input());
+    const r = await settle(f.t, trialId);
+    assert.equal(r.cases[0].state, "done");
+    assert.deepEqual(clonedFrom(f), []);
+    assert.deepEqual(f.w.dispatches.map((d) => d.project), [null]);
+    assert.deepEqual(f.w.assigned, []);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const isolation of ["none", "worktree"]) {
+  test(`from a machine (${isolation}): the case gets no shared knowledge and no plain web fetch; research_fetch stays`, async () => {
+    const run = async (place) => {
+      const f = await rig();
+      try {
+        f.w.place = place;
+        f.w.plan = planFor({ meta: { ...planFor().meta, isolation } });
+        await runMainCase(f);
+        return { assigned: f.w.assigned.map((a) => a.slug), rules: f.w.created[0].permission };
+      } finally {
+        await f.cleanup();
+      }
+    };
+    const may = (rules) => Object.fromEntries([["webfetch", "http://127.1:8787/"], ["knowledge_search", "*"], ["knowledge_read", "*"], ["research_fetch", "*"]].map(([tool, resource]) => [tool, verdict(rules, tool, resource)]));
+    const machine = await run(ON_MACHINE);
+    assert.deepEqual(machine.assigned, [], "no knowledge briefing");
+    assert.deepEqual(may(machine.rules), { webfetch: "deny", knowledge_search: "deny", knowledge_read: "deny", research_fetch: "allow" });
+    const box = await run(null);
+    assert.deepEqual(box.assigned, ["shop"]);
+    assert.deepEqual(may(box.rules), { webfetch: "allow", knowledge_search: "allow", knowledge_read: "allow", research_fetch: "allow" });
+  });
+}
+
+test("the mark is the box's: nothing in the request sets or clears it, and the server's own word counts before the record says where the run is", async () => {
+  const f = await rig();
+  try {
+    f.w.plan = planFor({ seats: ["other"] });
+    const other = (n, over) => f.input({ messageID: `m${n}`, callID: `c${n}`, cases: [f.caseOf("a", { project: "other" })], ...over });
+    const said = await f.t.create(other(1, { fromMachine: true, machine: true, place: ON_MACHINE }));
+    assert.equal(said.ok, true, said.error);
+    await settle(f.t, said.trialId);
+    f.w.place = ON_MACHINE;
+    for (const [n, over] of [[2, { fromMachine: false, machine: false }], [3, { place: null }]]) {
+      assert.match((await f.t.create(other(n, over), { fromMachine: false })).error, /onBox: true/);
+    }
+    f.w.place = null;
+    assert.match((await f.t.create(other(4, {}), { fromMachine: true })).error, /onBox: true/);
   } finally {
     await f.cleanup();
   }
