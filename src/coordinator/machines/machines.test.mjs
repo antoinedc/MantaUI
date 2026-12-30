@@ -926,3 +926,26 @@ test("usage: with a damaged ledger, repeated clean-up books a machine's spend on
   const booked = Object.values(w.saved().days).reduce((a, b) => a + b, 0);
   close(booked, hourlyUsd({ cpu: 8, memoryGiB: 16, storageGiB: 64 }) * 2.25);
 });
+
+test("a follow-up arriving as a try is starting, before the machine is woken, goes first and no try is counted", async () => {
+  let asked = 0;
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  let fetched = 0;
+  const w = world({
+    fetchLeft: async () => (fetched++, { done: false }),
+    // the sweep asks about the run first, then the try
+    lookup: async () => (++asked === 2 && (await gate), { live: false, git: LEFT }),
+  });
+  const { workerId } = await w.acquire();
+  await w.m.pause("job-1:1", { git: LEFT });
+  w.f.hooks.startVm = () => void setImmediate(() => w.m.onWorker("online", workerId));
+  asked = 0;
+  await w.m.sweep();
+  while (asked < 2) await new Promise((resolve) => setImmediate(resolve));
+  const next = w.m.resume("job-1:1", { runKey: "job-1:2", login: LOGIN, limitMs: HOUR });
+  release();
+  await next;
+  const rec = w.saved().machines["job-1:2"];
+  assert.deepEqual([rec.state, rec.rescue, rec.fetching, fetched], ["running", undefined, undefined, 0]);
+});

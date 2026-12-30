@@ -481,56 +481,64 @@ export function createMachines({
     const rec = records[runKey];
     if (!rec || busy.has(runKey) || !due(rec, now()) || blocked()) return;
     await exclusive(runKey, async () => {
-      const run = await lookup(runKey);
-      // (the server has the result first: what is found here is told after it)
-      if (!run || run.live || run.delivered === false || jobLive(jobOf(runKey))) return;
-      const room = await provider.room({ id: rec.vmId });
-      if (!room.machine) return;
-      let billing;
-      try {
-        // (no await from here to the record)
-        billing = assertRoom(room, room.machine, TRY_MS / 1000);
-      } catch (e) {
-        return void log("info", `run ${runKey}: what it left is fetched later: ${e.message}`);
-      }
-      const until = rec.deleteAt;
-      rec.endedAt ??= rec.billing.since;
-      // stored before the start, so that a restart never adds a try
-      rec.rescue = { tries: (rec.rescue?.tries ?? 0) + 1, at: now() };
-      stopBilling(rec);
-      Object.assign(rec, { billing, fetching: true });
-      state.save();
+      // from here a follow-up can give the try up, also before the machine is started
       const abort = new AbortController();
       fetching = { runKey, abort };
-      let got = null;
-      let full = false;
       try {
-        got = await fetchLeft(rec, { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(TRY_MS)]), limitMs: TRY_MS, forMs: until - now(), ageMs: now() - rec.createdAt, stillMine: () => records[runKey] === rec && !abort.signal.aborted });
-      } catch (e) {
-        full = Boolean(provider.refusal(e));
-        refused(e);
-        // (never an error's text: it can hold what the machine printed)
-        if (!abort.signal.aborted) log("warn", `run ${runKey}: what it left could not be fetched (try ${rec.rescue.tries} of ${TRIES}): ${e.status ?? e.code ?? e.name}`);
+        await oneTry(rec, abort.signal);
       } finally {
         fetching = null;
       }
-      let keep = true;
-      // given up for a follow-up, or the account had no room after all: that was no try
-      if (abort.signal.aborted || full) {
-        if (--rec.rescue.tries === 0) delete rec.rescue;
-      } else if (got?.done) {
-        rec.rescue.done = "saved";
-        keep = got.commitsElsewhere;
-        log("info", `run ${runKey}: what it left is ${got.sha ? "saved" : "nothing"}`);
-      } else {
-        log("warn", `run ${runKey}: what it left is not wholly saved (try ${rec.rescue.tries} of ${TRIES})`);
-        if (rec.rescue.tries >= TRIES) givenUp(rec, got?.left);
-      }
-      state.save();
-      const next = keep ? until : Math.min(until, now() + KEEP_SECONDS.saved * 1000);
-      await pauseRecord(rec, keep, null, next);
-      if (got?.done && records[runKey] === rec && rec.rescue?.done === "saved") tell(rec, { outcome: "saved", commitsElsewhere: keep, ...(got.sha ? { sha: got.sha } : {}) });
     });
+  }
+
+  async function oneTry(rec, given) {
+    const { runKey } = rec;
+    const run = await lookup(runKey);
+    // (the server has the result first: what is found here is told after it)
+    if (!run || run.live || run.delivered === false || jobLive(jobOf(runKey))) return;
+    const room = await provider.room({ id: rec.vmId });
+    if (!room.machine || given.aborted) return;
+    let billing;
+    try {
+      // (no await from here to the record)
+      billing = assertRoom(room, room.machine, TRY_MS / 1000);
+    } catch (e) {
+      return void log("info", `run ${runKey}: what it left is fetched later: ${e.message}`);
+    }
+    const until = rec.deleteAt;
+    rec.endedAt ??= rec.billing.since;
+    // stored before the start, so that a restart never adds a try
+    rec.rescue = { tries: (rec.rescue?.tries ?? 0) + 1, at: now() };
+    stopBilling(rec);
+    Object.assign(rec, { billing, fetching: true });
+    state.save();
+    let got = null;
+    let full = false;
+    try {
+      got = await fetchLeft(rec, { signal: AbortSignal.any([given, AbortSignal.timeout(TRY_MS)]), limitMs: TRY_MS, forMs: until - now(), ageMs: now() - rec.createdAt, stillMine: () => records[runKey] === rec && !given.aborted });
+    } catch (e) {
+      full = Boolean(provider.refusal(e));
+      refused(e);
+      // (never an error's text: it can hold what the machine printed)
+      if (!given.aborted) log("warn", `run ${runKey}: what it left could not be fetched (try ${rec.rescue.tries} of ${TRIES}): ${e.status ?? e.code ?? e.name}`);
+    }
+    let keep = true;
+    // given up for a follow-up, or the account had no room after all: that was no try
+    if (!got?.done && (given.aborted || full)) {
+      if (--rec.rescue.tries === 0) delete rec.rescue;
+    } else if (got?.done) {
+      rec.rescue.done = "saved";
+      keep = got.commitsElsewhere;
+      log("info", `run ${runKey}: what it left is ${got.sha ? "saved" : "nothing"}`);
+    } else {
+      log("warn", `run ${runKey}: what it left is not wholly saved (try ${rec.rescue.tries} of ${TRIES})`);
+      if (rec.rescue.tries >= TRIES) givenUp(rec, got?.left);
+    }
+    state.save();
+    const next = keep ? until : Math.min(until, now() + KEEP_SECONDS.saved * 1000);
+    await pauseRecord(rec, keep, null, next);
+    if (got?.done && records[runKey] === rec && rec.rescue?.done === "saved") tell(rec, { outcome: "saved", commitsElsewhere: keep, ...(got.sha ? { sha: got.sha } : {}) });
   }
 
   /** Every due fetch, one machine at a time. A sweep doesn't wait for it. */
