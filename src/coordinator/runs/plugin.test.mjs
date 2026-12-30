@@ -680,3 +680,20 @@ test("a worker too old to receive an attached file: the task still runs there, a
   await endRound(box);
   assert.equal(box.results[0].notSent, "Not sent to the machine: `~/outside.txt` (attached from outside the uploads folder), `~/.manta-uploads/p/2/old.txt` (the machine's software is too old to receive it).");
 });
+
+test("giving up a follow-up that had started keeps the conversation hidden, also after a later run that never started", LONG, async (t) => {
+  const { box } = await submittedBox(t);
+  const shown = async () => (await box.engine("/_remote/sessions")).body.sessions.map((s) => s.id);
+  await endRound(box);
+  await until(() => box.vms()[0].state === "paused");
+  assert.equal((await box.submit("j1", 2)).ok, true);
+  const worker = await box.worker();
+  await until(() => [...worker.tasks.values()].some((a) => a.attempt === 2 && a.step === "launch"));
+  await box.link.abandon("j1:2"); // its machine may still be writing
+  assert.deepEqual(await shown(), []);
+  await until(() => box.vms()[0]?.state === "paused" || !box.vms().length);
+  box.control({ fail: { startVm: "freestyle is down", createVm: "freestyle is down" } });
+  await assert.rejects(box.submit("j1", 3));
+  await box.link.abandon("j1:3");
+  assert.deepEqual(await shown(), []);
+});

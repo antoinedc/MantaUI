@@ -3198,6 +3198,10 @@ async function endQueuedJob(stub, error, deps) {
     if (at !== -1 && !isQueued(jobs[at])) return null; // it is running or over: not ours to end
     const { queued: _input, waitReason: _w, waitDetail: _d, notesRetryAt: _n, startUnanswered: _u, ...rest } = at === -1 ? stub : jobs[at];
     const next = { ...rest, status: "failed", error, endReason: "never-started", launchState: "never_started", finishedAt: now(), completionDelivery: resultDeliveryFor(rest, true), cleanedUp: true };
+    // (a round of a task on a machine waits under the number it would ask with: ended unrun, it names the run before it again, the one
+    // the box gives up when it goes on with the task)
+    const before = jobs.find((j) => j.id === next.continues);
+    if (next.place && offBox(before)) next.place = { ...next.place, key: before.place.key };
     if (at === -1) jobs.push(next);
     else jobs[at] = next;
     // (a round that took its record back when its start was refused leaves its task's last round un-superseded: it is superseded again)

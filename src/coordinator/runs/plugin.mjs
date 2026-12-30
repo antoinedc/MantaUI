@@ -108,11 +108,29 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
     });
 
   const isAbandoned = (key) => Boolean(key && store.runBrief(key)?.abandoned);
+  /**
+   * A follow-up's submission moved the task's conversation to its run. One given up before it ever started (no worker took it: it wrote
+   * nothing) gives it back to the last run that started or wasn't given up. One that had started keeps it, hidden: its machine may
+   * still be writing into it.
+   */
+  function giveBack(row) {
+    if (row.startedAt || row.run.status === "terminal") return;
+    const conv = store.getConv(row.convId);
+    if (conv?.runKey !== row.key) return;
+    for (let n = row.run.attempt - 1; n > 0; n--) {
+      const earlier = store.getRun(`${row.run.jobId}:${n}`);
+      if (earlier?.convId === row.convId && (earlier.startedAt || !earlier.abandoned)) return store.putConv({ ...conv, runKey: earlier.key });
+    }
+  }
+
   /** Kept on the run's row; a key nobody has submitted gets a finished row, so it can never be started. */
   function forsake(key) {
     store.tx(() => {
       const row = store.getRun(key);
-      if (row) return store.putRun({ ...row, abandoned: true });
+      if (row) {
+        giveBack(row);
+        return store.putRun({ ...row, abandoned: true });
+      }
       const at = key.lastIndexOf(":");
       if (at < 1) return;
       const run = { ...initialRun({ jobId: key.slice(0, at), attempt: Number(key.slice(at + 1)) }), status: "terminal" };
