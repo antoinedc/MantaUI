@@ -1460,3 +1460,24 @@ test("a checkout something live holds, or running work uses, is kept; an unreada
     await s.done();
   }
 });
+
+test("with MANTA_WORKTREE_ROOT set, a checkout left under it is swept, and so are day-old preparation files", async () => {
+  const s = await sandbox();
+  const root = join(s.top, "data");
+  const directory = join(root, ".manta-request-checkouts", "job_gone");
+  const old = join(root, ".manta-tmp", "manta-prepare-old");
+  const fresh = join(root, ".manta-tmp", "manta-prepare-new");
+  try {
+    git(s.repo, "worktree", "add", "-q", "--detach", directory, "main");
+    await mkdir(old, { recursive: true });
+    await mkdir(fresh);
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60_000);
+    await utimes(old, twoDaysAgo, twoDaysAgo);
+    await sweepCheckouts(s, [], { env: { MANTA_WORKTREE_ROOT: root }, now: Date.now });
+    assert.equal(existsSync(directory), false);
+    assert.equal(existsSync(old), false);
+    assert.equal(existsSync(fresh), true);
+  } finally {
+    await s.done();
+  }
+});

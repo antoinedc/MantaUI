@@ -15,6 +15,7 @@ import { createRemoteJobs, within } from "../coordinator/runs/remoteJobs.mjs";
 import { createStartTracker, serverState } from "../coordinator/runs/serverState.mjs";
 import { createWorkerSettings, OWN_ACCOUNT, recipeOf } from "../coordinator/runs/settings.mjs";
 import { serverOnlyRoot, statePath } from "../shared/paths.mjs";
+import { scratchDir } from "./dataVolume.mjs";
 import { describeBuild } from "../cli/manta.mjs";
 import { CREDENTIALS_PATH } from "./claudeAuth.mjs";
 import { readClaudeCredentialsFile, readCodexEntryFile } from "./accounts.mjs";
@@ -299,6 +300,8 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
         dbPath: statePath("coordinator.sqlite"),
         logDir: statePath("coordinator-logs"),
         tmpDir: statePath("coordinator-tmp"),
+        // with a data volume, the files a task is prepared from are made there instead, and not in the system temp folder (dataVolume.mjs)
+        scratchDir: scratchDir(),
         filesDir: statePath("coordinator-files"),
         // a kept machine may run an older release of this box
         accept: { min: "0.0.0", max: version },

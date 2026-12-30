@@ -219,6 +219,7 @@ import {
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
 import { maxRunningJobs } from "./jobLimit.mjs";
+import { diskShortage } from "./dataVolume.mjs";
 import { cutOffEnd, forgeLaunch, logIdleAsks, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf, volumeInDoubt, setQueuedModels, readCutCommands, readJobCutCommands, machineRunKey } from "./delegate.mjs";
 import { buildTitleInstruction, displayTitle as jobDisplayTitle } from "./jobTitle.mjs";
 import {
@@ -1957,6 +1958,8 @@ const delegateEngine = createDelegateEngine({
   // the engine removes only the worktrees of runs that ended: Manta's own lock on a running job's worktree is lifted for it
   gitRemoveWorktree: (input) => local.gitRemoveWorktree(input, { unlockManta: true }),
   gitRun: (args, opts) => gitRun(args, opts),
+  // no new task starts onto a nearly full disk (dataVolume.mjs)
+  diskShortage: (directory) => diskShortage(directory),
   // a process still in a task's folder keeps it (the same /proc read the worktree sweep uses)
   heldPaths: scanHeldPaths,
   keptWork: createKeptWork({ git: (args, opts) => gitRun(args, opts) }),

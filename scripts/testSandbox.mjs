@@ -163,3 +163,6 @@ process.env.MANTA_SERVER_WAIT_MS ??= "0";
 
 // A task on an own server runs with the box's login proxy set; a test must not inherit it.
 delete process.env.MANTA_CLAUDE_LOGIN_PROXY;
+
+// A box with a data volume names it here; a test must not write checkouts or scratch files on it.
+delete process.env.MANTA_WORKTREE_ROOT;

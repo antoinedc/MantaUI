@@ -27,6 +27,13 @@ test("a queued launch is told to the model as queued (place in line, no retry, n
   answer = { ok: true, queued: true, position: 2, jobId: "job_q", project: { id: "p", name: "P" } };
   assert.match(await allTools.find((x) => x.name === "agent_start_task").execute({ project: "p", title: "T", brief: "B" }, ctx), QUEUED);
 
+  // held for disk space, not for a slot: the model is told that
+  const DISK = /^Queued: the box's disk is nearly full\. It is number 2 in line and starts by itself when there is space again;/;
+  answer = { ok: true, queued: true, position: 2, job: { id: "job_q", name: "slug", waitReason: "disk" }, id: "job_q" };
+  assert.match(await allTools.find((x) => x.name === "delegate").execute({ prompt: "Do it" }, ctx), DISK);
+  answer = { ok: true, queued: true, position: 2, jobId: "job_q", agentName: "Dev", disk: true };
+  assert.match(await allTools.find((x) => x.name === "agent_handoff").execute({ agent: "dev", title: "T", brief: "B" }, ctx), DISK);
+
   answer = { jobs: [{ id: "job_q", name: "slug", title: "Fix the parser", agentName: "Dev", agent: "agent-dev", status: "queued", waiting: "Waiting for a slot · 2nd in line" }] };
   for (const tool of [v1.tools.delegate_list, allTools.find((x) => x.name === "delegate_list")]) {
     assert.match(await tool.execute({}, ctx), /job_q "Fix the parser" queued \(Waiting for a slot · 2nd in line\) agent=Dev/);

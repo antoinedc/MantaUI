@@ -11,5 +11,6 @@ export function ordinal(n) {
 /** The one line a queued task shows: its place in line, or what else it waits for. */
 export function waitingWords({ position = null, waitReason = null } = {}) {
   if (waitReason === "budget") return "Waiting for the background budget";
+  if (waitReason === "disk") return "Waiting for disk space";
   return Number.isInteger(position) && position > 0 ? `Waiting for a slot · ${ordinal(position)} in line` : "Waiting for a slot";
 }

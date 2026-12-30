@@ -6,6 +6,7 @@
 // from data (the box's setup, the agents' declarations, then the project's own rows). All I/O is injected: the store handle, the launch, the job store, the model call.
 import { WHY, createFinishedRule, isLaunchItem } from "./finished.mjs";
 import { scopeRefusal } from "../projectScope.mjs";
+import { DISK_LOW_CODE } from "../dataVolume.mjs";
 import { randomUUID } from "node:crypto";
 import { RequestError } from "../requests/errors.mjs";
 import { can, canOnOwnItem, WHY_NOT } from "./rights.mjs";
@@ -1609,7 +1610,7 @@ export function createTrackerEngine({
     const reason = String(why ?? "no reason given");
     // the reason is kept on the row (and since when it has been refused), so a page and the sweep can say why it hasn't started
     // (a full box is looked at again within a minute: a slot can free without a task ending)
-    const delay = code === "CAPACITY" ? Math.min(backoff(d.attempts), SLOT_HOLD_MS) : backoff(d.attempts);
+    const delay = code === "CAPACITY" || code === DISK_LOW_CODE ? Math.min(backoff(d.attempts), SLOT_HOLD_MS) : backoff(d.attempts);
     const released = h.tx(() => {
       const changed = run("UPDATE dispatch SET state='waiting', next_at=?, claimed_at=NULL WHERE id=? AND state='claimed' AND job_id=?", now() + delay, d.id, jobId).changes;
       if (changed) run("INSERT INTO tracker_wait(dispatch_id,kind,reason,since,last_at) VALUES (?,?,?,?,?) ON CONFLICT(dispatch_id) DO UPDATE SET kind=excluded.kind, reason=excluded.reason, last_at=excluded.last_at", d.id, waitKindOf(code), oneLine(reason, 300), now(), now());

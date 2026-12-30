@@ -693,3 +693,15 @@ test("a ChatGPT task's route carries the login of the seat serving it, and a ren
   assert.ok(asked.length && asked.every((p) => p === "codex"));
   assert.doesNotMatch(JSON.stringify(sent.map((s) => [s.params, s.packSources?.config])), /live-token|acct-1/);
 });
+
+test("with MANTA_WORKTREE_ROOT set, the coordinator prepares machine tasks in the data volume's scratch folder", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "manta-data-"));
+  process.env.MANTA_WORKTREE_ROOT = root;
+  t.after(() => (delete process.env.MANTA_WORKTREE_ROOT, rmSync(root, { recursive: true, force: true })));
+  const { workers, seen } = await world(t);
+  savedKey(t, workers);
+  await workers.remote().free();
+  const { tmpDir, scratchDir } = seen.starts[0].config;
+  // (the coordinator prepares in `scratchDir` when it can, else in `tmpDir`: coordinator/link/scratch.test.mjs)
+  assert.deepEqual([tmpDir, scratchDir], [statePath("coordinator-tmp"), join(root, ".manta-tmp")]);
+});

@@ -1963,3 +1963,87 @@ test("a task queued before launches named a model keeps its place while its mode
   assert.equal(await startQueued(w.deps), 1);
   assert.deepEqual(w.calls.create[0].model, { providerID: "anthropic", modelID: "claude-haiku-4-5" });
 });
+
+// ---- a nearly full disk (tracker #1134) ----
+
+/** A world whose disk is nearly full until `disk.low` is cleared. */
+function diskWorld(opts) {
+  const disk = { low: true };
+  const w = world({ ...opts, extra: { diskShortage: async () => (disk.low ? { directory: "/", freeBytes: 0 } : null) } });
+  return { ...w, disk };
+}
+
+test("with the disk nearly full a chat's launch waits, makes nothing, and starts once there is room", async () => {
+  const w = diskWorld();
+  const res = await startJob(chatInput(), w.deps);
+  assert.equal(res.queued, true, JSON.stringify(res));
+  noLaunch(w);
+  assert.equal(w.job(res.job.id).waitReason, "disk");
+  assert.equal(await startQueued(w.deps), 0);
+  noLaunch(w);
+  const [listed] = await listJobs({ sessionID: PARENT }, { load: w.deps.load, readAllProgress: async () => ({}) });
+  assert.equal(listed.waiting, "Waiting for disk space");
+  w.disk.low = false;
+  assert.equal(await startQueued(w.deps), 1);
+  assert.equal(w.job(res.job.id).status, "running");
+  assert.equal(w.job(res.job.id).waitReason ?? null, null);
+});
+
+test("a queued task that waited for a slot doesn't start onto a nearly full disk", async () => {
+  const w = diskWorld({ running: DEFAULT_MAX_RUNNING_JOBS });
+  w.disk.low = false;
+  const res = await startJob(chatInput(), w.deps);
+  w.jobs[0].status = "done";
+  w.disk.low = true;
+  assert.equal(await startQueued(w.deps), 0);
+  noLaunch(w);
+  assert.equal(w.job(res.job.id).waitReason, "disk");
+});
+
+test("a task still waiting after 24 h for disk space ends, and says it was the disk", async () => {
+  const w = diskWorld();
+  const res = await startJob(chatInput(), w.deps);
+  await startQueued(w.deps);
+  w.state.now = T0 + QUEUE_MAX_WAIT_MS + 1;
+  await startQueued(w.deps);
+  assert.equal(w.job(res.job.id).status, "failed");
+  assert.equal(w.job(res.job.id).error, "waited 24 h for disk space");
+});
+
+test("a launch that can't wait is refused for the disk, not for slots, while the disk is nearly full", async () => {
+  const w = diskWorld();
+  for (const input of [chatInput({ queueIfFull: false }), chatInput({ tracker: { itemId: "itm_1", labelId: "lbl_1", label: "needs review", round: 1, dispatchId: "dsp_1", project: "p" } })]) {
+    const res = await startJob(input, w.deps);
+    assert.equal(res.ok, false);
+    assert.equal(res.code, "DISK_LOW");
+    assert.match(res.error, /disk is nearly full/);
+  }
+  noLaunch(w);
+  assert.equal(w.jobs.length, 0);
+});
+
+test("with the disk nearly full a finished task's follow-up round waits too, or is refused when it can't wait", async () => {
+  const w = diskWorld();
+  w.disk.low = false;
+  const first = (await startJob(chatInput(), w.deps)).job;
+  Object.assign(w.job(first.id), { status: "done", finishedAt: T0, completionDelivery: "delivered" });
+  w.finish(first.childSessionID, "succeeded");
+  w.disk.low = true;
+  const made = w.calls.addWorktree.length;
+  const refused = await continueJob(first.id, { prompt: "more", sessionID: PARENT }, w.deps);
+  assert.equal(refused.code, "DISK_LOW", JSON.stringify(refused));
+  const res = await continueJob(first.id, { prompt: "more", sessionID: PARENT, queueIfFull: true }, w.deps);
+  assert.equal(res.queued, true, JSON.stringify(res));
+  assert.equal(w.job(res.job.id).waitReason, "disk");
+  assert.equal(await startQueued(w.deps), 0);
+  assert.equal(w.calls.addWorktree.length, made);
+});
+
+test("once there is room again a task no longer says it waits for disk space, even while every slot is taken", async () => {
+  const w = diskWorld({ running: DEFAULT_MAX_RUNNING_JOBS });
+  const res = await startJob(chatInput(), w.deps);
+  assert.equal(w.job(res.job.id).waitReason, "disk");
+  w.disk.low = false;
+  assert.equal(await startQueued(w.deps), 0);
+  assert.equal(w.job(res.job.id).waitReason ?? null, null);
+});

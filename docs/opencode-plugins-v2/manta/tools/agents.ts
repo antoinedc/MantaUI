@@ -187,7 +187,7 @@ export const tools: ToolDef[] = [
       }
       if (res?.ok === true) {
         if (res.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Manta will reconcile this operation; do not launch another.`;
-        if (res.queued === true) return queuedText(res.position, res.jobId) + effortText(res.effort, res.effortNote) + askNoteText(res);
+        if (res.queued === true) return queuedText(res.position, res.jobId, res.disk === true) + effortText(res.effort, res.effortNote) + askNoteText(res);
         const independent = args.agent.replace(/^@/, "").toLowerCase() === "architect"
           ? ", except for today's independent work alongside an Architect consultation. Never guess its result."
           : ".";
@@ -305,7 +305,7 @@ export const tools: ToolDef[] = [
         return `Not started: ${e?.message ?? e}`;
       }
       if (res?.ok === true) {
-        if (res.queued === true) return queuedText(res.position, res.jobId) + effortText(res.effort, res.effortNote) + askNoteText(res);
+        if (res.queued === true) return queuedText(res.position, res.jobId, res.disk === true) + effortText(res.effort, res.effortNote) + askNoteText(res);
         const where = res.branch ? `branch ${res.branch}` : "read-only in its folder";
         if (res.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Manta will reconcile this operation; do not launch another.`;
         const seat = res.seatAdded ? ` You now have a seat in ${res.project?.name}.` : "";

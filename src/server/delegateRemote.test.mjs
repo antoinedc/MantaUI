@@ -3792,6 +3792,27 @@ test("a follow-up paused while a machine refused it, the box full, then counts a
   assert.equal(countsTowardCap({ ...round, status: "running" }), true);
 });
 
+test("a tracked task's temporary checkout is made under MANTA_WORKTREE_ROOT, and one made before it was set is still read", async (t) => {
+  t.after(() => delete process.env.MANTA_WORKTREE_ROOT);
+  const seen = [];
+  const w = world();
+  w.deps.requestDelivery = { afterJobEnded: async (j) => seen.push(j.executionDirectory) };
+  w.engine = w.newEngine();
+  const old = await start(w);
+  const before = statePath("request-checkouts", old.id);
+  Object.assign(w.job(old.id), { requestTracking: { operationId: "op" }, executionDirectory: before });
+  process.env.MANTA_WORKTREE_ROOT = "/data/wt";
+  await report(w, old);
+  assert.ok(w.calls.git.includes(`-C ${REPO} worktree add -q --force --detach ${before} ${HEAD}`), "the record's own folder");
+  assert.deepEqual([...new Set(seen)], [before]);
+
+  const next = await start(w, { prompt: "another thing", taskBrief: "another thing" });
+  const directory = `/data/wt/.manta-request-checkouts/${next.id}`;
+  Object.assign(w.job(next.id), { requestTracking: { operationId: "op2" }, executionDirectory: directory });
+  await report(w, next);
+  assert.ok(w.calls.git.includes(`-C ${REPO} worktree add -q --force --detach ${directory} ${HEAD}`));
+});
+
 // ---- a follow-up of a machine task that is to run on the box while the box is full: in line, like a box task's ----
 
 /** A task finished on a machine with everything delivered, then the box filled. */

@@ -10,9 +10,10 @@ import { requestArgs, requestFields, requestOptional } from "../lib/requestField
 
 // What a model is told when the box was full and its launch was queued instead of refused (the box starts it by itself). Also what
 // `agent_handoff` and `agent_start_task` say (agents.ts imports it: this file is installed with the V1 tools, that one is V2 only).
-export function queuedText(position: unknown, jobId: unknown): string {
+export function queuedText(position: unknown, jobId: unknown, disk = false): string {
+  const [why, when] = disk ? ["the box's disk is nearly full", "there is space again"] : ["all background slots are busy", "a slot frees"];
   return (
-    `Queued: all background slots are busy. It is number ${Number(position) || 1} in line and starts by itself when a slot frees; ` +
+    `Queued: ${why}. It is number ${Number(position) || 1} in line and starts by itself when ${when}; ` +
     "its result comes back to this chat like any task. Do not schedule a retry and do not hand it off again. " +
     `To cancel it, stop it like a running task. (job ${jobId})`
   );
@@ -197,7 +198,7 @@ export const createTools = (call = serverCall) => ({
       if (res?.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Do not start another.`;
       const id = res?.job?.id ?? res?.id ?? "";
       const effort = effortText(res?.job?.effort, res?.effortNote);
-      if (res?.queued === true) return queuedText(res.position, id) + effort + askNoteText(res);
+      if (res?.queued === true) return queuedText(res.position, id, res?.job?.waitReason === "disk") + effort + askNoteText(res);
       if (res && res.ok === false) {
         // The job was declined (user picked "Not now") or the approval timed out.
         // Surface the reason so the model does not retry blindly.
@@ -287,7 +288,7 @@ export const createTools = (call = serverCall) => ({
         return `Sent your message to the running job "${args.id}". It reads it at its next step and goes on; its result will still arrive as a separate message. Do not report or guess it before then.${askNoteText(res)}`;
       }
       const id = res?.job?.id ?? "";
-      if (res?.queued === true) return queuedText(res.position, id) + effortText(res?.job?.effort, res?.effortNote) + askNoteText(res);
+      if (res?.queued === true) return queuedText(res.position, id, res?.job?.waitReason === "disk") + effortText(res?.job?.effort, res?.effortNote) + askNoteText(res);
       return (
         `Sent another round to background job "${name}" (id ${id}). You do NOT have its\n` +
         "result yet — it will arrive as a separate message when this round finishes. Do\n" +

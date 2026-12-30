@@ -5325,7 +5325,7 @@ test("tracker launch: a task started for a label may use all six tracker tools; 
 // ---------------------------------------------------------------------------
 // the tracker's launch through the REAL agents host and the REAL delegate (fake I/O): parent, placement, approval
 // ---------------------------------------------------------------------------
-async function composed({ windowed = true, trust = true, mixed = false, wanted = () => true } = {}) {
+async function composed({ windowed = true, trust = true, mixed = false, wanted = () => true, diskShortage = undefined } = {}) {
   const base = await mkdtemp(joinPath(tmpdir(), "tracker-compose-"));
   const { templatesDir, folders, dirSlug } = await makeAgentProjectFixture(base, { scout: true, canonicalFolders: true, extra: "model: anthropic/claude-haiku-4-5\n" });
   const folder = folders[RONDA_PROJECT];
@@ -5334,6 +5334,7 @@ async function composed({ windowed = true, trust = true, mixed = false, wanted =
   const tmuxProjects = windowed ? [{ tmuxSession: "ronda", defaultCwd: folder, windows: [{ index: 0, opencodeSessionId: "ses_chat", paneCurrentPath: folder }, ...(mixed ? [{ index: 5, opencodeSessionId: "ses_other_chat", paneCurrentPath: otherFolder }] : [])] }] : [];
   const newSessions = [];
   w.deps.listProjects = async () => tmuxProjects.map((p) => ({ ...p }));
+  w.deps.diskShortage = diskShortage; // before the engine is made
   w.deps.pinKnowledgeSession = async () => ({ slug: RONDA_PROJECT }); // the project's notes are pinned to the task before it is sent anything
   const agentsWorld = { projects: new Map([[RONDA_PROJECT, { slug: RONDA_PROJECT, canonicalId: "github.com/acme/ronda", displayName: "Ronda", paths: [folder] }]]), dirSlug, messages: {}, sessions: { ses_chat: { id: "ses_chat", directory: folder }, ses_other_chat: { id: "ses_other_chat", directory: otherFolder }, ses_tracker: { id: "ses_tracker", directory: folder, metadata: { manta: { internal: true } } } }, projectsList: null };
   const baseDeps = agentProjectEngineDeps(agentsWorld);
@@ -8088,4 +8089,13 @@ test("secrets: a refused command that used a given project file isn't reported a
     await w.engine.observeRaw(raw("session.execution.succeeded", job.childSessionID));
     assert.deepEqual(w.job(id).blockedActions.map((a) => a.kind), kinds, project);
   }
+});
+
+test("tracker launch, composed: a nearly full disk refuses with the plain fact and its own code, not as a full box", async () => {
+  const c = await composed({ diskShortage: async () => ({ directory: "/", freeBytes: 0 }) });
+  try {
+    const out = await c.agents.trackerHost.launch(c.spec);
+    assert.deepEqual([out.ok, out.code, out.error], [false, "DISK_LOW", "the disk is nearly full (less than 3 GB free)"]);
+    assert.equal(c.w.jobs.length, 0);
+  } finally { await c.cleanup(); }
 });

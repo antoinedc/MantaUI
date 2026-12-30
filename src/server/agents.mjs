@@ -47,6 +47,7 @@ import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { agentOfDirectory, buildAgentConversations } from "./agentConversations.mjs";
 import { maxRunningJobs } from "./jobLimit.mjs";
 import { WORKTREE_AGENT_GRANTS, CAP_ERROR, ALREADY_RUNNING, rootJobOf, countsTowardCap, queuedInOrder, resolveDirectoryOwner, completionOwnerOf } from "./delegate.mjs";
+import { DISK_LOW_CODE, DISK_LOW_REASON } from "./dataVolume.mjs";
 import { renderRunningWork } from "./runningWork.mjs";
 import { jobEventsOf, recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
 import { jobModelOf } from "./jobModel.mjs";
@@ -122,7 +123,7 @@ const withArchitectNote = (error) => `${String(error).replace(/[.\s]+$/, "")}. $
 const handoffError = (error, fallback) => (error === CAP_ERROR ? HANDOFF_BUSY : error || fallback);
 // what a launch's answer says about the task's effort: the level, and why an earlier one was not kept
 // (also what the launch was told about its ask: `askNote`, delegate.mjs)
-const effortAnswer = (res) => ({ ...(res.job?.effort ? { effort: res.job.effort } : {}), ...(res.effortNote ? { effortNote: res.effortNote } : {}), ...(res.askNote ? { askNote: res.askNote } : {}) });
+const effortAnswer = (res) => ({ ...(res.job?.effort ? { effort: res.job.effort } : {}), ...(res.effortNote ? { effortNote: res.effortNote } : {}), ...(res.askNote ? { askNote: res.askNote } : {}), ...(res.queued && res.job?.waitReason === "disk" ? { disk: true } : {}) });
 const CONSUMED_MAX = 1000; // handoff invocations remembered, so a replayed tool call is refused
 const EXCERPT_FETCH = 60; // messages read to find EXCERPT_MESSAGES with text in them
 
@@ -10834,7 +10835,7 @@ export function createAgentsEngine({
     for (let next; cut?.supersededBy && (next = records.find((j) => j.id === cut.supersededBy)); ) cut = next;
     const title = `${spec.label.name}: ${spec.title}`.replace(/\s+/g, " ").trim().slice(0, 80);
     // the box's task cap has no code of its own: the tracker is told it was capacity (not the budget) so it can say why a task waits
-    const notStarted = (res) => ({ ok: false, ...(res?.code ? { code: res.code } : res?.error === CAP_ERROR ? { code: "CAPACITY" } : {}), ...(res?.noMachine ? { noMachine: true } : {}), error: handoffError(res?.error, "The task couldn't be started") });
+    const notStarted = (res) => ({ ok: false, ...(res?.code ? { code: res.code } : res?.error === CAP_ERROR ? { code: "CAPACITY" } : {}), ...(res?.noMachine ? { noMachine: true } : {}), error: res?.code === DISK_LOW_CODE ? DISK_LOW_REASON : handoffError(res?.error, "The task couldn't be started") });
     // asked before the task is admitted: a drop or a closed label meanwhile ends this launch
     const admit = async () => (typeof trackerStillWanted === "function" && !(await trackerStillWanted(spec)) ? TRACKER_NOT_WANTED : null);
     if (cut) {
