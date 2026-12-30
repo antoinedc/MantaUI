@@ -630,6 +630,7 @@ test("a reused workspace an older worker could not open is not taken for empty: 
   assert.match(result.note, /its uncommitted files could not be checked/);
   assert.equal(leftOnlyThere(result), true, "the box does not take the task over");
   await box.link.remove("j1:2");
+  await box.sweep();
   assert.equal(box.vms().length, 1);
 });
 
