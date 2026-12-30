@@ -660,6 +660,7 @@ test("a task of another provider is given the route of what OpenCode uses for it
   });
   workers.start();
   const job = { id: "a", childSessionID: "ses_a", parentDirectory: dir, agent: "agent-dev", isolation: "worktree", launch: { model: { providerID: "acme", modelID: "m1" } }, permission: [], place: { on: "machine", key: "a:1" } };
+  assert.equal(await workers.remote().holds("j1"), false); // (what a box task's follow-up asks before it moves)
   const answer = await workers.remote().nextRound(job, { text: "again" });
   assert.equal(answer.accepted, true, answer.why);
   assert.deepEqual(folders.slice(0, 2).sort(), [dir, homedir()].sort(), "the task's folder, and no project's");

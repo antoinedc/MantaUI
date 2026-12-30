@@ -80,7 +80,9 @@ const ids = { jobId: str, attempt: pint, epoch: pint };
 const keptShape = shape({ sha: str }, { left: shape({ count: int, files: arrOf(shape({ path: str }, { bytes: int })) }), setAside: arrOf(str), notes: arrOf(str) });
 const gitShape = shape(
   { branch: nstr, baseSha: nstr, headSha: nstr, delivered: bool, commits: int },
-  { uncommitted: shape({ count: int, paths: arrOf(str) }), kept: keptShape },
+  // restored: what became of the saved work the run was offered (`workdir.kept`), as `checkout` says it. halfRestored: it was only partly
+  // put back and could not be undone, so the folder is not to be used again
+  { uncommitted: shape({ count: int, paths: arrOf(str) }), kept: keptShape, restored: oneOf("applied", "there", "moved", "failed"), halfRestored: bool },
 );
 // Bytes that belong to a message but don't fit a frame, by hash; fetched from HTTP.attachment. A part names one as url `manta-attachment:<sha256>`.
 const attachments = arrOf(shape({ sha256: str, bytes: int }, { mime: str, name: str }));

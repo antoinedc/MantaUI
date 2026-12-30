@@ -22,14 +22,18 @@ export const KEPT_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
 export function createKeptWork({ git, warn = (...a) => console.warn(...a) }) {
   const { out, one, commitOf, blocker, save } = createSaveWork({ git, warn, addTimeoutMs: WORKTREE_REMOVE_TIMEOUT_MS });
 
-  /** The saved state of a task in the repository of `repoDir`, or null. `branch` is null for a detached HEAD. Rejects when git can't be asked. */
+  /**
+   * The saved state of a task in the repository of `repoDir`, or null. `branch` is null for a detached HEAD; `machine`: it was saved
+   * on a machine. Rejects when git can't be asked.
+   */
   async function find(repoDir, taskId) {
     const ref = `${KEPT_REF_PREFIX}${taskId}`;
     const sha = await commitOf(repoDir, ref);
     if (!sha) return null;
     const head = await one(repoDir, ["rev-parse", `${sha}^1`]);
-    const branch = /^branch: (.+)$/m.exec(await out(repoDir, ["log", "-1", "--format=%B", sha]))?.[1];
-    return { ref, sha, head, branch: branch && branch !== "HEAD" ? branch : null };
+    const message = await out(repoDir, ["log", "-1", "--format=%B", sha]);
+    const branch = /^branch: (.+)$/m.exec(message)?.[1];
+    return { ref, sha, head, branch: branch && branch !== "HEAD" ? branch : null, ...(/^from: machine$/m.test(message) ? { machine: true } : {}) };
   }
 
   /** Lay a saved state over a fresh checkout of its HEAD. Rejects on failure. */

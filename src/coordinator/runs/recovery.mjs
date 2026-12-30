@@ -26,10 +26,17 @@ export function earlierConversation(messages) {
  * holds. A machine that is lost has nothing left to protect; any other result with no git report may have.
  */
 export function leftOnlyThere({ git, endCode }) {
+  if (git?.halfRestored) return false; // its machine is given up: the box has all of what was put there
+  // the box holds a whole save and the branch's commits. (With commits whose upload failed, only the save has them, and a restore
+  // puts files on the branch as the box has it: the round stays off the box.)
+  if (git?.kept?.sha && !git.kept.left && (git.delivered || (git.commits === 0 && git.headSha))) return false;
   if (git) return workLeftOn(git);
   if (endCode === "cancelled-before-start") return undefined;
   return endCode !== "machine-lost";
 }
+
+/** Did a result leave something in no commit, wherever it is now? The request's timeline says so also when the box holds it all. */
+export const endedUncommitted = ({ git }) => !!git && !git.halfRestored && workLeftOn(git);
 
 /**
  * Is everything the rounds before `job` made on the box's side of the branch? Read off the last one that said: a round on the box, or a

@@ -356,7 +356,7 @@ export function createBundles({ store, repoDir, git = createGitRunner({ defaultT
           const branch = named && !named.startsWith("-") && (await tryOut(q, "check-ref-format", `refs/heads/${named}`)) !== null ? named : "HEAD";
           const date = `@${Math.floor(now() / 1000)} +0000`;
           const env = { GIT_AUTHOR_NAME: "Manta", GIT_AUTHOR_EMAIL: "manta@localhost", GIT_AUTHOR_DATE: date, GIT_COMMITTER_NAME: "Manta", GIT_COMMITTER_EMAIL: "manta@localhost", GIT_COMMITTER_DATE: date };
-          const args = ["commit-tree", `${head}^{tree}`, "-p", parents[0], "-p", parents[1], "-m", `unsaved work of task ${jobId}\n\nbranch: ${branch}`];
+          const args = ["commit-tree", `${head}^{tree}`, "-p", parents[0], "-p", parents[1], "-m", `unsaved work of task ${jobId}\n\nbranch: ${branch}\nfrom: machine`];
           const sha = (await git(["-C", q, ...args], { env })).stdout.trim();
           await git(["-C", q, "update-ref", "refs/quarantine/kept", sha]);
           const old = await tryOut(repo, "rev-parse", "--verify", "--quiet", ref);

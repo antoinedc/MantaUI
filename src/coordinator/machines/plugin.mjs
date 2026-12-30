@@ -100,10 +100,16 @@ export function createPlugin({ core, store, gateway, config, provider, listWith,
       if (!state.data.machines[key]) return {};
       machines.worked(key);
       let timer;
-      const paused = machines.pause(key, { keep: workLeftOn(git), git }).then(
-        ({ note }) => (note ? { note } : {}),
-        (e) => (log("error", `run ${key}: its machine is not paused: ${e.message}`), {}),
-      );
+      // a half-restored folder is never usable again and holds only part of what the box has: the next round gets a fresh one
+      const paused = git?.halfRestored
+        ? machines.remove(key, { whateverIsOnIt: true }).then(
+            () => ({}),
+            (e) => (log("error", `run ${key}: its half-restored machine is not deleted yet: ${e.message}`), {}),
+          )
+        : machines.pause(key, { keep: workLeftOn(git), git }).then(
+            ({ note }) => (note ? { note } : {}),
+            (e) => (log("error", `run ${key}: its machine is not paused: ${e.message}`), {}),
+          );
       return Promise.race([paused, new Promise((resolve) => (timer = setTimeout(resolve, PAUSE_WAIT_MS, {})))]).finally(() => clearTimeout(timer));
     },
     /** → false when there is no running machine for that run. */

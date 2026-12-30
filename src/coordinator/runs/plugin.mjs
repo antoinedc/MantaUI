@@ -237,6 +237,8 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
     records,
     /** A machine of this set was made for the job and is still recorded. */
     holds: (job) => Object.values(records()).some((r) => jobOf(r.runKey) === job),
+    /** `ownPlugin.mjs` answers for the servers too. */
+    holder: (job) => (Object.values(records()).some((r) => jobOf(r.runKey) === job) ? "freestyle" : null),
     image: (projectId) => state().data.snapshots[projectId]?.current?.id,
     /** Project copies being made (or whose builder is not yet gone). */
     copies: () => Object.keys(state().data.builds).length,
@@ -305,7 +307,7 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
           await giveMachine(key, row, login);
           // its worker has said hello: one that can't run this is never offered it, so the launch is turned down here
           const { workerId } = records()[key];
-          if (!canRun(row.params, store.getWorker(workerId)?.knows)) throw new BadInput("unavailable", "its machine's version of Manta can't run this task");
+          if (!canRun(row.params, store.getWorker(workerId)?.knows, store.getRun(key).fresh === false)) throw new BadInput("unavailable", "its machine's version of Manta can't run this task");
         }
         return { fresh: store.getRun(key).fresh !== false };
       }),

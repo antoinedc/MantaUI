@@ -54,10 +54,10 @@ export const enrol = (port, code) =>
   });
 
 /** The worker's real core on `journal`, with no timers; `transmit` and `perform` are the machine's. */
-export const machineCore = ({ journal, workerId, transmit, perform }) =>
+export const machineCore = ({ journal, workerId, transmit, perform, knows }) =>
   createWorkerCore({
     journal, slots: 1, ulid: createUlid(),
-    identity: { protocol: 1, build: "1.0.0", workerId, kind: "freestyle-task", credMode: "edge", os: "linux", arch: "x64", opencode: { version: "2", records: "opencode-2.0" } },
+    identity: { protocol: 1, build: "1.0.0", ...(knows ? { knows } : {}), workerId, kind: "freestyle-task", credMode: "edge", os: "linux", arch: "x64", opencode: { version: "2", records: "opencode-2.0" } },
     setTimer: () => {}, clearTimer: () => {}, fatal: (e) => { throw e; },
     transmit, perform,
   });

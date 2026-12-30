@@ -3,8 +3,9 @@
 // beside them (`keep`, saveWork.mjs).
 //
 //   checkout({ jobId, attempt, workdir, signal }) → { path, baseSha, restored? }
-//       restored, only with `workdir.kept`: "applied" (the saved files are back, uncommitted) | "there" (the folder already had the branch: it
-//       is the truth) | "moved" (the branch is not at the saved HEAD) | "failed" (the commit did not come, or did not apply).
+//       restored, only with `workdir.kept`: "applied" (the saved files are back, uncommitted) | "there" (this folder applied or saved exactly
+//       that state before: it is the truth) | "moved" (the branch is not at the saved HEAD) | "failed" (the state did not come, did not apply,
+//       or is not one this folder had; a folder a round has worked in is never written over).
 //       An apply that can't be undone rejects ("half_restored"), then and on every later try; `keep` sends nothing of such a folder
 //   deliver({ jobId, attempt, path, branch, baseSha, signal? }) → { headSha, commits, delivered }     delivered:false = the upload failed
 //   stranded({ path, branch, baseSha }) → string[]                                          commits that are on no branch `deliver` sends
@@ -18,7 +19,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
-import { lstat, mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -145,13 +146,19 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
         return failed(`(${e?.cause?.code ?? e?.name})`, true);
       }
       if (!res.ok) return failed(`(HTTP ${res.status})`, !FINAL.includes(res.status));
-      // the box wrote its own commit of it: that is the one the result names
-      return { kept: { ...saved, sha: (await res.json()).sha } };
+      // the box wrote its own commit of it: that is the one the result names, and the one a later round here is offered
+      const { sha } = await res.json();
+      await writeFile(holdsFile(path), sha);
+      return { kept: { ...saved, sha } };
     });
   }
 
   const lines = async (dir, args) => (await git(dir, args)).split("\n").filter(Boolean);
   const detached = async (dir) => !(await git(dir, ["branch", "--show-current"]));
+
+  /** The saved state this folder's files last were: the one applied here, or the one the box confirmed for it. */
+  const holdsFile = (path) => join(path, ".git", "manta-saved");
+  const savedHere = (path) => readFile(holdsFile(path), "utf8").catch((e) => (e.code === "ENOENT" ? null : Promise.reject(e)));
 
   const halfRestored = () => failure("half_restored", "the saved files were only partly put back in this folder and could not be undone; the task was not started");
 
@@ -269,10 +276,13 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
     } else throw failure("rewritten", `branch ${branch} and the run's base have gone different ways; it is left as it is`);
     const done = { path: repo, baseSha };
     if (!kept) return done;
-    // a new machine has a repository from its image: it is the task's branch that says whether a round has worked here
-    if (tip) return { ...done, restored: "there" };
+    // a round that worked here left the task's branch: it says nothing about which files the folder holds
+    if (tip && (await savedHere(repo)) === kept.sha) return { ...done, restored: "there" };
     if ((await revParse(repo, "HEAD")) !== kept.head) return { ...done, restored: "moved" };
-    return { ...done, restored: (await revParse(repo, kept.sha)) ? await restore(kept.sha, signal) : "failed" };
+    if (tip || !(await revParse(repo, kept.sha))) return { ...done, restored: "failed" };
+    const restored = await restore(kept.sha, signal);
+    if (restored === "applied") await writeFile(holdsFile(repo), kept.sha);
+    return { ...done, restored };
   }
 
   async function deliver({ jobId, attempt, path, branch, baseSha, signal }) {
