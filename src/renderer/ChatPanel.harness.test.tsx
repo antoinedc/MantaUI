@@ -13,6 +13,7 @@ import { act } from "react";
 import { ChatPanel } from "./ChatPanel";
 import { TRANSCRIPT_TAIL_LIMIT } from "./hooks/useTranscriptState";
 import { useStore } from "./store";
+import { refreshAgentCatalog } from "./agentCatalog";
 import { refreshModelCatalog } from "./modelCatalog";
 import type { Attachment } from "./chatShared";
 import { resetPackageAgentsForTest } from "./packageAgents";
@@ -226,6 +227,35 @@ describe("ChatPanel render harness", () => {
     const calls = api.calls["opencodePrompt"] ?? [];
     expect(calls.length).toBe(1);
     expect(calls[0]?.[1]).toBe("build the login page");
+  });
+
+  it("sends the picked model and plan mode with the first prompt even when it leaves before the re-render (#1783)", async () => {
+    const { api } = installMockApi({
+      opencodeAgents: () => Promise.resolve([{ name: "plan", mode: "primary" }, { name: "build", mode: "primary" }]),
+      opencodeDefaultModel: () => Promise.resolve({ providerID: "anthropic", modelID: "claude-default" }),
+    });
+    resetStore();
+    await act(async () => refreshAgentCatalog());
+    const model = { providerID: "anthropic", modelID: "claude-picked" };
+    // The first zero-delay timer of the mount runs at once, before React has rendered the pick.
+    const realSetTimeout = globalThis.setTimeout;
+    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
+      if (ms === 0 && String(fn).includes("setAutoSubmitPrompt")) {
+        fn();
+        return 0;
+      }
+      return (realSetTimeout as (...a: unknown[]) => unknown)(fn, ms, ...rest);
+    }) as unknown as typeof setTimeout);
+    try {
+      h = mount(<ChatPanel {...PROPS} autoSubmit={{ text: "build the login page", model, plan: true }} />);
+    } finally {
+      spy.mockRestore();
+    }
+    await h.flush();
+    const calls = api.calls["opencodePrompt"] ?? [];
+    expect(calls.length).toBe(1);
+    expect(calls[0]?.[2]).toEqual(model);
+    expect(calls[0]?.[5]).toBe("plan");
   });
 
   it("keeps the auto-submitted prompt in the transcript when the initial fetch races it", async () => {
