@@ -62,7 +62,7 @@ describe("Freestyle's limits", () => {
     await leave(input("machines"));
     expect(set.mock.calls).toEqual([["dailyUsd", 20], ["maxMachines", 12]]);
     expect([input("usd").value, status("usd"), input("machines").value, status("machines")]).toEqual(["20", "Saved", "12", "Saved"]);
-    expect(h!.container.textContent).toContain("2 of 12 running");
+    expect(h!.container.textContent).toContain("2 of 12 tasks running");
   });
 
   it("Enter saves; leaving an unchanged field saves nothing", async () => {
