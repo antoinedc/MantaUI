@@ -37,11 +37,10 @@ export function createFetcher({ provider, store, tmpRoot, git = createGitRunner(
     const key = rec.runKey;
     const jobId = jobOf(key);
     const run = store.getRun(key);
-    const { localPath: dir, baseSha } = run?.params.workdir ?? {};
+    const { localPath: dir, baseSha, branch } = run?.params.workdir ?? {};
     if (!dir || !baseSha) return { done: false };
     const ref = `${KEPT_REF_PREFIX}${jobId}`;
-    const now = () => out(dir, "for-each-ref", "--format=%(objectname)", ref);
-    const had = await now();
+    const had = await out(dir, "for-each-ref", "--format=%(objectname)", ref);
     /** A later round of the task saved something: what is on this machine is older than that. */
     const laterSave = () => {
       for (let n = attemptOf(key) + 1; store.getRun(`${jobId}:${n}`); n++) if (store.getDelivered(`kept:${jobId}:${n}`)) return true;
@@ -49,22 +48,35 @@ export function createFetcher({ provider, store, tmpRoot, git = createGitRunner(
     };
     // also one saved on the box itself, after this task ended
     const newer = async () => had && had !== store.getDelivered(`kept:${key}`) && Number(await out(dir, "log", "-1", "--format=%ct", had)) * 1000 > rec.endedAt;
+    // commits the task's result said had not reached the box: accounted for only when the box, or what is saved now, holds them
+    const result = store.getResult(key)?.git;
+    const unsent = result?.commits > 0 && !result.delivered;
+    const holds = (...args) => git(["-C", dir, ...args]).then((r) => args[0] !== "for-each-ref" || Boolean(r.stdout.trim()), () => false);
+    const missing = async (sha) => {
+      const head = result?.headSha;
+      if (!unsent) return false;
+      if (!/^[0-9a-f]{40,64}$/.test(head ?? "")) return true;
+      return !(await holds("for-each-ref", "--count=1", "--contains", head, "--format=%(refname)")) && !(sha && (await holds("merge-base", "--is-ancestor", head, sha)));
+    };
     const files = Object.fromEntries(await Promise.all(Object.entries(SENT).map(async ([name, url]) => [name, await readFile(url)])));
 
     return provider.fetchWork(rec.vmId, {
       files,
-      input: { jobId, attempt: attemptOf(key), baseSha },
+      input: { jobId, attempt: attemptOf(key), baseSha, branch },
       limitMs,
       forMs,
       ageMs,
       signal,
       async receive(report, stream) {
         if (report.looked !== true) return { done: false };
-        if (report.nothing === true) return { done: true, commitsElsewhere: false };
-        if ((await now()) !== had || (await newer())) return { done: false };
-        const { sha } = await bundles.keep(jobId, run, stream, report.sha, () => stillMine() && !laterSave());
+        // (with its own branch gone, or commits it never sent out of sight, a workspace is not one with nothing left)
+        if (report.nothing === true) return report.noBranch || (await missing()) ? { done: false } : { done: true, commitsElsewhere: false };
+        if (await newer()) return { done: false };
+        // only over the state seen before the machine was started: one saved since stays the one follow-ups load
+        const { sha } = await bundles.keep(jobId, run, stream, report.sha, () => stillMine() && !laterSave(), undefined, undefined, had);
         // saved in part: what there is is on the box now, and the rest is still only on the machine
         if (report.left) return { done: false, left: Number.isInteger(report.left.count) && report.left.count > 0 ? report.left.count : 1 };
+        if (report.noBranch || (await missing(sha))) return { done: false };
         const [, head, index] = (await out(dir, "rev-list", "--parents", "-n", "1", sha)).split(" ");
         const [, , ...others] = (await out(dir, "rev-list", "--parents", "-n", "1", index)).split(" ");
         let commitsElsewhere = false;

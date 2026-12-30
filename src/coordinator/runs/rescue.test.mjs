@@ -278,3 +278,102 @@ test("while the account takes nothing, it waits and spends no try", LONG, async 
   await box.kill();
   await until(() => record(box).rescue?.done === "saved");
 });
+
+// ---- what must never end as "nothing left" ----
+
+const commitIn = (dir, name) => {
+  writeFileSync(join(dir, name), `${name}\n`);
+  run(dir, "add", name);
+  run(dir, "-c", "user.name=n", "-c", "user.email=e@x", "commit", "-qm", name);
+  return run(dir, "rev-parse", "HEAD");
+};
+const LIMIT = 7 * 24 * HOURS;
+const kept7 = (box) => record(box).keep === true && record(box).deleteAt > Date.now() + LIMIT - HOURS;
+
+test("a task branch that is gone is not a clean workspace: kept 7 days, never 'nothing left'", LONG, async (t) => {
+  const { box } = await ended(t, {
+    plant(dir) {
+      commitIn(dir, "draft.txt");
+      run(dir, "checkout", "-q", "-B", "other", "HEAD~1");
+      run(dir, "branch", "-q", "-D", "task/j1");
+    },
+  });
+  await tried(box, 1);
+  assert.deepEqual([record(box).rescue.done, kept7(box)], [undefined, true]);
+});
+
+test("a task branch that is gone, with a file left too: the file is saved and the machine still stays", LONG, async (t) => {
+  const { box } = await ended(t, {
+    plant(dir) {
+      run(dir, "checkout", "-q", "-B", "other");
+      run(dir, "branch", "-q", "-D", "task/j1");
+      writeFileSync(join(dir, "left.bin"), "x\n");
+    },
+  });
+  await tried(box, 1);
+  assert.equal(savedFile(box, "left.bin").toString(), "x\n");
+  assert.deepEqual([record(box).rescue.done, kept7(box)], [undefined, true]);
+});
+
+test("commits the result called undelivered and that the workspace no longer shows are not 'nothing left'", LONG, async (t) => {
+  const { box } = await ended(t, { git: { commits: 1, delivered: false, headSha: "d".repeat(40), uncommitted: { count: 0, paths: [] } }, plant: () => {} });
+  await tried(box, 1);
+  assert.deepEqual([record(box).rescue.done, kept7(box)], [undefined, true]);
+});
+
+test("an ordinary folder that was looked through and is clean ends as nothing left", LONG, async (t) => {
+  const { box } = await ended(t, { plant: () => {} });
+  await tried(box, 1);
+  assert.deepEqual([record(box).rescue.done, record(box).keep, saved(box)], ["saved", false, ""]);
+});
+
+test("commits of a side branch are saved", LONG, async (t) => {
+  let side;
+  const { box } = await ended(t, {
+    plant(dir) {
+      run(dir, "checkout", "-q", "-b", "side");
+      side = commitIn(dir, "side.txt");
+      run(dir, "checkout", "-q", "task/j1");
+    },
+  });
+  await tried(box, 1);
+  assert.equal(record(box).rescue.done, "saved");
+  assert.ok(run(box.repo, "rev-list", "--parents", "-n", "1", `${saved(box)}^2`).split(" ").includes(side));
+});
+
+// ---- a save made while this one was on its way stays the one follow-ups load ----
+
+for (const [what, before, during] of [
+  ["changed", true, "other"],
+  ["removed", true, ""],
+  ["newly created", false, "other"],
+  ["unchanged", true, null],
+]) {
+  test(`the saved state ${what} while the bundle is on its way`, LONG, async (t) => {
+    const { box } = await ended(t);
+    const ref = "refs/manta/kept/j1";
+    /** A saved state shaped as the box's own: parents HEAD and the index's commit. */
+    const state_ = (note) => {
+      const commitTree = (...parents) => run(box.repo, "-c", "user.name=n", "-c", "user.email=e@x", "commit-tree", `${box.baseSha}^{tree}`, ...parents.flatMap((p) => ["-p", p]), "-m", note);
+      return commitTree(box.baseSha, commitTree(box.baseSha));
+    };
+    const [older, other] = [state_("older"), state_("other")];
+    // (dated before the task ended, as an earlier round's is)
+    if (before) run(box.repo, "update-ref", ref, older);
+    const data = state(box);
+    Object.values(data.machines)[0].endedAt = Date.now() + HOURS;
+    writeFileSync(stateFile(box), JSON.stringify(data));
+    await box.kill();
+    box.control({ hold: "stream" });
+    await box.sweep();
+    await until(() => box.machineLog().some((l) => l.op === "held"));
+    if (during === "other") run(box.repo, "update-ref", ref, other);
+    else if (during === "") run(box.repo, "update-ref", "-d", ref);
+    box.control({});
+    await until(() => record(box).rescue?.tries === 1 && !record(box).fetching);
+    await paused(box);
+    if (during === null) assert.equal(savedFile(box, "left.bin").length, 6);
+    else assert.equal(saved(box), during === "" ? "" : other);
+    assert.equal(record(box).rescue.done, during === null ? "saved" : undefined);
+  });
+}

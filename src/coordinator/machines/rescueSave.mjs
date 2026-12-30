@@ -1,7 +1,8 @@
 // What the box runs on a paused machine it started again (`rescue.mjs`), as the worker's user: the worker's own saving step (`keep` of
 // src/worker/git.mjs) for a machine whose worker is off, whatever release it was made by. It is sent to the machine with `saveWork.mjs`
-// and imports only Node's own modules. Standard input: { saver, repo, copy, out, jobId, attempt, baseSha }. Standard output: one line,
-// { looked: false } | { looked: true, nothing: true } | { looked: true, sha, left? }, with the bundle of the saved state at `out`.
+// and imports only Node's own modules. Standard input: { saver, repo, copy, out, jobId, attempt, baseSha, branch }. Standard output: one line,
+// { looked: false } | { looked: true, nothing: true, noBranch? } | { looked: true, sha, left?, noBranch? }, with the bundle of the saved
+// state at `out`. `noBranch`: the task's own branch is gone, so what it held is not accounted for.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -10,7 +11,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
-const { saver, repo, copy, out, jobId, attempt, baseSha } = JSON.parse(readFileSync(0, "utf8"));
+const { saver, repo, copy, out, jobId, attempt, baseSha, branch } = JSON.parse(readFileSync(0, "utf8"));
 const { KEPT_REF_PREFIX, createSaveWork } = await import(pathToFileURL(saver).href);
 const SAFE = ["core.hooksPath=/dev/null", "core.fsmonitor=false", "submodule.recurse=false", "filter.lfs.smudge=", "filter.lfs.process=", "filter.lfs.required=false"].flatMap((c) => ["-c", c]);
 const exec = (args, { env, timeoutMs } = {}) =>
@@ -28,11 +29,12 @@ async function look() {
     const sha = await commit(rev);
     if (sha) onBox.push(sha);
   }
+  const noBranch = (await commit(`refs/heads/${branch}`)) ? {} : { noBranch: true };
   const fetched = existsSync(copy) ? (await git(copy, "for-each-ref", "--format=%(objectname)", "refs/heads")).split("\n").filter(Boolean) : [];
   const saved = await createSaveWork({ git: exec, addTimeoutMs: 8 * 60_000 }).saveAnyway({ worktree: repo, taskId: jobId, savedAt: Date.now(), base: baseSha, have: [...onBox, ...fetched] });
-  if (!saved) return say({ looked: true, nothing: true });
+  if (!saved) return say({ looked: true, nothing: true, ...noBranch });
   await git(repo, "bundle", "create", out, `${KEPT_REF_PREFIX}${jobId}`, ...onBox.map((sha) => `^${sha}`));
-  say({ looked: true, sha: saved.sha, ...(saved.left ? { left: { count: saved.left.count } } : {}) });
+  say({ looked: true, sha: saved.sha, ...(saved.left ? { left: { count: saved.left.count } } : {}), ...noBranch });
 }
 
 await look();

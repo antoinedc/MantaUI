@@ -3,6 +3,7 @@
 // `machines.log` for the test, which plays the machines. The script a fetch runs on a machine runs here, as sent, with this computer's
 // Git on the folder `sandbox/<vmId>`, which stands for that machine's project.
 import { execFileSync } from "node:child_process";
+import { Readable } from "node:stream";
 import { appendFileSync, createReadStream, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { createFakeFreestyle } from "../machines/fakeFreestyle.mjs";
@@ -32,6 +33,13 @@ export function createPlugin(deps) {
     renameSync(`${account}.tmp`, account);
   };
 
+  /** A file of a machine on its way; `hold: "stream"` stops it once the box has begun to read. */
+  async function* sent(file) {
+    if (read(control, {}).hold === "stream") note({ op: "held", name: "stream" });
+    while (read(control, {}).hold === "stream") await new Promise((r) => setTimeout(r, 20));
+    yield* createReadStream(file);
+  }
+
   const client = {};
   for (const [name, op] of Object.entries(fake.client)) {
     client[name] = async (...args) => {
@@ -49,14 +57,14 @@ export function createPlugin(deps) {
       if (made || name === "snapshotVm") saved.made += 1; // both take the fake's next number
       const fetches = name === "exec" && /node \S+rescueSave\.mjs$/.test(args[1]);
       let value;
-      if (name === "readFile") value = createReadStream(join(dir, "uploads", args[0], basename(args[1])));
+      if (name === "readFile") value = Readable.from(sent(join(dir, "uploads", args[0], basename(args[1]))));
       else value = await op(...args);
       if (fetches) {
-        const sent = join(dir, "uploads", args[0]);
+        const at = join(dir, "uploads", args[0]);
         const input = JSON.parse(args[2].stdin);
         const folder = join(dir, "sandbox", args[0]);
         note({ op: "fetch", vmId: args[0] });
-        value = execFileSync(process.execPath, [join(sent, "rescueSave.mjs")], { input: JSON.stringify({ ...input, saver: join(sent, "saveWork.mjs"), repo: folder, copy: `${folder}.git`, out: join(sent, "kept.bundle") }), encoding: "utf8" }).trim();
+        value = execFileSync(process.execPath, [join(at, "rescueSave.mjs")], { input: JSON.stringify({ ...input, saver: join(at, "saveWork.mjs"), repo: folder, copy: `${folder}.git`, out: join(at, "kept.bundle") }), encoding: "utf8" }).trim();
       }
       // what an image's builder is sent lies in files (it can be 100 MB and more), and the newest image's in `image/`
       if (name === "writeFile") {
