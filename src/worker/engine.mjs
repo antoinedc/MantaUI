@@ -443,6 +443,7 @@ export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_00
       step:
         assistant && complete && t
           ? {
+              at: record.time?.created,
               model: record.model ? `${record.model.providerID}/${record.model.id}` : "unknown",
               tokens: { input: t.input ?? 0, output: t.output ?? 0, reasoning: t.reasoning ?? 0, cacheRead: t.cache?.read ?? 0, cacheWrite: t.cache?.write ?? 0 },
               usd: typeof record.cost === "number" ? record.cost : null,

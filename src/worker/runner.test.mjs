@@ -1,7 +1,7 @@
 // The runner's branches the real engine can't easily be made to take (runner.e2e.mjs covers it on the real one): the real worker and
 // coordinator cores and real git, with a fake engine and a moved clock.
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -791,6 +791,58 @@ describe("an install that fails at a task's start", () => {
   it("is not said when the install worked", async () => {
     await running("pkg", { setup: "true" });
     expect(engine.prompts[0].text.includes("Note from Manta")).toBe(false);
+  });
+});
+
+describe("usage over the rounds of one conversation", () => {
+  const nextRound = async (id) => {
+    stack.results.clear();
+    stack.submit(id, "go on", { attempt: 2 });
+    await stack.until(() => engine.sessions.get(SID(id)).active, 10_000, "round two");
+  };
+  const booked = () => stack.store.usage().map((u) => [u.attempt, u.model]);
+
+  it("books each step once, on its own round, also over a daemon restart", async () => {
+    await running("again");
+    engine.reply(SID("again"), "round one");
+    await stack.result("again", 10_000);
+    await nextRound("again");
+    stack.killDaemon();
+    await stack.startDaemon();
+    engine.reply(SID("again"), "round two", "succeeded", { model: { providerID: "p", id: "other" } });
+    await stack.result("again", 10_000);
+    expect(booked()).toEqual([[1, "p/m"], [2, "p/other"]]);
+  });
+
+  it("counts once, in the later round, a step the earlier one could not send", async () => {
+    await running("unsent");
+    const { records } = engine;
+    engine.records = async () => {
+      throw new Error("the history can't be read");
+    };
+    engine.reply(SID("unsent"), "round one");
+    stack.coordinator.command("unsent:1", "stop");
+    await stack.result("unsent", 10_000);
+    expect(booked()).toEqual([]);
+    engine.records = records;
+    await nextRound("unsent");
+    engine.reply(SID("unsent"), "round two", "succeeded", { model: { providerID: "p", id: "other" } });
+    await stack.result("unsent", 10_000);
+    expect(booked()).toEqual([[2, "p/m"], [2, "p/other"]]);
+  });
+
+  it("does not book again what a round of an older worker ran, which kept no list of what it sent", async () => {
+    await running("old");
+    engine.reply(SID("old"), "round one");
+    await stack.result("old", 10_000);
+    stack.killDaemon();
+    rmSync(join(root, "runner", "usage"), { recursive: true, force: true });
+    await stack.startDaemon();
+    stack.advance(1000); // the next round begins later than the step ran
+    await nextRound("old");
+    engine.reply(SID("old"), "round two", "succeeded", { model: { providerID: "p", id: "other" } });
+    await stack.result("old", 10_000);
+    expect(booked()).toEqual([[1, "p/m"], [2, "p/other"]]);
   });
 });
 
