@@ -555,7 +555,8 @@
 }
 @container wm-sandbox (min-width: 601px) {
   :root .wm-sandbox-body[data-two] {
-    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+    /* the cost table never wraps: its column is at least as wide as it, so the gap to the task list stays */
+    grid-template-columns: minmax(max-content, 5fr) minmax(0, 6fr);
   }
 }
 @container wm-sandbox (max-width: 600px) {
