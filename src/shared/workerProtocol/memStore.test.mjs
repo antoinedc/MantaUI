@@ -63,5 +63,9 @@ test("workLeftOn: files in no commit are not left on the machine once the box ho
     ["a commit on a detached HEAD", { uncommitted: { count: 1, paths: ["1 commit on a detached HEAD"] } }],
     ["nobody could look", { uncommitted: undefined }],
     ["the task's branch could not be read", { delivered: false, commits: 0, headSha: null }],
+    ["left out by the saver, the box took no save", { kept: undefined, left, uncommitted: { count: 0, paths: [] } }],
+    ["a branch that can't be read, nothing else seen", { branch: "task/j1", delivered: false, commits: 0, headSha: null, kept: undefined, uncommitted: { count: 0, paths: [] } }],
   ]) assert.equal(workLeftOn({ ...git, ...over }), true, why);
+  // a launch that failed before there was any code, and a run cancelled before it started
+  assert.equal(workLeftOn({ branch: null, baseSha: null, headSha: null, delivered: false, commits: 0, uncommitted: { count: 0, paths: [] } }), false);
 });

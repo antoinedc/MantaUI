@@ -282,18 +282,33 @@ function onCmd(s, fx, ev) {
 /** A line of `git.uncommitted.paths` that counts the commits of another branch (`stranded` in the worker's git.mjs), not a file. */
 export const isStranded = (path) => /^\d+ commits? on (branch |a detached HEAD$)/.test(path);
 
+/** What the saver found it can't save (files, submodules), whether or not the box then took the save (an older worker says it in `kept`). */
+export const leftOut = (git) => git?.kept?.left ?? git?.left;
+
+/** `git.uncommitted` with each path once (`git rm --cached` lists one twice) and the commits of other branches apart from the files. */
+export function uncommittedFiles(git) {
+  const paths = git?.uncommitted?.paths ?? [];
+  const once = [...new Set(paths)];
+  const stranded = once.filter(isStranded);
+  return { count: (git?.uncommitted?.count ?? 0) - (paths.length - once.length) - stranded.length, files: once.filter((p) => !isStranded(p)), stranded };
+}
+
 /**
  * Does the box hold every file the task left in no commit? A `git.kept` is one the box confirmed (the gateway drops any other claim),
- * whole when nothing is in `left`. Not when commits of other branches are in no delivery, or the task's branch could not be read.
+ * whole when nothing was left out. Not when commits of other branches are in no delivery, or the task's branch could not be read.
  */
-const filesSaved = (git) => Boolean(git.kept?.sha && !git.kept.left && git.uncommitted && (git.delivered || git.headSha) && !git.uncommitted.paths?.some(isStranded));
+const filesSaved = (git) => Boolean(git.kept?.sha && !leftOut(git) && git.uncommitted && (git.delivered || git.headSha) && !git.uncommitted.paths?.some(isStranded));
+
+/** The folder was opened on the task's branch, and at the end that branch could not be read: what was on it is not known. */
+export const branchUnread = (git) => Boolean(git.branch && !git.delivered && !git.headSha);
 
 /**
  * Is there work on the machine that exists nowhere else? Commits the coordinator doesn't have (also when a save carries them: nothing can
  * start from those yet), files the box has no save of, or nobody could look. Such a machine is kept, never deleted with the others, and
  * nothing is ever committed for the agent (D16).
  */
-export const workLeftOn = (git) => !git || (git.commits > 0 && !git.delivered) || Boolean(git.kept?.left) || (git.uncommitted?.count !== 0 && !filesSaved(git));
+export const workLeftOn = (git) =>
+  !git || (git.commits > 0 && !git.delivered) || branchUnread(git) || Boolean(leftOut(git)) || (git.uncommitted?.count !== 0 && !filesSaved(git));
 
 function onTimer(s, fx, ev) {
   if (!s.timers.includes(ev.name)) return; // stale timer, already cleared

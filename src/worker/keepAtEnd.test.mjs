@@ -2,12 +2,12 @@
 // is what the box holds (spec 2026-12-29-save-leftovers-from-machines). The engine and the link are doubles.
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createBundles } from "../coordinator/workers/bundles.mjs";
-import { HEAD_HEADER } from "../shared/workerProtocol/index.mjs";
+import { HEAD_HEADER, workLeftOn } from "../shared/workerProtocol/index.mjs";
 import { createGit } from "./git.mjs";
 import { createRunner } from "./runner.mjs";
 import { commit, git, makeRemote } from "./testServer.mjs";
@@ -19,10 +19,11 @@ const REF = "refs/manta/kept/j";
  * One task from its preparation to its result. `work(repo, box)` is what the agent does; `box(repo)` sets the server's project up first;
  * `refuseKept`: the status the box answers a saved state with. → { result, box, repo, keeps }
  */
-async function task(t, { work = () => {}, before = () => {}, refuseKept } = {}) {
+async function task(t, { work = () => {}, before = () => {}, refuseKept, saverBreaks, noCode, setUp = () => {} } = {}) {
   const root = await mkdtemp(join(tmpdir(), "manta-keep-end-"));
   const box = makeRemote(join(root, "box"));
   box.commit("two.txt", "2\n");
+  setUp({ box });
   const repo = join(root, "machine", "repo");
   const heads = new Map();
   const store = { tx: (fn) => fn(), getDelivered: (k) => heads.get(k) ?? null, putDelivered: (k, h) => void heads.set(k, h) };
@@ -39,6 +40,7 @@ async function task(t, { work = () => {}, before = () => {}, refuseKept } = {}) 
         return Response.json(await bundles.keep("j", run, init.body, init.headers[HEAD_HEADER], () => true));
       }
       if (init.method === "PUT") return Response.json(await bundles.receive(run, init.body, init.headers[HEAD_HEADER], () => true));
+      if (noCode) return Response.json({ error: "no" }, { status: 500 });
       let body = null;
       const sent = await bundles.base(run, (url.searchParams.get("have") ?? "").split(",").filter(Boolean), async (stream) => {
         body = Buffer.concat(await stream.toArray());
@@ -49,6 +51,7 @@ async function task(t, { work = () => {}, before = () => {}, refuseKept } = {}) 
     }
   };
   const machine = createGit({ repo, api, tmp: join(root, "tmp") });
+  if (saverBreaks) machine.keep = async () => Promise.reject(new Error("the folder can't be read"));
   before({ box, repo });
 
   let status = "preparing";
@@ -131,6 +134,73 @@ test("a clean folder names no saved state and sends none", async (t) => {
   const done = await task(t);
   assert.equal("kept" in done.result.git, false);
   assert.equal(done.keeps(), 0);
+  assert.equal(workLeftOn(done.result.git), false);
+});
+
+test("the task's branch deleted and nothing else to see: what was on it is not known, so the machine is kept", async (t) => {
+  const done = await task(t, {
+    work: (repo) => {
+      git(repo, "checkout", "-q", "--detach");
+      git(repo, "branch", "-D", BRANCH);
+    },
+  });
+  assert.equal(done.result.git.uncommitted.count, 0);
+  assert.equal(workLeftOn(done.result.git), true);
+});
+
+test("a reused folder that can't be opened, and whose save fails: not known to be empty, so the machine is kept", async (t) => {
+  const done = await task(t, {
+    refuseKept: 409,
+    before: ({ box, repo }) => {
+      // an earlier round left the branch behind the run's base and, in the way of bringing it up, a file of its own
+      git(box.dir, "clone", "-q", box.dir, repo);
+      git(repo, "checkout", "-q", "-b", BRANCH, "HEAD~1");
+      writeFileSync(join(repo, "two.txt"), "the only copy\n");
+    },
+  });
+  assert.equal(done.result.git.branch, null, "it was not opened");
+  assert.equal("uncommitted" in done.result.git, false);
+  assert.equal(workLeftOn(done.result.git), true);
+});
+
+test("a new folder whose code never came: nothing was left, and the short time applies as before", async (t) => {
+  const done = await task(t, { noCode: true });
+  assert.deepEqual(done.result.git.uncommitted, { count: 0, paths: [] });
+  assert.equal(workLeftOn(done.result.git), false);
+});
+
+/** The project gets a submodule that no checkout here fills: git's status says nothing of what is put in its folder. */
+function withSubmodule({ box }) {
+  writeFileSync(join(box.dir, ".gitmodules"), '[submodule "sub"]\n\tpath = sub\n\turl = https://example.invalid/sub.git\n');
+  git(box.dir, "update-index", "--add", "--cacheinfo", `160000,${box.head()},sub`);
+  git(box.dir, "add", ".gitmodules");
+  git(box.dir, "commit", "-qm", "a submodule");
+}
+const draftInSubmodule = (repo) => {
+  mkdirSync(join(repo, "sub"), { recursive: true });
+  writeFileSync(join(repo, "sub", "draft.txt"), "draft\n");
+};
+const SUB = { count: 1, files: [{ path: "sub", bytes: 0 }] };
+
+for (const status of [undefined, 409, 500]) {
+  test(`a draft that a clean status hides is reported as left out, ${status ? `also when the box takes no save (${status})` : "with the save"}`, async (t) => {
+    const done = await task(t, { setUp: withSubmodule, work: draftInSubmodule, refuseKept: status });
+    assert.equal(done.result.git.uncommitted.count, 0);
+    assert.deepEqual(done.result.git.left, SUB);
+    assert.equal("kept" in done.result.git, !status);
+    assert.equal(workLeftOn(done.result.git), true);
+  });
+}
+
+test("the folder can't be looked through for a save: a clean status is not taken for nothing left", async (t) => {
+  const done = await task(t, { saverBreaks: true });
+  assert.equal("uncommitted" in done.result.git, false);
+  assert.equal(workLeftOn(done.result.git), true);
+});
+
+test("a path the status lists twice is one file", async (t) => {
+  const done = await task(t, { work: (repo) => git(repo, "rm", "-q", "--cached", "two.txt") });
+  assert.deepEqual(done.result.git.uncommitted, { count: 1, paths: ["two.txt"] });
 });
 
 for (const status of [404, 409, 413, 429]) {

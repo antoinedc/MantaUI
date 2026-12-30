@@ -283,13 +283,13 @@ test("uncommitted files: one line for the lead with the files and until when the
   const w = world();
   const job = await start(w);
   const git = { ...result().git, uncommitted: { count: 2, paths: ["notes.txt", "x.js"] } };
-  await report(w, job, { git, note: "Not everything is saved: 2 files. Its machine is kept paused until 2027-01-01, then deleted." });
-  assert.ok(texts(w)[0].includes("\nNot everything is saved: 2 files. Its machine is kept paused until 2027-01-01, then deleted.\n"));
+  await report(w, job, { git, note: "Not everything is saved: 2 files. Its workspace is kept paused until 2027-01-01, then deleted." });
+  assert.ok(texts(w)[0].includes("\nNot everything is saved: 2 files. Its workspace is kept paused until 2027-01-01, then deleted.\n"));
 
   const w2 = world();
   const other = await start(w2);
   await report(w2, other, { git, keptUntil: Date.parse("2027-01-02T10:00:00Z") });
-  assert.ok(texts(w2)[0].includes("\n2 files are in no commit (notes.txt, x.js). Not saved; its machine is kept until 2027-01-02.\n"));
+  assert.ok(texts(w2)[0].includes("\n2 files are in no commit (notes.txt, x.js). Not saved; its workspace is kept until 2027-01-02.\n"));
 });
 
 // ---- what the lead is told about files in no commit ----
@@ -307,7 +307,7 @@ async function saidOfFiles(over, extra = {}, head = HEAD) {
 const inNoCommit = (...paths) => ({ uncommitted: { count: paths.length, paths } });
 const whole = { kept: { sha: "c".repeat(40) } };
 const KEPT_UNTIL = Date.parse("2027-01-05T10:00:00Z");
-const machineNote = { note: "Not everything this task made is saved: x. Its machine is kept paused until 2027-01-05, then deleted.", keptUntil: KEPT_UNTIL };
+const machineNote = { note: "Not everything this task made is saved: x. Its workspace is kept paused until 2027-01-05, then deleted.", keptUntil: KEPT_UNTIL };
 const IGNORED = "Files git ignores are not saved.";
 
 test("a whole save: the files, until when the box has them, and that a follow-up starts with them", async () => {
@@ -322,41 +322,41 @@ test("a whole save: the files, until when the box has them, and that a follow-up
     `What it left uncommitted is saved on the box until 2027-01-28; a follow-up starts with it. ${IGNORED} Note: lib: its files are saved, its own commit history is not.`,
     "a folder is one name for many files: no number",
   );
-  assert.equal(await saidOfFiles({ ...inNoCommit("a", "b"), ...whole }, {}, LATER), `All 2 files it left are saved on the box until 2027-01-28. ${IGNORED}`, "saved over another commit than the branch's: no follow-up is promised");
+  assert.equal(await saidOfFiles({ ...inNoCommit("a", "b"), ...whole }, {}, LATER), `Saved on the box at \`${"c".repeat(40)}\` until 2027-01-28. The task's branch differs, so a follow-up may start without these files. ${IGNORED}`, "saved over another commit than the branch's");
 });
 
 test("a save in part: how many are saved, what is not, and until when the machine is kept", async () => {
   const left = { count: 2, files: [{ path: "dump.bin", bytes: 640 * 1024 * 1024 }, { path: "b.iso", bytes: 2048 }] };
   assert.equal(
     await saidOfFiles({ ...inNoCommit("a", "b", "c", "dump.bin", "b.iso"), kept: { ...whole.kept, left } }, machineNote),
-    `3 of 5 files are saved on the box until 2027-01-28. Not saved: dump.bin (640 MB), b.iso (2 KB); its machine is kept until 2027-01-05. ${IGNORED}`,
+    `3 of 5 files are saved on the box until 2027-01-28. Not saved: dump.bin (640 MB), b.iso (2 KB); its workspace is kept until 2027-01-05. ${IGNORED}`,
   );
   const many = { count: 25, files: Array.from({ length: 20 }, (_, i) => ({ path: `big${i}`, bytes: 1 << 20 })) };
   assert.equal(
     await saidOfFiles({ uncommitted: { count: 30, paths: Array.from({ length: 30 }, (_, i) => `big${i}`) }, kept: { ...whole.kept, left: many } }, machineNote),
-    `Part of what it left is saved on the box until 2027-01-28. Not saved: big0 (1 MB), big1 (1 MB), big2 (1 MB), big3 (1 MB), big4 (1 MB) and 20 more; its machine is kept until 2027-01-05. ${IGNORED}`,
+    `Part of what it left is saved on the box until 2027-01-28. Not saved: big0 (1 MB), big1 (1 MB), big2 (1 MB), big3 (1 MB), big4 (1 MB) and 20 more; its workspace is kept until 2027-01-05. ${IGNORED}`,
   );
   assert.equal(
     await saidOfFiles({ ...inNoCommit("sub"), kept: { ...whole.kept, left: { count: 1, files: [{ path: "sub", bytes: 0 }] } } }, machineNote),
-    "Not saved: sub; its machine is kept until 2027-01-05.",
+    "Not saved: sub; its workspace is kept until 2027-01-05.",
     "nothing of the files was saved: nothing says it was",
   );
 });
 
 test("nothing saved (also: a worker that saves nothing): the files by name and until when the machine is kept, never a retry", async () => {
-  assert.equal(await saidOfFiles(inNoCommit("a", "b"), machineNote), "2 files are in no commit (a, b). Not saved; its machine is kept until 2027-01-05.");
-  assert.equal(await saidOfFiles(inNoCommit("a"), machineNote), "1 file is in no commit (a). Not saved; its machine is kept until 2027-01-05.");
-  assert.equal(await saidOfFiles(inNoCommit("a")), "1 file is in no commit (a). Not saved; the task's machine may be kept, but until when is not known.");
+  assert.equal(await saidOfFiles(inNoCommit("a", "b"), machineNote), "2 files are in no commit (a, b). Not saved; its workspace is kept until 2027-01-05.");
+  assert.equal(await saidOfFiles(inNoCommit("a"), machineNote), "1 file is in no commit (a). Not saved; its workspace is kept until 2027-01-05.");
+  assert.equal(await saidOfFiles(inNoCommit("a")), "1 file is in no commit (a). Not saved; the task's workspace may be kept, but until when is not known.");
 });
 
 test("commits that did not arrive, or sit on another branch, are said beside the saved files", async () => {
   assert.equal(
     await saidOfFiles({ ...inNoCommit("a"), ...whole, delivered: false }, machineNote),
-    `The file it left is saved on the box until 2027-01-28. Its commits could not be sent back. Its machine is kept until 2027-01-05. ${IGNORED}`,
+    `Saved on the box at \`${"c".repeat(40)}\` until 2027-01-28. The task's branch differs, so a follow-up may start without these files. Its commits could not be sent back. Its workspace is kept until 2027-01-05. ${IGNORED}`,
   );
   assert.equal(
     await saidOfFiles({ ...inNoCommit("2 commits on branch scratch", "a"), ...whole }, machineNote),
-    `The file it left is saved on the box until 2027-01-28; a follow-up starts with it. Not on the task's branch: 2 commits on branch scratch. Its machine is kept until 2027-01-05. ${IGNORED}`,
+    `The file it left is saved on the box until 2027-01-28; a follow-up starts with it. Not on the task's branch: 2 commits on branch scratch. Its workspace is kept until 2027-01-05. ${IGNORED}`,
   );
 });
 
@@ -367,6 +367,41 @@ test("another warning about the run stays beside the sentence, and a read-only t
   const job = await start(w, { isolation: "none", branch: null });
   await report(w, job, { git: { ...result().git, ...inNoCommit("a"), ...whole } });
   assert.equal(w.job(job.id).place.note, undefined);
+});
+
+test("the agent ended on another branch: where the files are, and that a follow-up may start without them", async (t) => {
+  const s = await realSaved();
+  t.after(s.done);
+  const { git, w, job } = s;
+  let delivered;
+  const sha = await s.machineRound(
+    (dir) => {
+      writeFileSync(join(dir, "a.txt"), "delivered\n");
+      git(dir, "commit", "-qam", "delivered");
+      delivered = git(dir, "rev-parse", "HEAD");
+      git(dir, "checkout", "-q", "-b", "other", s.base);
+      writeFileSync(join(dir, "a.txt"), "draft\n");
+    },
+    () => ({ headSha: delivered, commits: 1, uncommitted: { count: 1, paths: ["a.txt"] } }),
+  );
+  const until = new Date(Number(git(s.repo, "log", "-1", "--format=%ct", sha)) * 1000 + 30 * 86_400_000).toISOString().slice(0, 10);
+  assert.equal(w.job(job.id).place.note, `Saved on the box at \`${sha}\` until ${until}. The task's branch differs, so a follow-up may start without these files. ${IGNORED}`);
+});
+
+test("what a clean status hides: never said to be saved unless something surely is", async () => {
+  const left = { count: 1, files: [{ path: "sub", bytes: 0 }] };
+  const only = "Not saved: sub; its workspace is kept until 2027-01-05.";
+  assert.equal(await saidOfFiles({ ...inNoCommit(), ...whole, left }, machineNote), only, "with a save the box took");
+  assert.equal(await saidOfFiles({ ...inNoCommit(), left }, machineNote), only, "without one");
+  assert.equal(await saidOfFiles({ ...inNoCommit("a"), left }, machineNote), "1 file is in no commit (a). Not saved: these and sub; its workspace is kept until 2027-01-05.");
+  assert.equal(
+    await saidOfFiles({ ...inNoCommit("a"), ...whole, left }, machineNote),
+    `Part of what it left is saved on the box until 2027-01-28. Not saved: sub; its workspace is kept until 2027-01-05. ${IGNORED}`,
+  );
+});
+
+test("a path listed twice is counted once (a worker that sends it so)", async () => {
+  assert.equal(await saidOfFiles(inNoCommit("a.txt", "a.txt"), machineNote), "1 file is in no commit (a.txt). Not saved; its workspace is kept until 2027-01-05.");
 });
 
 test("what was not sent to the machine is in the task's result", async () => {
@@ -1059,7 +1094,7 @@ async function realSaved() {
   const branch = `fix-the-bug-${job.id}`;
   const ref = `refs/manta/kept/${job.id}`;
   /** The first round: on a machine that leaves what `mess` does, no commit delivered; its save is taken in by the box's own code. */
-  async function machineRound(mess) {
+  async function machineRound(mess, over = () => ({})) {
     const machine = join(root, "machine");
     git(root, "clone", "-q", repo, machine);
     mess(machine);
@@ -1069,7 +1104,7 @@ async function realSaved() {
     git(machine, "bundle", "create", "-q", bundle, ref, `^${base}`);
     const bundles = createBundles({ store: { tx: (fn) => fn(), getDelivered: () => null, putDelivered: () => {} }, repoDir: () => repo, tmpRoot: () => join(root, "tmp") });
     const { sha } = await bundles.keep(job.id, { key: `${job.id}:1`, params: { workdir: { localPath: repo, branch, baseSha: base } } }, createReadStream(bundle), state.sha, () => true);
-    await report(w, job, { git: { branch, baseSha: base, headSha: base, delivered: true, commits: 0, uncommitted: { count: 1, paths: ["draft.txt"] }, kept: { sha } } });
+    await report(w, job, { git: { branch, baseSha: base, headSha: base, delivered: true, commits: 0, uncommitted: { count: 1, paths: ["draft.txt"] }, kept: { sha }, ...over(machine) } });
     return sha;
   }
   return { w, job, repo, base, branch, ref, git, machineRound, done: () => rm(root, { recursive: true, force: true }) };

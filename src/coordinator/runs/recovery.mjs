@@ -4,7 +4,7 @@ import { condenseTranscript } from "../../server/handoff/condense.mjs";
 import { parseWorktrees } from "../../server/local.mjs";
 import { canonicalPath } from "../../server/worktreeLock.mjs";
 import { offBox } from "../../shared/jobPlace.mjs";
-import { workLeftOn } from "../../shared/workerProtocol/runReducer.mjs";
+import { leftOut, workLeftOn } from "../../shared/workerProtocol/runReducer.mjs";
 
 const SUMMARY_TOKENS = 12_000;
 
@@ -29,7 +29,7 @@ export function leftOnlyThere({ git, endCode }) {
   if (git?.halfRestored) return false; // its machine is given up: the box has all of what was put there
   // the box holds a whole save and the branch's commits. (With commits whose upload failed, only the save has them, and a restore
   // puts files on the branch as the box has it: the round stays off the box.)
-  if (git?.kept?.sha && !git.kept.left && (git.delivered || (git.commits === 0 && git.headSha))) return false;
+  if (git?.kept?.sha && !leftOut(git) && (git.delivered || (git.commits === 0 && git.headSha))) return false;
   if (git) return workLeftOn(git);
   if (endCode === "cancelled-before-start") return undefined;
   return endCode !== "machine-lost";

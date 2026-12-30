@@ -76,13 +76,14 @@ const ids = { jobId: str, attempt: pint, epoch: pint };
 // a worker has no forge login; publishing stays the coordinator's (R1 D8).
 // `uncommitted`: files changed or new (not ignored) and not in a commit; `paths` names the first ones. Left out = nobody could look.
 // `kept`: the box holds what was in no delivered commit (HTTP.kept answered 200), as its commit `sha`. `left`: files still only on the
-// machine, so the save is not whole; `setAside`: files that can be made again; `notes`: what to say about how it was saved.
-const keptShape = shape({ sha: str }, { left: shape({ count: int, files: arrOf(shape({ path: str }, { bytes: int })) }), setAside: arrOf(str), notes: arrOf(str) });
+// machine, so the save is not whole (also as `git.left`, which says it when the box took no save); `setAside`: files that can be made again; `notes`: what to say about how it was saved.
+const keptLeft = shape({ count: int, files: arrOf(shape({ path: str }, { bytes: int })) });
+const keptShape = shape({ sha: str }, { left: keptLeft, setAside: arrOf(str), notes: arrOf(str) });
 const gitShape = shape(
   { branch: nstr, baseSha: nstr, headSha: nstr, delivered: bool, commits: int },
   // restored: what became of the saved work the run was offered (`workdir.kept`), as `checkout` says it. halfRestored: it was only partly
   // put back and could not be undone, so the folder is not to be used again
-  { uncommitted: shape({ count: int, paths: arrOf(str) }), kept: keptShape, restored: oneOf("applied", "there", "moved", "failed"), halfRestored: bool },
+  { uncommitted: shape({ count: int, paths: arrOf(str) }), kept: keptShape, left: keptLeft, restored: oneOf("applied", "there", "moved", "failed"), halfRestored: bool },
 );
 // Bytes that belong to a message but don't fit a frame, by hash; fetched from HTTP.attachment. A part names one as url `manta-attachment:<sha256>`.
 const attachments = arrOf(shape({ sha256: str, bytes: int }, { mime: str, name: str }));

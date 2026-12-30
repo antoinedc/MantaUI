@@ -583,6 +583,10 @@ for (const [what, over, confirmed] of [
   ["a save the box never confirmed", { kept: HELD }, null],
   ["a claim that differs from the box's own", { kept: { sha: "d".repeat(40) } }],
   ["commits that were not delivered", { kept: HELD, delivered: false, commits: 1 }],
+  ["something a clean status hides, with a confirmed save", { uncommitted: { count: 0, paths: [] }, kept: HELD, left: { count: 1, files: [{ path: "sub", bytes: 0 }] } }],
+  ["something a clean status hides, without one", { uncommitted: { count: 0, paths: [] }, left: { count: 1, files: [{ path: "sub", bytes: 0 }] } }, null],
+  ["a task branch that can't be read, nothing else seen", { uncommitted: { count: 0, paths: [] }, headSha: null, delivered: false }, null],
+  ["a folder nobody could look through", { uncommitted: undefined }, null],
 ]) {
   test(`${what}: the machine is kept 7 days and listed, and the result says until when`, LONG, async (t) => {
     const box = await endedWith(t, over, confirmed);

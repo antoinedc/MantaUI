@@ -2,7 +2,7 @@
 // Every machine carries its own expiry (`provider.mjs`), so nothing stays when this server is down. A machine that
 // may hold work saved nowhere else (`workLeftOn`) is kept paused 7 days, whatever happens to its task.
 import { ulid as newUlid } from "../../shared/workerProtocol/ids.mjs";
-import { isStranded, workLeftOn } from "../../shared/workerProtocol/runReducer.mjs";
+import { branchUnread, leftOut, uncommittedFiles, workLeftOn } from "../../shared/workerProtocol/runReducer.mjs";
 import { book, worstCase } from "./spend.mjs";
 import { addCost, addHours, ledgerOf, workEnd } from "./usage.mjs";
 
@@ -51,18 +51,22 @@ const jobOf = (runKey) => {
 
 /** Why a machine is kept, in words, from the result's `git`. */
 function whyKept(git) {
-  if (!git) return "what is left on its machine could not be checked";
+  if (!git) return "what is left in its workspace could not be checked";
   const why = [];
   if (git.commits > 0 && !git.delivered) why.push("its commits could not be sent back");
-  const left = git.uncommitted;
+  if (branchUnread(git)) why.push("its task branch could not be read");
+  const { count, files, stranded } = uncommittedFiles(git);
+  const left = leftOut(git);
   // (files the box holds a whole save of are no reason)
-  const saved = git.kept && !git.kept.left && !left?.paths.some(isStranded);
-  if (!left) why.push("its uncommitted files could not be checked");
-  else if (left.count > 0 && !saved) {
-    const named = left.paths.slice(0, NAMED_FILES);
-    const more = left.count - named.length;
-    why.push(`${left.count} files are in no commit (${named.join(", ")}${more > 0 ? ` and ${more} more` : ""})`);
+  const saved = git.kept && !left && !stranded.length;
+  if (!git.uncommitted) why.push("its uncommitted files could not be checked");
+  else if (count > 0 && !saved) {
+    const named = files.slice(0, NAMED_FILES);
+    const more = count - named.length;
+    why.push(`${count} ${count === 1 ? "file is" : "files are"} in no commit (${named.join(", ")}${more > 0 ? ` and ${more} more` : ""})`);
   }
+  if (stranded.length) why.push(`it has ${stranded.join(", ")}, not on the task's branch`);
+  if (left) why.push(`these could not be saved: ${left.files.slice(0, NAMED_FILES).map((f) => f.path).join(", ")}`);
   return why.join(" and ") || "its work may not be saved anywhere else";
 }
 
@@ -297,7 +301,7 @@ export function createMachines({
   }
   const kept = (rec) => ({
     deleteAt: rec.deleteAt,
-    note: rec.keep ? `Not everything this task made is saved: ${rec.why}. Its machine is kept paused until ${new Date(rec.deleteAt).toISOString().slice(0, 10)}, then deleted.` : null,
+    note: rec.keep ? `Not everything this task made is saved: ${rec.why}. Its workspace is kept paused until ${new Date(rec.deleteAt).toISOString().slice(0, 10)}, then deleted.` : null,
   });
 
   /** After a result: `{ keep: workLeftOn(result.git), git: result.git }`. Without `git` the machine is kept. */

@@ -493,19 +493,22 @@ export function createRunner({
 
   /**
    * What the task left in no delivered commit is sent to the box. All of it, tries and waits, ends at one deadline: the result matters
-   * more than the save. → `git.kept`, only once the box has confirmed it; else null.
+   * more than the save. → `{ kept, left }`: `kept` only once the box has confirmed it, `left` what the saver can't save, known also
+   * when the box took nothing. null: the folder was not looked through.
    */
   async function keepLeftovers(t, signal) {
     const until = Math.min(now() + SAVE_MS, ceilingAt(t) + SAVE_PAST_LIMIT_MS);
     if (now() >= until) return null;
+    let seen = null;
     const saved = await withDeadline(signal, until, (limited) =>
       connectedTries(t, limited, "saving what it left", async () => {
         // no path where the folder was never opened (git.mjs takes its own), and the base offered to the run: `t.baseSha` is unset there
         const r = await git.keep({ jobId: t.jobId, attempt: t.attempt, baseSha: t.params.workdir.baseSha, ...(t.path ? { path: t.path } : {}), signal: limited });
+        seen = r;
         return r.failed && r.retry ? undefined : r;
       }),
     );
-    return saved?.kept ?? null;
+    return seen && { kept: saved?.kept ?? null, left: saved?.kept?.left ?? seen.left };
   }
 
   /**
@@ -514,8 +517,9 @@ export function createRunner({
    */
   async function uncommittedOf(t) {
     if (t.unopened) return null;
-    if (!t.path) return { count: 0, paths: [] };
     try {
+      // never opened this round: an empty folder holds nothing, one with an earlier round's code was not looked at
+      if (!t.path) return (await git.hasCode()) ? null : { count: 0, paths: [] };
       const { stdout } = await run("git", ["-C", t.path, "status", "--porcelain", "-z", "--untracked-files=all"], { maxBuffer: 1 << 26 });
       const entries = stdout.split("\0").filter(Boolean);
       const paths = t.params.workdir.branch ? await git.stranded(deliveryOf(t)) : []; // first: only the first few are named
@@ -523,7 +527,8 @@ export function createRunner({
         paths.push(entries[i].slice(3));
         if (/^[RC]|^.[RC]/.test(entries[i])) i++; // a rename or copy is followed by the name it came from
       }
-      return { count: paths.length, paths: paths.slice(0, 100) };
+      const once = [...new Set(paths)]; // (`git rm --cached` lists a path twice)
+      return { count: once.length, paths: once.slice(0, 100) };
     } catch (e) {
       log(`task ${t.key}: the folder's status can't be read: ${clean(e)}`);
       return null;
@@ -911,11 +916,13 @@ export function createRunner({
       }
       if (signal?.aborted) return;
       // after the log (up to 20 MB, the upload quota holds back less), and never with a secret file still in reach
-      const kept = cleared ? await keepLeftovers(t, signal) : null;
+      const looked = cleared ? await keepLeftovers(t, signal) : null;
       if (signal?.aborted) return;
       const decided = jobOf(t.key)?.pending?.resultText;
       const machine = await health(t);
-      await report(t.key, "finished", { ...(machine ? { machine } : {}), git: { ...delivery, ...(uncommitted ? { uncommitted } : {}), ...(kept ? { kept } : {}), ...(t.restored ? { restored: t.restored } : {}), ...(t.halfRestored ? { halfRestored: true } : {}) }, complete, ...(decided ? {} : { resultText: t.lastText }) });
+      // only the save's own look finds what a clean status hides (a draft in a submodule): without it, "nothing seen" is not "nothing there"
+      const status = looked || uncommitted?.count !== 0 ? uncommitted : null;
+      await report(t.key, "finished", { ...(machine ? { machine } : {}), git: { ...delivery, ...(status ? { uncommitted: status } : {}), ...(looked?.kept ? { kept: looked.kept } : {}), ...(looked?.left ? { left: looked.left } : {}), ...(t.restored ? { restored: t.restored } : {}), ...(t.halfRestored ? { halfRestored: true } : {}) }, complete, ...(decided ? {} : { resultText: t.lastText }) });
     },
   };
 

@@ -109,7 +109,7 @@ import { checkoutState, hasNothingToBranchFrom, headIsReferenced } from "./gitSt
 import { ensureParentFolder } from "./parentFolder.mjs";
 import { parseWorktrees, worktreeRootFromEnv } from "./local.mjs";
 import { KEPT_MAX_AGE_MS } from "./keptWork.mjs";
-import { isStranded, workLeftOn } from "../shared/workerProtocol/runReducer.mjs";
+import { leftOut, uncommittedFiles, workLeftOn } from "../shared/workerProtocol/runReducer.mjs";
 import { allBackFromMachine, branchForMachine, earlierConversation, endedUncommitted, FRESH_NOTE, leftOnlyThere, NO_SUMMARY, ON_MACHINE, onBox } from "../coordinator/runs/recovery.mjs";
 import { deriveWorktree } from "../shared/worktree.mjs";
 import { offBox, onMachine } from "../shared/jobPlace.mjs";
@@ -9354,7 +9354,7 @@ async function letGoOfSavedState(job, result, deps) {
   if (!offered || !deps.keptWork) return;
   if (git?.restored !== "applied" && git?.restored !== "there") return;
   if (["prepare-failed", "launch-failed", "cancelled-before-start"].includes(result.endCode) || git.halfRestored) return;
-  if (!(git.delivered || git.commits === 0) || git.uncommitted?.count !== 0 || git.kept) return;
+  if (!(git.delivered || git.commits === 0) || git.uncommitted?.count !== 0 || git.kept || git.left) return;
   try {
     const kept = await deps.keptWork.find(job.parentDirectory, rootJobOf(job));
     if (kept?.sha === offered) await deps.keptWork.retire(job.parentDirectory, rootJobOf(job));
@@ -9682,39 +9682,50 @@ async function saveFacts(job, sha, deps) {
 async function keptNote(job, result, deps) {
   const note = typeof result.note === "string" && result.note ? result.note : undefined;
   const git = result.git;
-  const paths = git?.uncommitted?.paths ?? [];
-  const stranded = paths.filter(isStranded);
-  const files = paths.filter((p) => !isStranded(p));
-  const count = (git?.uncommitted?.count ?? 0) - stranded.length;
+  const { count, files, stranded } = uncommittedFiles(git);
   const kept = git?.kept;
-  const left = kept?.left;
+  const left = leftOut(git);
   if (!(count > 0) && !left) return note;
-  const machineKept = workLeftOn(git); // the machine stays for something
+  const staysOn = workLeftOn(git); // the workspace stays for something
   // (a note with no date of its own says more than this could)
-  if (note && machineKept && !Number.isFinite(result.keptUntil)) return note;
-  const machine = Number.isFinite(result.keptUntil) ? `its machine is kept until ${day(result.keptUntil)}` : "the task's machine may be kept, but until when is not known";
+  if (note && staysOn && !Number.isFinite(result.keptUntil)) return note;
+  const until = Number.isFinite(result.keptUntil) ? `its workspace is kept until ${day(result.keptUntil)}` : "the task's workspace may be kept, but until when is not known";
   const unsent = git.commits > 0 && !git.delivered;
   const commits = [unsent ? "Its commits could not be sent back." : "", stranded.length ? `Not on the task's branch: ${listed(stranded, stranded.length)}.` : ""].filter(Boolean);
+  const named = left?.files.map((f) => f.path) ?? [];
+  const missing = left ? listed(left.files.slice(0, NAMED_UNSAVED).map((f) => (f.bytes ? `${f.path} (${sizeText(f.bytes)})` : f.path)), left.count) : "";
   const out = [];
   if (!kept) {
-    out.push(`${count} ${count === 1 ? "file is" : "files are"} in no commit (${listed(files.slice(0, NAMED_UNSAVED), count)}).`, ...commits, `Not saved; ${machine}.`);
+    const unseen = named.filter((p) => !files.includes(p)); // (a clean status does not show them)
+    if (!(count > 0)) out.push(...commits, `Not saved: ${missing}; ${until}.`);
+    else {
+      out.push(`${count} ${count === 1 ? "file is" : "files are"} in no commit (${listed(files.slice(0, NAMED_UNSAVED), count)}).`, ...commits);
+      out.push(`Not saved${unseen.length ? `: these and ${listed(unseen.slice(0, NAMED_UNSAVED), unseen.length)}` : ""}; ${until}.`);
+    }
   } else {
     // every file is named, and each name is one file (a folder or a repository inside it is one name for many)
-    const exact = git.uncommitted?.count === paths.length && !files.some((p) => p.endsWith("/")) && !kept.notes?.some((n) => n.includes("its own commit history"));
-    const missing = left ? listed(left.files.slice(0, NAMED_UNSAVED).map((f) => (f.bytes ? `${f.path} (${sizeText(f.bytes)})` : f.path)), left.count) : "";
-    const allNamed = left && left.files.length === left.count && left.files.every((f) => files.includes(f.path));
-    const { until, head } = await saveFacts(job, kept.sha, deps);
-    const where = `saved on the box ${until ? `until ${until}` : "for 30 days"}`;
-    // (a follow-up gets the files where the branch is what they were saved over)
-    const follows = head && head === git.headSha && (git.delivered || git.commits === 0) ? `; a follow-up starts with ${exact && !left && count > 1 ? "them" : "it"}` : "";
-    let some = true;
-    if (!left) out.push(!exact ? `What it left uncommitted is ${where}${follows}.` : count === 1 ? `The file it left is ${where}${follows}.` : `All ${count} files it left are ${where}${follows}.`);
-    else if (exact && allNamed && left.count < count) out.push(`${count - left.count} of ${count} files ${count - left.count === 1 ? "is" : "are"} ${where}.`);
-    else if (exact && allNamed) some = false;
-    else out.push(`Part of what it left is ${where}.`);
+    const exact = git.uncommitted?.count === git.uncommitted?.paths.length && !files.some((p) => p.endsWith("/")) && !kept.notes?.some((n) => n.includes("its own commit history"));
+    const allNamed = left && named.length === left.count && named.every((p) => files.includes(p));
+    // something of the files is surely in the save: more of them than could be among those left out
+    const some = !left || files.filter((p) => !p.endsWith("/") && !named.includes(p)).length > left.count - named.length;
+    if (some) {
+      const facts = await saveFacts(job, kept.sha, deps);
+      const span = facts.until ? `until ${facts.until}` : "for 30 days";
+      // (a follow-up gets the files where the task's branch is what they were saved over)
+      const follows = Boolean(facts.head) && facts.head === git.headSha && (git.delivered || git.commits === 0);
+      const differs = Boolean(facts.head) && !follows;
+      const where = `saved on the box ${follows ? "" : `at \`${kept.sha}\` `}${span}`;
+      const then = follows ? `; a follow-up starts with ${exact && !left && count > 1 ? "them" : "it"}` : "";
+      if (!left) {
+        if (differs) out.push(`Saved on the box at \`${kept.sha}\` ${span}.`);
+        else out.push(!exact ? `What it left uncommitted is ${where}${then}.` : count === 1 ? `The file it left is ${where}${then}.` : `All ${count} files it left are ${where}${then}.`);
+      } else if (exact && allNamed) out.push(`${count - left.count} of ${count} files ${count - left.count === 1 ? "is" : "are"} ${where}.`);
+      else out.push(`Part of what it left is ${where}.`);
+      if (differs) out.push("The task's branch differs, so a follow-up may start without these files.");
+    }
     out.push(...commits);
-    if (left) out.push(`Not saved: ${missing}; ${machine}.`);
-    else if (machineKept) out.push(`${machine[0].toUpperCase()}${machine.slice(1)}.`);
+    if (left) out.push(`Not saved: ${missing}; ${until}.`);
+    else if (staysOn) out.push(`${until[0].toUpperCase()}${until.slice(1)}.`);
     if (some) out.push("Files git ignores are not saved.", ...(kept.notes ?? []).map((n) => `Note: ${oneLine(n)}.`));
   }
   if (result.also) out.push(result.also);

@@ -643,13 +643,13 @@ test("an own server follows the same rule: a task saved whole is kept the short 
   const unsaved = { ...CLEAN_GIT, headSha: "a".repeat(40), uncommitted: { count: 1, paths: ["x"] } };
   const saved = { ...unsaved, kept: { sha: "c".repeat(40) } };
   const part = { ...saved, kept: { ...saved.kept, left: { count: 1, files: [{ path: "x", bytes: 1 }] } } };
-  for (const [job, git] of [["whole", saved], ["part", part], ["none", unsaved], ["nogit", null]]) {
+  for (const [job, git] of [["whole", saved], ["part", part], ["none", unsaved], ["nogit", null], ["hidden", { ...saved, uncommitted: { count: 0, paths: [] }, left: part.kept.left }], ["hiddenunsent", { ...unsaved, uncommitted: { count: 0, paths: [] }, left: part.kept.left }], ["nobranch", { ...unsaved, branch: "task/j", headSha: null, delivered: false, uncommitted: { count: 0, paths: [] } }], ["fresh", { branch: null, headSha: null, delivered: false, commits: 0, uncommitted: { count: 0, paths: [] } }]]) {
     await w.start(job, null);
     await w.pause(`${job}:1`, git);
   }
   const file = join(w.dir, "coordinator-machines-own-s1.json");
   const recs = JSON.parse(readFileSync(file, "utf8")).machines;
-  assert.deepEqual(Object.values(recs).map((r) => [r.runKey, r.keep, Math.round((r.deleteAt - Date.now()) / 3_600_000)]), [["whole:1", false, 4], ["part:1", true, 168], ["none:1", true, 168], ["nogit:1", true, 168]]);
+  assert.deepEqual(Object.values(recs).map((r) => [r.runKey, r.keep, Math.round((r.deleteAt - Date.now()) / 3_600_000)]), [["whole:1", false, 4], ["part:1", true, 168], ["none:1", true, 168], ["nogit:1", true, 168], ["hidden:1", true, 168], ["hiddenunsent:1", true, 168], ["nobranch:1", true, 168], ["fresh:1", false, 4]]);
 });
 
 test("capacity says which runs hold a place there", async (t) => {

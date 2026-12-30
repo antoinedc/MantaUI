@@ -52,6 +52,7 @@ export function makeGit(root, repos) {
       return { headSha, commits: Number(g(path, "rev-list", "--count", `${baseSha}..refs/heads/${branch}`)), delivered: true };
     },
     stranded: (args) => createGit({ repo: args.path }).stranded(args), // the real one
+    hasCode: async () => false,
     keep: async () => ({ kept: null }), // a test that looks at saving gives its own
     head: (branch) => g(repos.origin, "rev-parse", `refs/heads/${branch}`),
   };
