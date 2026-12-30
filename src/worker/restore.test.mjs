@@ -64,12 +64,14 @@ async function world(t, { seeded = false, prepare } = {}) {
   if (seeded) execFileSync("git", ["clone", "-q", "--no-local", "--single-branch", box.dir, repo]);
   const warnings = [];
   const machine = createGit({ repo, api, tmp: join(root, "tmp"), log: (_, m) => warnings.push(m) });
+  /** The machine is replaced: the same place, nothing of the earlier one in it. */
+  const fresh = () => rmSync(repo, { recursive: true, force: true });
   const checkout = (saved, baseSha = base) => {
     const workdir = { source: "bundle", branch, baseSha, ...(saved ? { kept: saved } : {}) };
     run = { key: "j:2", params: { workdir } };
     return machine.checkout({ jobId: "j", attempt: 2, workdir });
   };
-  return { box, base, repo, machine, left, save, checkout, asked, warnings, goDown: () => (down = true) };
+  return { box, base, repo, machine, left, save, checkout, asked, warnings, fresh, goDown: () => (down = true), goUp: () => (down = false) };
 }
 
 function cameBack(w) {
@@ -103,15 +105,41 @@ test("a machine that already has the base commit still fetches the saved state",
   cameBack(w);
 });
 
-test("the branch already in the folder: the folder is left as it is", async (t) => {
+test("a folder that applied the save is the truth on the next round: left as it is", async (t) => {
+  const w = await world(t);
+  const saved = { sha: w.left.sha, head: w.base };
+  await w.checkout(saved);
+  writeFileSync(join(w.repo, "edit.txt"), "the folder's own\n");
+  const asked = w.asked.length;
+  assert.equal((await w.checkout(saved)).restored, "there");
+  assert.equal(readFileSync(join(w.repo, "edit.txt"), "utf8"), "the folder's own\n");
+  assert.equal(w.asked.length, asked);
+});
+
+test("a save that did not come is not taken for there on the next round in the same folder; a fresh machine restores it", async (t) => {
+  const w = await world(t, { seeded: true });
+  const saved = { sha: w.left.sha, head: w.base };
+  w.goDown();
+  assert.equal((await w.checkout(saved)).restored, "failed");
+  for (const round of [2, 3]) {
+    assert.equal((await w.checkout(saved)).restored, "failed", `round ${round}`);
+    cleanAt(w, w.base);
+  }
+  w.goUp();
+  w.fresh();
+  assert.equal((await w.checkout(saved)).restored, "applied");
+  cameBack(w);
+});
+
+test("a folder a round worked in without the save is left as it is, whether its branch moved or not", async (t) => {
   const w = await world(t);
   await w.checkout();
   writeFileSync(join(w.repo, "edit.txt"), "the folder's own\n");
-  const asked = w.asked.length;
-  assert.equal((await w.checkout({ sha: w.left.sha, head: w.base })).restored, "there");
+  assert.equal((await w.checkout({ sha: w.left.sha, head: w.base })).restored, "failed");
+  git(w.repo, "commit", "-qam", "more");
+  assert.equal((await w.checkout({ sha: w.left.sha, head: w.base })).restored, "moved");
   assert.equal(readFileSync(join(w.repo, "edit.txt"), "utf8"), "the folder's own\n");
-  assert.equal(status(w.repo), "M edit.txt"); // (`git` trims the leading space)
-  assert.equal(w.asked.length, asked);
+  assert.equal(existsSync(join(w.repo, "new.txt")), false);
 });
 
 test("the branch moved since the save: nothing is applied", async (t) => {

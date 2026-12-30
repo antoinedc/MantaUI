@@ -195,6 +195,17 @@ test("a result names a saved state only when it is the one the box wrote", async
   assert.equal(s.rig.results[1].git.kept, undefined);
 });
 
+test("the folder that made a save says it has that one, by the box's own commit of it, and no other", async (t) => {
+  const s = await setup(t);
+  writeFileSync(join(s.repo, "draft.txt"), "v1\n");
+  const { kept } = await s.keep();
+  const next = (sha) => s.machine.checkout({ ...s.ids, workdir: { ...s.a.params.workdir, kept: { sha, head: s.rig.baseSha } } });
+  assert.equal((await next(kept.sha)).restored, "there");
+  const other = git(s.rig.repo, "commit-tree", `${kept.sha}^{tree}`, "-p", s.rig.baseSha, "-m", "another");
+  assert.equal((await next(other)).restored, "failed");
+  assert.equal(readFileSync(join(s.repo, "draft.txt"), "utf8"), "v1\n", "nothing was written over");
+});
+
 test("a folder the code never came to has nothing to save", async (t) => {
   const s = await setup(t);
   const empty = join(s.rig.dir, "empty");

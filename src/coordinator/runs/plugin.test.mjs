@@ -349,8 +349,10 @@ test("remove with an older key acts on the job's machine, whichever attempt it l
   await box.submit("j1", 2);
   await endRound(box, 2);
   assert.equal(box.vms().length, 1);
+  assert.equal(await box.link.holder("j1"), "freestyle"); // (with no servers of the user's own, too)
   assert.deepEqual(await box.link.remove("j1:1"), { ok: true });
   assert.equal(box.vms().length, 0);
+  assert.equal(await box.link.holder("j1"), null);
 });
 
 test("remove stops a live run first: its result arrives, then its machine is deleted", LONG, async (t) => {

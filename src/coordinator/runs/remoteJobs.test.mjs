@@ -878,6 +878,22 @@ test("the saved files can't be looked up: the round is not started on a machine 
   assert.equal(calls.some(([n]) => n === "submit"), false);
 });
 
+test("a saved state whose commits git can't check refuses the round; it is not read as nothing saved", async () => {
+  const inner = gitWithSaved();
+  const git = async (dir, args) => {
+    if (args[0] === "cat-file") throw new Error("git exited 128: fatal: loose object is corrupt");
+    return inner(dir, args);
+  };
+  const { remote, calls } = setup({}, { git });
+  assert.deepEqual(await remote.nextRound(again, { text: "on" }), { accepted: false, why: "its saved files can't be read: git exited 128: fatal: loose object is corrupt" });
+  assert.equal(calls.some(([n]) => n === "submit"), false);
+});
+
+test("a task's workspace is held when anyone names one; a coordinator that can't say is no answer", async () => {
+  for (const [holder, held] of [["freestyle", true], ["a", true], [null, false]]) assert.equal(await setup({ holder: async () => holder }).remote.holds("j1"), held, String(holder));
+  await assert.rejects(setup({ holder: async () => Promise.reject(new Error("down")) }).remote.holds("j1"), /down/);
+});
+
 const ROUTE = { domain: "api.example.com", path: "/v1/chat/completions", headers: { "x-tenant": "tenant-secret-1", authorization: "Bearer key-secret-1" }, config: { providers: {} } };
 const OTHER = { providerID: "acme", modelID: "m1" };
 const followUp = (model = OTHER) => ({ ...job, launch: { model }, permission: [], place: { on: "machine", key: "j1:2" } });

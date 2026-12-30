@@ -4,7 +4,7 @@ import { createSecretScanner } from "./knowledge/secretScan.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,6 +29,10 @@ import { validateEntry } from "./projectActions.mjs";
 import { createRepeatGate } from "./work/recovery/repeatGate.mjs";
 import { statePath } from "../shared/paths.mjs";
 import { gitRun } from "./gitExec.mjs";
+import { createKeptWork } from "./keptWork.mjs";
+import { gitRemoveWorktree } from "./local.mjs";
+import { createBundles } from "../coordinator/workers/bundles.mjs";
+import { createSaveWork } from "../shared/saveWork.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createTrackerEngine } from "./tracker/engine.mjs";
 import { createRemoteJobs } from "../coordinator/runs/remoteJobs.mjs";
@@ -952,6 +956,126 @@ test("a project whose notes can't be pinned is not sent to a machine", async () 
   assert.equal(res.ok, false);
   assert.match(res.error, /notes/);
   assert.equal(w.remote.named("launch").length, 0);
+});
+
+// ---- saved work over several rounds, on a real repository ----------------
+
+/** A task whose project is a real repository: the box's folders, saves and clean-ups are real git, and so is what a machine sends. */
+async function realSaved() {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "saved-rounds-")));
+  const repo = join(root, "repo");
+  const git = (dir, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-C", dir, ...args], { encoding: "utf8", stdio: "pipe" }).trim();
+  await mkdir(repo);
+  git(repo, "init", "-q", "-b", "main");
+  await writeFile(join(repo, "a.txt"), "a\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "base");
+  const base = git(repo, "rev-parse", "HEAD");
+  const w = world();
+  w.deps.resolveJobBase = async () => ({ ref: "origin/main", sha: base, source: "remote" });
+  const job = await start(w, { parentDirectory: repo });
+  w.deps.gitRun = (args, opts) => gitRun(args, opts); // (only now: the launch was on the fake /repo)
+  w.deps.gitRemoveWorktree = (i) => gitRemoveWorktree(i, { git: gitRun });
+  w.deps.pathExists = (p) => existsSync(p);
+  w.deps.keptWork = createKeptWork({ git: gitRun });
+  w.engine = w.newEngine();
+  const branch = `fix-the-bug-${job.id}`;
+  const ref = `refs/manta/kept/${job.id}`;
+  /** The first round: on a machine that leaves what `mess` does, no commit delivered; its save is taken in by the box's own code. */
+  async function machineRound(mess) {
+    const machine = join(root, "machine");
+    git(root, "clone", "-q", repo, machine);
+    mess(machine);
+    const { saveAnyway } = createSaveWork({ git: (args, opts) => gitRun(args, opts), addTimeoutMs: 60_000 });
+    const state = await saveAnyway({ worktree: machine, taskId: job.id, savedAt: Date.now(), base, have: [base] });
+    const bundle = join(root, "save.bundle");
+    git(machine, "bundle", "create", "-q", bundle, ref, `^${base}`);
+    const bundles = createBundles({ store: { tx: (fn) => fn(), getDelivered: () => null, putDelivered: () => {} }, repoDir: () => repo, tmpRoot: () => join(root, "tmp") });
+    const { sha } = await bundles.keep(job.id, { key: `${job.id}:1`, params: { workdir: { localPath: repo, branch, baseSha: base } } }, createReadStream(bundle), state.sha, () => true);
+    await report(w, job, { git: { branch, baseSha: base, headSha: base, delivered: true, commits: 0, uncommitted: { count: 1, paths: ["draft.txt"] }, kept: { sha } } });
+    return sha;
+  }
+  return { w, job, repo, base, branch, ref, git, machineRound, done: () => rm(root, { recursive: true, force: true }) };
+}
+
+test("a box edit, and a deletion, stay the newest while an earlier machine's folder is held; after that a new machine is offered them", async (t) => {
+  const s = await realSaved();
+  t.after(s.done);
+  const { w, git } = s;
+  await s.machineRound((dir) => writeFileSync(join(dir, "draft.txt"), "v1\n"));
+  w.remote.refuse = "no machine in time";
+  const second = await follow(w, s.job.id);
+  await settled();
+  assert.equal(readFileSync(join(second.worktree, "draft.txt"), "utf8"), "v1\n");
+  w.remote.refuse = null;
+  w.remote.held = true; // the machine of round 1, with v1, is still there
+
+  writeFileSync(join(second.worktree, "draft.txt"), "v2\n");
+  await endOnTheBox(w, second);
+  const asked = w.remote.named("nextRound").length;
+  const third = await follow(w, second.id);
+  await settled();
+  assert.deepEqual([third.place, w.remote.named("nextRound").length], [undefined, asked]);
+  assert.equal(readFileSync(join(third.worktree, "draft.txt"), "utf8"), "v2\n");
+
+  rmSync(join(third.worktree, "draft.txt"));
+  rmSync(join(third.worktree, "a.txt"));
+  await endOnTheBox(w, third);
+  const fourth = await follow(w, third.id);
+  await settled();
+  assert.deepEqual([fourth.place, existsSync(join(fourth.worktree, "a.txt"))], [undefined, false]);
+
+  await endOnTheBox(w, fourth);
+  w.remote.held = false;
+  const fifth = await follow(w, fourth.id);
+  assert.equal(fifth.place.on, "machine");
+  assert.equal(fifth.place.offered, git(s.repo, "rev-parse", s.ref));
+  assert.equal(git(s.repo, "ls-tree", "--name-only", fifth.place.offered), "", "the deletion is in what it is offered");
+});
+
+test("a workspace that can't be asked about keeps the round on the box", async () => {
+  const { w, job } = await finishedOn("box");
+  w.remote.holds = async () => {
+    throw new Error("the coordinator is down");
+  };
+  const removed = w.calls.rmWorktree.length;
+  const round = await follow(w, job.id);
+  assert.deepEqual([round.place, w.remote.named("nextRound").length, w.calls.rmWorktree.length], [undefined, 0, removed]);
+});
+
+test("a save made on a side branch with nothing delivered: the task's branch starts at its own tip, and the save stays", async (t) => {
+  const s = await realSaved();
+  t.after(s.done);
+  const { w, git } = s;
+  let side;
+  const sha = await s.machineRound((dir) => {
+    git(dir, "checkout", "-q", "-b", "side");
+    writeFileSync(join(dir, "side.txt"), "side\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "side");
+    side = git(dir, "rev-parse", "HEAD");
+    writeFileSync(join(dir, "draft.txt"), "v1\n");
+  });
+  w.remote.refuse = "no machine in time";
+  const round = await follow(w, s.job.id);
+  await settled();
+  assert.equal(git(s.repo, "rev-parse", s.branch), s.base);
+  assert.equal(git(s.repo, "branch", "--contains", side), "", "the side commit is on no branch");
+  assert.equal(git(s.repo, "rev-parse", s.ref), sha);
+  assert.equal(existsSync(join(round.worktree, "draft.txt")), false);
+  assert.ok(w.calls.send.at(-1).text.includes(`It is saved at ${s.ref}`));
+});
+
+test("a save at the task's own tip is restored on its branch, which did not exist on the box", async (t) => {
+  const s = await realSaved();
+  t.after(s.done);
+  const { w, git } = s;
+  await s.machineRound((dir) => writeFileSync(join(dir, "draft.txt"), "v1\n"));
+  w.remote.refuse = "no machine in time";
+  const round = await follow(w, s.job.id);
+  await settled();
+  assert.equal(git(round.worktree, "rev-parse", "--abbrev-ref", "HEAD"), s.branch);
+  assert.equal(readFileSync(join(round.worktree, "draft.txt"), "utf8"), "v1\n");
 });
 
 // ---- a server killed at each moment ----------------------------------------
