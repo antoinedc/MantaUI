@@ -129,6 +129,9 @@ export function createAsksRead({
       .map((s) => plainText(s.text, agents))
       .find(Boolean);
 
+    // Its own note still says how it stands, unless a run ended or a wait was stated after it.
+    const note = ask.now_at > Math.max(ask.wait_at ?? 0, ...mine.map((r) => endedAt(r.job))) ? plainText(ask.now_text, agents) : null;
+
     let line;
     if (question) line = plainText(question.text, agents) ?? "Waiting for your answer";
     else if (ask.state === "dropped") line = "Dropped";
@@ -139,7 +142,7 @@ export function createAsksRead({
     else if (state === "needs") line = GAVE_UP;
     else if (state === "stopped") line = sub ?? "It didn't finish";
     else if (queued) line = sub ?? "Waiting to start";
-    else line = "Manta is picking this up"; // nothing says why it doesn't move: the sweep asks (work.mjs)
+    else line = note ?? "Manta is picking this up"; // nothing says why it doesn't move: the sweep asks (work.mjs)
 
     const messageId = openedAt(ask, family);
 
