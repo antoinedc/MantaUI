@@ -595,6 +595,9 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+:root .wm-sandbox-unsaved thead th {
+  vertical-align: bottom;
+}
 :root .wm-sandbox-unsaved thead th.text-warn {
   color: var(--wait);
 }

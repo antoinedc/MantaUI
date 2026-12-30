@@ -18,6 +18,11 @@ const clock = (ms: number) => serverTime(ms, NOW);
 const day = (d: string, usd: number, hours: number) => ({ day: d, usd, hours });
 const task = (n: number) => ({ title: `Task ${n}`, project: "web-shop", deleteAt: at(`2026-12-31T1${n}:20:00`) });
 
+const ONE = "Manta couldn’t save everything from this task by itself: what’s missing is deleted on that date, unless you ask Manta to continue the task first.";
+const SEVERAL = "Manta couldn’t save everything from these tasks by itself: what’s missing is deleted on the date shown, unless you ask Manta to continue the task first.";
+const ONE_OFF = "Without the key, Manta can’t reach this sandbox. Save the key again before that date and Manta tries again by itself.";
+const SEVERAL_OFF = "Without the key, Manta can’t reach these sandboxes. Save the key again before the date shown and Manta tries again by itself.";
+
 const sandbox = (over: Partial<Sandbox> = {}): Sandbox => ({
   id: "freestyle", name: "Freestyle", secret: "MANTA_FREESTYLE_KEY", state: "ready", running: 8, maxRunning: 16, todayUsd: 12.40, dailyUsd: 60,
   each: { cores: 2, memoryGb: 4, hourUsd: 0.134992 },
@@ -67,7 +72,7 @@ describe("a provider's panel", () => {
     await open(listOf([sandbox()]));
     const p = panels()[0];
     expect(texts(p, "b[data-server-name], .wm-pill")).toEqual(["Freestyle", "Ready"]);
-    expect(shown().reading).toEqual(["8 of 16 running"]);
+    expect(shown().reading).toEqual(["8 of 16 tasks running"]);
     expect(texts(p, ".wm-sandbox-figs > span")).toEqual(["$68.20 since 24 Dec", "270 h agent hours", "$0.25 per agent hour"]);
     const [days, unsaved] = [...p.querySelectorAll("table")];
     expect(texts(days, "caption, thead th")).toEqual(["Freestyle: usage by day", "Day", "Cost", "Agent Hours", "Per hour"]);
@@ -76,11 +81,12 @@ describe("a provider's panel", () => {
       ["25 Dec", "$31.20", "120 h", "$0.26"],
       ["24 Dec", "$24.60", "100 h", "$0.25"],
     ]);
-    expect(texts(unsaved, "thead th")).toEqual(["15 tasks with unsaved work", "Deleted on"]);
+    expect(texts(unsaved, "thead th")).toEqual(["15 tasks ended, but couldn’t be fully saved", "Files deleted on"]);
     expect(texts(unsaved, "tbody tr")).toHaveLength(5);
     expect(texts(unsaved.querySelector("tbody tr")!, "th, td")).toEqual(["Task 1 web-shop", clock(at("2026-12-31T11:20:00"))]);
     expect(unsaved.querySelectorAll('tbody th[scope="row"]')).toHaveLength(5);
-    expect(p.textContent).toContain("10 more later. To keep one, ask Manta to continue the task.");
+    expect(texts(unsaved, "caption")).toEqual(["Freestyle: 15 tasks ended, but couldn’t be fully saved, first to be deleted on top"]);
+    expect(texts(p, ".wm-sandbox-keep")).toEqual([`10 more later. ${SEVERAL}`]);
     expect(p.textContent).toContain("Each sandbox: 2 cores, 4 GB memory, about $0.13 an hour. Costs are from list prices, not an invoice.");
     // today's spend against the limit stands once
     expect(p.textContent!.match(/\$60/g)).toHaveLength(1);
@@ -88,7 +94,7 @@ describe("a provider's panel", () => {
   });
 
   const KEY = "MANTA_FREESTYLE_KEY";
-  const reading = ["8 of 16 running"];
+  const reading = ["8 of 16 tasks running"];
   const nextDay = () => new Date(at("2026-12-27T00:00:00")).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   it.each<[string, Sandbox, string, string, () => string, string[]]>([
     ["off, no key", fresh({ state: "off" }), "Off", "quiet", () => `To turn it on, save your API key in Settings → Secrets as ${KEY}. It starts with a limit of $5 a day.`, []],
@@ -100,7 +106,7 @@ describe("a provider's panel", () => {
     ["key refused", sandbox({ state: "key_refused" }), "Key refused", "danger", () => `New tasks go elsewhere. Save a working key in Settings → Secrets as ${KEY}.`, reading],
     ["key file refused", sandbox({ state: "key_refused", keyFile: true }), "Key refused", "danger", () => "New tasks go elsewhere. Replace the key in the file your box’s settings name.", reading],
     ["account full", sandbox({ state: "account_full", until: at("2026-12-26T12:40:00") }), "Account limit reached", "warn", () => `Freestyle gives your account no more sandboxes. New tasks go elsewhere. Manta tries again at ${clock(at("2026-12-26T12:40:00"))}.`, reading],
-    ["full", sandbox({ state: "full", running: 16 }), "Full", "quiet", () => "", ["16 of 16 running"]],
+    ["full", sandbox({ state: "full", running: 16 }), "Full", "quiet", () => "", ["16 of 16 tasks running"]],
     ["daily limit", sandbox({ state: "daily_limit" }), "Daily limit reached", "warn", () => `The running tasks could use up today’s $60. New tasks go elsewhere for now. A new day starts at ${nextDay()}.`, reading],
     ["ready", sandbox(), "Ready", "ok", () => "", reading],
     ["a newer box's state", sandbox({ state: "brand_new" as Sandbox["state"] }), "Not taking tasks", "warn", () => "New tasks go elsewhere.", reading],
@@ -122,37 +128,43 @@ describe("a provider's panel", () => {
     expect(panels()[0].textContent).not.toContain("Each sandbox");
   });
 
-  it("off with usage says only Today, and how to keep work", async () => {
-    await open(listOf([sandbox({ state: "off", unsaved: { count: 1, first: [task(1)] } })]));
+  it("off with usage says only Today", async () => {
+    await open(listOf([sandbox({ state: "off" })]));
     expect(texts(panels()[0], "tbody th")[0]).toBe("Today");
-    expect(panels()[0].textContent).toContain("To keep it, save the key again, then ask Manta to continue the task.");
   });
 
-  it.each([
-    [0, 0, ""],
-    [1, 1, "1 task with unsaved work"],
-    [5, 5, "5 tasks with unsaved work"],
-    [15, 5, "15 tasks with unsaved work"],
-  ])("%i unsaved", async (count, rows, heading) => {
-    await open(listOf([sandbox({ unsaved: { count, first: [1, 2, 3, 4, 5].slice(0, rows).map(task) } })]));
+  // the sentences: docs/superpowers/specs/2026-12-29-save-leftovers-from-machines.md, "Words on the page"
+  it.each<[string, Partial<Sandbox>, number, string, string]>([
+    ["no task", {}, 0, "", ""],
+    ["one", {}, 1, "1 task ended, but couldn’t be fully saved", ONE],
+    ["several", {}, 3, "3 tasks ended, but couldn’t be fully saved", SEVERAL],
+    ["five", {}, 5, "5 tasks ended, but couldn’t be fully saved", SEVERAL],
+    ["more than are listed", {}, 19, "19 tasks ended, but couldn’t be fully saved", `14 more later. ${SEVERAL}`],
+    ["provider off, one", { state: "off" }, 1, "1 task ended, but couldn’t be fully saved", ONE_OFF],
+    ["provider off, several", { state: "off" }, 3, "3 tasks ended, but couldn’t be fully saved", SEVERAL_OFF],
+    ["provider off, more than are listed", { state: "off" }, 7, "7 tasks ended, but couldn’t be fully saved", `2 more later. ${SEVERAL_OFF}`],
+    // off by a setting: no key is missing
+    ["off in settings", { state: "off", why: "settings" }, 1, "1 task ended, but couldn’t be fully saved", ONE],
+  ])("tasks not saved, %s: heading, rows and the sentence under them", async (_name, over, count, heading, sentence) => {
+    const rows = Math.min(count, 5);
+    await open(listOf([sandbox({ ...over, unsaved: { count, first: [1, 2, 3, 4, 5].slice(0, rows).map(task) } })]));
     const table = panels()[0].querySelector(".wm-sandbox-unsaved");
     expect(table?.querySelector("thead th")?.textContent ?? "").toBe(heading);
     expect(table?.querySelectorAll("tbody tr").length ?? 0).toBe(rows);
-    expect(panels()[0].textContent!.includes("10 more later")).toBe(count === 15);
-    expect(panels()[0].textContent!.includes("To keep it,")).toBe(count === 1);
+    expect(panels()[0].querySelector(".wm-sandbox-keep")?.textContent ?? "").toBe(sentence);
   });
 
   it("nothing ever ran: says so, with today's spend as a reading", async () => {
     await open(listOf([fresh()]));
     expect(texts(panels()[0], ".wm-sandbox-figs")).toEqual(["Nothing has run here yet"]);
-    expect(shown().reading).toEqual(["0 of 5 running", "$0.00 of $5 today"]);
+    expect(shown().reading).toEqual(["0 of 5 tasks running", "$0.00 of $5 today"]);
     expect(panels()[0].querySelector("table")).toBeNull();
   });
 
   it("on the first day has no day table, and counts since a time", async () => {
     const from = at("2026-12-26T12:05:00");
     await open(listOf([sandbox({ todayUsd: 14.1, usage: { from, days: [day("2026-12-26", 1.71, 11.4)] }, unsaved: { count: 0, first: [] } })]));
-    expect(shown().reading).toEqual(["8 of 16 running", "$14.10 of $60 today"]);
+    expect(shown().reading).toEqual(["8 of 16 tasks running", "$14.10 of $60 today"]);
     expect(texts(panels()[0], ".wm-sandbox-figs > span").slice(0, 2)).toEqual([`$1.71 since ${clock(from)} today`, "11 h agent hours"]);
     expect(panels()[0].querySelector("table")).toBeNull();
   });
@@ -177,7 +189,7 @@ describe("a provider's panel", () => {
     await open(listOf([sandbox({ usage: null })]));
     expect(panels()[0].querySelector(".wm-sandbox-figs")).toBeNull();
     expect(panels()[0].querySelectorAll("table")).toHaveLength(1);
-    expect(shown().reading).toEqual(["8 of 16 running", "$12.40 of $60 today"]);
+    expect(shown().reading).toEqual(["8 of 16 tasks running", "$12.40 of $60 today"]);
   });
 });
 
@@ -216,7 +228,7 @@ describe("the section", () => {
     box.list = listOf([sandbox({ running: 9 })]);
     await act(async () => void vi.advanceTimersByTime(30_000));
     await h!.flush();
-    expect(shown().reading).toEqual(["9 of 16 running"]);
+    expect(shown().reading).toEqual(["9 of 16 tasks running"]);
     expect(document.activeElement).toBe(add);
     expect(section()!.querySelector('[role="status"], [role="alert"], [aria-live]')).toBeNull();
   });

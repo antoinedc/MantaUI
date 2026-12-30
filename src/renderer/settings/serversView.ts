@@ -193,7 +193,7 @@ export function describeSandbox(s: Sandbox, now: number): { tone: PillTone; word
 }
 
 export interface SandboxView {
-  /** "8 of 16 running" and, without a day table, today's spend against the limit. */
+  /** "8 of 16 tasks running" and, without a day table, today's spend against the limit. */
   readings: string[];
   /** The three figures; `"nothing"`: nothing has run yet; `null`: none to show. */
   figures: { cost: string; period: string; hours: string; perHour: string } | "nothing" | null;
@@ -201,6 +201,24 @@ export interface SandboxView {
   unsaved: { heading: string; rows: { title: string; project: string; deletedOn: string }[]; keep: string } | null;
   /** The sandbox's size and price; "" for a panel that shows its state alone. */
   each: string;
+}
+
+/** The tasks Manta couldn’t save everything from by itself (null: none). Words: docs/superpowers/specs/2026-12-29-save-leftovers-from-machines.md. */
+function unsavedView(s: Sandbox, now: number): SandboxView["unsaved"] {
+  const { count, first } = s.unsaved;
+  if (!count) return null;
+  const one = count === 1;
+  const more = count - first.length;
+  // (off by a setting: no key is missing)
+  const keep =
+    s.state === "off" && s.why !== "settings"
+      ? `Without the key, Manta can’t reach ${one ? "this sandbox" : "these sandboxes"}. Save the key again before ${one ? "that date" : "the date shown"} and Manta tries again by itself.`
+      : `Manta couldn’t save everything from ${one ? "this task" : "these tasks"} by itself: what’s missing is deleted on ${one ? "that date" : "the date shown"}, unless you ask Manta to continue the task first.`;
+  return {
+    heading: `${tasks(count)} ended, but couldn’t be fully saved`,
+    rows: first.map((r) => ({ title: r.title, project: r.project, deletedOn: serverTime(r.deleteAt, now) })),
+    keep: `${more > 0 ? `${more} more later. ` : ""}${keep}`,
+  };
 }
 
 export function sandboxView(s: Sandbox, now: number): SandboxView {
@@ -225,7 +243,7 @@ export function sandboxView(s: Sandbox, now: number): SandboxView {
     }
   }
 
-  const readings = quiet ? [] : [`${s.running} of ${s.maxRunning} running`, ...(days.length ? [] : [`${usd(s.todayUsd)} of ${limitUsd(s.dailyUsd)} today`])];
+  const readings = quiet ? [] : [`${s.running} of ${s.maxRunning} tasks running`, ...(days.length ? [] : [`${usd(s.todayUsd)} of ${limitUsd(s.dailyUsd)} today`])];
 
   let figures: SandboxView["figures"] = null;
   if (history) {
@@ -235,15 +253,7 @@ export function sandboxView(s: Sandbox, now: number): SandboxView {
     figures = { cost: usd(total.usd), period, hours: agentHours(total.hours), perHour: perHour(total.usd, total.hours) };
   } else if (usage && s.state === "ready") figures = "nothing";
 
-  const { count, first: rows } = s.unsaved;
-  const more = count - rows.length;
-  const unsaved = count
-    ? {
-        heading: `${tasks(count)} with unsaved work`,
-        rows: rows.map((r) => ({ title: r.title, project: r.project, deletedOn: serverTime(r.deleteAt, now) })),
-        keep: `${more > 0 ? `${more} more later. ` : ""}To keep ${count === 1 ? "it" : "one"}, ${s.state === "off" ? "save the key again, then " : ""}ask Manta to continue the task.`,
-      }
-    : null;
+  const unsaved = unsavedView(s, now);
 
   const each = history || !quiet ? `Each sandbox: ${s.each.cores} cores, ${s.each.memoryGb} GB memory, about ${usd(s.each.hourUsd)} an hour. Costs are from list prices, not an invoice.` : "";
   return { readings, figures, days, unsaved, each };
