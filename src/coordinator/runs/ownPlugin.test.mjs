@@ -470,7 +470,7 @@ test("a server without room fails a submission as full, not as a failed start", 
 
 /** A server with a ready copy of project "p" whose `make` and `wake` answer when the test says. `plain`: one set of machines with no
  *  limit of its own, as Freestyle's is. */
-async function slowServer(t, { plain = false, quick = false, extra = {}, home } = {}) {
+async function slowServer(t, { plain = false, quick = false, extra = {}, home, agent } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-ownc-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const repo = project(t, [["package-lock.json"]]);
@@ -496,7 +496,7 @@ async function slowServer(t, { plain = false, quick = false, extra = {}, home } 
   const machines = { url: server.address, box: "box-1", releaseRoot: repo, stateFile: join(dir, "machines.json"), settings: { projects: { p: { setup: "true" } }, maxMachines: 3, dailyUsd: 30 } };
   const args = {
     core: { linkState: () => "online", addWorker: (x) => void workerIds.push(x.id), worker: () => {}, command: () => {} },
-    store: { getRun: (key) => structuredClone(rows.get(key)), putRun: (row) => void rows.set(row.key, structuredClone(row)), getResult: () => null, liveRuns: () => [], runBrief: () => null, tx: (work) => work() },
+    store: { getRun: (key) => structuredClone(rows.get(key)), putRun: (row) => void rows.set(row.key, structuredClone(row)), getResult: () => null, getWorker: () => ({ knows: [] }), liveRuns: () => [], runBrief: () => null, tx: (work) => work() },
     gateway: { mintEnrol: () => ({ code: "code" }) },
     events: { serverCommand, emit: () => {} },
     log: () => {},
@@ -518,7 +518,7 @@ async function slowServer(t, { plain = false, quick = false, extra = {}, home } 
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
 
   w.submit = (key) => {
-    rows.set(key, { key, run: { status: "queued" }, params: { projectId: "p", limits: { ceilingMs: 3_600_000 }, workdir: { localPath: repo }, session: { prompt: { messageId: "m", text: "go" } } } });
+    rows.set(key, { key, run: { status: "queued" }, params: { projectId: "p", limits: { ceilingMs: 3_600_000 }, workdir: { localPath: repo }, session: { agent, prompt: { messageId: "m", text: "go" } } } });
     if (!plain) plugin.admit({ jobId: "job", server });
     const run = { done: false };
     plugin.submitted(key, { token: "login" }).then(
@@ -598,6 +598,13 @@ test("a follow-up that wakes its workspace has 2 minutes too", async (t) => {
   await w.pause("job:1");
   assert.equal(await w.answer(w.submit("job:2"), "wake", 119_000), undefined);
   assert.deepEqual([w.count("make"), w.count("wake"), w.count("start"), w.workspaces.size], [1, 1, 1, 1]);
+});
+
+test("a server whose worker can't run the task turns the launch down, and not as a full one", async (t) => {
+  const w = await slowServer(t, { quick: true, agent: "agent-architect" });
+  const run = w.submit("job:1");
+  await w.until(() => run.done);
+  assert.match(run.error, /version of Manta can't run/);
 });
 
 const full = (e) => e.code === "full" && /limit of \d/.test(e.message);

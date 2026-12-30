@@ -459,6 +459,41 @@ for (const [kind, answer, blocked] of [["refused", { status: 401 }, "refused"], 
   });
 }
 
+/** The played machines say they know nothing beyond the first protocol, as a worker from before the Architect could leave the box does. */
+const ARCHITECT = { model: { providerID: "anthropic", modelID: "claude-x" }, agent: "agent-architect", prompt: "go", permission: [] };
+
+test("a new machine whose worker can't run the task: the launch is refused at its hello, the task goes to the box and the machine goes", LONG, async (t) => {
+  const box = await createBox(t);
+  await box.ready();
+  const s = server(box);
+  const answer = await s.remote.launch(
+    { id: "j1", name: "j1", agent: "agent-architect", isolation: "worktree", parentDirectory: box.repo, childSessionID: "ses_j1", launch: {}, place: { on: "machine", key: "j1:1" } },
+    { ...ARCHITECT, baseCommit: box.baseSha },
+  );
+  assert.equal(answer.accepted, false);
+  assert.match(answer.why, /version of Manta can't run/);
+  assert.deepEqual(s.abandoned, ["j1:1"]);
+  await until(() => box.vms().length === 0);
+  assert.deepEqual(box.results, []);
+});
+
+test("a follow-up whose kept machine can't run it is refused too, and the machine keeps the task's files", LONG, async (t) => {
+  const box = await createBox(t);
+  const vm = await keptRound(box);
+  const s = server(box);
+  const answer = await s.remote.nextRound(
+    { id: "j1", name: "j1", agent: "agent-architect", isolation: "worktree", parentDirectory: box.repo, childSessionID: "ses_j1", branch: "task/j1", baseSha: box.baseSha, permission: [], launch: { model: ARCHITECT.model }, place: { on: "machine", key: "j1:2", conv: "conv-j1" } },
+    { text: "go on" },
+  );
+  assert.equal(answer.accepted, false);
+  assert.match(answer.why, /version of Manta can't run/);
+  assert.deepEqual(s.abandoned, ["j1:2"]);
+  await until(() => box.vms()[0]?.state === "paused" && record(box)[0].state === "paused");
+  assert.equal(box.vms()[0].id, vm.id);
+  assert.equal(record(box)[0].keep, true);
+  assert.equal(box.results.length, 1);
+});
+
 test("every project: one without a recipe gets its image and runs a task", LONG, async (t) => {
   const box = await createBox(t, { settings: { projects: "all" } });
   await box.ready("proj-9");
