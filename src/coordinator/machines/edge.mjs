@@ -4,6 +4,7 @@
 import { PLACEHOLDER } from "../../server/modelRoute.mjs";
 
 const CLAUDE = Object.freeze({ domain: "api.anthropic.com", path: "/v1/messages" });
+const EDGE_ADDRESS = "2602:f470:1::28"; // what Freestyle's name server answers for a domain with a rule
 const HOSTNAME = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
 const HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
 const sh = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
@@ -43,6 +44,28 @@ export function loginCheck(login) {
   sent.push("content-type: application/json");
   const call = `curl -s -o /dev/null -w '%{http_code} %{remote_ip}' --connect-timeout 3 -m 4 -X POST ${sent.map((h) => `-H ${sh(h)}`).join(" ")} --data '{}' ${sh(`https://${domain}${path}`)}`;
   return `r=$(${call}); case "$r" in ""|000*|401*${claude ? "" : "|403*"}) echo "HTTP status \${r%% *}, address \${r#* }";; esac`;
+}
+
+/**
+ * A command for a machine that reaches nothing by name. With a login rule, Freestyle sends every lookup to its own name server, which can
+ * be dead for a machine's whole life, and plain lookups elsewhere are redirected to it (30 Dec 2026: most new machines). Encrypted ones are
+ * not: the machine's resolver asks those, on the dead server's own address, because Freestyle's agent writes /etc/resolv.conf again every
+ * second. Only Freestyle's server knows the edge's address, so that one is given here; `loginCheck` proves it.
+ * Without `faulty` it does something only on a machine that was repaired before: a boot loses the address, and the login may go elsewhere now.
+ */
+export function repairNames(login, { faulty = false } = {}) {
+  const conf = "/etc/systemd/resolved.conf.d/manta-names.conf";
+  return [
+    ...(faulty ? [] : [`[ -e ${conf} ] || exit 0`]),
+    "server=$(awk '/^nameserver/ { print $2; exit }' /etc/resolv.conf)",
+    "mkdir -p /etc/systemd/resolved.conf.d",
+    `printf '[Resolve]\nDNS=1.1.1.1#cloudflare-dns.com 8.8.8.8#dns.google\nDNSOverTLS=yes\nDomains=~.\nDNSStubListenerExtra=%s\n' "$server" >${conf}`,
+    'ip address replace "$server/32" dev lo',
+    `sed -i '/ # manta-names$/d' /etc/hosts && echo '${EDGE_ADDRESS} ${wanted(login).domain} # manta-names' >>/etc/hosts`,
+    "systemctl restart systemd-resolved",
+    "for i in 1 2 3 4 5 6 7 8 9 10; do timeout 2 getent hosts github.com >/dev/null && exit 0; sleep 0.5; done",
+    "exit 0",
+  ].join("\n");
 }
 
 /** The inline rules of a new machine; `source: {}` is that machine, and the rules die with it. */

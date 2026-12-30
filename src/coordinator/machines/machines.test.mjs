@@ -63,10 +63,11 @@ test("acquire: a machine from the project's snapshot with its limits, its login 
 
 // ---- the login is checked from inside the machine before its worker may make a call ----
 const NOT_ADDED = "HTTP status 401, address 192.0.2.7";
+const isRepair = (command) => command.includes("manta-names");
 /** The check command answers each of `answers` in turn, then "" (passed); everything else as the world does. */
 function loginAnswers(w, ...answers) {
   const exec = w.f.hooks.exec;
-  w.f.hooks.exec = (vmId, command, o) => (command.includes("api.anthropic.com") ? (answers.shift() ?? "") : exec?.(vmId, command, o));
+  w.f.hooks.exec = (vmId, command, o) => (command.includes("api.anthropic.com") && !isRepair(command) ? (answers.shift() ?? "") : exec?.(vmId, command, o));
 }
 const commands = (w) => w.f.calls.filter(([n]) => n === "exec").map(([, , command]) => command);
 const workerStarts = (w) => commands(w).filter((c) => /systemctl (enable -q --now|start) manta-worker/.test(c)).length;
@@ -82,20 +83,43 @@ test("a machine whose calls leave without the login is deleted, its worker never
 });
 
 const NO_NAMES = "HTTP status 000, address ";
-test("a new machine that reaches nothing by name is deleted and another one is made; after eight the launch fails", async () => {
+test("a new machine that reaches nothing by name is repaired and used", async () => {
   const w = world();
-  loginAnswers(w, NO_NAMES, NO_NAMES, NO_NAMES, NO_NAMES);
+  loginAnswers(w, NO_NAMES, NO_NAMES);
+  await w.acquire();
+  assert.equal(w.f.calls.filter(([n]) => n === "createVm").length, 1);
+  assert.equal(commands(w).filter(isRepair).length, 1);
+  assert.equal(workerStarts(w), 1);
+  assert.ok(w.logs.some((l) => /its name lookup is repaired/.test(l)));
+});
+
+test("one the repair doesn't help is deleted and another one is made; after eight the launch fails", async () => {
+  const w = world();
+  loginAnswers(w, ...Array(6).fill(NO_NAMES));
   const { vmId } = await w.acquire();
   assert.equal(w.f.calls.filter(([n]) => n === "createVm").length, 3);
   assert.deepEqual([...w.f.vms.keys()], [vmId], "the faulty ones are gone");
   assert.equal(workerStarts(w), 1);
 
   const none = world();
-  loginAnswers(none, ...Array(20).fill(NO_NAMES));
+  loginAnswers(none, ...Array(30).fill(NO_NAMES));
   await assert.rejects(none.acquire(), /can't reach the model's address/);
   assert.equal(none.f.calls.filter(([n]) => n === "createVm").length, 8);
   assert.equal(none.f.vms.size, 0);
   assert.deepEqual(none.saved().machines, {});
+});
+
+test("a woken machine gets its earlier repair again, for the login it has now, before the login is checked", async () => {
+  const w = world();
+  const { workerId } = await w.acquire();
+  await w.m.pause("job-1:1", { keep: true, git: LEFT });
+  w.f.calls.length = 0;
+  w.f.hooks.startVm = () => void setImmediate(() => w.m.onWorker("online", workerId));
+  await w.m.resume("job-1:1", { runKey: "job-1:2", login: { domain: "models.example", path: "/v1/chat", headers: { authorization: "Bearer x" } }, limitMs: HOUR });
+  const [first, second] = commands(w);
+  assert.match(first, /^\[ -e \S+manta-names\.conf \] \|\| exit 0\n/, "nothing happens on a machine that never needed it");
+  assert.match(first, /models\.example # manta-names/);
+  assert.match(second, /^r=\$\(curl/);
 });
 
 test("a check that passes on the second try starts the worker once", async () => {
@@ -259,12 +283,12 @@ test("a paused machine stays paused: its worker and open connections are ended f
   const w = world();
   const first = await w.acquire();
   await w.m.pause("job-1:1", { keep: true, git: LEFT });
-  const order = () => w.f.calls.filter(([n]) => ["exec", "pauseVm", "startVm"].includes(n)).map(([n, , command]) => (n !== "exec" ? n : command.includes("api.anthropic.com") ? "login check" : command.split(" >")[0])).slice(2);
+  const order = () => w.f.calls.filter(([n]) => ["exec", "pauseVm", "startVm"].includes(n)).map(([n, , command]) => (n !== "exec" ? n : isRepair(command) ? "repair again" : command.includes("api.anthropic.com") ? "login check" : command.split(" >")[0])).slice(2);
   // the secret files go once the worker is stopped: the folder itself stays for the engine that is left running
   assert.deepEqual(order(), ["systemctl stop manta-worker && if [ -d /run/manta-secrets-manta-worker ]; then find /run/manta-secrets-manta-worker -mindepth 1 -delete; fi && ss -K -tn state established", "pauseVm"]);
   w.f.hooks.startVm = () => void setImmediate(() => w.m.onWorker("online", first.workerId));
   await w.m.resume("job-1:1", { login: LOGIN, limitMs: HOUR });
-  assert.deepEqual(order().slice(2), ["startVm", "login check", "systemctl start manta-worker"]);
+  assert.deepEqual(order().slice(2), ["startVm", "repair again", "login check", "systemctl start manta-worker"]);
 });
 
 test("why a machine is kept names no file the box holds a whole save of", async () => {

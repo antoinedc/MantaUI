@@ -7,7 +7,7 @@ import { createReadStream } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { hardenGitArgs } from "../../server/gitHardening.mjs";
 import { createFreestyleClient } from "./client.mjs";
-import { checkRules, edgeRules, loginCheck, rotate } from "./edge.mjs";
+import { checkRules, edgeRules, loginCheck, repairNames, rotate } from "./edge.mjs";
 
 const HOUR = 3600;
 const TTL_SECONDS = 30 * HOUR;
@@ -118,12 +118,19 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", runnin
   /** Before a machine's worker may make a call: the rule read back from Freestyle doesn't say that the edge applies it. */
   async function checkLoginAdded(vmId, login) {
     const command = loginCheck(login);
+    let repaired = false;
     for (let tries = 1; ; tries++) {
       const failed = await client.exec(vmId, command, { timeoutMs: 15000 });
       if (!failed) return;
-      // no answer and no address: the machine reaches nothing by name, and stays so (Freestyle, 30 Dec 2026: 3 of 8 new ones)
-      if (tries > 1 && /^HTTP status 000, address\s*$/.test(failed)) throw Object.assign(new Error(`the machine can't reach the model's address (${failed.trim()})`), { faultyMachine: true });
-      if (tries === LOGIN_TRIES) throw new Error(`the model login is not added to this machine's calls (${failed})`);
+      // no answer and no address: the machine reaches nothing by name, and stays so
+      if (tries > 1 && /^HTTP status 000, address\s*$/.test(failed)) {
+        if (repaired) throw Object.assign(new Error(`the machine can't reach the model's address (${failed.trim()})`), { faultyMachine: true });
+        await client.exec(vmId, repairNames(login, { faulty: true }), { timeoutMs: 40000 });
+        repaired = true;
+        log("info", `machine ${vmId}: it reached nothing by name, its name lookup is repaired`);
+        continue;
+      }
+      if (tries >= LOGIN_TRIES) throw new Error(`the model login is not added to this machine's calls (${failed})`);
       await sleep(loginRetryMs);
     }
   }
@@ -206,6 +213,7 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", runnin
       await rotate(client, id, login);
       ready();
       await client.startVm(id);
+      await client.exec(id, repairNames(login), { timeoutMs: 40000 });
       await checkLoginAdded(id, login);
       await client.exec(id, "systemctl start manta-worker");
     },
