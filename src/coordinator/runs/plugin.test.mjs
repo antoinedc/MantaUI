@@ -492,6 +492,8 @@ test("a follow-up whose kept machine can't run it is refused too, and the machin
   assert.equal(box.vms()[0].id, vm.id);
   assert.equal(record(box)[0].keep, true);
   assert.equal(box.results.length, 1);
+  // the task's conversation is still the one the first round wrote
+  assert.deepEqual((await box.engine("/_remote/sessions")).body.sessions.map((x) => x.id), ["ses_j1"]);
 });
 
 test("every project: one without a recipe gets its image and runs a task", LONG, async (t) => {
