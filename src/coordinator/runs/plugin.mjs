@@ -221,6 +221,8 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
     }
     if (kept) {
       if (kept.runKey !== key) mark(key, { fresh: false });
+      // (before the machine is woken: its worker is offered the run as soon as it says hello)
+      mark(key, { keptThere: Boolean(kept.holds && kept.holds === params.workdir?.kept?.sha) });
       // still marked running: its last result was slow to pause it, or a restart cut a wake off half way
       if (kept.state === "running") {
         const how = kept.runKey === key ? { keep: Boolean(kept.keep), git: null } : { git: gitAfter(kept.runKey) };
@@ -229,7 +231,7 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
       await whenFree(() => machines.resume(kept.runKey, { runKey: key, login, limitMs }));
       return;
     }
-    mark(key, { fresh: true });
+    mark(key, { fresh: true, keptThere: false });
     await whenFree(() => machines.acquire({ runKey: key, projectId: params.projectId, login, limitMs }));
   }
 

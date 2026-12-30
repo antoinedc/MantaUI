@@ -6,7 +6,9 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { readFreestyleSandbox } from "../../server/sandboxes.mjs";
-import { createBox, until } from "./rig.mjs";
+import { KNOWS } from "../../shared/workerProtocol/knows.mjs";
+import { createGit } from "../../worker/git.mjs";
+import { createBox, LOGIN, until } from "./rig.mjs";
 
 const LONG = { timeout: 90_000 };
 const HOURS = 3_600_000;
@@ -33,8 +35,9 @@ function sandbox(box, vmId, plant = (dir) => writeFileSync(join(dir, "left.bin")
 }
 
 /** `j1` ends with a file in no commit that its worker (of an older release: it saves nothing) left there. */
-async function ended(t, { plant, settings, git = {} } = {}) {
+async function ended(t, { plant, settings, git = {}, knows = null } = {}) {
   const box = await createBox(t, { settings });
+  box.knows = knows;
   await box.ready();
   await box.submit();
   box.finishGit = { uncommitted: { count: 1, paths: ["left.bin"] }, ...git };
@@ -395,4 +398,52 @@ test("placement sees the place a fetch holds as free, and a new task gets it", L
   assert.equal(answer.ok, true, JSON.stringify(answer) + box.logs.join("\n"));
   await until(() => !record(box).fetching);
   assert.deepEqual([record(box).rescue, box.vms().find((v) => v.id === vm.id).state, (await box.link.capacity()).machines], [undefined, "paused", 1]);
+});
+
+// ---- a follow-up that goes back to the folder the save was taken from ----
+
+/** A follow-up of `j1` offered the saved state, as the server offers it. → the parameters its worker got */
+async function followUp(box, attempt) {
+  const params = box.params("j1", attempt);
+  params.workdir.kept = { sha: saved(box), head: box.baseSha };
+  assert.equal((await box.link.submit({ jobId: "j1", attempt, params, login: LOGIN })).ok, true);
+  const worker = await box.worker();
+  const given = () => [...worker.tasks.values()].find((a) => a.attempt === attempt && a.params);
+  await until(given);
+  return given().params;
+}
+
+for (const [age, knows] of [["a current", [...KNOWS]], ["an older", null]]) test(`${age} worker's follow-up in the rescued folder is given nothing to apply and reports the files there; after a deletion it ends clean`, LONG, async (t) => {
+  const { box, vm } = await ended(t, { knows });
+  await tried(box, 1);
+  const folder = join(box.dir, "sandbox", vm.id);
+  const params = await followUp(box, 2);
+  const real = createGit({ repo: folder, api: async () => assert.fail("nothing is fetched"), tmp: join(box.dir, "tmp") });
+  const out = await real.checkout({ jobId: "j1", attempt: 2, workdir: params.workdir });
+  assert.equal(out.restored, undefined, "nothing applied, and no failure to report");
+  assert.equal(params.workdir.kept, undefined);
+  rmSync(join(folder, "left.bin")); // the follow-up deletes it
+  await (await box.worker()).end("j1", 2);
+  await until(() => box.results.length === 2);
+  assert.deepEqual([box.results[1].git.restored, box.results[1].git.uncommitted.count], ["there", 0]);
+});
+
+test("a follow-up whose preparation failed says nothing of the files, and the next one still gets none to apply", LONG, async (t) => {
+  const { box } = await ended(t, { knows: [...KNOWS] });
+  await tried(box, 1);
+  box.prepareFails = "the install failed";
+  await followUp(box, 2);
+  await until(() => box.results.length === 2);
+  assert.equal(box.results[1].git?.restored, undefined);
+  box.prepareFails = null;
+  await paused(box);
+  assert.equal((await followUp(box, 3)).workdir.kept, undefined);
+});
+
+test("a state saved after the rescue is given to the follow-up as usual", LONG, async (t) => {
+  const { box } = await ended(t, { knows: [...KNOWS] });
+  await tried(box, 1);
+  const newer = run(box.repo, "-c", "user.name=n", "-c", "user.email=e@x", "commit-tree", `${box.baseSha}^{tree}`, "-p", box.baseSha, "-m", "newer");
+  run(box.repo, "update-ref", "refs/manta/kept/j1", newer);
+  assert.equal((await followUp(box, 2)).workdir.kept.sha, newer);
 });

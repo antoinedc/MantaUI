@@ -586,6 +586,8 @@ export function createMachines({
       log("warn", `run ${runKey}: what it left is not wholly saved (try ${rec.rescue.tries} of ${TRIES})`);
       if (rec.rescue.tries >= TRIES) givenUp(rec, got?.left);
     }
+    // this folder's files are that saved state: a follow-up here is given nothing to apply (`runs/plugin.mjs`)
+    if (got?.sha) rec.holds = got.sha;
     // the outcome is stored before the pause is asked for: one that fails is finished by the sweep, on these terms
     const next = keep ? until : Math.min(until, now() + KEEP_SECONDS.saved * 1000);
     Object.assign(rec, { keep, deleteAt: next });

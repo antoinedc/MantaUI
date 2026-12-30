@@ -225,6 +225,12 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
     if (git.kept && git.kept.sha !== store.getDelivered(`kept:${runKey({ jobId, attempt })}`)) delete git.kept;
   }
 
+  /** A workspace that already held the saved state its run starts with was given nothing to apply: it is there, whatever the worker. */
+  function thereAlready({ jobId, attempt, endCode, git }) {
+    if (["prepare-failed", "launch-failed", "cancelled-before-start"].includes(endCode)) return;
+    if (git.branch && !git.restored && store.getRun(runKey({ jobId, attempt }))?.keptThere) git.restored = "there";
+  }
+
   /**
    * An older worker reports a folder it never opened (no branch) as empty. In a reused workspace (`fresh: false`) it may hold an earlier
    * round's work, so nobody is taken to have looked.
@@ -268,6 +274,7 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
         if (type === "job.result") {
           heldAsSaved(g.frame.body);
           unopenedIsUnknown(g.frame.body);
+          thereAlready(g.frame.body);
         }
         const foreign = (type === "conv.event" || type === "conv.ask") && stranger(workerId, g.frame);
         if (foreign && type === "conv.event") {
