@@ -225,6 +225,21 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
     if (git.kept && git.kept.sha !== store.getDelivered(`kept:${runKey({ jobId, attempt })}`)) delete git.kept;
   }
 
+  /** A workspace that already held the saved state its run starts with was given nothing to apply: it is there, whatever the worker. */
+  function thereAlready({ jobId, attempt, endCode, git }) {
+    if (["prepare-failed", "launch-failed", "cancelled-before-start"].includes(endCode)) return;
+    if (git.branch && !git.restored && store.getRun(runKey({ jobId, attempt }))?.keptThere) git.restored = "there";
+  }
+
+  /**
+   * An older worker reports a folder it never opened (no branch) as empty. In a reused workspace (`fresh: false`) it may hold an earlier
+   * round's work, so nobody is taken to have looked.
+   */
+  function unopenedIsUnknown({ jobId, attempt, endCode, git }) {
+    if (git.branch || git.halfRestored || endCode === "cancelled-before-start") return;
+    if (store.getRun(runKey({ jobId, attempt }))?.fresh === false) delete git.uncommitted;
+  }
+
   /** What a link had queued: the sound frames go to the core together, in their order, to be stored in one transaction. */
   function handle(link, texts) {
     if (link.held) return void link.held.push(...texts);
@@ -256,7 +271,11 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
           return revoke(workerId, over);
         }
         const type = g.frame.type;
-        if (type === "job.result") heldAsSaved(g.frame.body);
+        if (type === "job.result") {
+          heldAsSaved(g.frame.body);
+          unopenedIsUnknown(g.frame.body);
+          thereAlready(g.frame.body);
+        }
         const foreign = (type === "conv.event" || type === "conv.ask") && stranger(workerId, g.frame);
         if (foreign && type === "conv.event") {
           if (foreign.early) link.early.push({ frame: g.frame, sessionId: foreign.sessionId });

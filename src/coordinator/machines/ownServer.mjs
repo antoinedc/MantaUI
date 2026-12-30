@@ -171,6 +171,11 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
       ready();
       await verb(["wake", id, ...lifetime(limitMs)]);
     },
+    // (nothing is fetched from a user's own server: its workspace stays, and a follow-up goes back to it)
+    canFetch: () => false,
+    fetchWork: async () => {
+      throw new Error("work can't be fetched from a user's own server");
+    },
     extend: async (id, { limitMs }) => void (await verb(["wake", id, ...lifetime(limitMs)])),
     async login(id, login) {
       if (await loginTo(id, login)) return void moved.delete(id);

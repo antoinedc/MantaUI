@@ -1806,9 +1806,11 @@ export function ChatPanel({
     textOverride?: string,
     attachmentsOverride?: Attachment[],
     /** keepDraft: this message is not the composer's: leave its text, mentions and attachments alone. */
-    opts?: { delivery?: "steer" | "queue"; keepDraft?: boolean },
+    /** firstTurn: a new session's own model and plan mode, which this closure's state may not hold yet. */
+    opts?: { delivery?: "steer" | "queue"; keepDraft?: boolean; firstTurn?: { model?: ModelSelection; plan: boolean } },
   ) => {
     const submitAttachments = attachmentsOverride ?? attachments;
+    const turnModel = opts?.firstTurn?.model ?? modelOverride ?? undefined;
     // Block submit while any attachment is still uploading.
     if (submitAttachments.some((a) => a.status === "uploading")) {
       setSendError("Wait for attachments to finish uploading.");
@@ -1879,7 +1881,7 @@ export function ChatPanel({
     // Resolve the agent at SUBMIT time (not queue time) — a mode flipped
     // mid-turn must apply to the turn that actually runs (BET-949). Only send
     // it when plan is genuinely available AND on.
-    const planAgent = plan.available && plan.on ? plan.agent : undefined;
+    const planAgent = plan.available && (opts?.firstTurn?.plan ?? plan.on) ? plan.agent : undefined;
     // The app's own commands are not messages.
     if (!appCommand) handoffRef.current.messageSent();
     // `/handoff` while the agent works: the box takes it now and hands off when the turn ends.
@@ -1997,7 +1999,7 @@ export function ChatPanel({
           sessionId,
           command: cmdName!,
           arguments: slashMatch[2] ?? "",
-          model: modelOverride ?? undefined,
+          model: turnModel,
           agent: planAgent,
           attachments: readyAttachments,
         });
@@ -2010,7 +2012,7 @@ export function ChatPanel({
         const reply = await sendWithRetry(() => window.api.opencodePrompt(
           sessionId,
           text,
-          modelOverride ?? undefined,
+          turnModel,
           readyAttachments,
           resolvedMentions.length > 0 ? resolvedMentions : undefined,
           planAgent,
@@ -2100,10 +2102,8 @@ export function ChatPanel({
     // The draft's plan mode rides the same one-shot channel as the model
     // (the new panel can mount before the draft finishes handing off, and its
     // plan state is seeded once from storage at mount — a side-channel write
-    // could land after that read). syncPlan triggers a re-render that
-    // reassigns submitRef.current to a closure holding the new plan, and the
-    // actual submit stays deferred in the setTimeout below, so the first turn
-    // runs as the chosen agent.
+    // could land after that read). Both calls set what the composer shows; the
+    // first turn itself gets the model and plan explicitly below.
     syncPlan(plan ?? false);
     setInput(text);
     // (BET-1124) The draft staged files before the session existed — hand them
@@ -2119,11 +2119,11 @@ export function ChatPanel({
     // on the setInput re-render having committed before the timer fires.
     const t = setTimeout(() => {
       useStore.getState().setAutoSubmitPrompt(null);
-      // Attachments ride the same explicit-override channel as the text: like
-      // textOverride, this deferred first-turn submit must not depend on the
-      // setAttachments re-render having committed a fresh closure before the
-      // timer fires, or the staged draft file is silently dropped.
-      submitRef.current?.(text, attachments);
+      // Attachments, model and plan ride the same explicit-override channel as
+      // the text: this deferred first-turn submit must not depend on a re-render
+      // having committed a fresh closure before the timer fires, or the staged
+      // file is dropped and the default model answers (#1783).
+      submitRef.current?.(text, attachments, { firstTurn: { model, plan: plan ?? false } });
     }, 0);
     return () => {
       clearTimeout(t);

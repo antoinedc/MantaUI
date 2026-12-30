@@ -108,6 +108,8 @@ import { displayTitle, firstSentence, sanitizeTitle } from "./jobTitle.mjs";
 import { checkoutState, hasNothingToBranchFrom, headIsReferenced } from "./gitState.mjs";
 import { ensureParentFolder } from "./parentFolder.mjs";
 import { parseWorktrees, worktreeRootFromEnv } from "./local.mjs";
+import { KEPT_MAX_AGE_MS } from "./keptWork.mjs";
+import { leftOut, uncommittedFiles, workLeftOn } from "../shared/workerProtocol/runReducer.mjs";
 import { allBackFromMachine, branchForMachine, earlierConversation, endedUncommitted, FRESH_NOTE, leftOnlyThere, NO_SUMMARY, ON_MACHINE, onBox } from "../coordinator/runs/recovery.mjs";
 import { deriveWorktree } from "../shared/worktree.mjs";
 import { offBox, onMachine } from "../shared/jobPlace.mjs";
@@ -9352,7 +9354,7 @@ async function letGoOfSavedState(job, result, deps) {
   if (!offered || !deps.keptWork) return;
   if (git?.restored !== "applied" && git?.restored !== "there") return;
   if (["prepare-failed", "launch-failed", "cancelled-before-start"].includes(result.endCode) || git.halfRestored) return;
-  if (!(git.delivered || git.commits === 0) || git.uncommitted?.count !== 0 || git.kept) return;
+  if (!(git.delivered || git.commits === 0) || git.uncommitted?.count !== 0 || git.kept || git.left) return;
   try {
     const kept = await deps.keptWork.find(job.parentDirectory, rootJobOf(job));
     if (kept?.sha === offered) await deps.keptWork.retire(job.parentDirectory, rootJobOf(job));
@@ -9655,14 +9657,83 @@ async function endUnsentRound(job, deps, held) {
   return { ok: true, job: ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === job.id) };
 }
 
-/** The one line for the lead when a machine holds work that is nowhere else. */
-function keptNote(result) {
-  if (typeof result.note === "string" && result.note) return result.note;
-  const left = result.git?.uncommitted;
-  if (!(left?.count > 0)) return undefined;
-  const more = left.count - left.paths.length;
-  const until = Number.isFinite(result.keptUntil) ? `is kept until ${new Date(result.keptUntil).toISOString().slice(0, 10)}` : "may be kept, but until when is not known";
-  return `${left.count} files are in no commit (${left.paths.join(", ")}${more > 0 ? ` and ${more} more` : ""}); the task's machine ${until}.`;
+const day = (ms) => new Date(ms).toISOString().slice(0, 10);
+const oneLine = (text) => String(text).replace(/\s*[\r\n]+\s*/g, " ");
+const NAMED_UNSAVED = 5;
+const sizeText = (bytes) => (bytes >= 1 << 20 ? `${Math.round(bytes / (1 << 20))} MB` : bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} bytes`);
+const listed = (names, total) => `${names.map(oneLine).join(", ")}${total > names.length ? ` and ${total - names.length} more` : ""}`;
+
+/** When the box's save `sha` goes, and the commit it was made over; an unknown one is left out. */
+async function saveFacts(job, sha, deps) {
+  try {
+    const out = await deps.gitRun(["-C", job.parentDirectory, "log", "-1", "--format=%ct %P", sha]);
+    const [, at, head] = /^(\d+) ([0-9a-f]{40})/.exec(String(out?.stdout ?? "")) ?? [];
+    return at ? { until: day(Number(at) * 1000 + KEPT_MAX_AGE_MS), head } : {};
+  } catch (e) {
+    console.warn(`[delegate] the save of ${job.id} can't be read, so its date is not said:`, e?.message ?? e);
+    return {};
+  }
+}
+
+/**
+ * What the lead is told about a result whose machine had files in no commit: what the box saved and until when, what it did not, and
+ * until when the machine is kept. Otherwise the machine's own note (`result.note`). Counts are said only when they are exact.
+ */
+async function keptNote(job, result, deps) {
+  const note = typeof result.note === "string" && result.note ? result.note : undefined;
+  const git = result.git;
+  const { count, files, stranded } = uncommittedFiles(git);
+  const kept = git?.kept;
+  const left = leftOut(git);
+  // the box will fetch it by itself: said while that is still to come, and only of what isn't saved
+  const retry = result.retry === true && !(kept && !left);
+  const AGAIN = "Manta tries again by itself";
+  if (!(count > 0) && !left) return retry && note ? `${note} Not saved yet: ${AGAIN}.` : note;
+  const staysOn = workLeftOn(git); // the workspace stays for something
+  // (a note with no date of its own says more than this could)
+  if (note && staysOn && !Number.isFinite(result.keptUntil)) return note;
+  const until = Number.isFinite(result.keptUntil) ? `its workspace is kept until ${day(result.keptUntil)}` : "the task's workspace may be kept, but until when is not known";
+  const unsent = git.commits > 0 && !git.delivered;
+  const commits = [unsent ? "Its commits could not be sent back." : "", stranded.length ? `Not on the task's branch: ${listed(stranded, stranded.length)}.` : ""].filter(Boolean);
+  const named = left?.files.map((f) => f.path) ?? [];
+  const missing = left ? listed(left.files.slice(0, NAMED_UNSAVED).map((f) => (f.bytes ? `${f.path} (${sizeText(f.bytes)})` : f.path)), left.count) : "";
+  const out = [];
+  if (!kept) {
+    const unseen = named.filter((p) => !files.includes(p)); // (a clean status does not show them)
+    if (!(count > 0)) out.push(...commits, retry ? `Not saved yet: ${missing}. ${AGAIN}; ${until}.` : `Not saved: ${missing}; ${until}.`);
+    else {
+      out.push(`${count} ${count === 1 ? "file is" : "files are"} in no commit (${listed(files.slice(0, NAMED_UNSAVED), count)}).`, ...commits);
+      const these = unseen.length ? `: these and ${listed(unseen.slice(0, NAMED_UNSAVED), unseen.length)}` : "";
+      out.push(retry ? `Not saved yet${these}${these ? "." : ":"} ${AGAIN}; ${until}.` : `Not saved${these}; ${until}.`);
+    }
+  } else {
+    // every file is named, and each name is one file (a folder or a repository inside it is one name for many)
+    const exact = git.uncommitted?.count === git.uncommitted?.paths.length && !files.some((p) => p.endsWith("/")) && !kept.notes?.some((n) => n.includes("its own commit history"));
+    const allNamed = left && named.length === left.count && named.every((p) => files.includes(p));
+    // something of the files is surely in the save: more of them than could be among those left out
+    const some = !left || files.filter((p) => !p.endsWith("/") && !named.includes(p)).length > left.count - named.length;
+    if (some) {
+      const facts = await saveFacts(job, kept.sha, deps);
+      const span = facts.until ? `until ${facts.until}` : "for 30 days";
+      // (a follow-up gets the files where the task's branch is what they were saved over)
+      const follows = Boolean(facts.head) && facts.head === git.headSha && (git.delivered || git.commits === 0);
+      const differs = Boolean(facts.head) && !follows;
+      const where = `saved on the box ${follows ? "" : `at \`${kept.sha}\` `}${span}`;
+      const then = follows ? `; a follow-up starts with ${exact && !left && count > 1 ? "them" : "it"}` : "";
+      if (!left) {
+        if (differs) out.push(`Saved on the box at \`${kept.sha}\` ${span}.`);
+        else out.push(!exact ? `What it left uncommitted is ${where}${then}.` : count === 1 ? `The file it left is ${where}${then}.` : `All ${count} files it left are ${where}${then}.`);
+      } else if (exact && allNamed) out.push(`${count - left.count} of ${count} files ${count - left.count === 1 ? "is" : "are"} ${where}.`);
+      else out.push(`Part of what it left is ${where}.`);
+      if (differs) out.push("The task's branch differs, so a follow-up may start without these files.");
+    }
+    out.push(...commits);
+    if (left) out.push(retry ? `Not saved yet: ${missing}. ${AGAIN}; ${until}.` : `Not saved: ${missing}; ${until}.`);
+    else if (staysOn) out.push(`${until[0].toUpperCase()}${until.slice(1)}.`);
+    if (some) out.push("Files git ignores are not saved.", ...(kept.notes ?? []).map((n) => `Note: ${oneLine(n)}.`));
+  }
+  if (result.also) out.push(result.also);
+  return out.join(" ");
 }
 
 /** Files the task changed: its delivered commits (read on the box) and what it left uncommitted. null when git can't say. */
@@ -9734,7 +9805,8 @@ async function remoteResult(jobId, attempt, result, deps) {
   const git = result.git;
   // (a read-only task made nothing: what its machine holds is not work, and no branch of it came back)
   const reads = job.isolation === "none";
-  const note = offBox(job) ? [reads ? null : keptNote(result), result.notSent].filter(Boolean).join("\n") || undefined : undefined;
+  const said = offBox(job) && !reads ? await keptNote(job, result, deps) : undefined;
+  const note = offBox(job) ? [said, result.notSent].filter(Boolean).join("\n") || undefined : undefined;
   const left = offBox(job) ? (reads ? false : leftOnlyThere(result)) : undefined;
   const savedUncommitted = left === false && !reads && endedUncommitted(result);
   // (part of this record never reached the box: no whole-record read may call its repeat safe. A run cancelled before its start did nothing)
@@ -9754,7 +9826,7 @@ async function remoteResult(jobId, attempt, result, deps) {
       endHead: /^[0-9a-f]{40}$/.test(git?.headSha ?? "") ? git.headSha : null,
       filesChanged: await remoteFilesChanged(job, result, deps),
       failure: offBox(job) ? remoteFailure(job, result) : undefined,
-      fields: { ...(machine ? { machine } : {}), ...(incomplete ? { recordIncomplete: true } : {}), ...(typeof result.note === "string" && result.note ? { cutWarning: result.note } : {}), ...(git?.headSha ? { endHead: git.headSha } : {}), ...(git?.branch && !reads ? { branch: git.branch } : {}), place: { ...job.place, ...(note ? { note } : {}), ...(left === undefined ? {} : { onlyThere: left }), ...(savedUncommitted ? { uncommitted: true } : {}) } },
+      fields: { ...(machine ? { machine } : {}), ...(incomplete ? { recordIncomplete: true } : {}), ...(typeof result.note === "string" && result.note ? { cutWarning: said ?? result.note } : {}), ...(git?.headSha ? { endHead: git.headSha } : {}), ...(git?.branch && !reads ? { branch: git.branch } : {}), place: { ...job.place, ...(note ? { note } : {}), ...(left === undefined ? {} : { onlyThere: left }), ...(savedUncommitted ? { uncommitted: true } : {}) } },
     },
   });
   if (!res.ok) throw new Error(`the result of ${job.id} was not stored: ${res.skipped}`);
@@ -9817,6 +9889,63 @@ async function remoteUsage(key, row, deps) {
   deps.jobViews?.notify(job.id);
   // (a machine's usage can arrive after its round ended)
   if (deps.notesTrial) await deps.notesTrial.roundEnded(((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === job.id));
+}
+
+/**
+ * What the box's own fetch of an ended task's work found, `key` being the run whose machine was fetched: a success updates the task's
+ * record, a final failure is also told to its chat, once. Nothing the machine said is in either. Throws to have it sent again.
+ */
+async function remoteRescued(key, news, deps) {
+  const job = ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.place?.key === key);
+  // (a read-only task made nothing; nobody is left to tell of a task whose record is gone)
+  if (!job || job.isolation === "none" || job.status === "running") return;
+  const until = day(news.deleteAt);
+  let text;
+  if (news.outcome !== "saved") {
+    const many = Number.isInteger(news.left) && news.left > 0 ? ` ${news.left} of its files ${news.left === 1 ? "is" : "are"} still only there.` : "";
+    text = `Manta tried again by itself and couldn't save everything this task left.${many} What is missing is deleted with its workspace on ${until}, unless the task is continued first.`;
+  } else if (news.sha) {
+    const facts = await saveFacts(job, news.sha, deps);
+    const span = facts.until ? `until ${facts.until}` : "for 30 days";
+    const commits = news.commitsElsewhere ? ` Not all its commits are on the task's branch, so its workspace is kept until ${until}.` : "";
+    text = `Manta has since saved what this task left: saved on the box at \`${news.sha}\` ${span}. Files git ignores are not saved.${commits}`;
+  } else text = "Manta has since looked through this task's workspace: nothing was left to save.";
+
+  const saved = news.outcome === "saved";
+  await patchJob(
+    job.id,
+    (live) => {
+      const [first, ...rest] = String(live.place.note ?? "").split("\n");
+      return {
+        ...(live.cutWarning && live.cutWarning === first ? { cutWarning: text } : {}),
+        place: {
+          ...live.place,
+          note: [text, ...rest].join("\n"),
+          ...(saved ? { onlyThere: Boolean(news.commitsElsewhere), ...(news.sha ? { uncommitted: true } : {}) } : {}),
+        },
+      };
+    },
+    deps,
+    { onlyIf: (j) => j.place?.key === key },
+  );
+  // (a result not yet posted carries the new words itself; a routine's chat gets its findings cards only)
+  if (saved || job.completionDelivery === "pending" || job.routine || !job.parentSessionID) return;
+  if (typeof deps.postSynthetic !== "function") throw new Error("no synthetic poster");
+  const id = `msg_${createHash("sha256").update(`rescued:${key}`).digest("hex").slice(0, 32)}`;
+  try {
+    // (the same id however often the news comes: admitted once)
+    await deps.postSynthetic(job.parentSessionID, {
+      id,
+      text: `[background job "${job.name ?? ""}": unsaved work]\n\n${text}`,
+      description: "Unsaved work",
+      metadata: { source: "freestyle" },
+      delivery: "queue",
+      resume: true,
+    });
+  } catch (e) {
+    if (e?.status !== 404) throw e;
+    console.warn(`[delegate] the chat of ${job.id} is gone: its unsaved work is not told there`);
+  }
 }
 
 const WAITING_ROUND = "A message came after your last round ended: read it and act on it.";
@@ -11233,6 +11362,7 @@ export function createDelegateEngine(baseDeps) {
     // what `deps.remote` calls back (the seam of M1-F-split.md)
     remoteResult: (jobId, attempt, result) => remoteResult(jobId, attempt, result, deps),
     remoteUsage: (key, row) => remoteUsage(key, row, deps),
+    remoteRescued: (key, news) => remoteRescued(key, news, deps),
     remoteProgress: (jobId, progress) => remoteProgress(jobId, progress, deps),
     remoteWaiting: (jobId) => remoteWaiting(jobId, deps),
     remoteHealth: (key, health) => remoteHealth(key, health, deps),

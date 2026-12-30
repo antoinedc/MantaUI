@@ -11,7 +11,7 @@
 //   stranded({ path, branch, baseSha }) → string[]                                          commits that are on no branch `deliver` sends
 //   keep({ jobId, attempt, baseSha, path?, signal })                                        what the task left, sent to a reference of the box:
 //       { kept: { sha, left?, notes? } | null }   null = nothing was left
-//       { kept: null, failed: true, retry }       the box did not take it; `retry: false` = it will not. A save that can't be made rejects
+//       { kept: null, failed: true, retry, left? } the box did not take it; `retry: false` = it will not. A save that can't be made rejects
 //   fetchCopy({ jobId, attempt, branch? }) → { ok: true, copyPath, updated, note? }          what `git_fetch` gives the agent: `HTTP.latest`
 //
 // `deliver` sends the branch as the machine has it, rewritten history included; the box decides what it takes (a 409 says why not).
@@ -120,6 +120,9 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
   /** The branch tips of the copy `git_fetch` filled: the box sent them. */
   const fetchedTips = async () => (existsSync(copy) ? lines(copy, ["for-each-ref", "--format=%(objectname)", "refs/heads"]) : []);
 
+  /** Is there code in the folder, from this round or an earlier one? */
+  const hasCode = async () => existsSync(join(repo, ".git")) && Boolean(await revParse(repo, "HEAD"));
+
   async function keep({ jobId, attempt, baseSha, path = repo, signal }) {
     if (!existsSync(join(path, ".git")) || !(await revParse(path, "HEAD"))) return { kept: null }; // the code never came
     // half of an earlier save: sent as a new one it would take the whole one's place
@@ -135,7 +138,7 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
     if (!saved) return { kept: null };
     const failed = (what, retry) => {
       log("warn", `what the task left could not be sent ${what}`);
-      return { kept: null, failed: true, retry };
+      return { kept: null, failed: true, retry, ...(saved.left ? { left: saved.left } : {}) };
     };
     return scratch("kept", async (file) => {
       await git(path, ["bundle", "create", file, `${KEPT_REF_PREFIX}${jobId}`, ...onBox.map((sha) => `^${sha}`)], { signal });
@@ -359,6 +362,7 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
     checkout: (args) => serial(() => checkout(args)),
     deliver: (args) => serial(() => deliver(args)),
     stranded: (args) => serial(() => stranded(args)),
+    hasCode: () => serial(hasCode),
     keep: (args) => serial(() => keep(args)),
     fetchCopy: (args) => serial(() => fetchCopy(args)),
   };

@@ -266,6 +266,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       return engine().remoteResult(result.jobId, result.attempt, result);
     },
     usage: async (row) => engine().remoteUsage(`${row.jobId}:${row.attempt}`, row),
+    rescued: async (key, news) => engine().remoteRescued(key, news),
     progress: async ({ key, progress }) => engine().remoteProgress(runOf(key).jobId, progress),
     health: async ({ key, health }) => engine().remoteHealth(key, health),
     waiting: async ({ key }) => engine().remoteWaiting(runOf(key).jobId),

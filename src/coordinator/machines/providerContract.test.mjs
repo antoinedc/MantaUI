@@ -24,6 +24,7 @@ providerContract("freestyle", () => {
     },
     provider: createFreestyleProvider({ client: f.client, box: "box-1", log: (level, msg) => logs.push(`${level} ${msg}`) }),
     logs,
+    looksThrough: () => void (f.hooks.exec = (_id, command) => (/rescueSave\.mjs$/.test(command) ? '{"looked":true,"nothing":true}' : "")),
     files: { "setup.sh": Buffer.from("true") },
     stranger: async (name) => (await f.api.createVm({ slug: name, metadata: { owner: "manta", box: "box-2" } })).id,
     strangerImage: async () => {

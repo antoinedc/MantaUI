@@ -82,6 +82,22 @@ test("a line nobody started is waiting, says Manta is on it, and opens the main 
   });
 });
 
+test("a line Manta works on itself shows its progress note, until a run ends or a wait is stated after it", async (t) => {
+  const w = box(t);
+  const id = w.ask("Gift cards");
+  w.asks.update(id, { now_text: "The fix is written; the checks are running" });
+  let line = await w.line(id);
+  assert.deepEqual([line.state, line.line], ["waiting", "The fix is written; the checks are running"]);
+  w.run(id, { status: "done" });
+  assert.equal((await w.line(id)).line, "Manta is picking this up");
+  w.asks.update(id, { now_text: "Merging it" });
+  assert.equal((await w.line(id)).line, "Merging it");
+  w.asks.update(id, { wait_text: "The printer's delivery", wait_until: 500_000, wait_at: ++w.clock });
+  w.clock = 500_001;
+  line = await w.line(id);
+  assert.deepEqual([line.state, line.line], ["waiting", "Manta is picking this up"]);
+});
+
 test("a line runs only while a run of it, or its own conversation, is running", async (t) => {
   const w = box(t);
   const byRun = w.ask("Slow calendar", { work: "ses_work", now: "Found the cause, now testing the fix" });
@@ -153,7 +169,7 @@ test("a store made before these facts opens, and its idle lines are waiting", as
     card: async () => null, liveSession: (sid) => sid, readSession: async () => ({ state: "found", session: { directory: DIR } }),
   });
   const [line] = (await read.list(PROJECT)).asks;
-  assert.deepEqual([line.state, line.line], ["waiting", "Manta is picking this up"]);
+  assert.deepEqual([line.state, line.line], ["waiting", "Ready for you to try"]);
 });
 
 test("an open question makes the line need the user, also while work runs; an answered one doesn't", async (t) => {

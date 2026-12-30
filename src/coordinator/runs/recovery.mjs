@@ -4,7 +4,7 @@ import { condenseTranscript } from "../../server/handoff/condense.mjs";
 import { parseWorktrees } from "../../server/local.mjs";
 import { canonicalPath } from "../../server/worktreeLock.mjs";
 import { offBox } from "../../shared/jobPlace.mjs";
-import { workLeftOn } from "../../shared/workerProtocol/runReducer.mjs";
+import { leftOut, workLeftOn } from "../../shared/workerProtocol/runReducer.mjs";
 
 const SUMMARY_TOKENS = 12_000;
 
@@ -29,14 +29,14 @@ export function leftOnlyThere({ git, endCode }) {
   if (git?.halfRestored) return false; // its machine is given up: the box has all of what was put there
   // the box holds a whole save and the branch's commits. (With commits whose upload failed, only the save has them, and a restore
   // puts files on the branch as the box has it: the round stays off the box.)
-  if (git?.kept?.sha && !git.kept.left && (git.delivered || (git.commits === 0 && git.headSha))) return false;
+  if (git?.kept?.sha && !leftOut(git) && (git.delivered || (git.commits === 0 && git.headSha))) return false;
   if (git) return workLeftOn(git);
   if (endCode === "cancelled-before-start") return undefined;
   return endCode !== "machine-lost";
 }
 
 /** Did a result leave something in no commit, wherever it is now? The request's timeline says so also when the box holds it all. */
-export const endedUncommitted = ({ git }) => !!git && !git.halfRestored && workLeftOn(git);
+export const endedUncommitted = ({ git }) => !!git && !git.halfRestored && ((git.commits > 0 && !git.delivered) || git.uncommitted?.count !== 0);
 
 /**
  * Is everything the rounds before `job` made on the box's side of the branch? Read off the last one that said: a round on the box, or a

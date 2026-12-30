@@ -438,7 +438,9 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
         return false;
       }
       const params = sentTo(row.params, knows);
-      onRun(t, key, { kind: "cmd", name: "offer", workerId, params });
+      // `keptThere`: the folder this run goes back to already has the saved files, so there is nothing to apply in it
+      const { kept, ...workdir } = (row.keptThere && params.workdir) || {};
+      onRun(t, key, { kind: "cmd", name: "offer", workerId, params: kept ? { ...params, workdir } : params });
       // told with the result; of the latest offer only
       const notTaken = notTakenOf(row.params, params);
       if (notTaken.length || row.notTaken) store.putRun({ ...store.getRun(key), notTaken });

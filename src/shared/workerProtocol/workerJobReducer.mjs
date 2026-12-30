@@ -89,11 +89,13 @@ function clip(text, max) {
 }
 
 /** What was saved beside the branch, its names and lists held to what a frame takes. */
+const clipLeft = ({ count, files }) => ({ count, files: files.slice(0, 20).map((f) => ({ ...f, path: clip(f.path, 1024) })) });
+
 function clipKept({ sha, left, setAside, notes }) {
   const texts = (list) => list.slice(0, 20).map((t) => clip(t, 1024));
   return {
     sha,
-    ...(left ? { left: { count: left.count, files: left.files.slice(0, 20).map((f) => ({ ...f, path: clip(f.path, 1024) })) } } : {}),
+    ...(left ? { left: clipLeft(left) } : {}),
     ...(setAside ? { setAside: texts(setAside) } : {}),
     ...(notes ? { notes: texts(notes) } : {}),
   };
@@ -107,6 +109,7 @@ export function resultFrame(s, { outcome, endCode, endReason, resultText, git, a
     ...g,
     ...(Array.isArray(left?.paths) ? { uncommitted: { ...left, paths: left.paths.slice(0, 100).map((p) => clip(p, 1024)) } } : {}),
     ...(g.kept ? { kept: clipKept(g.kept) } : {}),
+    ...(g.left ? { left: clipLeft(g.left) } : {}),
   };
   return draft("job.result", {
     ...ids(s),

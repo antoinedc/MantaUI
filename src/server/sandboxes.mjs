@@ -4,6 +4,8 @@
 import { readFileSync } from "node:fs";
 import { DEFAULT_SIZE } from "../coordinator/machines/images.mjs";
 import { sizesOf } from "../coordinator/machines/freestyle.mjs";
+import { isUp } from "../coordinator/machines/machines.mjs";
+import { listed } from "../coordinator/machines/rescue.mjs";
 import { hourlyUsd, spentOn } from "../coordinator/machines/spend.mjs";
 import { openState } from "../coordinator/machines/state.mjs";
 import { usageNow } from "../coordinator/machines/usage.mjs";
@@ -34,7 +36,7 @@ function sizeNow(data) {
 
 /**
  * `settings()`: the machines' settings in force, or null. `keyCopy`: Manta's copy of the saved key. `stateFile`: the machines'.
- * `live()`: the coordinator's `capacity()`. `taskOf(runKey)` → `{ title, project }`. `limits()`: whether the user can set the two
+ * `live()`: the coordinator's `capacity()`. `taskOf(runKey)` → `{ title, project, paused }`. `limits()`: whether the user can set the two
  * limits (`freestyleLimits.mjs`'s `state()`).
  */
 export async function readFreestyleSandbox({ settings, settingsFileThere, keyCopy, publicUrl, stateFile, live, taskOf, limits = () => undefined, now = Date.now, waitMs = WAIT_MS, log = (line) => console.warn(`[servers] ${line}`) }) {
@@ -56,18 +58,21 @@ export async function readFreestyleSandbox({ settings, settingsFileThere, keyCop
       const at = now();
       entry.each = sizeNow(data);
       entry.usage = usageNow(data, ID, at);
-      entry.running = Object.values(data.machines).filter((r) => r.state !== "paused").length;
+      entry.running = Object.values(data.machines).filter(isUp).length;
       entry.todayUsd = spentOn(data.days, [...Object.values(data.machines), ...Object.values(data.builds)].map((r) => r.billing).filter(Boolean), at);
-      const unsaved = Object.entries(data.machines)
-        .filter(([, r]) => r.state === "paused" && r.keep && r.deleteAt > at)
+      // listed only once Manta couldn't save it by itself (`rescue.mjs`), and only of an ended task
+      const kept = Object.entries(data.machines)
+        .filter(([, r]) => r.state === "paused" && r.keep && r.deleteAt > at && listed(r, at))
         .sort(([, a], [, b]) => a.deleteAt - b.deleteAt);
-      entry.unsaved.count = unsaved.length;
-      entry.unsaved.first = await Promise.all(
-        unsaved.slice(0, SHOWN).map(async ([runKey, r]) => {
+      const tasks = await Promise.all(
+        kept.map(async ([runKey, r]) => {
           const task = await taskOf(runKey).catch((e) => void log(`a task's name can't be read: ${e?.message ?? e}`));
-          return { title: task?.title ?? "a task", project: task?.project ?? "", deleteAt: r.deleteAt };
+          return task?.paused ? null : { title: task?.title ?? "a task", project: task?.project ?? "", deleteAt: r.deleteAt };
         }),
       );
+      const unsaved = tasks.filter(Boolean);
+      entry.unsaved.count = unsaved.length;
+      entry.unsaved.first = unsaved.slice(0, SHOWN);
     } catch (e) {
       log(`the sandboxes' records can't be read: ${e?.message ?? e}`);
     }
