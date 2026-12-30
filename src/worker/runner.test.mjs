@@ -160,7 +160,7 @@ beforeEach(async () => {
     fetched.push(a);
     return join(root, `attached ${a.sha256}`);
   };
-  stack = createStack({ engine, git, repos, root, subscribe: engine.subscribe, runnerOptions: { tickMs: 100, stopGiveUpMs: 500, settleMs: 20, quietMs: 20, progressMs: 0, saveTryMs: 500, sendLog, fetchAttachment, startEngine, secrets, readMachine, log: (m) => said.push(m) } });
+  stack = createStack({ engine, git, repos, root, subscribe: engine.subscribe, runnerOptions: { tickMs: 100, stopGiveUpMs: 500, settleMs: 20, quietMs: 20, progressMs: 0, sendLog, fetchAttachment, startEngine, secrets, readMachine, log: (m) => said.push(m) } });
   await stack.startDaemon();
 });
 afterEach(async () => {
@@ -965,7 +965,7 @@ describe("saving what was left", () => {
     expect("kept" in (await ended("clean")).git).toBe(false);
   });
 
-  for (const [what, answer] of [["was not taken", failed(true)], ["throws", () => Promise.reject(new Error("no space left"))], ["hangs", hang]]) {
+  for (const [what, answer] of [["was not taken", failed(true)], ["throws", () => Promise.reject(new Error("no space left"))]]) {
     it(`gives up after three tries of a save that ${what}, and the result is what it was`, async () => {
       const tries = answers(answer);
       const r = await ended("three");
@@ -1006,17 +1006,80 @@ describe("saving what was left", () => {
     expect(tries.length).toBe(2);
   });
 
-  it("stops waiting for the link when the coordinator gives up on the machine", async () => {
+  /** The task's turn has ended and its save is on its first try. */
+  async function saving(id, tries, opts) {
+    await running(id, opts);
+    engine.reply(SID(id), "done");
+    await stack.until(() => tries.length === 1, 10_000, "the first try");
+  }
+  const pause = () => new Promise((r) => setTimeout(r, 1500));
+  /** The result of `id`, sent as the task ended it and naming no saved state. */
+  async function unsaved(id) {
+    const r = await stack.result(id, 10_000);
+    expect(r).toMatchObject({ outcome: "done", resultText: "done", git: { delivered: true } });
+    expect("kept" in r.git).toBe(false);
+  }
+
+  it("sends the result 15 minutes after it began, whatever the try under way is doing", async () => {
+    const tries = answers(() => new Promise(() => {})); // not even a cut-off is heard
+    await saving("hung", tries);
+    stack.advance(14 * MIN);
+    await pause();
+    expect(stack.results.has("hung")).toBe(false);
+    stack.advance(2 * MIN);
+    await unsaved("hung");
+    expect(tries).toHaveLength(1);
+    expect(tries[0].signal.aborted).toBe(true);
+  });
+
+  it("gives a second try only the time left", async () => {
+    let cut;
+    const tries = answers(() => new Promise((r) => (cut = () => r(failed(true)))), hang);
+    await saving("slow", tries);
+    stack.advance(10 * MIN);
+    cut();
+    await stack.until(() => tries.length === 2, 10_000, "the second try");
+    stack.advance(4 * MIN);
+    await pause();
+    expect(stack.results.has("slow")).toBe(false);
+    stack.advance(2 * MIN);
+    await unsaved("slow");
+  });
+
+  it("ends 10 minutes past the task's time limit when that is sooner", async () => {
+    const tries = answers(hang);
+    await running("near", { limits: { ceilingMs: HOUR, stallMs: 4 * HOUR } });
+    stack.advance(58 * MIN);
+    engine.reply(SID("near"), "done");
+    await stack.until(() => tries.length === 1, 10_000, "the try");
+    stack.advance(11 * MIN); // minute 69
+    await pause();
+    expect(stack.results.has("near")).toBe(false);
+    stack.advance(2 * MIN); // minute 71: 13 minutes after the save began
+    await unsaved("near");
+  });
+
+  it("is not begun once that time has passed", async () => {
+    const tries = answers({ kept: SAVED });
+    await running("over", { limits: { ceilingMs: HOUR, stallMs: 4 * HOUR } });
+    stack.advance(HOUR + 11 * MIN);
+    const r = await stack.result("over", 10_000);
+    expect(r.endReason).toBe("limit:ceiling");
+    expect("kept" in r.git).toBe(false);
+    expect(tries).toHaveLength(0);
+  });
+
+  it("counts the time with the link down, and stops waiting for it", async () => {
     const tries = answers(failed(true), { kept: SAVED });
     await running("late");
     stack.silence(true);
     engine.reply(SID("late"), "done");
     await stack.until(() => tries.length === 1, 10_000, "the first try");
-    stack.advance(4 * HOUR + 31 * MIN); // the time limit and the coordinator's 30 minutes
-    await new Promise((r) => setTimeout(r, 1000));
+    stack.advance(16 * MIN);
+    await pause();
     stack.silence(false);
     stack.redial();
-    expect("kept" in (await stack.result("late", 15_000)).git).toBe(false);
+    await unsaved("late");
     expect(tries).toHaveLength(1);
   });
 

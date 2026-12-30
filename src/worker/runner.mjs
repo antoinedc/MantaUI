@@ -21,6 +21,10 @@ import { jobKey } from "../shared/workerProtocol/workerJobReducer.mjs";
 const run = promisify(execFile);
 /** How long an engine whose process is there may go without one answer before it is given up. */
 const SILENT_MS = 10 * 60_000;
+/** Saving what a task left holds its result back for this long at most, and never longer than this past the task's time limit: the machine
+ *  itself is only up for 15 minutes past it, counted from before the task started (`RUN_MARGIN_SECONDS`). */
+const SAVE_MS = 15 * 60_000;
+const SAVE_PAST_LIMIT_MS = 10 * 60_000;
 const sleep = (ms, signal) =>
   new Promise((done) => {
     if (signal?.aborted) return done();
@@ -94,7 +98,6 @@ export function createRunner({
   quietMs = 500,
   progressMs = 5000,
   finishFlushMs = 60_000,
-  saveTryMs = 15 * 60_000, // one try of saving what was left: over its own 10 minutes for reading the files, and the upload
   stopGiveUpMs = 60_000,
 }) {
   const taskDir = join(dir, "tasks");
@@ -384,20 +387,23 @@ export function createRunner({
     } else log(`task ${t.key}: the commits up to ${head} were not delivered; tried again at the next step`);
   }
 
-  /**
-   * → the link's connection once the server is heard on it; null when the step is called off, or at `until`.
-   */
-  async function linkBack(signal, until) {
-    const givenUp = new AbortController();
-    const check = () => now() >= until && givenUp.abort();
+  /** What `fn(signal)` gives; its signal aborts with `signal`, or once the clock reaches `until`. */
+  async function withDeadline(signal, until, fn) {
+    const over = new AbortController();
+    const check = () => now() >= until && over.abort();
     const timer = setInterval(check, tickMs);
     timer.unref?.();
     try {
-      return await core.answered(AbortSignal.any([givenUp.signal, ...(signal ? [signal] : [])]));
+      return await fn(AbortSignal.any([over.signal, ...(signal ? [signal] : [])]));
     } finally {
       clearInterval(timer);
     }
   }
+
+  /**
+   * → the link's connection once the server is heard on it; null when the step is called off, or at `until`.
+   */
+  const linkBack = (signal, until) => withDeadline(signal, until, (either) => core.answered(either));
 
   /**
    * Up to three tries of something that sends to the box. A try made while the link was down, or cut during it, doesn't count: it is made
@@ -443,14 +449,20 @@ export function createRunner({
     return { branch, baseSha: t.baseSha, headSha, delivered: false, commits };
   }
 
-  /** What the task left in no delivered commit is sent to the box. → `git.kept`, only once the box has confirmed it; else null. */
+  /**
+   * What the task left in no delivered commit is sent to the box. All of it, tries and waits, ends at one deadline: the result matters
+   * more than the save. → `git.kept`, only once the box has confirmed it; else null.
+   */
   async function keepLeftovers(t, signal) {
-    const saved = await connectedTries(t, signal, "saving what it left", async () => {
-      const limited = AbortSignal.any([AbortSignal.timeout(saveTryMs), ...(signal ? [signal] : [])]);
-      // no path where the folder was never opened (git.mjs takes its own), and the base offered to the run: `t.baseSha` is unset there
-      const r = await orAbort(git.keep({ jobId: t.jobId, attempt: t.attempt, baseSha: t.params.workdir.baseSha, ...(t.path ? { path: t.path } : {}), signal: limited }), limited);
-      return r.failed && r.retry ? undefined : r;
-    });
+    const until = Math.min(now() + SAVE_MS, ceilingAt(t) + SAVE_PAST_LIMIT_MS);
+    if (now() >= until) return null;
+    const saved = await withDeadline(signal, until, (limited) =>
+      connectedTries(t, limited, "saving what it left", async () => {
+        // no path where the folder was never opened (git.mjs takes its own), and the base offered to the run: `t.baseSha` is unset there
+        const r = await git.keep({ jobId: t.jobId, attempt: t.attempt, baseSha: t.params.workdir.baseSha, ...(t.path ? { path: t.path } : {}), signal: limited });
+        return r.failed && r.retry ? undefined : r;
+      }),
+    );
     return saved?.kept ?? null;
   }
 
