@@ -4,6 +4,7 @@ import { mkdir, lstat, rm, unlink } from "node:fs/promises";
 import { join, resolve, dirname } from "node:path";
 import { createHash } from "node:crypto";
 import { statePath } from "../../shared/paths.mjs";
+import { isSnapshotCheckoutDir, snapshotCheckoutDir } from "../dataVolume.mjs";
 import { hardenGitArgs } from "../gitHardening.mjs";
 
 const run = async (args) => (await promisify(execFile)("git", hardenGitArgs(args), { timeout: 60_000, maxBuffer: 8 * 1024 * 1024 })).stdout.trim();
@@ -41,10 +42,12 @@ export async function repositoryOf(directory) {
  *
  * Receipt: `{commitSha, treeSha, dirty:false, snapshotReceiptId, repository, ref}`. A receipt written before refs (it has `directory` and no
  * `ref`) is still validated and prepared from that directory, exactly as before. Those older directories are never moved, pinned,
- * removed or otherwise touched by Manta: nothing here (boot, `releaseFinished`, `prune`) acts on a path outside `checkouts/` or on a receipt without a `ref`.
+ * removed or otherwise touched by Manta: nothing here (boot, `releaseFinished`, `prune`) acts on a path outside `checkouts/` (or the data volume's checkout folder) or on a receipt without a `ref`.
  */
-export function createSnapshots({ root = statePath("requests", "snapshots"), journal, now = Date.now, warn = console.warn }) {
+export function createSnapshots({ root = statePath("requests", "snapshots"), journal, now = Date.now, warn = console.warn, env = process.env }) {
   const checkoutsRoot = join(root, "checkouts");
+  /** Is `directory` a temporary checkout made here, or on a data volume? Nothing else is ever released. */
+  const isCheckout = (directory) => dirname(directory) === checkoutsRoot || isSnapshotCheckoutDir(dirname(directory));
 
   async function pin(repository, ref, commitSha) {
     const current = await gitIn(repository, ["rev-parse", "--verify", "--quiet", ref]).catch(() => "");
@@ -79,9 +82,9 @@ export function createSnapshots({ root = statePath("requests", "snapshots"), jou
     return journal.put("snapshot", key, receipt);
   }
 
-  // A temporary checkout of a commit: a worktree under `checkouts/`, which `releaseDirectory` removes.
+  // A temporary checkout of a commit: a worktree under `checkouts/` (on the data volume when the box has one), which `releaseDirectory` removes.
   async function materialize(repository, commitSha, dest) {
-    await mkdir(checkoutsRoot, { recursive: true, mode: 0o700 });
+    await mkdir(dirname(dest), { recursive: true, mode: 0o700 });
     if (await exists(dest)) {
       const observed = await cleanTree(dest);
       if (observed.commitSha !== commitSha) throw new Error("An interrupted checkout has different output; refusing to replace it");
@@ -95,7 +98,7 @@ export function createSnapshots({ root = statePath("requests", "snapshots"), jou
   /** Removes one temporary checkout (never anything outside `checkouts/`) and its worktree metadata. Returns false for a directory that isn't one. */
   async function releaseDirectory(directory) {
     const target = resolve(directory);
-    if (dirname(target) !== checkoutsRoot) return false;
+    if (!isCheckout(target)) return false;
     if (await exists(target)) {
       if ((await lstat(target)).isSymbolicLink()) await unlink(target);
       else {
@@ -118,7 +121,7 @@ export function createSnapshots({ root = statePath("requests", "snapshots"), jou
     if (!snapshot) throw new Error("The captured revision snapshot is unavailable");
     await validate(snapshot);
     const repository = snapshot.repository ?? await repositoryOf(snapshot.directory);
-    const directory = join(checkoutsRoot, keyHash(`checkout:${operation.operationId}`));
+    const directory = join(snapshotCheckoutDir(env) ?? checkoutsRoot, keyHash(`checkout:${operation.operationId}`));
     const tree = await materialize(repository, snapshot.commitSha, directory);
     if (tree.treeSha !== revision.payload.treeSha) {
       await releaseDirectory(directory);
@@ -131,7 +134,7 @@ export function createSnapshots({ root = statePath("requests", "snapshots"), jou
   async function releaseFinished({ finished, release = (_id, directory) => releaseDirectory(directory) }) {
     const released = [];
     for (const { id, data } of journal.entries("code-checkout")) {
-      if (data.released || !data.directory || dirname(resolve(data.directory)) !== checkoutsRoot) continue;
+      if (data.released || !data.directory || !isCheckout(resolve(data.directory))) continue;
       if (!await finished(id)) continue;
       // One checkout that can't be released (`release` throws) is logged and left for the next pass; the others still go.
       try { if (await release(id, data.directory)) released.push(id); } catch (e) { warn(`[requests] checkout ${id}: left in place (${String(e?.message ?? e).split("\n")[0].slice(0, 160)})`); }

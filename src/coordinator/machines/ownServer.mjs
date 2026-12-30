@@ -8,11 +8,12 @@
 // takes only once its release says it knows routes.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, statfs as fsStatfs, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { parseLogin } from "../../../scripts/worker/server/workspace.mjs";
+import { MIN_FREE_BYTES } from "../../server/dataVolume.mjs";
 import { hardenGitArgs } from "../../server/gitHardening.mjs";
 
 const run = promisify(execFile);
@@ -25,7 +26,40 @@ const KEEP_MS = 7 * 86_400_000;
 /** How long the server may take for a verb: an install and a copy are long, a question about room is asked at every launch. */
 const TIMEOUT_MS = { prepare: 15 * 60_000, make: 10 * 60_000, wake: 5 * 60_000, rest: 5 * 60_000, remove: 5 * 60_000, start: 60_000, login: 60_000, room: 5000, readings: 5000 };
 
+/** The temporary folders a preparation writes in: this prefix, then its process's id. */
+const PREPARING = "manta-prepare-";
+
 const hash = (s) => createHash("sha256").update(s).digest("hex");
+const gb = (bytes) => `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+const isRunning = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code !== "ESRCH";
+  }
+};
+
+/** A process killed while it prepared a copy left its folder in the temp folder: removed, unless its process still runs. */
+export async function removeLeftovers(log) {
+  // (a temp folder on a disk that isn't mounted: there is nothing to remove, and the coordinator starts without it)
+  const names = await readdir(tmpdir()).catch((e) => (log("warn", `the temp folder can't be read for leftovers: ${e.message}`), []));
+  for (const name of names) {
+    const pid = Number(/^manta-prepare-(\d+)-/.exec(name)?.[1]);
+    if (!name.startsWith(PREPARING) || (pid && isRunning(pid))) continue;
+    // one that can't be removed (another user's, in a shared temp folder) must not keep the coordinator from starting
+    await rm(join(tmpdir(), name), { recursive: true, force: true }).catch((e) => log("warn", `leftover ${name} is not removed: ${e.message}`));
+  }
+}
+
+/** The size of a repository's Git objects, loose and packed: a bundle of one of its branches takes no more, near enough. */
+async function objectBytes(repoDir) {
+  const { stdout } = await run("git", hardenGitArgs(["-C", repoDir, "count-objects", "-v"]), { timeout: 600_000 });
+  const kib = (name) => Number(new RegExp(`^${name}: (\\d+)$`, "m").exec(stdout)?.[1]);
+  const bytes = (kib("size") + kib("size-pack")) * 1024;
+  if (!Number.isFinite(bytes)) throw new Error("the size of the project's Git data can't be read");
+  return bytes;
+}
 /** What `manta-workspace` takes on its standard input. */
 const MAX_LOGIN_BYTES = 16384;
 
@@ -66,7 +100,7 @@ async function packCommands(dir, script, programs) {
   return tar;
 }
 
-export function createOwnServerProvider({ call, box, log = () => {} }) {
+export function createOwnServerProvider({ call, box, log = () => {}, statfs = fsStatfs }) {
   if (!box) throw new Error("machines need this box's id");
   const prefix = `m${hash(box).slice(0, 6)}-`;
 
@@ -74,6 +108,19 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
     const answer = await call(argv, stdin, { timeoutMs: TIMEOUT_MS[argv[0]] ?? 30_000, ...options });
     if (!answer?.ok) throw new Error(answer?.error ?? "the server gave no answer");
     return answer;
+  }
+  /** Throws, before anything is written, when the temp folder's disk can't take what a preparation writes there. */
+  async function checkRoom(repoDir, programs, tar) {
+    const git = await objectBytes(repoDir);
+    // a tar holds a second copy of the bundle and of the programs, beside the first
+    const programBytes = tar ? programs.reduce((sum, p) => sum + (p.bytes ?? 0), 0) : 0;
+    const needed = (git + programBytes) * (tar ? 2 : 1) + MIN_FREE_BYTES;
+    const { bavail, bsize } = await statfs(tmpdir());
+    const free = Number(bavail) * Number(bsize);
+    if (free >= needed) return;
+    const mb = (bytes) => `${Math.ceil(bytes / 1024 ** 2)} MB`;
+    const what = `${mb(git)} of Git data${programBytes ? ` and ${mb(programBytes)} of programs` : ""}${tar ? ", written twice" : ""}`;
+    throw new Error(`not enough room to prepare the project's copy: the temporary folder's disk has ${gb(free)} free and ${gb(needed)} is needed (${what}, and ${gb(MIN_FREE_BYTES)} kept free)`);
   }
   const moved = new Set(); // workspaces whose login's address changed during a run: said once
   const checkLogin = (login) => void loginInput(login);
@@ -123,15 +170,16 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
 
     /** `prepare`: the project's bundle goes to the server, which installs it inside a walled workspace of its own, `name`. */
     async buildImage({ name, image, project, files, programs = [], made }) {
+      const commands = files["commands.sh"];
+      // the server takes one file: with commands to install it is a tar of the bundle, their script and the programs
+      const tar = Boolean(commands) && (await verb(["list"])).knows?.includes("commands");
+      await checkRoom(project.repoDir, programs, tar);
       made(name);
-      const dir = await mkdtemp(join(tmpdir(), "manta-prepare-"));
+      const dir = await mkdtemp(join(tmpdir(), `${PREPARING}${process.pid}-`));
       try {
         const file = join(dir, "project.bundle");
         await run("git", hardenGitArgs(["-C", project.repoDir, "bundle", "create", file, project.ref]), { timeout: 600_000 });
         const box = files["box.json"] ? JSON.parse(files["box.json"]) : null;
-        const commands = files["commands.sh"];
-        // the server takes one file: with commands to install it is a tar of the bundle, their script and the programs
-        const tar = commands && (await verb(["list"])).knows?.includes("commands");
         const sent = tar ? await packCommands(dir, commands, programs) : file;
         const spec = { ref: project.ref, install: String(files["setup.sh"] ?? ""), ...(box ? { home: box.home, project: box.project } : {}), ...(tar ? { tar: true } : {}) };
         await verb(["prepare", name, "--image", image], JSON.stringify(spec), { file: sent });

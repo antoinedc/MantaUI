@@ -42,12 +42,12 @@
 // BOUNDS. Per run: a time limit; git runs as child processes, so the server's main thread is never held. What a run
 // does not finish is done by the next one. ONE LOG LINE per run. No setting, no UI.
 
-import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { parseWorktrees, worktreeRootFromEnv, WORKTREE_REMOVE_TIMEOUT_MS } from "./local.mjs";
 import { headIsReferenced } from "./gitState.mjs";
-import { statePath } from "../shared/paths.mjs";
+import { requestCheckoutDirs, scratchDir } from "./dataVolume.mjs";
 import { canonicalPath, parseWorktreeLocks, readTaskMark } from "./worktreeLock.mjs";
 import { rootJobOf } from "./delegate.mjs";
 import { isWorktreeDirtyError } from "../shared/worktree.mjs";
@@ -133,6 +133,8 @@ export function staleWorktreeJobs(jobs, nowMs, maxAgeMs = WORKTREE_GC_MAX_AGE_MS
   return out.sort((a, b) => a.finishedAt - b.finishedAt);
 }
 
+const SCRATCH_KEEP_MS = 24 * 60 * 60_000;
+
 /**
  * Sweep once. Never throws.
  * @param {object} o
@@ -161,7 +163,7 @@ export async function sweepStaleWorktrees({
   env = process.env,
   log = (l) => console.log(l),
 } = {}) {
-  const f = { lstat, realpath, stat, ...fs };
+  const f = { lstat, realpath, stat, rm, ...fs };
   const startedAt = now();
   const deadline = startedAt + maxRunMs;
   const res = { skippedRun: null, removed: 0, removedDirty: 0, removedSafe: 0, skipped: {}, considered: 0, line: "" };
@@ -353,23 +355,38 @@ export async function sweepStaleWorktrees({
     }
   }
   if (loadJobsStrict) {
-    await sweepRequestCheckouts();
+    for (const folder of requestCheckoutDirs(env)) await sweepRequestCheckouts(folder);
     await sweepOrphans();
   }
+  await sweepScratch();
   return finish();
 
+  /** What a preparation that was cut off (a stopped server) left in the data volume's scratch folder. None runs for a day. */
+  async function sweepScratch() {
+    const folder = scratchDir(env);
+    if (!folder) return;
+    try {
+      for (const name of await readdir(folder)) {
+        const path = join(folder, name);
+        if (now() - (await f.lstat(path)).mtimeMs > SCRATCH_KEEP_MS) await f.rm(path, { recursive: true, force: true });
+      }
+    } catch (e) {
+      if (!isGone(e)) firstError ??= `could not clear ${folder} (${e?.message ?? e})`;
+    }
+  }
+
   /** Temporary checkouts of tasks that are over (delegate.mjs `evidenceDirectory`). An unreadable store removes nothing. */
-  async function sweepRequestCheckouts() {
+  async function sweepRequestCheckouts(folder) {
     let names;
     try {
-      names = await readdir(statePath("request-checkouts"));
+      names = await readdir(folder);
     } catch (e) {
       if (!isGone(e)) firstError ??= `could not list the request checkouts (${e?.message ?? e})`;
       return;
     }
     for (const name of names) {
       if (now() > deadline) return void skip("budget");
-      const directory = statePath("request-checkouts", name);
+      const directory = join(folder, name);
       try {
         await engine.withRequestCheckout(name, async () => {
           const records = (await loadJobsStrict()) ?? [];

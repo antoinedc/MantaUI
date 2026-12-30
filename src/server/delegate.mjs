@@ -37,6 +37,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve as resolvePath } from "node:path";
+import { DISK_LOW_CODE, DISK_LOW_ERROR, isRequestCheckout, requestCheckoutDir } from "./dataVolume.mjs";
 import { statePath } from "../shared/paths.mjs";
 import { SPECIALIST_TASK_TOOLS } from "../shared/researchTools.mjs";
 import { ARCHITECT_TRIAL_TOOLS, ARCHITECT_SKILL_TOOLS } from "../shared/agentsShared.mjs";
@@ -2985,6 +2986,10 @@ async function queuePass(deps) {
   const { load = loadJobs, now = () => Date.now() } = deps;
   const held = new Set(); // refused by the gate in this pass: asked again at the next one
   let started = 0;
+  // a task that waited for disk space stops saying so once there is room, even if it now waits for a slot
+  for (const j of queuedInOrder((await load()) ?? [])) {
+    if (j.waitReason === "disk" && !(await deps.diskShortage?.(j.parentDirectory))) await patchJob(j.id, { waitReason: null }, deps, { onlyIf: isQueued });
+  }
   for (let round = 0; round < maxRunningJobs() * 4; round++) {
     const jobs = (await load()) ?? [];
     const waiting = queuedInOrder(jobs).filter((j) => !startingQueued.has(j.id));
@@ -2994,7 +2999,7 @@ async function queuePass(deps) {
     if (stale) {
       startingQueued.add(stale.id);
       try {
-        const waitedFor = stale.startUnanswered ? `waited 24 h: ${stale.startUnanswered}` : stale.notesRetryAt ? pinRefusal(stale).message : "waited 24 h for a slot";
+        const waitedFor = stale.startUnanswered ? `waited 24 h: ${stale.startUnanswered}` : stale.notesRetryAt ? pinRefusal(stale).message : `waited 24 h for ${stale.waitReason === "disk" ? "disk space" : "a slot"}`;
         await endQueuedJob(stale, waitedFor, deps);
       } finally {
         startingQueued.delete(stale.id);
@@ -3007,6 +3012,12 @@ async function queuePass(deps) {
     const next = full ? await nextForMachine(waiting, held, deps) : waiting.find((j) => !held.has(j.id) && !notesHeld(j, now()));
     if (!next) break;
     if (startingQueued.has(next.id)) continue; // another pass took it while the machine was being asked about
+    // nothing starts onto a nearly full disk: it keeps its place and is asked again at the next pass
+    if (await deps.diskShortage?.(next.parentDirectory)) {
+      held.add(next.id);
+      if (next.waitReason !== "disk") await patchJob(next.id, { waitReason: "disk" }, deps, { onlyIf: isQueued });
+      continue;
+    }
     if (typeof deps.queuedStartGate === "function") {
       let verdict;
       try {
@@ -7543,7 +7554,10 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       const noSlot = !!stub && input?.machineOnly === true;
       const full = !noSlot && !offBox(recheck.job) && (jobs.filter(countsTowardCap).length >= maxRunningJobs() || (!!trackerRefOf(input) && trackerLaneFull(jobs, now())));
       if (stub && full) return { ok: false, error: CAP_ERROR, stillQueued: true };
-      const queueIt = !stub && input?.queueIfFull === true && !offBox(recheck.job) && (full || notesLater || jobs.some((j) => waitsForSlot(j, now())));
+      // (the queue asked about the disk before it started a waiting round)
+      const diskFull = !stub && !!(await deps.diskShortage?.(recheck.job.parentDirectory));
+      const queueIt = !stub && input?.queueIfFull === true && (diskFull || (!offBox(recheck.job) && (full || notesLater || jobs.some((j) => waitsForSlot(j, now())))));
+      if (diskFull && !queueIt) return { ok: false, status: 409, code: DISK_LOW_CODE, error: DISK_LOW_ERROR };
       if (full && !queueIt) return { ok: false, status: 409, error: CAP_ERROR };
       const old = recheck.job;
       if (admit) {
@@ -7627,7 +7641,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       // the record this round waits in line as, now or when neither a machine nor the box can take it
       const inLine = stub
         ? jobs.find((j) => j.id === stub.id)
-        : { ...job, status: "queued", queuedAt: t, startedAt: null, launchState: "queued", queued: { continuation: true, input: queuedInputOf(input) }, ...(notesLater ? { notesRetryAt: t + NOTES_RETRY_MS } : {}) };
+        : { ...job, status: "queued", queuedAt: t, startedAt: null, launchState: "queued", queued: { continuation: true, input: queuedInputOf(input) }, ...(notesLater ? { notesRetryAt: t + NOTES_RETRY_MS } : {}), ...(diskFull ? { waitReason: "disk" } : {}) };
       if (queueIt) {
         // Nothing is made: the round is the successor record, waiting (its session, branch and ids are the task's own); the task's last round
         // is already its predecessor, so the task is listed once. A stop takes it away and gives the predecessor back.
@@ -8468,6 +8482,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     if (typeof input?.queuedJobId === "string" && !queuedStub) return { ok: false, code: QUEUE_GONE, error: "the queued task is no longer waiting" };
     // A launch a chat asked for (`queueIfFull`) that finds the box full is kept as a queued record instead of being refused
     let queueIt = false;
+    let diskFull = false;
     // (`machineOnly`: a queued record offered to a machine, or a tracker launch the box has no slot for: it takes none of them, see `takeLocalSlot`)
     let machineOnly = !!queuedStub && input.machineOnly === true;
     if (queuedStub) {
@@ -8483,7 +8498,13 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       const twin = findDuplicateLaunch(jobs, { input, prompt, parentDirectory }, now());
       if (twin) return { ok: false, code: ALREADY_RUNNING, jobId: twin.job.id, error: twin.error };
       const refused = launchRefusal(jobs, parentSessionID, input, now());
-      if (refused) {
+      diskFull = !!(await deps.diskShortage?.(parentDirectory));
+      if (diskFull) {
+        // a nearly full disk: a chat's launch waits for space, any other is refused (the tracker asks again)
+        if (refused && refused.error !== CAP_ERROR) return refused;
+        if (input?.queueIfFull !== true || trackerRefOf(input)) return { ok: false, code: DISK_LOW_CODE, error: DISK_LOW_ERROR };
+        queueIt = true;
+      } else if (refused) {
         if (input?.queueIfFull === true && refused.error === CAP_ERROR && !trackerRefOf(input)) queueIt = true;
         else if (refused.error === CAP_ERROR && trackerMachine === "yes") machineOnly = true;
         else return trackerCapRefusal(trackerMachine, refused);
@@ -8511,7 +8532,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
         tracked.beginLaunch();
         if (jobs.some((j) => j.id === tracked.operation.jobId)) return { ok: false, code: "START_UNKNOWN", error: "The request launch already has a reservation; reconcile it before continuing" };
       } else currentUntrackedLaunch()?.beginLaunch?.();
-      const waiting = { ...queuedRecordOf({ input, prompt, name, tracked, requestedModel, now: now() }), ...(notesLater ? { notesRetryAt: now() + NOTES_RETRY_MS } : {}) };
+      const waiting = { ...queuedRecordOf({ input, prompt, name, tracked, requestedModel, now: now() }), ...(notesLater ? { notesRetryAt: now() + NOTES_RETRY_MS } : {}), ...(diskFull ? { waitReason: "disk" } : {}) };
       await save([...jobs, waiting]);
       if (tracked) reserved.id = waiting.id;
       publish?.({ kind: "delegate.updated", payload: { id: waiting.id, status: "queued", launchState: waiting.launchState } });
@@ -8733,7 +8754,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     try {
       if (tracked) {
         recordingRequest = true;
-        if (placing && job.executionDirectory === evidenceDirectory(jobId)) await evidenceCheckout(job, job.baseSha, deps);
+        if (placing && readsCheckout(job)) await evidenceCheckout(job, job.baseSha, deps);
         await tracked.delivery.jobPrepared(job);
         recordingRequest = false;
       }
@@ -8805,7 +8826,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
  * queued record a machine can take goes first).
  */
 async function startOnMachineNow(record, launch, deps) {
-  if ((await machineRoom(record, deps)) !== "yes") return null;
+  if (record.waitReason === "disk" || (await machineRoom(record, deps)) !== "yes") return null;
   const jobs = (await (deps.load ?? loadJobs)()) ?? [];
   for (const older of queuedInOrder(jobs)) {
     if (older.id === record.id) break;
@@ -8940,7 +8961,10 @@ const NOT_CONNECTED = "machines are not connected on this server";
 
 // A tracked task on a machine has no folder here to read what it left, so its request receipts read a throwaway checkout of the
 // commit in question, in Manta's own state folder. The rounds of one task share it, so it is used under one lock per task.
-const evidenceDirectory = (rootJobId) => statePath("request-checkouts", rootJobId);
+// (under MANTA_WORKTREE_ROOT when the box has one; a record keeps the folder it was given, so changing the root strands nothing)
+const evidenceDirectory = (rootJobId) => requestCheckoutDir(rootJobId);
+const readsCheckout = (job) => isRequestCheckout(job.executionDirectory, rootJobOf(job));
+const checkoutOf = (job) => (readsCheckout(job) ? job.executionDirectory : evidenceDirectory(rootJobOf(job)));
 const evidenceLocks = createKeyedMutex();
 
 /** For the worktree GC: `fn` runs while nothing records in the task's checkout, after any launch that was making one has stored its record. */
@@ -8950,14 +8974,14 @@ export async function withRequestCheckout(rootJobId, fn) {
 }
 
 async function evidenceCheckout(job, sha, deps) {
-  const directory = evidenceDirectory(rootJobOf(job));
+  const directory = checkoutOf(job);
   if (await pathExistsVia(deps, directory)) await deps.gitRun(["-C", directory, "checkout", "-q", "--detach", sha]);
   else await deps.gitRun(["-C", job.parentDirectory, "worktree", "add", "-q", "--force", "--detach", directory, sha]);
 }
 
 /** `force` false (the evidence isn't recorded): a checkout with uncommitted changes, or on a commit nothing else holds, stays. */
 async function removeEvidenceCheckout(job, deps, { force = true } = {}) {
-  const directory = evidenceDirectory(rootJobOf(job));
+  const directory = checkoutOf(job);
   if (!(await pathExistsVia(deps, directory))) return;
   // another round of this task still works from it; its own end removes it
   if (((await peekJobs(deps)) ?? []).some((j) => j.id !== job.id && rootJobOf(j) === rootJobOf(job) && !isTerminal(j))) return;
@@ -8971,7 +8995,7 @@ async function removeEvidenceCheckout(job, deps, { force = true } = {}) {
 
 /** `requestDelivery.afterJobEnded`, with a task that ran on a machine shown where its commits end. */
 async function endEvidence(job, deps) {
-  if (job.executionDirectory !== evidenceDirectory(rootJobOf(job))) return deps.requestDelivery.afterJobEnded(job);
+  if (!readsCheckout(job)) return deps.requestDelivery.afterJobEnded(job);
   await evidenceLocks.runExclusive(rootJobOf(job), async () => {
     let recorded = false;
     try {
@@ -9141,7 +9165,7 @@ async function startOnBox(job, deps, { input } = {}) {
     deps,
     { onlyIf: (j) => j.status === "running" },
   );
-  if (next?.requestTracking && job.executionDirectory === evidenceDirectory(rootJobOf(job))) {
+  if (next?.requestTracking && readsCheckout(job)) {
     await removeEvidenceCheckout(job, deps);
     try {
       await deps.requestDelivery?.jobPrepared(next); // the receipt again: the work starts in the worktree now
@@ -9202,7 +9226,7 @@ async function backInLine(was, waiting, deps) {
   const { publish, now = () => Date.now() } = deps;
   machineRefused.set(was.id, now() + MACHINE_RETRY_MS);
   deps.liveness?.drop(was.id);
-  if (was.requestTracking && was.executionDirectory === evidenceDirectory(rootJobOf(was))) await removeEvidenceCheckout(was, deps);
+  if (was.requestTracking && readsCheckout(was)) await removeEvidenceCheckout(was, deps);
   publish?.({ kind: "delegate.updated", payload: { id: was.id, status: "queued", launchState: waiting.launchState } });
 }
 
@@ -9617,7 +9641,7 @@ async function roundToBox(job, why, deps, { reconciled }) {
   const end = () => endUnsentRound(next, deps, { resourcesHeld: !reconciled && next.childSessionID === before.childSessionID });
   if (onMachine(next)) return end();
   console.info(`[delegate] ${job.id} goes on on the box: ${why}`);
-  if (job.executionDirectory === evidenceDirectory(rootJobOf(job))) await removeEvidenceCheckout(job, deps);
+  if (readsCheckout(job)) await removeEvidenceCheckout(job, deps);
   if (next.stopRequested || next.pauseRequested) return end();
   if (exists) return runBoxRound(next, session.session?.directory || next.parentDirectory, deps);
   // no session of this task ever ran here: it is made as a first launch makes one

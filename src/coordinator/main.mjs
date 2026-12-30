@@ -21,6 +21,7 @@ import { createMachineValues } from "./workers/publicText.mjs";
 import { createSkills } from "./workers/skills.mjs";
 import { FILE_HEADER, SESSIONS_HEADER } from "./link/common.mjs";
 import { createRunFiles } from "./workers/files.mjs";
+import { removeLeftovers } from "./machines/ownServer.mjs";
 
 const log = (level, msg) => process.stderr.write(`${level} ${msg}\n`);
 const die = (e) => {
@@ -30,6 +31,7 @@ const die = (e) => {
 
 export async function run(config) {
   const { secret, api, toolToken, dbPath, logDir, tmpDir, filesDir, accept, desired, kinds = ["freestyle-task", "byo", "local"], limits } = config;
+  await removeLeftovers(log); // before any preparation can start
   const store = createSqliteStore(dbPath);
   let core, gateway, sessions;
   let plugin = {};

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, readFile, rm, readdir, lstat, rename } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { createSnapshots, git } from "./snapshots.mjs";
 import { createDeliveryJournal } from "./delivery.mjs";
@@ -153,6 +153,19 @@ async function legacy(w, key, { file = key } = {}) {
   w.journal.put("snapshot", key, receipt);
   return { receipt, dir };
 }
+
+test("with a data volume the temporary checkouts are made on it, and are released there even once it is no longer named", async (t) => {
+  const w = await world(t);
+  const data = join(w.root, "data");
+  const snapshot = await w.snapshots.capture({ directory: w.repo, key: "C1" });
+  const onVolume = createSnapshots({ root: w.snapshotRoot, journal: w.journal, env: { MANTA_WORKTREE_ROOT: data } });
+  const checkout = await onVolume.prepare({ operation: { operationId: "on-volume" }, revision: { id: "ev", payload: snapshot } });
+  assert.equal(dirname(checkout.directory), join(data, ".manta-snapshot-checkouts"));
+  assert.equal(await exists(join(w.snapshotRoot, "checkouts")), false);
+  assert.deepEqual(await w.snapshots.releaseFinished({ finished: async () => true }), ["on-volume"]);
+  assert.equal(await exists(checkout.directory), false);
+  assert.deepEqual(await w.worktrees(), [await git(w.repo, ["rev-parse", "--show-toplevel"])]);
+});
 
 // ---- older snapshot directories: still usable exactly as before, and never touched by Manta ------------------------------------------
 // What is on disk for one legacy directory, so "untouched" is a comparison and not an assertion about a few files.

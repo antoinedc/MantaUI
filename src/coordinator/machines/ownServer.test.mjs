@@ -1,5 +1,7 @@
 // The own-server provider against `manta-workspace`'s own verbs, with a stand-in for the system's programs.
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -260,4 +262,62 @@ test("end to end: each provider's call leaves the server for its own host and pa
     assert.doesNotMatch(JSON.stringify(seen[0]), /MARKER-(ACME|TEAM)/);
   }
   assert.doesNotMatch([...lines, unit(), text(join(s.paths.state, "workspaces/t-1.json"))].join("\n"), /MARKER/);
+});
+
+const MIB = 1024 ** 2;
+const RESERVE = 3 * 1024 ** 3;
+
+/** A repository with 1 MiB of Git objects that don't compress, and an empty temp folder of its own for the preparation. */
+function preparing(t, free) {
+  const root = mkdtempSync(join(tmpdir(), "manta-room-"));
+  made.push(root);
+  const repoDir = join(root, "repo");
+  const temp = join(root, "temp");
+  for (const d of [repoDir, temp]) mkdirSync(d);
+  const git = (...args) => execFileSync("git", ["-C", repoDir, "-c", "user.name=a", "-c", "user.email=a@example.com", ...args]);
+  git("init", "-q", "-b", "main");
+  writeFileSync(join(repoDir, "data"), randomBytes(MIB));
+  git("add", "data");
+  git("commit", "-qm", "data");
+  // a folder's time changes when anything is made in it, also something removed again
+  utimesSync(temp, new Date(0), new Date(0));
+  const before = process.env.TMPDIR;
+  process.env.TMPDIR = temp;
+  t.after(() => (before === undefined ? delete process.env.TMPDIR : (process.env.TMPDIR = before)));
+
+  const asked = [];
+  const made_ = [];
+  const call = async (argv) => (asked.push(argv[0]), { ok: true, knows: ["commands"] });
+  const statfs = async () => ({ bavail: free, bsize: 1 });
+  const provider = createOwnServerProvider({ call, box: "box-1", statfs });
+  const build = (files, programs) => provider.buildImage({ name: "b-1", image: "i-1", project: { repoDir, ref: "refs/heads/main" }, files, programs, made: (id) => made_.push(id) });
+  return { root, temp, asked, made: made_, provider, build, untouched: () => statSync(temp).mtimeMs === 0 && !readdirSync(temp).length };
+}
+
+test("too little room for the project's copy: nothing is written, the error states the sizes, and it counts as a failed build", async (t) => {
+  // room for the bundle once, not for the bundle and the tar that holds it again
+  const p = preparing(t, RESERVE + 1.5 * MIB);
+  const error = await p.build({ "commands.sh": Buffer.from("true") }).then(() => assert.fail("built"), (e) => e);
+  assert.match(error.message, /not enough room.*3\.0 GB free.*3\.0 GB is needed.*[12] MB of Git data.*written twice.*3\.0 GB kept free/);
+  assert.equal(p.provider.refusal(error), null);
+  assert.equal(p.untouched(), true);
+  assert.deepEqual([p.asked, p.made], [["list"], []]);
+});
+
+test("the programs sent along count towards the room too", async (t) => {
+  const p = preparing(t, RESERVE + 2.5 * MIB);
+  const real = join(p.root, "tool");
+  writeFileSync(real, randomBytes(MIB));
+  const program = { name: "tool", real, sha256: createHash("sha256").update(readFileSync(real)).digest("hex"), bytes: MIB };
+  await assert.rejects(p.build({ "commands.sh": Buffer.from("true") }, [program]), /not enough room/);
+  assert.equal(p.untouched(), true);
+});
+
+test("enough room: the copy is prepared, once over for a bundle alone and twice for a tar", async (t) => {
+  for (const [free, files] of [[RESERVE + 1.5 * MIB, {}], [RESERVE + 2.5 * MIB, { "commands.sh": Buffer.from("true") }]]) {
+    const p = preparing(t, free);
+    assert.equal(await p.build(files), "i-1");
+    assert.equal(p.asked.at(-1), "prepare");
+    assert.deepEqual(readdirSync(p.temp), []);
+  }
 });

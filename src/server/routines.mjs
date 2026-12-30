@@ -2297,7 +2297,7 @@ export function createRoutinesEngine(deps) {
       });
       // a start that was already made (a crash after the launch) is the same task: it is followed, not started twice
       if (!res?.ok && res?.code !== "ALREADY_STARTED") throw new Error(res?.error || "the task couldn't be started");
-      await patchRun(run.id, { submittedAt: now(), ...(res?.queued ? { notes: [...run.notes, "Waiting in the background queue for a free slot"] } : {}) });
+      await patchRun(run.id, { submittedAt: now(), ...(res?.queued ? { notes: [...run.notes, res.job?.waitReason === "disk" ? "Waiting in the background queue for disk space" : "Waiting in the background queue for a free slot"] } : {}) });
       // a task that already ended before its launch returned (a fast failure) settles the run now, not at the next sweep
       let job = null;
       try {

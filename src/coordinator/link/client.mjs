@@ -2,6 +2,7 @@
 // it alive with back-off, hears its events and carries the server's requests. Importing this does nothing: no process, port or file
 // exists until it is called (which is only when workers are on).
 import { spawn } from "node:child_process";
+import { accessSync, constants, mkdirSync } from "node:fs";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { request } from "node:http";
 import { connect } from "node:net";
@@ -24,7 +25,7 @@ const BACKOFF = [250, 1000, 2000, 5000, 15000, 30000];
  * `boxSession(sessionId)` → is it a session of this box's own engine (rejects when it can't say).
  * `runSecrets({ runKey, sessionId, projectId, name })` → the secret files that run's machine gets (rejects when it may not).
  */
-export function startCoordinator({ config, handlers = {}, fetchForge, boxSession, serverCommand, runSecrets, machine = createMachineValues(), scanner = createSecretScanner({ secretValues: machine.values }), log = (l, m) => console[l === "info" ? "log" : l](`[coordinator] ${m}`) }) {
+export function startCoordinator({ config, handlers = {}, fetchForge, boxSession, serverCommand, runSecrets, machine = createMachineValues(), scanner = createSecretScanner({ secretValues: machine.values }), log = (l, m) => console[l === "info" ? "log" : l](`[coordinator] ${m}`), spawnProcess = spawn }) {
   const toolToken = randomBytes(32).toString("base64url"); // for the allowlisted routes of the server's API, nothing else
   let child = null;
   let link = null; // { port, secret }
@@ -35,12 +36,28 @@ export function startCoordinator({ config, handlers = {}, fetchForge, boxSession
   let waiters = [];
   const up = () => (link ? Promise.resolve(link) : new Promise((resolve, reject) => waiters.push({ resolve, reject })));
 
+  /** The data volume's scratch folder, when there is one and it can be written to. A volume that isn't mounted must not stop the server. */
+  function usableScratch() {
+    if (!config.scratchDir) return null;
+    try {
+      mkdirSync(config.scratchDir, { recursive: true, mode: 0o700 });
+      accessSync(config.scratchDir, constants.W_OK | constants.X_OK);
+      return config.scratchDir;
+    } catch (e) {
+      log("error", `${config.scratchDir} can't be used, so the usual temporary folders are: ${e?.message ?? e}`);
+      return null;
+    }
+  }
+
   function start() {
     const secret = randomBytes(32).toString("base64url");
-    child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", MAIN], { stdio: ["pipe", "pipe", "pipe"] });
+    // (its `tmpdir()`, and that of what it runs, is the scratch folder)
+    const scratch = usableScratch();
+    const env = scratch ? { ...process.env, TMPDIR: scratch } : process.env;
+    child = spawnProcess(process.execPath, ["--disable-warning=ExperimentalWarning", MAIN], { stdio: ["pipe", "pipe", "pipe"], env });
     const startedAt = Date.now();
     child.stdin.on("error", () => {});
-    child.stdin.write(`${JSON.stringify({ ...config, secret, toolToken })}\n`);
+    child.stdin.write(`${JSON.stringify({ ...config, ...(scratch ? { tmpDir: scratch } : {}), secret, toolToken })}\n`);
     createInterface({ input: child.stderr }).on("line", (line) => log(/^(error|warn|info) /.test(line) ? line.split(" ")[0] : "error", line.replace(/^(error|warn|info) /, "")));
     createInterface({ input: child.stdout }).once("line", (line) => {
       link = { port: JSON.parse(line).port, secret };
