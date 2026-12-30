@@ -1,6 +1,7 @@
 // Test double of client.mjs: machines, TLS rules and snapshots in memory, with the parts of Freestyle's behaviour the tests need
 // (slugs are unique, inline rules die with their machine, secrets read back as "***"). `hooks[op]` runs before an operation and
-// may throw; a string from `hooks.exec` is what the command printed. Every call is kept in `calls`.
+// may throw; a string from `hooks.exec` is what the command printed, and a value from `hooks.readFile` what is read. Every call is kept in `calls`.
+import { Readable } from "node:stream";
 
 export function createFakeFreestyle({ now = Date.now } = {}) {
   const vms = new Map();
@@ -36,15 +37,24 @@ export function createFakeFreestyle({ now = Date.now } = {}) {
       vms.delete(vm.id);
       for (const [rid, r] of rules) if (r.source.vmId === vm.id) rules.delete(rid);
     },
-    pauseVm: async (id) => void (need(id).state = "paused"),
+    async pauseVm(id) {
+      if (need(id).state === "stopped") throw new Error("a stopped machine can't be paused");
+      need(id).state = "paused";
+    },
     startVm: async (id) => void (need(id).state = "running"),
     updateVm: async (id, patch) => void need(id).patches.push(patch),
     resizeVm: async (id, size) => void Object.assign(need(id), { cpu: size.cpu, memoryGiB: size.memory / 1024, storageGiB: size.storage / 1024 }),
     async exec(id, command, options = {}) {
       need(id).execs.push({ command, stdin: options.stdin });
+      if (command.includes("systemctl poweroff")) need(id).state = "stopped";
       return "";
     },
     writeFile: async (id, path, bytes) => void (need(id).files[path] = Buffer.from(bytes)),
+    async readFile(id, path) {
+      const bytes = need(id).files[path];
+      if (!bytes) throw notFound();
+      return Readable.from([bytes]);
+    },
     listRules: async (vmId) => [...rules.values()].filter((r) => r.source.vmId === vmId).map((r) => ({ ...r, transform: r.transform.map((t) => ({ headers: Object.fromEntries(Object.keys(t.headers).map((k) => [k, "***"])) })) })),
     async updateRule(id, rule) {
       if (!rules.has(id)) throw notFound();
@@ -68,8 +78,8 @@ export function createFakeFreestyle({ now = Date.now } = {}) {
     client[name] = async (...args) => {
       calls.push([name, ...args]);
       const said = await hooks[name]?.(...args);
-      const result = await fn(...args);
-      return name === "exec" && typeof said === "string" ? said : result;
+      const result = name === "readFile" && said ? said : await fn(...args);
+      return (name === "exec" && typeof said === "string") || (name === "readFile" && said) ? said : result;
     };
   }
   return { client, api, vms, rules, snapshots, calls, hooks };

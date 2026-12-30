@@ -34,6 +34,11 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
     if (!stream) return;
     for (const [key, w] of waiting) emit("result", { id: `result:${key}`, key, result: w.row });
     for (const u of store.usageOwed()) emit("usage", { id: `usage:${u.id}`, usage: u });
+    tellNews();
+  }
+  /** What a fetch of an ended task's work found, sent again until the server takes it. */
+  function tellNews() {
+    for (const news of pluginOf().news?.() ?? []) emit("rescued", { id: `rescued:${news.key}`, key: news.key, news });
   }
   let told = 0; // the newest usage row sent on this stream
   function usage() {
@@ -76,6 +81,7 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
       const [kind, ...rest] = String(id).split(":");
       const name = rest.join(":");
       if (kind === "usage") store.tx(() => store.takeUsage(Number(name)));
+      else if (kind === "rescued") pluginOf().told?.(name);
       else if (kind === "result") {
         waiting.get(name)?.resolve();
         waiting.delete(name);
@@ -203,6 +209,7 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
       res.on("close", () => stream === res && (stream = null));
       for (const [key, w] of waiting) emit("result", { id: `result:${key}`, key, result: w.row });
       usage();
+      tellNews();
     },
   };
 

@@ -7,7 +7,7 @@ import { createCoordinatorCore, memStore } from "../../shared/workerProtocol/ind
 import { createFakeFreestyle } from "./fakeFreestyle.mjs";
 import { createFreestyleProvider } from "./freestyle.mjs";
 import { createMachines } from "./machines.mjs";
-import { hourlyUsd } from "./spend.mjs";
+import { hourlyUsd, worstCase } from "./spend.mjs";
 import { openState } from "./state.mjs";
 import { usageNow } from "./usage.mjs";
 
@@ -925,4 +925,232 @@ test("usage: with a damaged ledger, repeated clean-up books a machine's spend on
   assert.deepEqual(w.saved().machines, {});
   const booked = Object.values(w.saved().days).reduce((a, b) => a + b, 0);
   close(booked, hourlyUsd({ cpu: 8, memoryGiB: 16, storageGiB: 64 }) * 2.25);
+});
+
+test("a follow-up arriving as a try is starting, before the machine is woken, goes first and no try is counted", async () => {
+  let asked = 0;
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  let fetched = 0;
+  const w = world({
+    fetchLeft: async () => (fetched++, { done: false }),
+    // the sweep asks about the run first, then the try
+    lookup: async () => (++asked === 2 && (await gate), { live: false, git: LEFT }),
+  });
+  const { workerId } = await w.acquire();
+  await w.m.pause("job-1:1", { git: LEFT });
+  w.f.hooks.startVm = () => void setImmediate(() => w.m.onWorker("online", workerId));
+  asked = 0;
+  await w.m.sweep();
+  while (asked < 2) await new Promise((resolve) => setImmediate(resolve));
+  const next = w.m.resume("job-1:1", { runKey: "job-1:2", login: LOGIN, limitMs: HOUR });
+  release();
+  await next;
+  const rec = w.saved().machines["job-1:2"];
+  assert.deepEqual([rec.state, rec.rescue, rec.fetching, fetched], ["running", undefined, undefined, 0]);
+});
+
+test("a cleanup command that fails puts none of its output in the log, at the pause nor when the sweep pauses again", async () => {
+  const w = world();
+  await w.acquire();
+  const enrols = w.f.hooks.exec;
+  w.f.hooks.exec = (vmId, command, o) => {
+    if (command.startsWith("systemctl stop manta-worker")) throw Object.assign(new Error("freestyle exec failed with status 1: MARKER-output"), { exit: 1 });
+    return enrols(vmId, command, o);
+  };
+  await w.m.pause("job-1:1", { git: LEFT });
+  w.vm().state = "running"; // Freestyle woke it
+  await w.m.sweep();
+  assert.equal(w.vm().state, "paused");
+  assert.ok(w.logs.some((l) => /may not stay paused.*status 1/.test(l)), w.logs.join("\n"));
+  assert.doesNotMatch(w.logs.join("\n"), /MARKER-output/);
+});
+
+// ---- a pause that fails after a fetch ----
+
+/** Two ended tasks with work left, and a fetch that saves whatever it is asked for. */
+async function twoEnded(extra = {}) {
+  const fetchLeft = async (rec) => {
+    w.fetched.push(rec.runKey);
+    await w.f.client.startVm(rec.vmId);
+    return { done: true, sha: "5".repeat(40), commitsElsewhere: false };
+  };
+  const w = world({ fetchLeft, ...extra });
+  w.fetched = [];
+  w.runs = {};
+  for (const key of ["job-1:1", "job-2:1"]) {
+    await w.acquire(key);
+    await w.m.pause(key, { git: LEFT });
+    w.runs[key] = { live: false, git: LEFT };
+  }
+  return w;
+}
+const settled = async () => {
+  for (let i = 0; i < 200; i++) await new Promise((resolve) => setImmediate(resolve));
+};
+const up = (w) => [...w.f.vms.values()].filter((v) => v.state === "running").length;
+
+test("a pause that fails after a fetch: no other fetch starts, the outcome is kept over a restart, and is told exactly once", async () => {
+  const w = await twoEnded();
+  const pauseVm = w.f.client.pauseVm;
+  let down = true;
+  w.f.client.pauseVm = async (id) => {
+    if (down) throw new Error("freestyle did not answer");
+    return pauseVm(id);
+  };
+  await w.m.sweep();
+  await settled();
+  const news = () => Object.values(w.saved().news ?? {});
+  assert.deepEqual([w.fetched, up(w)], [["job-1:1"], 1]);
+  const stored = w.saved().machines["job-1:1"];
+  assert.deepEqual([stored.keep, stored.rescue.done, stored.deleteAt], [false, "saved", w.t + 4 * HOUR]);
+  assert.deepEqual(news().map((n) => [n.key, n.outcome, n.sha, n.deleteAt]), [["job-1:1", "saved", "5".repeat(40), w.t + 4 * HOUR]]);
+
+  w.boot(); // started again, the provider still not answering
+  await w.m.sweep().catch(() => {});
+  await settled();
+  assert.deepEqual([w.fetched, up(w)], [["job-1:1"], 1]);
+
+  down = false;
+  await w.m.sweep();
+  await settled();
+  const first = w.saved().machines["job-1:1"];
+  assert.deepEqual([first.fetching, first.keep, first.deleteAt, w.fetched, up(w)], [undefined, false, w.t + 4 * HOUR, ["job-1:1", "job-2:1"], 0]);
+  assert.deepEqual(news().map((n) => n.key).sort(), ["job-1:1", "job-2:1"]);
+});
+
+test("a pause that fails after the last try failed: the machine keeps its 7 days, and the failure is told once", async () => {
+  const w = world({ fetchLeft: async () => ({ done: false }) });
+  w.runs = {};
+  await w.acquire();
+  await w.m.pause("job-1:1", { git: LEFT });
+  w.runs["job-1:1"] = { live: false, git: LEFT };
+  const data = w.saved();
+  const { deleteAt } = data.machines["job-1:1"];
+  data.machines["job-1:1"].rescue = { tries: 1, at: w.t - 2 * HOUR }; // the first try failed
+  writeFileSync(w.file, JSON.stringify(data));
+  w.boot();
+  const pauseVm = w.f.client.pauseVm;
+  w.f.client.pauseVm = async () => {
+    throw new Error("freestyle did not answer");
+  };
+  await w.m.sweep();
+  await settled();
+  w.f.client.pauseVm = pauseVm;
+  w.boot();
+  await w.m.sweep();
+  await w.m.sweep();
+  await settled();
+  const rec = w.saved().machines["job-1:1"];
+  assert.deepEqual([rec.fetching, rec.keep, rec.deleteAt, rec.rescue.done, up(w)], [undefined, true, deleteAt, "failed", 0]);
+  assert.deepEqual(Object.values(w.saved().news).map((n) => [n.key, n.outcome]), [["job-1:1", "failed"]]);
+});
+
+// ---- a fetch gives way to new work ----
+
+/** Two ended tasks and a fetch that stays under way until it is given up. */
+async function fetching() {
+  const w = await twoEnded({
+    fetchLeft: async (rec, { signal }) => {
+      w.fetched.push(rec.runKey);
+      await w.f.client.startVm(rec.vmId);
+      await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    },
+  });
+  let most = 0;
+  const startVm = w.f.client.startVm;
+  const createVm = w.f.client.createVm;
+  const counting = (op) => async (...args) => {
+    const out = await op(...args);
+    most = Math.max(most, up(w));
+    return out;
+  };
+  Object.assign(w.f.client, { startVm: counting(startVm), createVm: counting(createVm) });
+  w.most = () => most;
+  return w;
+}
+
+test("a new task takes the place a fetch holds, over a backlog: the fetch is not counted and no other one gets in first", async () => {
+  const w = await fetching();
+  w.settings.maxMachines = 1;
+  await w.m.sweep();
+  await settled();
+  await w.acquire("job-3:1");
+  await settled();
+  assert.deepEqual([w.fetched, w.saved().machines["job-1:1"].rescue, w.saved().machines["job-2:1"].rescue], [["job-1:1"], undefined, undefined]);
+  assert.deepEqual([w.most(), up(w)], [1, 1]);
+});
+
+test("a new task takes the money a fetch holds of the daily limit, and the limit is not passed", async () => {
+  const w = await fetching();
+  // room for the new task's hour and margin, not for that and the fetch's ten minutes
+  const size = { cpu: 8, memoryGiB: 16, storageGiB: 64 };
+  w.t += 13 * HOUR; // an hour before midnight: little of the day is left to count for what rests
+  const resting = worstCase(w.saved().days, Object.values(w.saved().machines).map((r) => r.billing), w.t);
+  w.settings.dailyUsd = resting + hourlyUsd(size) * 1.25 + hourlyUsd(size) / 12;
+  const limit = w.settings.dailyUsd;
+  await w.m.sweep();
+  await settled();
+  await w.acquire("job-3:1", { limitMs: HOUR });
+  await settled();
+  assert.deepEqual([w.fetched, w.saved().machines["job-1:1"].rescue, up(w)], [["job-1:1"], undefined, 1]);
+  assert.ok(worstCase(w.saved().days, Object.values(w.saved().machines).map((r) => r.billing), w.t) <= limit);
+});
+
+test("a follow-up takes a machine whose pause after its fetch failed, also at a limit of one", async () => {
+  const w = await twoEnded();
+  w.settings.maxMachines = 1;
+  const pauseVm = w.f.client.pauseVm;
+  w.f.client.pauseVm = async () => {
+    throw new Error("freestyle did not answer");
+  };
+  await w.m.sweep();
+  await settled();
+  w.f.client.pauseVm = pauseVm;
+  const [{ workerId }] = Object.values(w.saved().machines);
+  w.f.hooks.startVm = () => void setImmediate(() => w.m.onWorker("online", workerId));
+  await w.m.resume("job-1:1", { runKey: "job-1:2", login: LOGIN, limitMs: HOUR });
+  assert.deepEqual([w.saved().machines["job-1:2"].state, up(w)], ["running", 1]);
+});
+
+// ---- a machine started again to fetch what its task left is quiet ----
+
+/** One paused machine, and what the account is asked while its work is fetched (`at`: a start, a power-off, the saving script). */
+async function fetched({ startFails = false } = {}) {
+  const w = world();
+  await w.acquire();
+  await w.m.pause("job-1:1", { git: LEFT });
+  const at = [];
+  const login = () => [...w.f.rules.values()][0].transform[0].headers.authorization;
+  let starts = 0;
+  w.f.hooks.startVm = () => {
+    at.push(`start with ${login()}`);
+    if (++starts === 2 && startFails) throw new Error("freestyle did not answer");
+  };
+  w.f.hooks.exec = (_id, command) => {
+    if (/systemctl poweroff/.test(command)) at.push("power off");
+    if (/pkill -KILL -u manta-worker/.test(command) && /install -d/.test(command)) at.push("kill what is left");
+    if (/rescueSave\.mjs$/.test(command)) return at.push("save"), '{"looked":true,"nothing":true}';
+    return "";
+  };
+  const provider = createFreestyleProvider({ client: w.f.client, box: "box-1", loginRetryMs: 1 });
+  const vmId = w.vm().id;
+  const ask = { files: { "saveWork.mjs": Buffer.from("x") }, input: {}, limitMs: 600_000, forMs: 24 * HOUR, ageMs: 1000, signal: new AbortController().signal, receive: async () => "received" };
+  const got = provider.fetchWork(vmId, ask);
+  return { w, at, login, provider, vmId, got };
+}
+
+test("nothing of the task goes on when its work is saved: no model login, a fresh boot, and the next wake puts the login back", async () => {
+  const { w, at, login, provider, vmId, got } = await fetched();
+  assert.equal(await got, "received");
+  assert.deepEqual(at, ["start with Bearer none", "power off", "start with Bearer none", "kill what is left", "save"]);
+  await provider.wake(vmId, { limitMs: HOUR, ageMs: 1000, tag: "job-1:2", login: LOGIN, ready: () => {} });
+  assert.equal(login(), `Bearer ${LOGIN.token}`);
+});
+
+test("a try that leaves the machine switched off: it is at rest all the same", async () => {
+  const { w, provider, vmId, got } = await fetched({ startFails: true });
+  await assert.rejects(got, /did not answer/);
+  assert.equal(w.vm().state, "stopped");
+  await provider.rest(vmId, { forMs: 24 * HOUR, ageMs: 1000, expiring: () => {}, unsure: () => {} });
 });

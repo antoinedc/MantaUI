@@ -333,6 +333,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
         remoteHealth: (...a) => engine().remoteHealth(...a),
         remoteWaiting: (...a) => engine().remoteWaiting(...a),
         remoteUsage: usage,
+        remoteRescued: (...a) => engine().remoteRescued(...a),
       }),
       settings: read,
       servers: () => serverViews(ownList()),
@@ -502,7 +503,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
             const mine = (await ofTask(runKey)).filter((j) => j.place.key);
             if (!mine.length) return { title: "a task", project: "" };
             const job = newestAttempt(mine);
-            return { title: job.title || job.name || "a task", project: job.project?.name || basename(job.parentDirectory ?? "") };
+            return { title: job.title || job.name || "a task", project: job.project?.name || basename(job.parentDirectory ?? ""), paused: job.status === "paused" };
           },
           log: (line) => log(`[workers] ${line}`),
         }),

@@ -334,9 +334,10 @@ export function createBundles({ store, repoDir, git = createGitRunner({ defaultT
   /**
    * Keep what a task left in no commit of its branch: one commit shaped like a stash (saveWork.mjs), checked like delivered work. The
    * box names the reference and writes the last commit itself, with its own clock: the 30 days are counted from that date, and a
-   * machine's is not trusted. → { sha }. `room` is what the attempt may still send.
+   * machine's is not trusted. → { sha }. `room` is what the attempt may still send. `over`: the only state the reference may be moved
+   * from ("" = none); without it, whatever is there when the upload is in.
    */
-  async function keep(jobId, run, stream, head, stillHolds, count = () => {}, room = Infinity) {
+  async function keep(jobId, run, stream, head, stillHolds, count = () => {}, room = Infinity, over = undefined) {
     const { dir: repo, baseSha } = plan(run);
     if (!SHA.test(head ?? "")) refuse(400, "The upload must name its head commit.");
     const ref = `${KEPT_REF_PREFIX}${jobId}`;
@@ -360,6 +361,7 @@ export function createBundles({ store, repoDir, git = createGitRunner({ defaultT
           const sha = (await git(["-C", q, ...args], { env })).stdout.trim();
           await git(["-C", q, "update-ref", "refs/quarantine/kept", sha]);
           const old = await tryOut(repo, "rev-parse", "--verify", "--quiet", ref);
+          if (over !== undefined && (old ?? "") !== over) refuse(409, "The task's saved work changed while this was on its way.");
           // an earlier state that differs stays under a name of its own; the same one sent again does not
           const shape = async (commit) => out(q, "rev-parse", `${commit}^{tree}`, `${commit}^1`, `${commit}^2^{tree}`, `${commit}^2^@`);
           const differs = old && (await shape(old)) !== (await shape(sha));
@@ -369,8 +371,8 @@ export function createBundles({ store, repoDir, git = createGitRunner({ defaultT
           };
           stillMine();
           await takeIn(repo, q, fetch, "refs/quarantine/kept");
-          stillMine();
           if (differs) await out(repo, "update-ref", `${ref}.${old.slice(0, 12)}`, old);
+          stillMine();
           const moved = await tryOut(repo, "update-ref", "--no-deref", ref, sha, old ?? "0".repeat(sha.length));
           if (moved === null) refuse(409, "The task's saved work changed while this was on its way.");
           store.tx(() => store.putDelivered(`kept:${run.key}`, sha));

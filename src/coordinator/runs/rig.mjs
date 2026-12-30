@@ -25,6 +25,7 @@ export async function createBox(t, { settings = {}, server = {}, machines = {}, 
   mkdirSync(join(release, "src"), { recursive: true });
   writeFileSync(join(release, "RELEASE.json"), JSON.stringify({ git_sha: "abc" }));
   const results = [];
+  const rescued = [];
   const events = [];
   const logs = [];
   const workers = new Map(); // vmId → the machine's daemon
@@ -56,6 +57,10 @@ export async function createBox(t, { settings = {}, server = {}, machines = {}, 
       },
       run: (e) => (note("run")(e), server.run?.(e)), progress: note("progress"), conv: note("conv"),
       waiting: note("waiting"), account: note("account"),
+      rescued: async (key, news) => {
+        rescued.push({ key, ...news });
+        await server.rescued?.(key, news);
+      },
     },
     scanner: { snapshot: () => ({ scan: async () => ({ clean: true }) }) },
     log: (level, msg) => logs.push(`${level} ${msg}`),
@@ -156,6 +161,7 @@ export async function createBox(t, { settings = {}, server = {}, machines = {}, 
     repo,
     baseSha,
     results,
+    rescued,
     events,
     logs,
     machineLog,

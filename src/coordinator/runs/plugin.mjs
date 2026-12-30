@@ -9,6 +9,7 @@ import { BadInput } from "../../shared/workerProtocol/frames.mjs";
 import { initialRun } from "../../shared/workerProtocol/runReducer.mjs";
 import { createFreestyleClient } from "../machines/client.mjs";
 import { freestyleFromConfig } from "../machines/freestyle.mjs";
+import { isUp } from "../machines/machines.mjs";
 import { createPlugin as createMachinesPlugin } from "../machines/plugin.mjs";
 import { hourlyUsd, worstCase } from "../machines/spend.mjs";
 import { openState } from "../machines/state.mjs";
@@ -220,6 +221,8 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
     }
     if (kept) {
       if (kept.runKey !== key) mark(key, { fresh: false });
+      // (before the machine is woken: its worker is offered the run as soon as it says hello)
+      mark(key, { keptThere: Boolean(kept.holds && kept.holds === params.workdir?.kept?.sha) });
       // still marked running: its last result was slow to pause it, or a restart cut a wake off half way
       if (kept.state === "running") {
         const how = kept.runKey === key ? { keep: Boolean(kept.keep), git: null } : { git: gitAfter(kept.runKey) };
@@ -228,7 +231,7 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
       await whenFree(() => machines.resume(kept.runKey, { runKey: key, login, limitMs }));
       return;
     }
-    mark(key, { fresh: true });
+    mark(key, { fresh: true, keptThere: false });
     await whenFree(() => machines.acquire({ runKey: key, projectId: params.projectId, login, limitMs }));
   }
 
@@ -283,7 +286,12 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
       const { cpu, memoryGiB, storageGiB } = size ?? {};
       const next = size ? [{ cpu, memoryGiB, storageGiB, since: now(), maxRunSeconds: NEXT_RUN_SECONDS }] : [];
       const until = account.pausedUntil();
-      return { machines: Object.values(data.machines).filter((r) => r.state !== "paused").length, spentUsd: worstCase(data.days, [...openRuns(), ...next], now()), ...(blocked ? { blocked, ...(until ? { until } : {}) } : {}) };
+      // a fetch of what an ended task left gives way to a task: neither its place nor its time to come is counted against one
+      // (it is counted as resting again, which is what it goes back to)
+      const fetches = new Map(Object.values(data.machines).filter((r) => r.fetching).map((r) => [r.billing, r]));
+      const rested = ({ size: s, deleteAt }) => ({ cpu: 0, memoryGiB: 0, storageGiB: s.storageGiB + s.memoryGiB, since: now(), maxRunSeconds: Math.max(0, deleteAt - now()) / 1000, daily: true });
+      const open = openRuns().map((b) => (fetches.has(b) ? rested(fetches.get(b)) : b));
+      return { machines: Object.values(data.machines).filter((r) => isUp(r) && !r.fetching).length, spentUsd: worstCase(data.days, [...open, ...next], now()), ...(blocked ? { blocked, ...(until ? { until } : {}) } : {}) };
     },
 
     /** Before anything of a submission is stored. → why it is refused, or null. */

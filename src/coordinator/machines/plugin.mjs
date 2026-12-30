@@ -14,6 +14,7 @@ import { workLeftOn } from "../../shared/workerProtocol/runReducer.mjs";
 import { createAccount } from "./account.mjs";
 import { boxCommands, boxRights, createImages } from "./images.mjs";
 import { createMachines } from "./machines.mjs";
+import { createFetcher } from "./rescue.mjs";
 import { openState } from "./state.mjs";
 import { beginUsage } from "./usage.mjs";
 
@@ -66,8 +67,11 @@ export function createPlugin({ core, store, gateway, config, provider, listWith,
     enrol: async ({ workerId }) => ({ url: m.url, code: gateway.mintEnrol({ workerId }).code }),
     lookup: async (runKey) => {
       const row = store.getRun(runKey);
-      return row ? { live: row.run.status !== "terminal", git: store.getResult(runKey)?.git ?? null } : null;
+      return row ? { live: row.run.status !== "terminal", git: store.getResult(runKey)?.git ?? null, delivered: !store.undelivered().some((r) => r.key === runKey) } : null;
     },
+    // (a server of the user's own can't: nothing is read to find out)
+    fetchLeft: provider.canFetch() ? createFetcher({ provider, store, tmpRoot: config.tmpDir, log }) : null,
+    blocked: () => account.blocked(),
     images,
     acquireMs: m.acquireMs,
     log,
@@ -95,7 +99,14 @@ export function createPlugin({ core, store, gateway, config, provider, listWith,
       await images.ensure(params.projectId, { repoDir: params.workdir.localPath, ref: "HEAD" });
       await machines.acquire({ runKey, projectId: params.projectId, login, limitMs: params.limits.ceilingMs });
     },
-    /** → `{ note, keptUntil }` when the machine is kept for work that is nowhere else, `{}` otherwise. Never throws: the result must go on. */
+    /** What a fetch found that the server hasn't taken yet. */
+    news: () => Object.values(state.data.news ?? {}),
+    told(key) {
+      if (!state.data.news?.[key]) return;
+      delete state.data.news[key];
+      state.save();
+    },
+    /** → `{ note, keptUntil, retry }` when the machine is kept for work that is nowhere else, `{}` otherwise. Never throws: the result must go on. */
     async result({ key, git }) {
       if (!state.data.machines[key]) return {};
       machines.worked(key);
@@ -107,7 +118,7 @@ export function createPlugin({ core, store, gateway, config, provider, listWith,
             (e) => (log("error", `run ${key}: its half-restored machine is not deleted yet: ${e.message}`), {}),
           )
         : machines.pause(key, { keep: workLeftOn(git), git }).then(
-            ({ note, deleteAt }) => (note ? { note, keptUntil: deleteAt } : {}),
+            ({ note, deleteAt, retry }) => (note ? { note, keptUntil: deleteAt, ...(retry ? { retry } : {}) } : {}),
             (e) => (log("error", `run ${key}: its machine is not paused: ${e.message}`), {}),
           );
       return Promise.race([paused, new Promise((resolve) => (timer = setTimeout(resolve, PAUSE_WAIT_MS, {})))]).finally(() => clearTimeout(timer));

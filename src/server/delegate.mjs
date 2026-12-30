@@ -9685,7 +9685,10 @@ async function keptNote(job, result, deps) {
   const { count, files, stranded } = uncommittedFiles(git);
   const kept = git?.kept;
   const left = leftOut(git);
-  if (!(count > 0) && !left) return note;
+  // the box will fetch it by itself: said while that is still to come, and only of what isn't saved
+  const retry = result.retry === true && !(kept && !left);
+  const AGAIN = "Manta tries again by itself";
+  if (!(count > 0) && !left) return retry && note ? `${note} Not saved yet: ${AGAIN}.` : note;
   const staysOn = workLeftOn(git); // the workspace stays for something
   // (a note with no date of its own says more than this could)
   if (note && staysOn && !Number.isFinite(result.keptUntil)) return note;
@@ -9697,10 +9700,11 @@ async function keptNote(job, result, deps) {
   const out = [];
   if (!kept) {
     const unseen = named.filter((p) => !files.includes(p)); // (a clean status does not show them)
-    if (!(count > 0)) out.push(...commits, `Not saved: ${missing}; ${until}.`);
+    if (!(count > 0)) out.push(...commits, retry ? `Not saved yet: ${missing}. ${AGAIN}; ${until}.` : `Not saved: ${missing}; ${until}.`);
     else {
       out.push(`${count} ${count === 1 ? "file is" : "files are"} in no commit (${listed(files.slice(0, NAMED_UNSAVED), count)}).`, ...commits);
-      out.push(`Not saved${unseen.length ? `: these and ${listed(unseen.slice(0, NAMED_UNSAVED), unseen.length)}` : ""}; ${until}.`);
+      const these = unseen.length ? `: these and ${listed(unseen.slice(0, NAMED_UNSAVED), unseen.length)}` : "";
+      out.push(retry ? `Not saved yet${these}${these ? "." : ":"} ${AGAIN}; ${until}.` : `Not saved${these}; ${until}.`);
     }
   } else {
     // every file is named, and each name is one file (a folder or a repository inside it is one name for many)
@@ -9724,7 +9728,7 @@ async function keptNote(job, result, deps) {
       if (differs) out.push("The task's branch differs, so a follow-up may start without these files.");
     }
     out.push(...commits);
-    if (left) out.push(`Not saved: ${missing}; ${until}.`);
+    if (left) out.push(retry ? `Not saved yet: ${missing}. ${AGAIN}; ${until}.` : `Not saved: ${missing}; ${until}.`);
     else if (staysOn) out.push(`${until[0].toUpperCase()}${until.slice(1)}.`);
     if (some) out.push("Files git ignores are not saved.", ...(kept.notes ?? []).map((n) => `Note: ${oneLine(n)}.`));
   }
@@ -9885,6 +9889,63 @@ async function remoteUsage(key, row, deps) {
   deps.jobViews?.notify(job.id);
   // (a machine's usage can arrive after its round ended)
   if (deps.notesTrial) await deps.notesTrial.roundEnded(((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === job.id));
+}
+
+/**
+ * What the box's own fetch of an ended task's work found, `key` being the run whose machine was fetched: a success updates the task's
+ * record, a final failure is also told to its chat, once. Nothing the machine said is in either. Throws to have it sent again.
+ */
+async function remoteRescued(key, news, deps) {
+  const job = ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.place?.key === key);
+  // (a read-only task made nothing; nobody is left to tell of a task whose record is gone)
+  if (!job || job.isolation === "none" || job.status === "running") return;
+  const until = day(news.deleteAt);
+  let text;
+  if (news.outcome !== "saved") {
+    const many = Number.isInteger(news.left) && news.left > 0 ? ` ${news.left} of its files ${news.left === 1 ? "is" : "are"} still only there.` : "";
+    text = `Manta tried again by itself and couldn't save everything this task left.${many} What is missing is deleted with its workspace on ${until}, unless the task is continued first.`;
+  } else if (news.sha) {
+    const facts = await saveFacts(job, news.sha, deps);
+    const span = facts.until ? `until ${facts.until}` : "for 30 days";
+    const commits = news.commitsElsewhere ? ` Not all its commits are on the task's branch, so its workspace is kept until ${until}.` : "";
+    text = `Manta has since saved what this task left: saved on the box at \`${news.sha}\` ${span}. Files git ignores are not saved.${commits}`;
+  } else text = "Manta has since looked through this task's workspace: nothing was left to save.";
+
+  const saved = news.outcome === "saved";
+  await patchJob(
+    job.id,
+    (live) => {
+      const [first, ...rest] = String(live.place.note ?? "").split("\n");
+      return {
+        ...(live.cutWarning && live.cutWarning === first ? { cutWarning: text } : {}),
+        place: {
+          ...live.place,
+          note: [text, ...rest].join("\n"),
+          ...(saved ? { onlyThere: Boolean(news.commitsElsewhere), ...(news.sha ? { uncommitted: true } : {}) } : {}),
+        },
+      };
+    },
+    deps,
+    { onlyIf: (j) => j.place?.key === key },
+  );
+  // (a result not yet posted carries the new words itself; a routine's chat gets its findings cards only)
+  if (saved || job.completionDelivery === "pending" || job.routine || !job.parentSessionID) return;
+  if (typeof deps.postSynthetic !== "function") throw new Error("no synthetic poster");
+  const id = `msg_${createHash("sha256").update(`rescued:${key}`).digest("hex").slice(0, 32)}`;
+  try {
+    // (the same id however often the news comes: admitted once)
+    await deps.postSynthetic(job.parentSessionID, {
+      id,
+      text: `[background job "${job.name ?? ""}": unsaved work]\n\n${text}`,
+      description: "Unsaved work",
+      metadata: { source: "freestyle" },
+      delivery: "queue",
+      resume: true,
+    });
+  } catch (e) {
+    if (e?.status !== 404) throw e;
+    console.warn(`[delegate] the chat of ${job.id} is gone: its unsaved work is not told there`);
+  }
 }
 
 const WAITING_ROUND = "A message came after your last round ended: read it and act on it.";
@@ -11301,6 +11362,7 @@ export function createDelegateEngine(baseDeps) {
     // what `deps.remote` calls back (the seam of M1-F-split.md)
     remoteResult: (jobId, attempt, result) => remoteResult(jobId, attempt, result, deps),
     remoteUsage: (key, row) => remoteUsage(key, row, deps),
+    remoteRescued: (key, news) => remoteRescued(key, news, deps),
     remoteProgress: (jobId, progress) => remoteProgress(jobId, progress, deps),
     remoteWaiting: (jobId) => remoteWaiting(jobId, deps),
     remoteHealth: (key, health) => remoteHealth(key, health, deps),

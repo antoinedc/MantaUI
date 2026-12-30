@@ -57,6 +57,7 @@ function world(t, { own = true } = {}) {
     }]));
   const config = { machines: { url: "https://box.example", box: "box-1", stateFile: w.stateFile, keyFile: w.keyFile, ...(own ? { usedKeyFile: w.usedFile } : {}), releaseRoot: release, settings: { maxMachines: 5, dailyUsd: 30, projects: "all" } } };
   const store = {
+    undelivered: () => [],
     getRun: (key) => w.runs[key] && { run: { status: w.runs[key].live ? "running" : "terminal" }, params: { projectId: "proj", workdir: { localPath: repo }, limits: { ceilingMs: 3_600_000 } } },
     getResult: (key) => (w.runs[key]?.git ? { git: w.runs[key].git } : null),
     liveRuns: () => Object.entries(w.runs).filter(([, r]) => r.live).map(([key]) => ({ run: { jobId: key.split(":")[0] } })),

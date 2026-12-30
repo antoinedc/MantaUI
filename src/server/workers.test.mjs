@@ -511,7 +511,7 @@ test("the pilot's variable is ignored: set to anything, a server takes tasks as 
 test("sandboxes: one Freestyle entry; an unsaved task has its title and project", async (t) => {
   const file = statePath("coordinator-machines.json");
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify({ machines: { "job-1:1": { state: "paused", keep: true, deleteAt: Date.now() + 3600000, billing: null } }, builds: {} }));
+  writeFileSync(file, JSON.stringify({ machines: { "job-1:1": { state: "paused", keep: true, rescue: { tries: 2, done: "failed" }, deleteAt: Date.now() + 3600000, billing: null } }, builds: {} }));
   t.after(() => rmSync(file, { force: true }));
   const jobs = [onMachine("j1", "job-1:1", {})];
   Object.assign(jobs[0], { title: "Retry payments", parentDirectory: "/x/web-shop" });

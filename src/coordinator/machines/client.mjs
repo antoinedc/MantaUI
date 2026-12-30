@@ -1,6 +1,7 @@
 // The Freestyle SDK behind a small interface, so everything else is tested with a fake. The API key is read from its file at
 // call time, or asked of `key` when one is given. No error leaves here with the key, a secret of the request, or the SDK's error object (which may hold both).
 import { readFile } from "node:fs/promises";
+import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const view = (v) => ({ id: v.id, slug: v.slug ?? "", metadata: v.metadata ?? {}, state: v.state, createdAt: Date.parse(v.createdAt), cpu: v.resources?.cpu, memoryGiB: v.resources ? v.resources.memory / 1024 : undefined, storageGiB: v.resources ? v.resources.storage / 1024 : undefined });
@@ -93,10 +94,12 @@ export function createFreestyleClient({ keyFile, key: given, load = () => import
     async exec(id, command, { stdin, timeoutMs = 60000 } = {}) {
       const r = await call("exec", (f) => f.vms.ref(id).exec({ command, linuxUser: "root", timeoutMs, ...(stdin ? { stdin: Buffer.from(stdin).toString("base64") } : {}) }), { once: true });
       // what a command read from stdin is secret: nothing it printed goes into the error
-      if (r.statusCode !== 0) throw new Error(`freestyle exec failed with status ${r.statusCode}${stdin ? "" : `: ${`${r.stdout ?? ""}\n${r.stderr ?? ""}`.slice(-1500)}`}`);
+      if (r.statusCode !== 0) throw Object.assign(new Error(`freestyle exec failed with status ${r.statusCode}${stdin ? "" : `: ${`${r.stdout ?? ""}\n${r.stderr ?? ""}`.slice(-1500)}`}`), { exit: r.statusCode });
       return (r.stdout ?? "").trim();
     },
     writeFile: (id, path, bytes) => call("writeFile", (f) => f.vms.ref(id).fs.writeFile(path, bytes), { waitsMs: writeWaitsMs }),
+    /** → the file as a stream; its reader sets the limit (200 MB, `bundles.mjs`). */
+    readFile: (id, path) => call("readFile", async (f) => Readable.fromWeb(await f.vms.ref(id).fs.readFileStream(path)), { once: true }),
     listRules: (vmId) => call("listRules", async (f) => (await pages((o) => f.tls.rules.list({ vmId, ...o }), "rules")).items),
     updateRule: (ruleId, rule) => call("updateRule", (f) => f.tls.rules.update(ruleId, rule), { args: rule, once: true }),
     snapshotVm: (id, options) => call("snapshotVm", async (f) => ({ id: (await f.vms.ref(id).snapshot(options)).snapshotId }), { once: true }),
