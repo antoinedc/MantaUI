@@ -167,8 +167,9 @@ export function createSaveWork({ git, addTimeoutMs, warn = (...a) => console.war
   /**
    * For a machine that goes away: save what can be saved, however the folder was left. A half-done merge or rebase is saved as the files are,
    * conflict marks included; a repository inside the folder by its files; of too many new bytes the biggest files are left out. Commits of
-   * other branches that are not in `have` (what the box holds) ride along as further parents of the index commit. A submodule's files and
-   * commits are not saved: one with anything in its folder that no commit holds, or whose pointer differs from the one at `base` (the
+   * other branches that are not in `have` (what the box holds) ride along as further parents of the index commit, and so do the stash
+   * entries, without the ignored files a `stash --all` took; an entry that doesn't fit in the size limit is named in `left`. A submodule's
+   * files and commits are not saved: one with anything in its folder that no commit holds, or whose pointer differs from the one at `base` (the
    * commit the task started from; unknown = every pointer differs), is named in `left`.
    * → null when there is nothing to save, else `{ sha, left?: { count, files: [{ path, bytes }] }, notes?: string[] }`. Rejects on failure.
    */
@@ -262,17 +263,21 @@ export function createSaveWork({ git, addTimeoutMs, warn = (...a) => console.war
 
       // the new files, and of those the biggest ones that have to stay behind
       const staged = await listed(["diff", "--cached", "--name-only", "--diff-filter=A", "-z"]);
+      /** Path → size of every file of a tree. */
+      const sizesIn = async (tree) =>
+        new Map(
+          (await listed(["ls-tree", "-r", "-l", "-z", tree])).map((entry) => {
+            const tab = entry.indexOf("\t");
+            return [entry.slice(tab + 1), Number(entry.slice(0, tab).split(/ +/)[3]) || 0]; // (`-` for a pointer)
+          }),
+        );
       /** A staged version that differs from the file on disk is carried too: path → its size. */
       const stagedBytes = new Map();
       if (staged.length && !unmerged) {
         const differs = new Set(await listed(["--no-optional-locks", "diff", "--name-only", "-z"]));
         const wanted = new Set(staged.filter((p) => differs.has(p)));
         if (wanted.size) {
-          for (const entry of await listed(["ls-tree", "-r", "-l", "-z", await one(worktree, ["write-tree"], { env })])) {
-            const tab = entry.indexOf("\t");
-            const path = entry.slice(tab + 1);
-            if (wanted.has(path)) stagedBytes.set(path, Number(entry.slice(0, tab).split(/ +/)[3]) || 0); // (`-` for a pointer)
-          }
+          for (const [path, size] of await sizesIn(await one(worktree, ["write-tree"], { env }))) if (wanted.has(path)) stagedBytes.set(path, size);
         }
       }
       const added = [
@@ -328,6 +333,43 @@ export function createSaveWork({ git, addTimeoutMs, warn = (...a) => console.war
       }
       for (const sha of (await out(worktree, ["for-each-ref", "--format=%(objectname)", "refs/heads"])).split("\n").filter(Boolean)) {
         if (await missing(sha, head)) extras.add(sha);
+      }
+      /**
+       * One stash entry, as a commit to carry and the bytes of its new files. `stash --all` puts ignored files in a third parent, with
+       * the untracked ones: such an entry is rebuilt without them.
+       */
+      const stashEntry = async (sha) => {
+        const [on, staged, untracked] = (await one(worktree, ["rev-list", "--parents", "-n", "1", sha])).split(" ").slice(1);
+        const added = new Map();
+        for (const tree of [sha, staged]) {
+          const sizes = await sizesIn(tree);
+          for (const p of await listed(["diff-tree", "-r", "--no-renames", "--name-only", "--diff-filter=A", "-z", on, tree])) added.set(p, sizes.get(p));
+        }
+        let commit = sha;
+        let others = untracked ? await sizesIn(untracked) : new Map();
+        if (untracked) {
+          const own = { env: { ...env, GIT_INDEX_FILE: join(scratch, "stash-index") } };
+          await git(["-C", worktree, "read-tree", untracked], own);
+          const ignored = names(await out(worktree, ["ls-files", "--cached", "--ignored", "--exclude-standard", "-z"], own));
+          if (ignored.length) {
+            await withPaths(worktree, ["rm", "-f", "-q", "--cached"], ignored.map((p) => `:(literal)${p}`), own);
+            const tree = await one(worktree, ["write-tree"], own);
+            others = await sizesIn(tree);
+            const clean = await one(worktree, ["commit-tree", tree, "-m", "untracked files of a stash"], { env });
+            const message = await one(worktree, ["log", "-1", "--format=%B", sha]);
+            commit = await one(worktree, ["commit-tree", `${sha}^{tree}`, "-p", on, "-p", staged, "-p", clean, "-m", message], { env });
+          }
+        }
+        return { commit, size: [...added.values(), ...others.values()].reduce((n, b) => n + b, 0) };
+      };
+      const stashes = (await out(worktree, ["stash", "list", "--format=%H"])).split("\n").filter(Boolean);
+      for (const [n, sha] of stashes.entries()) {
+        const { commit, size } = await stashEntry(sha);
+        if (bytes + size > KEPT_MAX_NEW_BYTES) left.push({ path: `stash@{${n}}`, bytes: size });
+        else {
+          bytes += size;
+          extras.add(commit);
+        }
       }
       // a submodule's commits stay on the machine: a pointer that moved since the task started names one the box may not get
       const from = base && (await git(["-C", worktree, "cat-file", "-e", `${base}^{commit}`]).then(() => true, () => false)) ? base : await one(worktree, ["hash-object", "-t", "tree", "/dev/null"]);

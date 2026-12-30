@@ -117,6 +117,53 @@ test("the task's branch that the box does not hold rides along when another bran
   git(s.repo, "merge-base", "--is-ancestor", tip, state.sha);
 });
 
+test("stash entries come with the reference, their new files too; the folder and the stash are untouched", async (t) => {
+  const s = await machine(t);
+  await write(s.repo, "edit.txt", "stashed edit\n");
+  git(s.repo, "stash", "-q");
+  await write(s.repo, "new.txt", "stashed new file\n");
+  git(s.repo, "stash", "-q", "-u");
+  const [second, first] = git(s.repo, "stash", "list", "--format=%H").trim().split("\n");
+  const state = await s.save();
+  assert.deepEqual(Object.keys(state), ["sha"], "saved whole");
+  assert.equal(git(s.repo, "stash", "list", "--format=%H"), `${second}\n${first}\n`);
+  assert.equal(statusOf(s.repo), "");
+  const fresh = await restore(s, state);
+  git(fresh, "stash", "apply", "-q", first);
+  git(fresh, "stash", "apply", "-q", second);
+  assert.equal(await read(fresh, "edit.txt"), "stashed edit\n");
+  assert.equal(await read(fresh, "new.txt"), "stashed new file\n");
+});
+
+test("a stash made with --all is carried without the files git ignores", async (t) => {
+  const s = await machine(t);
+  await write(s.repo, "edit.txt", "stashed edit\n");
+  await write(s.repo, "new.txt", "stashed new file\n");
+  await write(s.repo, "debug.log", "ignored\n");
+  git(s.repo, "stash", "-q", "--all");
+  const whole = sha(s.repo, "refs/stash^3");
+  const state = await s.save();
+  const fresh = await restore(s, state);
+  assert.throws(() => git(fresh, "cat-file", "-e", whole), "the commit that holds the ignored file did not come");
+  git(fresh, "stash", "apply", "-q", `${state.sha}^2^2`);
+  assert.equal(await read(fresh, "edit.txt"), "stashed edit\n");
+  assert.equal(await read(fresh, "new.txt"), "stashed new file\n");
+  assert.equal(existsSync(join(fresh, "debug.log")), false);
+});
+
+test("a stash entry over the size limit stays behind and is named; the rest is saved", async (t) => {
+  const s = await machine(t);
+  const MB = 1024 * 1024;
+  await write(s.repo, "huge.bin", "");
+  await truncate(join(s.repo, "huge.bin"), 201 * MB);
+  git(s.repo, "stash", "-q", "-u");
+  await write(s.repo, "small.txt", "small\n");
+  const state = await s.save();
+  assert.deepEqual(state.left, { count: 1, files: [{ path: "stash@{0}", bytes: 201 * MB }] });
+  assert.equal(git(s.repo, "show", `${state.sha}:small.txt`), "small\n");
+  assert.throws(() => git(s.repo, "merge-base", "--is-ancestor", "refs/stash", state.sha));
+});
+
 async function conflict(s) {
   git(s.repo, "checkout", "-q", "-b", "other", s.base);
   await write(s.repo, "edit.txt", "theirs\n");

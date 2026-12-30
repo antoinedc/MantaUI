@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createBundles } from "../coordinator/workers/bundles.mjs";
 import { HEAD_HEADER, workLeftOn } from "../shared/workerProtocol/index.mjs";
+import { uncommittedFiles } from "../shared/workerProtocol/runReducer.mjs";
 import { createGit } from "./git.mjs";
 import { createRunner } from "./runner.mjs";
 import { commit, git, makeRemote } from "./testServer.mjs";
@@ -100,6 +101,20 @@ test("an edited and an untracked file are on the box, and the result names that 
   assert.equal(saved(done, "README.md"), "edited");
   assert.equal(saved(done, "new.txt"), "untracked");
   assert.equal(done.result.git.uncommitted.count, 2, "the machine is still kept: this step changes nothing a user sees");
+});
+
+test("work put in git stash is on the box, and the machine is not taken for empty", async (t) => {
+  const done = await task(t, {
+    work: (repo) => {
+      writeFileSync(join(repo, "README.md"), "stashed\n");
+      git(repo, "stash", "-q");
+    },
+  });
+  const { uncommitted, kept } = done.result.git;
+  assert.deepEqual(uncommitted, { count: 1, paths: ["1 stash entry"] });
+  assert.deepEqual(uncommittedFiles(done.result.git), { count: 0, files: [], stranded: ["1 stash entry"] });
+  assert.equal(workLeftOn(done.result.git), true);
+  git(done.box.dir, "merge-base", "--is-ancestor", git(done.repo, "rev-parse", "refs/stash"), kept.sha);
 });
 
 test("a branch the box refused is saved all the same", async (t) => {

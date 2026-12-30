@@ -252,6 +252,17 @@ test("stranded: commits on another branch or a detached HEAD are named; what was
   assert.equal((await machine.stranded(args)).length, 2);
 });
 
+test("stranded: stash entries are work that is on no branch", async (t) => {
+  const { machine, repo, args } = await checkedOut(t);
+  assert.deepEqual(await machine.stranded(args), []);
+  writeFileSync(join(repo, "README.md"), "edited\n");
+  git(repo, "-c", "user.name=w", "-c", "user.email=w@example.com", "stash", "-q");
+  assert.deepEqual(await machine.stranded(args), ["1 stash entry"]);
+  writeFileSync(join(repo, "new.txt"), "new\n");
+  git(repo, "-c", "user.name=w", "-c", "user.email=w@example.com", "stash", "-q", "-u");
+  assert.deepEqual(await machine.stranded(args), ["2 stash entries"]);
+});
+
 /** The agent's own repository, brought up to the copy. */
 function agentFetch(root, repo, copyPath) {
   const agent = join(root, "agent");

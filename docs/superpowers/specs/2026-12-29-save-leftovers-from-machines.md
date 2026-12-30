@@ -18,7 +18,7 @@ the page lists a Freestyle task only when that failed too. Own servers are saved
 
 ## Contract
 - **State:** made by `keptWork.save`: tree = folder, parent 1 = HEAD, parent 2 = index commit. Commits on other branches, and the task's branch if
-  its upload failed, become extra parents of the *index* commit, so one reference carries all. Tried in a scratch repository: `git stash apply` still restores it.
+  its upload failed, become extra parents of the *index* commit, so one reference carries all. Tried in a scratch repository: `git stash apply` still restores it. Stash entries ride the same way (30 Dec), without the ignored files of `stash --all`; they count as work on no branch, so the machine keeps its 7 days.
 - **Route:** `PUT /worker/v1/runs/:jobId/:attempt/kept.bundle` with `x-manta-head`. Exactly one ref. The box derives `refs/manta/kept/<jobId>` from the
   run; the machine never names a destination. An earlier different state moves to `<ref>.<sha12>`, as today.
 - **Checks:** those of `bundles.receive`: live holder, quarantine, `fsckObjects`, 200 MB upload, 1 GB unpacked, history shared with the base, holder
