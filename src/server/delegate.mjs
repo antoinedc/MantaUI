@@ -7118,7 +7118,9 @@ async function restoreKept(job, kept, deps) {
       await deps.keptWork.remove(dir, job.worktree);
       throw e;
     }
-    await deps.keptWork.drop(dir, kept);
+    // (a machine's save may be the only place that has commits its agent made on another branch: it stays under its second name)
+    if (kept.machine) await deps.keptWork.retire(dir, rootJobOf(job));
+    else await deps.keptWork.drop(dir, kept);
     return { ok: true, kept: "applied" };
   } catch (e) {
     console.warn(`[delegate] putting the saved work of ${job.id} back failed; it stays on ${kept.ref}:`, e?.message ?? e);

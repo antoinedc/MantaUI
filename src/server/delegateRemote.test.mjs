@@ -2246,6 +2246,7 @@ test("a machine round whose whole save is on the box: the box takes the next rou
   const round = await follow(w, job.id);
   await settled();
   assert.equal(saved.applied.length, 1);
+  assert.deepEqual([saved.retired, saved.dropped], [[SAVED], []], "commits only the save has stay reachable");
   assert.match(w.calls.send.at(-1).text, /put back with its uncommitted work/);
   await secondOnTheBox(w, round);
 });
