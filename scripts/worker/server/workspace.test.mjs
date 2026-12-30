@@ -61,7 +61,7 @@ function world(t, { memoryGB = 8 } = {}) {
     now: () => w.clock,
     memory: () => ({ total: memoryGB * 1e9, available: w.available }),
     cgroup,
-    freeDisk: () => 50e9,
+    freeDisk: () => w.free ?? 50e9,
     resolveHost: async () => (w.boxAddresses ?? ["203.0.113.7"]).map((address) => ({ address })),
     resolvConf: join(root, "resolv.conf"),
     download: async (name, file, sha256) => {
@@ -231,7 +231,7 @@ test("two workspaces get their own port and placeholder; a full server takes no 
   assert.match(w.dropIn("a"), /LOOPBACK_PORT=8800\n/);
   assert.match(w.dropIn("b"), /LOOPBACK_PORT=8801\n/);
   assert.equal(new Set(w.inputs.filter((i) => i.includes("claudeAiOauth"))).size, 2);
-  assert.deepEqual(await w.call("room"), { room: 0, max: 2 });
+  assert.deepEqual(await w.call("room"), { room: 0, max: 2, noDiskFor: [] });
   await assert.rejects(w.make("c"), /no room/);
   await w.call("rest a --for-ms 9000");
   assert.equal((await w.call("room")).room, 1);
@@ -730,6 +730,38 @@ test("10 GB stay free after the copy", async (t) => {
   assert.equal(w.users.size, 0);
   w.imageBytes = 39e9;
   assert.equal((await w.make()).state, "made");
+});
+
+const measured = (w) => w.calls.filter((c) => c.startsWith("du ")).length;
+
+test("room names the projects whose copy would leave less than 10 GB, measured once, when each was prepared", async (t) => {
+  const w = world(t);
+  w.imageBytes = 30e9;
+  await w.call("prepare p --image large", SPEC(""));
+  w.imageBytes = 2e9;
+  await w.call("prepare p --image small", SPEC(""));
+  assert.deepEqual(await w.call("room"), { room: 2, max: 2, noDiskFor: [] }); // 50 GB free
+  w.free = 39.9e9;
+  assert.deepEqual(await w.call("room"), { room: 2, max: 2, noDiskFor: ["large"] });
+  await assert.rejects(w.call("make a --image large --limit-ms 60000 --keep-ms 5000"), /not enough free disk/);
+  w.free = 40e9;
+  assert.deepEqual((await w.call("room")).noDiskFor, []);
+  assert.equal((await w.call("make a --image large --limit-ms 60000 --keep-ms 5000")).state, "made");
+  assert.equal(measured(w), 2);
+});
+
+test("a project prepared by an older release is measured at its first make, also one that is refused", async (t) => {
+  const w = world(t);
+  const record = join(w.paths.state, "images/proj.json");
+  writeFileSync(record, JSON.stringify({ setup: "true", failed: false, usedAt: 7 }));
+  w.imageBytes = 41e9; // 50 GB free
+  assert.deepEqual((await w.call("room")).noDiskFor, [], "not known yet: as before");
+  assert.equal(measured(w), 0, "room measures nothing");
+  await assert.rejects(w.make(), /not enough free disk/);
+  assert.deepEqual((await w.call("room")).noDiskFor, ["proj"]);
+  assert.equal(JSON.parse(readFileSync(record, "utf8")).usedAt, 7);
+  await assert.rejects(w.make(), /not enough free disk/);
+  assert.equal(measured(w), 1);
 });
 
 test("walls that fail the check stop the running tasks and keep their files", async (t) => {

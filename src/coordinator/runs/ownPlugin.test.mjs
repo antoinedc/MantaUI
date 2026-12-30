@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createPlugin, installOf, LOST_NOTE, REMOVED_NOTE, UNSAFE_NOTE } from "./ownPlugin.mjs";
 import { createPlugin as createFreestyleSet } from "./plugin.mjs";
+import { createRemoteJobs } from "./remoteJobs.mjs";
 import { createOwnServerProvider } from "../machines/ownServer.mjs";
 
 const MINUTE = 60_000;
@@ -482,6 +483,7 @@ async function slowServer(t, { plain = false, quick = false, extra = {}, home, a
   const workerIds = [];
   const serverCommand = async ({ argv: [verb, name, ...rest] }) => {
     w.asked.push(verb);
+    if (verb === "make" && w.refusal) return { ok: false, error: w.refusal };
     if (verb === "make" || verb === "wake") {
       if (!quick) await new Promise((resolve) => (held[verb] = resolve));
       workspaces.set(name, { name, image: verb === "make" ? rest[1] : workspaces.get(name).image, state: "made" });
@@ -490,7 +492,7 @@ async function slowServer(t, { plain = false, quick = false, extra = {}, home, a
     if (verb === "start" || verb === "wake") for (const id of workerIds) plugin.worker("online", id); // its worker says hello
     if (verb === "rest") workspaces.get(name).state = "resting";
     if (verb === "remove") workspaces.delete(name);
-    return { ok: true, knows: w.knows, room: w.room, images: w.image ? [{ name: w.image, setup: "true" }] : [], workspaces: [...workspaces.values()], workspace: workspaces.get(name) ?? null };
+    return { ok: true, knows: w.knows, room: w.room, ...(w.short ? { noDiskFor: [w.image] } : {}), images: w.image ? [{ name: w.image, setup: "true" }] : [], workspaces: [...workspaces.values()], workspace: workspaces.get(name) ?? null };
   };
   const server = { id: "s1", address: "https://box.example" };
   const machines = { url: server.address, box: "box-1", releaseRoot: repo, stateFile: join(dir, "machines.json"), settings: { projects: { p: { setup: "true" } }, maxMachines: 3, dailyUsd: 30 } };
@@ -698,4 +700,70 @@ test("capacity asks a server about routes only when a route is to go there", asy
     assert.equal("routes" in (await w.plugin.capacity("p", server)), false);
     assert.deepEqual(w.asked, ["room"]);
   }
+});
+
+// ---- a server short of disk for the project's copy: the whole way of a launch ----
+
+/** A launch over `slowServer`'s server and a Freestyle that takes anything while it is on. → where it went, and what counted */
+async function launched(t, { freestyle, ...server }) {
+  const w = await slowServer(t, { quick: true });
+  t.mock.timers.reset();
+  Object.assign(w, server);
+  const went = [];
+  const counted = [];
+  const lines = [];
+  const remote = createRemoteJobs({
+    link: {
+      prepare: async ({ server }) => (server ? { ready: true } : { ready: freestyle }),
+      capacity: async (slug, server) => (server ? w.plugin.capacity(slug, server) : { machines: 0, spentUsd: 0 }),
+      holder: async () => null,
+      abandon: async () => ({ ok: true }),
+      // (as the coordinator's POST /runs answers: a refusal with a code is an answer, anything else fails the call)
+      submit: async ({ server }) => {
+        if (server) {
+          const refused = await w.start("job:1", null).then(() => null, (e) => e);
+          if (refused?.code) return { ok: false, code: refused.code, error: refused.message };
+          if (refused) throw refused;
+        }
+        went.push(server?.id ?? "freestyle");
+        return { ok: true, fresh: true };
+      },
+    },
+    engine: () => ({}),
+    settings: () => (freestyle ? { enabled: true, projects: { p: { setup: "true" } }, agents: "all", maxMachines: 3, dailyUsd: 30 } : null),
+    home: "/home/me",
+    projectOf: async () => "p",
+    author: async () => ({ name: "n", email: "e@x" }),
+    git: async () => "",
+    loginFor: async () => ({ token: "login" }),
+    packFor: async () => undefined,
+    servers: async () => [{ id: "s1", address: "https://box.example", addedAt: 1, state: "ready", readings: { running: 0, max: 10, memoryAvailable: 8e9, memoryTotal: 16e9, load: 0, cores: 8 } }],
+    started: (id, ok) => counted.push([id, ok]),
+    onLoginChange: () => {},
+    liveRuns: async () => [],
+    log: (l) => lines.push(l),
+  });
+  const model = { providerID: "anthropic", modelID: "claude-x" };
+  const job = { id: "job", name: "fix", isolation: "worktree", parentDirectory: "/repo", childSessionID: "ses_1", launch: { messageId: "msg_1", model }, place: { on: "machine", key: "job:1", tried: 1 } };
+  const answer = await remote.launch(job, { model, agent: "agent-dev", prompt: "go", baseCommit: "abc", permission: [] });
+  return { accepted: answer.accepted, went, counted, makes: w.count("make"), why: answer.why };
+}
+const NO_DISK = "this server has not enough free disk for another copy of the project (10 GB stay free)";
+
+test("a server with a place but too little disk for the project's copy: Freestyle takes the task, or the box when it is off", async (t) => {
+  for (const [freestyle, went] of [[true, ["freestyle"]], [false, []]]) {
+    const got = await launched(t, { freestyle, refusal: NO_DISK, short: true });
+    assert.deepEqual([got.accepted, got.went, got.makes, got.counted], [freestyle, went, 0, []]);
+  }
+});
+
+test("a copy refused for disk at the last moment is a full server, not a start that failed there", async (t) => {
+  const got = await launched(t, { freestyle: false, refusal: NO_DISK });
+  assert.deepEqual([got.accepted, got.makes, got.counted], [false, 1, []]);
+  assert.match(got.why, /^full: .*not enough free disk/);
+});
+
+test("a server of an older release, which names no project it is short of disk for, takes a task as before", async (t) => {
+  const got = await launched(t, { freestyle: true });
+  assert.deepEqual([got.accepted, got.went, got.counted], [true, ["s1"], [["s1", true]]]);
 });

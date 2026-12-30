@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symli
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { createWorkspaces } from "../../../scripts/worker/server/workspace.mjs";
@@ -27,14 +28,14 @@ function server() {
   writeFileSync(join(paths.run, "walls-ok"), "ok");
   writeFileSync(join(root, "resolv.conf"), "nameserver 192.0.2.53\n");
   const users = new Set();
-  const state = { silent: false, next: null, files: new Map() };
+  const state = { free: 500e9, silent: false, next: null, files: new Map() };
   const run = async (command, args) => {
     if (command === "getent") return { status: users.has(args[1]) ? 0 : 2 };
     if (command === "useradd") users.add(args.at(-1));
     if (command === "userdel") users.delete(args[0]);
     if (command === "cp") cpSync(args[2], args[3], { recursive: true });
     if (command === "pgrep") return { status: 1 };
-    if (command === "du") return { status: 0, stdout: `1000\t${args[1]}\n` };
+    if (command === "du") return { status: 0, stdout: `${state.bytes ?? 1000}\t${args[1]}\n` };
     return { status: 0, stdout: "0\n" };
   };
   const ws = createWorkspaces({
@@ -42,7 +43,7 @@ function server() {
     run,
     now: () => NOW,
     memory: () => ({ total: 64e9, available: 60e9 }),
-    freeDisk: () => 500e9,
+    freeDisk: () => state.free,
     resolveHost: async () => [{ address: "203.0.113.7" }],
     resolvConf: join(root, "resolv.conf"),
     download: async (name, file) => cpSync(state.files.get(name), file),
@@ -90,7 +91,7 @@ const harness = () => {
       return { id: s.image("elses"), slug: "elses" };
     },
     fullIs: "busy",
-    answers: { refused: [answer("the server was removed from Manta")], full: [answer("this server has no room for another workspace")], other: [answer("disk broke")] },
+    answers: { refused: [answer("the server was removed from Manta")], full: [answer("this server has no room for another workspace"), answer("this server has not enough free disk for another copy of the project (10 GB stay free)")], other: [answer("disk broke")] },
     timers(id) {
       const r = record(id);
       const left = r.expiresAt - NOW;
@@ -107,6 +108,27 @@ test("a silent server makes get and list throw: never \"none\"", async () => {
   s.state.silent = true;
   await assert.rejects(provider.get("t-abc"), /did not answer/);
   await assert.rejects(provider.list(), /did not answer/);
+});
+
+test("a server short of disk for a project's copy has no room for that project only, and its refusal reads as busy", async () => {
+  const s = server();
+  const provider = createOwnServerProvider({ call: s.call, box: "box-1" });
+  const project = async (name) => {
+    const image = provider.imageName(name, name.repeat(8), "abc123");
+    const prepared = await s.call(["prepare", `b-${name}`, "--image", image], JSON.stringify({ ref: "refs/heads/main", install: "" }), { file: fileURLToPath(import.meta.url) });
+    assert.equal(prepared.ok, true, prepared.error);
+    return image;
+  };
+  s.state.bytes = 25e9;
+  const image = await project("a");
+  const more = async (asked) => (await provider.room(asked)).more;
+  s.state.free = 34e9;
+  assert.deepEqual([await more({ image }), await more({ image: "another" }), await more()], [0, 10, 10]);
+  const refused = await provider.make({ name: "t-1", image, limitMs: 1000, login: { token: "t" }, made: () => {} }).then(() => assert.fail("made"), (e) => e);
+  assert.match(refused.message, /not enough free disk/);
+  assert.equal(provider.refusal(refused), "busy");
+  s.state.free = 35e9;
+  assert.equal(await more({ image }), 10);
 });
 
 test("a prepared copy says whether its install failed; an older server says nothing, which is not a failure", async () => {

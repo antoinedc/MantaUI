@@ -16,7 +16,7 @@
 //   <state>/homes/<name>/          the workspace's /home/manta-worker
 //   <state>/tmp/<name>/            its /tmp and /var/tmp: they outlive a restart of the service, as the engine does
 //   <state>/images/<name>/         a prepared home (with `project/` in it), copied by `make`; `prepare` makes one
-//   <state>/images/<name>.json     its record: { setup (what a task runs), failed, usedAt }; an image unused for 14 days goes
+//   <state>/images/<name>.json     its record: { setup (what a task runs), failed, bytes (its size), usedAt }; an image unused for 14 days goes
 //   <run>/<name>.json              the login proxy's file of a workspace (its Claude login, or its model route with the key); memory only
 //   <run>/walls-ok                 `probe` proved the walls since this boot (memory only): without it nothing starts
 import { createHash, randomBytes } from "node:crypto";
@@ -308,11 +308,14 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
 
   const userExists = async (name) => (await exec("getent", ["passwd", user(name)], { ok: [0, 2] })).status === 0;
 
+  /** 10 GB stay free, also after a copy of `bytes`. */
+  const diskFor = (bytes = 0) => disk() - bytes >= 10 * GB;
+
   async function room() {
     const mem = memory();
     const max = capacity(mem.total);
     const busy = (await all()).filter((r) => r.state !== "resting" && r.state !== "removing").length;
-    const full = mem.available < GB || disk() < 10 * GB;
+    const full = mem.available < GB || !diskFor();
     return { room: full ? 0 : Math.max(0, max - busy), max };
   }
 
@@ -523,11 +526,29 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     const rec = await imageRecord(image);
     if (rec) await saveImage(image, { ...rec, usedAt: now() });
   }
+  const measure = async (image) => Number((await exec("du", ["-sb", join(images, image)])).stdout.split(/\s/)[0]);
+  /** Measured once: an image never changes. One prepared by an older release is measured, and recorded, at its first `make`. */
+  async function imageBytes(image) {
+    const known = (await imageRecord(image))?.bytes;
+    if (known !== undefined) return known;
+    const bytes = await measure(image);
+    await lock("place", async () => {
+      const rec = await imageRecord(image); // (it may have been dropped or used meanwhile)
+      if (rec) await saveImage(image, { ...rec, bytes });
+    });
+    return bytes;
+  }
   const imageNames = () => (existsSync(images) ? readdirSync(images) : []).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).filter((n) => NAME.test(n)).sort();
   async function dropImage(image) {
     // the record first: what has none is never copied from again
     await rm(imageFile(image), { force: true });
     await rm(join(images, image), { recursive: true, force: true });
+  }
+
+  /** The images there is too little disk for another copy of, by their recorded sizes: this is asked at every launch. */
+  async function noDiskFor() {
+    const sizes = await Promise.all(imageNames().map(async (name) => [name, (await imageRecord(name))?.bytes]));
+    return sizes.filter(([, bytes]) => !diskFor(bytes)).map(([name]) => name);
   }
 
   /**
@@ -578,7 +599,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       await dropImage(image);
       await rename(home, target);
       await exec("chown", ["-R", "-h", "root:root", target]);
-      const made = { setup: failed ? "true" : setup, failed, usedAt: now(), ...(spec.home ? { home: spec.home } : {}) };
+      const made = { setup: failed ? "true" : setup, failed, bytes: await measure(image), usedAt: now(), ...(spec.home ? { home: spec.home } : {}) };
       await saveImage(image, made);
       return { image, setup: made.setup, failed };
     } finally {
@@ -602,9 +623,9 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     const source = join(images, image);
     if (!existsSync(source)) throw new Refused(`there is no image ${image}`);
     if (old) await destroy(old);
-    const bytes = Number((await exec("du", ["-sb", source])).stdout.split(/\s/)[0]);
+    const bytes = await imageBytes(image);
     const rec = await reserve(name, image, { limitMs, keepMs }, () => {
-      if (disk() - bytes < 10 * GB) throw new Refused("this server has not enough free disk for another copy of the project (10 GB stay free)");
+      if (!diskFor(bytes)) throw new Refused("this server has not enough free disk for another copy of the project (10 GB stay free)");
     });
     await touchImage(image);
     const rel = rec.release;
@@ -908,7 +929,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       const record = await imageRecord(name);
       return { name, setup: record?.setup, failed: record?.failed };
     })) }),
-    room,
+    room: async () => ({ ...(await room()), noDiskFor: await noDiskFor() }),
     readings,
     login,
     expire,
