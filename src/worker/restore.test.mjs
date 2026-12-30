@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBundles } from "../coordinator/workers/bundles.mjs";
@@ -20,7 +20,8 @@ async function world(t, { seeded = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "manta-restore-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const box = makeRemote(join(root, "box"));
-  for (const name of ["edit.txt", "gone.txt", "staged.txt"]) box.commit(name, `${name}\n`);
+  mkdirSync(join(box.dir, "sub"));
+  for (const name of ["edit.txt", "gone.txt", "staged.txt", "sub/gone.txt"]) box.commit(name, `${name}\n`);
   const base = box.head();
   const kept = createKeptWork({ git: async (args, { env } = {}) => ({ stdout: execFileSync("git", args, { env: { ...process.env, ...env }, encoding: "utf8", stdio: "pipe" }) }) });
   /** What a task left in a folder of the box at `base`, saved → its commit. */
@@ -65,7 +66,7 @@ async function world(t, { seeded = false } = {}) {
     run = { key: "j:2", params: { workdir } };
     return machine.checkout({ jobId: "j", attempt: 2, workdir });
   };
-  return { box, base, repo, left, save, checkout, asked, warnings, goDown: () => (down = true) };
+  return { box, base, repo, machine, left, save, checkout, asked, warnings, goDown: () => (down = true) };
 }
 
 function cameBack(w) {
@@ -164,4 +165,70 @@ test("without saved work, checkout answers as before and brings none", async (t)
 test("saved work that is not named by commit ids is refused", async (t) => {
   const w = await world(t);
   await assert.rejects(w.checkout({ sha: "--all", head: w.base }), /not a commit id/);
+});
+
+/** A save that only deletes one tracked file, in a folder of its own. */
+const deletion = (w) => w.save("del", (dir) => rmSync(join(dir, "sub", "gone.txt")));
+
+/** `git` on the PATH becomes a script that runs `script` first and then, unless that exited, the real git. */
+function fakeGit(t, script) {
+  const bin = mkdtempSync(join(tmpdir(), "manta-fake-git-"));
+  const path = process.env.PATH;
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(bin, "git"), `#!/bin/sh\nREAL='${real}'\n${script}\nexec "$REAL" "$@"\n`, { mode: 0o755 });
+  process.env.PATH = `${bin}:${path}`;
+  const undo = () => {
+    process.env.PATH = path;
+    rmSync(bin, { recursive: true, force: true });
+  };
+  t.after(undo);
+  return undo;
+}
+/** Runs `then` in place of the call that lays the saved files down. */
+const onApply = (then) => `case "$*" in *"read-tree --reset"*) "$REAL" "$@"; ${then};; esac`;
+
+test("a saved deletion is applied in a folder that can be written", async (t) => {
+  const w = await world(t, { seeded: true });
+  const saved = await deletion(w);
+  assert.equal((await w.checkout({ sha: saved.sha, head: w.base })).restored, "applied");
+  assert.equal(existsSync(join(w.repo, "sub", "gone.txt")), false);
+  assert.equal(status(w.repo), status(saved.folder));
+});
+
+const root = process.getuid?.() === 0 && "root unlinks in a read-only folder; the exit-0 case below covers it";
+test("a deletion git cannot make is not called restored", { skip: root }, async (t) => {
+  const w = await world(t, { seeded: true });
+  const saved = await deletion(w);
+  chmodSync(join(w.repo, "sub"), 0o555);
+  try {
+    assert.equal((await w.checkout({ sha: saved.sha, head: w.base })).restored, "failed");
+    assert.equal(readFileSync(join(w.repo, "sub", "gone.txt"), "utf8"), "sub/gone.txt\n");
+    cleanAt(w, w.base);
+  } finally {
+    chmodSync(join(w.repo, "sub"), 0o755);
+  }
+});
+
+test("git exiting 0 with a file it left behind is not called restored", async (t) => {
+  const w = await world(t, { seeded: true });
+  const saved = await deletion(w);
+  fakeGit(t, onApply(`echo sub/gone.txt > '${join(w.repo, "sub", "gone.txt")}'; echo "warning: unable to unlink" >&2; exit 0`));
+  assert.equal((await w.checkout({ sha: saved.sha, head: w.base })).restored, "failed");
+  cleanAt(w, w.base);
+  assert.match(w.warnings.join("\n"), /could not be applied/);
+});
+
+test("a failed apply that cannot be undone fails the checkout, is not saved, and is not taken for a usable folder", async (t) => {
+  const w = await world(t, { seeded: true });
+  const undo = fakeGit(t, `${onApply("exit 128")}\nfor a; do [ "$a" = reset ] && { echo "fatal: no space left" >&2; exit 128; }; done`);
+  const saved = { sha: w.left.sha, head: w.base };
+  await assert.rejects(w.checkout(saved), { code: "half_restored" });
+  assert.equal(readFileSync(join(w.repo, "edit.txt"), "utf8"), "edited\n", "the folder is partly restored");
+  assert.deepEqual(await w.machine.keep({ jobId: "j", attempt: 2, baseSha: w.base }), { kept: null });
+  undo();
+  const asked = w.asked.length;
+  await assert.rejects(w.checkout(saved), { code: "half_restored" });
+  await assert.rejects(w.checkout(), { code: "half_restored" });
+  assert.deepEqual(await w.machine.keep({ jobId: "j", attempt: 3, baseSha: w.base }), { kept: null });
+  assert.equal(w.asked.length, asked, "nothing was sent");
 });

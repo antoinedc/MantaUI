@@ -795,7 +795,7 @@ describe("an install that fails at a task's start", () => {
 });
 
 describe("saved work of an earlier round", () => {
-  for (const [restored, said] of [["applied", /are back in this folder, still uncommitted/], ["moved", /were not applied here; the box still holds them/], ["failed", /were not applied here; the box still holds them/], ["there", null], [undefined, null]]) {
+  for (const [restored, said] of [["applied", /are back in this folder, still uncommitted/], ["moved", /could not be restored here\./], ["failed", /could not be restored here\./], ["there", null], [undefined, null]]) {
     it(`is said in the first message: ${restored ?? "none offered"}`, async () => {
       const real = git.checkout.bind(git);
       git.checkout = async (args) => ({ ...(await real(args)), ...(restored ? { restored } : {}) });
@@ -805,6 +805,17 @@ describe("saved work of an earlier round", () => {
       expect(text.match(/Note from Manta/g) ?? []).toHaveLength(said ? 1 : 0);
     });
   }
+
+  it("does not launch the agent on a folder it could only partly restore, and does not say nothing was left there", async () => {
+    git.checkout = async () => {
+      throw Object.assign(new Error("the saved files were only partly put back"), { code: "half_restored" });
+    };
+    stack.submit("half", "x");
+    const r = await stack.result("half", 10_000);
+    expect(r).toMatchObject({ outcome: "failed", endCode: "prepare-failed" });
+    expect(r.git.uncommitted ?? null).toBe(null);
+    expect(engine.prompts).toHaveLength(0);
+  });
 });
 
 describe("subagents", () => {

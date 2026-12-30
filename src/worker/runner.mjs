@@ -73,7 +73,7 @@ export async function recordSetup(path, setup) {
 
 const INSTALL_FAILED_NOTE = "Note from Manta: this project's packages did not install when this task started, so they may be missing.";
 // by what `checkout` did with `workdir.kept` ("there" needs no word: the folder is its own truth)
-const NOT_RESTORED_NOTE = "Note from Manta: the files left uncommitted by the earlier round were not applied here; the box still holds them.";
+const NOT_RESTORED_NOTE = "Note from Manta: the files left uncommitted by the earlier round could not be restored here.";
 const RESTORE_NOTES = {
   applied: "Note from Manta: the files left uncommitted by the earlier round are back in this folder, still uncommitted.",
   moved: NOT_RESTORED_NOTE,
@@ -745,8 +745,8 @@ export function createRunner({
         if (t.params.workdir.source !== "local") await setup(t, signal); // a folder of this box is taken as it is
         if (!signal?.aborted) await report(t.key, "prepared");
       } catch (e) {
-        if (e.code === "rewritten") {
-          t.unopened = true; // the folder holds an earlier round's commits: what is in it is not known to be saved
+        if (e.code === "rewritten" || e.code === "half_restored") {
+          t.unopened = true; // the folder holds an earlier round's commits or files: what is in it is not known to be saved
           save(t);
         }
         await failStep(t, "prepare-failed", e, signal);
