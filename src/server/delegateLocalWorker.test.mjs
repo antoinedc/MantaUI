@@ -196,6 +196,7 @@ test("a follow-up of a local run that a machine turns down goes on here: no mach
   const asked = [];
   w.deps.remote = {
     room: async () => "yes",
+    holds: async () => false,
     nextRound: async () => (asked.push("nextRound"), { accepted: false, why: "no machine" }),
     remove: async () => void asked.push("remove"),
   };
@@ -456,7 +457,7 @@ test("a follow-up that stays on this server has no place of the worker's: sent o
   assert.deepEqual([round().status, w.calls.synth.length], ["done", 2]);
 
   const asked = [];
-  w.deps.remote = { room: async () => "yes", nextRound: async (j) => (asked.push(j.place.key), { accepted: true, sessionId: "ses_machine" }) };
+  w.deps.remote = { room: async () => "yes", holds: async () => false, nextRound: async (j) => (asked.push(j.place.key), { accepted: true, sessionId: "ses_machine" }) };
   const third = await w.engine.continueJob(round().id, { prompt: "And document it", sessionID: PARENT });
   assert.equal(third.ok, true, JSON.stringify(third));
   assert.deepEqual(asked, [`${job.id}:3`]);
