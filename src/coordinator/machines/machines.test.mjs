@@ -1157,7 +1157,7 @@ test("a follow-up takes a machine whose pause after its fetch failed, also at a 
 // ---- a machine started again to fetch what its task left is quiet ----
 
 /** One paused machine, and what the account is asked while its work is fetched (`at`: a start, a power-off, the saving script). */
-async function fetched({ startFails = false } = {}) {
+async function fetched({ startFails = false, cutOff = 0 } = {}) {
   const w = world();
   await w.acquire();
   await w.m.pause("job-1:1", { git: LEFT });
@@ -1169,12 +1169,15 @@ async function fetched({ startFails = false } = {}) {
     if (++starts === 2 && startFails) throw new Error("freestyle did not answer");
   };
   w.f.hooks.exec = (_id, command) => {
-    if (/systemctl poweroff/.test(command)) at.push("power off");
+    if (/systemctl poweroff/.test(command)) {
+      at.push("power off");
+      if (cutOff-- > 0) throw Object.assign(new Error("cut off"), { exit: null });
+    }
     if (/pkill -KILL -u manta-worker/.test(command) && /install -d/.test(command)) at.push("kill what is left");
     if (/rescueSave\.mjs$/.test(command)) return at.push("save"), '{"looked":true,"nothing":true}';
     return "";
   };
-  const provider = createFreestyleProvider({ client: w.f.client, box: "box-1", loginRetryMs: 1 });
+  const provider = createFreestyleProvider({ client: w.f.client, box: "box-1", loginRetryMs: 1, offSeenMs: 1 });
   const vmId = w.vm().id;
   const ask = { files: { "saveWork.mjs": Buffer.from("x") }, input: {}, limitMs: 600_000, forMs: 24 * HOUR, ageMs: 1000, signal: new AbortController().signal, receive: async () => "received" };
   const got = provider.fetchWork(vmId, ask);
@@ -1187,6 +1190,12 @@ test("nothing of the task goes on when its work is saved: no model login, a fres
   assert.deepEqual(at, ["start with Bearer none", "power off", "start with Bearer none", "kill what is left", "save"]);
   await provider.wake(vmId, { limitMs: HOUR, ageMs: 1000, tag: "job-1:2", login: LOGIN, ready: () => {} });
   assert.equal(login(), `Bearer ${LOGIN.token}`);
+});
+
+test("a machine that wakes too slowly to be switched off is asked again", async () => {
+  const { at, got } = await fetched({ cutOff: 1 });
+  assert.equal(await got, "received");
+  assert.deepEqual(at, ["start with Bearer none", "power off", "power off", "start with Bearer none", "kill what is left", "save"]);
 });
 
 test("a try that leaves the machine switched off: it is at rest all the same", async () => {

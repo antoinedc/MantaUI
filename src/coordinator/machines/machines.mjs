@@ -53,6 +53,9 @@ const jobOf = (runKey) => {
   return runKey.slice(0, at);
 };
 
+/** An error in a word: never its text, which can hold what the machine printed. A command's `exit` is null when its time was up. */
+const reason = (e) => (e.exit === null ? "cut off at its time limit" : e.exit !== undefined ? `exit status ${e.exit}` : (e.status ?? e.code ?? (e.unanswered ? "no answer" : e.name)));
+
 /** Why a machine is kept, in words, from the result's `git`. */
 function whyKept(git) {
   if (!git) return "what is left in its workspace could not be checked";
@@ -578,13 +581,16 @@ export function createMachines({
     state.save();
     let got = null;
     let full = false;
+    let step = "preparing it";
+    let since = now();
+    const during = (name) => ([step, since] = [name, now()]);
     try {
-      got = await fetchLeft(rec, { signal: AbortSignal.any([given, AbortSignal.timeout(TRY_MS)]), limitMs: TRY_MS, forMs: until - now(), ageMs: now() - rec.createdAt, stillMine: () => records[runKey] === rec && !given.aborted });
+      got = await fetchLeft(rec, { during, signal: AbortSignal.any([given, AbortSignal.timeout(TRY_MS)]), limitMs: TRY_MS, forMs: until - now(), ageMs: now() - rec.createdAt, stillMine: () => records[runKey] === rec && !given.aborted });
     } catch (e) {
       full = Boolean(provider.refusal(e));
       refused(e);
       // (never an error's text: it can hold what the machine printed)
-      if (!given.aborted) log("warn", `run ${runKey}: what it left could not be fetched (try ${rec.rescue.tries} of ${TRIES}): ${e.status ?? e.code ?? e.name}`);
+      if (!given.aborted) rec.rescue.why = `${step} failed after ${Math.round((now() - since) / 1000)} s (${reason(e)})`;
     }
     let keep = true;
     // given up for a follow-up, or the account had no room after all: that was no try
@@ -595,7 +601,8 @@ export function createMachines({
       keep = got.commitsElsewhere;
       log("info", `run ${runKey}: what it left is ${got.sha ? "saved" : "nothing"}`);
     } else {
-      log("warn", `run ${runKey}: what it left is not wholly saved (try ${rec.rescue.tries} of ${TRIES})`);
+      if (got) rec.rescue.why = got.why;
+      log("warn", `run ${runKey}: what it left is not wholly saved (try ${rec.rescue.tries} of ${TRIES}): ${rec.rescue.why}`);
       if (rec.rescue.tries >= TRIES) givenUp(rec, got?.left);
     }
     // this folder's files are that saved state: a follow-up here is given nothing to apply (`runs/plugin.mjs`)
