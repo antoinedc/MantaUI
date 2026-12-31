@@ -16,7 +16,8 @@ const INTO = { true: " into the default branch", false: " into another branch", 
 const UNMERGED = " (it wrote a document that is not merged)";
 const RUN_SQL = "SELECT job_id,title,status,result_text,code_version,directory,created_at,ended_at FROM item_run WHERE job_id=?";
 const ITEM_SQL = "SELECT title,state_category,updated_at FROM item WHERE id=?";
-const ITEM_STATE_SQL = "SELECT data,at FROM item_event WHERE item_id=? AND kind='state-set' AND at<=? ORDER BY seq DESC LIMIT 1";
+// (the index is named: left to itself SQLite reads every item's state changes, 18 ms for each item of the line)
+const ITEM_STATE_SQL = "SELECT data,at FROM item_event INDEXED BY item_event_item_kind WHERE item_id=? AND kind='state-set' AND at<=? ORDER BY seq DESC LIMIT 1";
 const MERGE_SQL = "SELECT 1 AS x FROM ask_link WHERE kind='merge' AND ref>=? AND ref<? LIMIT 1";
 
 export const lineFamily = (store, id) => [id, ...store.mergedInto(id).flatMap((a) => lineFamily(store, a.id))];
