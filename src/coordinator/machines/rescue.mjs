@@ -11,7 +11,7 @@ export const TRY_MS = 10 * 60_000;
 export const NEXT_TRY_MS = 3_600_000;
 export const LISTED_AFTER_MS = 24 * 3_600_000;
 
-/** `rec`: a machine's record. `rec.rescue`: { tries, at (the last try's start), done?: "saved" | "failed" }. */
+/** `rec`: a machine's record. `rec.rescue`: { tries, at (the last try's start), why? (it did not save everything), done?: "saved" | "failed" }. */
 export const due = (rec, now) =>
   rec.state === "paused" && rec.keep && rec.deleteAt > now && !rec.rescue?.done && (!rec.rescue || (rec.rescue.tries < TRIES && now - rec.rescue.at >= NEXT_TRY_MS));
 
@@ -22,10 +22,15 @@ export const listed = (rec, now) =>
 const jobOf = (key) => key.slice(0, key.lastIndexOf(":"));
 const attemptOf = (key) => Number(key.slice(key.lastIndexOf(":") + 1));
 
+const NO_BRANCH = "the task's own branch is gone from the machine";
+const UNSENT = "commits that never reached the box are not in its folder";
+/** The saving script's own words for what stopped it: they come from the machine, so only plain ones are repeated. */
+const said = (why) => (/^[\w ,()-]{1,120}$/.test(why ?? "") ? why : "its folder could not be looked through");
+
 const SENT = { "saveWork.mjs": new URL("../../shared/saveWork.mjs", import.meta.url), "rescueSave.mjs": new URL("./rescueSave.mjs", import.meta.url) };
 
 /**
- * → `(rec, { signal, limitMs, forMs, ageMs, stillMine })`: one try → { done: false } or { done: true, sha?, commitsElsewhere }. `done`
+ * → `(rec, { signal, limitMs, forMs, ageMs, stillMine, during })`: one try → { done: false, why } or { done: true, sha?, commitsElsewhere }. `done`
  * is only a confirmed whole save, or a folder really looked through with nothing left. `commitsElsewhere`: the save holds commits that
  * no branch of the box has, so nothing can start from them yet. Rejects when the try could not be made to the end.
  */
@@ -33,12 +38,12 @@ export function createFetcher({ provider, store, tmpRoot, git = createGitRunner(
   const bundles = createBundles({ store, repoDir: (run) => run.params.workdir?.localPath, git: createGitRunner({ defaultTimeoutMs: 5 * 60_000 }), log, ...(tmpRoot ? { tmpRoot: () => tmpRoot } : {}) });
   const out = async (dir, ...args) => (await git(["-C", dir, ...args])).stdout.trim();
 
-  return async function fetchLeft(rec, { signal, limitMs, forMs, ageMs, stillMine }) {
+  return async function fetchLeft(rec, { signal, limitMs, forMs, ageMs, stillMine, during }) {
     const key = rec.runKey;
     const jobId = jobOf(key);
     const run = store.getRun(key);
     const { localPath: dir, baseSha, branch } = run?.params.workdir ?? {};
-    if (!dir || !baseSha) return { done: false };
+    if (!dir || !baseSha) return { done: false, why: "the box knows no folder or no base commit for it" };
     const ref = `${KEPT_REF_PREFIX}${jobId}`;
     const had = await out(dir, "for-each-ref", "--format=%(objectname)", ref);
     /** A later round of the task saved something: what is on this machine is older than that. */
@@ -67,17 +72,25 @@ export function createFetcher({ provider, store, tmpRoot, git = createGitRunner(
       forMs,
       ageMs,
       signal,
+      during,
       async receive(report, stream) {
-        if (report.looked !== true) return { done: false };
+        if (report.looked !== true) return { done: false, why: said(report.why) };
         // (with its own branch gone, or commits it never sent out of sight, a workspace is not one with nothing left)
-        if (report.nothing === true) return report.noBranch || (await missing()) ? { done: false } : { done: true, commitsElsewhere: false };
-        if (await newer()) return { done: false };
+        if (report.nothing === true) {
+          const why = report.noBranch ? NO_BRANCH : (await missing()) ? UNSENT : null;
+          return why ? { done: false, why } : { done: true, commitsElsewhere: false };
+        }
+        if (await newer()) return { done: false, why: "something newer of the task is saved already" };
         // only over the state seen before the machine was started: one saved since stays the one follow-ups load
         const { sha } = await bundles.keep(jobId, run, stream, report.sha, () => stillMine() && !laterSave(), undefined, undefined, had);
         // saved in part: what there is is on the box now, and the rest is still only on the machine
         // (the `sha` is given back all the same: whatever else is missing, the folder it came from is never to have it applied)
-        if (report.left) return { done: false, sha, left: Number.isInteger(report.left.count) && report.left.count > 0 ? report.left.count : 1 };
-        if (report.noBranch || (await missing(sha))) return { done: false, sha };
+        if (report.left) {
+          const left = Number.isInteger(report.left.count) && report.left.count > 0 ? report.left.count : 1;
+          return { done: false, sha, left, why: `${left} of its files could not be saved` };
+        }
+        const why = report.noBranch ? NO_BRANCH : (await missing(sha)) ? UNSENT : null;
+        if (why) return { done: false, sha, why };
         const [, head, index] = (await out(dir, "rev-list", "--parents", "-n", "1", sha)).split(" ");
         const [, , ...others] = (await out(dir, "rev-list", "--parents", "-n", "1", index)).split(" ");
         let commitsElsewhere = false;

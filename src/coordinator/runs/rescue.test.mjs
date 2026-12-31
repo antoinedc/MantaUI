@@ -97,6 +97,7 @@ test("failed once, saved at the second try an hour later", LONG, async (t) => {
   rmSync(join(box.dir, "sandbox", vm.id), { recursive: true }); // nothing to look through
   await tried(box, 1);
   assert.deepEqual([record(box).keep, record(box).rescue.done, saved(box)], [true, undefined, ""]);
+  assert.equal(record(box).rescue.why, "no code in its folder");
   assert.equal(await listed(box), 0);
   sandbox(box, vm.id);
   await box.sweep();
@@ -139,7 +140,7 @@ test("a partial save isn't treated as whole: what fits is on the box, the machin
   await changed(box, anHourLater);
   await until(() => record(box).rescue?.done === "failed");
   await until(() => box.rescued.length === 1);
-  assert.deepEqual([box.rescued[0].outcome, box.rescued[0].left], ["failed", 1]);
+  assert.deepEqual([box.rescued[0].outcome, box.rescued[0].left, record(box).rescue.why], ["failed", 1, "1 of its files could not be saved"]);
 });
 
 test("commits the box doesn't have are saved, and the machine stays for them", LONG, async (t) => {
@@ -232,6 +233,8 @@ test("an error on the way pauses the machine again, and its folder of the fetch 
   await paused(box);
   assert.equal(record(box).keep, true);
   assert.ok(box.account().vms.find((v) => v.slug.includes("-task-")).execs.some((e) => /^pkill .*rm -rf \/var\/tmp\/manta-rescue$/.test(e.command)));
+  assert.match(record(box).rescue.why, /^sending the saving script failed after \d+ s \(Error\)$/);
+  assert.match(box.logs.join("\n"), /not wholly saved \(try 1 of 2\): sending the saving script failed after/);
   assert.doesNotMatch(box.logs.join("\n"), /MARKER-output/);
 });
 
@@ -303,6 +306,7 @@ test("a task branch that is gone is not a clean workspace: kept 7 days, never 'n
     },
   });
   await tried(box, 1);
+  assert.equal(record(box).rescue.why, "the task's own branch is gone from the machine");
   assert.deepEqual([record(box).rescue.done, kept7(box)], [undefined, true]);
 });
 
@@ -322,6 +326,7 @@ test("a task branch that is gone, with a file left too: the file is saved and th
 test("commits the result called undelivered and that the workspace no longer shows are not 'nothing left'", LONG, async (t) => {
   const { box } = await ended(t, { git: { commits: 1, delivered: false, headSha: "d".repeat(40), uncommitted: { count: 0, paths: [] } }, plant: () => {} });
   await tried(box, 1);
+  assert.equal(record(box).rescue.why, "commits that never reached the box are not in its folder");
   assert.deepEqual([record(box).rescue.done, kept7(box)], [undefined, true]);
 });
 
