@@ -422,6 +422,10 @@ function readOlderFailures(store, run, t) {
   return older;
 }
 
+/** Is a run that ended `done` read without being opened: nothing to report and nothing replaced, or a quiet watch run. */
+const readsItself = (store, run) =>
+  (run.report?.outcome === "nothing" && (run.folds?.length ?? 0) === 0) || isQuietWatchRun(run, store.routines.find((r) => r.id === run.routineId));
+
 /** A new report arrived on a run that had been replaced: it is its own unread report again (spec §5.4). Returns the runs changed. */
 function unfold(store, c, t) {
   const x = store.runs.find((r) => r.id === c.foldedInto?.id);
@@ -2742,8 +2746,8 @@ export function createRoutinesEngine(deps) {
     // Rolling updates: a filed report replaces the unread ones it was handed (before the read-state decision).
     for (const c of applyFold(store, run, t)) ctx.touch?.({ routineId: c.routineId, runId: c.id });
     for (const c of readOlderFailures(store, run, t)) ctx.touch?.({ routineId: c.routineId, runId: c.id });
-    // §6.4: quiet outcomes file themselves away (a resolved update is not quiet); everything else waits to be read.
-    if ((status === "done" && run.report?.outcome === "nothing" && (run.folds?.length ?? 0) === 0) || status === "cancelled" || status === "skipped") run.readAt = t;
+    // §6.4: quiet outcomes file themselves away (a resolved update is not quiet), and so does a watch run that didn't escalate; everything else waits to be read.
+    if ((status === "done" && readsItself(store, run)) || status === "cancelled" || status === "skipped") run.readAt = t;
     if (ctx.keepWorktree && run.worktree) run.notes.push(`Changes are on branch ${run.worktree.branch}`);
   }
 
@@ -3320,7 +3324,7 @@ export function createRoutinesEngine(deps) {
         if (run.status === "done") {
           changed.push(...applyFold(store, run, t));
           // The content changed, so the read state is recomputed rather than inherited.
-          run.readAt = outcome === "nothing" && (run.folds?.length ?? 0) === 0 ? t : null;
+          run.readAt = readsItself(store, run) ? t : null;
         }
         for (const c of changed) touch({ routineId: c.routineId, runId: c.id });
       }

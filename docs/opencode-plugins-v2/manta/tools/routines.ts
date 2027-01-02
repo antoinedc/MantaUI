@@ -22,7 +22,7 @@ const KIND_HELP =
 const ESCALATE_HELP =
   "Only for a routine of kind 'watch': say that this run should reach the user. 'threshold': a limit you were told to watch was crossed (act now). " +
   "'conclusion': the watch has run its course and this report is its result, even when the result is good news (file it with outcome 'findings'). " +
-  "Omit it on every other run: a watch run without it is kept in the routine's history for the user to read, but is not put in front of them and sends no notification. " +
+  "Omit it on every other run: a watch run without it is kept in the routine's history, already marked read: it is not put in front of the user and sends no notification. " +
   "Goes with outcome 'findings' only. A digest ignores it.";
 
 const AGENT_HELP =
