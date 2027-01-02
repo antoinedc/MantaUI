@@ -103,7 +103,7 @@
     "unist-util-visit": "^5.1.0",
     "unpdf": "^2.2.2",
     "web-push": "^3.6.7",
-    "ws": "^8.23.1",
+    "ws": "^8.23.4",
     "yaml": "^2.9.0"
   },
   "devDependencies": {
