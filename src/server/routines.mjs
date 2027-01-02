@@ -422,9 +422,11 @@ function readOlderFailures(store, run, t) {
   return older;
 }
 
-/** Is a run that ended `done` read without being opened: nothing to report and nothing replaced, or a quiet watch run. */
+/** Is a run that ended `done` read without being opened: it replaced nothing, needs no decision, and has nothing to report or is a quiet watch run. */
 const readsItself = (store, run) =>
-  (run.report?.outcome === "nothing" && (run.folds?.length ?? 0) === 0) || isQuietWatchRun(run, store.routines.find((r) => r.id === run.routineId));
+  (run.folds?.length ?? 0) === 0 &&
+  run.endedBlocked !== true &&
+  (run.report?.outcome === "nothing" || isQuietWatchRun(run, store.routines.find((r) => r.id === run.routineId)));
 
 /** A new report arrived on a run that had been replaced: it is its own unread report again (spec §5.4). Returns the runs changed. */
 function unfold(store, c, t) {
@@ -559,7 +561,7 @@ export function notifyTitle(name, kind) {
 }
 
 /** Is a terminal run one the user has to look at? (spec §6.4: the only runs that can be unread) */
-const isFindingRun = (run) => (run.status === "done" && run.report?.outcome === "findings") || run.status === "failed" || run.status === "timed_out" || isResolvedUpdate(run);
+const isFindingRun = (run) => (run.status === "done" && run.report?.outcome === "findings") || run.status === "failed" || run.status === "timed_out" || isResolvedUpdate(run) || (run.status === "done" && run.endedBlocked === true);
 
 /**
  * The model a run's task ran on ("provider/model"). Nothing for a task that recorded no model, so the report page says

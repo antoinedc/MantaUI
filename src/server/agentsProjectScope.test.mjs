@@ -704,6 +704,13 @@ test("routine_mark_read: a project's chat is refused another project's runs, and
     assert.deepEqual(w.marked, []);
   }));
 
+test("routine_mark_read: a project's chat moved to another folder is refused, with nothing marked", () =>
+  withRuns(async (f, w) => {
+    await moved(f, f.folders.mantaui);
+    assert.deepEqual(await markArgs(f, w, ["own1", "theirs"], RONDA), { ok: false, error: movedRefusal("ronda") });
+    assert.deepEqual(w.marked, []);
+  }));
+
 test("routine_mark_read: a task, a specialist, a live routine run and an agent's own conversation are refused", () =>
   withRuns(async (f, w) => {
     const task = chatIn(f, "ses_task", f.folders.ronda);
