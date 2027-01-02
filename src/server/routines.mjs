@@ -422,6 +422,12 @@ function readOlderFailures(store, run, t) {
   return older;
 }
 
+/** Is a run that ended `done` read without being opened: it replaced nothing, needs no decision, and has nothing to report or is a quiet watch run. */
+const readsItself = (store, run) =>
+  (run.folds?.length ?? 0) === 0 &&
+  run.endedBlocked !== true &&
+  (run.report?.outcome === "nothing" || isQuietWatchRun(run, store.routines.find((r) => r.id === run.routineId)));
+
 /** A new report arrived on a run that had been replaced: it is its own unread report again (spec §5.4). Returns the runs changed. */
 function unfold(store, c, t) {
   const x = store.runs.find((r) => r.id === c.foldedInto?.id);
@@ -555,7 +561,7 @@ export function notifyTitle(name, kind) {
 }
 
 /** Is a terminal run one the user has to look at? (spec §6.4: the only runs that can be unread) */
-const isFindingRun = (run) => (run.status === "done" && run.report?.outcome === "findings") || run.status === "failed" || run.status === "timed_out" || isResolvedUpdate(run);
+const isFindingRun = (run) => (run.status === "done" && run.report?.outcome === "findings") || run.status === "failed" || run.status === "timed_out" || isResolvedUpdate(run) || (run.status === "done" && run.endedBlocked === true);
 
 /**
  * The model a run's task ran on ("provider/model"). Nothing for a task that recorded no model, so the report page says
@@ -1938,6 +1944,17 @@ export function createRoutinesEngine(deps) {
     return { run: runWire(fresh), alreadyQueued: out.alreadyQueued };
   }
 
+  /** What marking runs read needs to know of each id, in the order asked: its routine's folder (null: the routine is gone), ended, read. */
+  async function runStates(ids) {
+    const store = await readStore();
+    return ids.map((id) => {
+      const run = store.runs.find((r) => r.id === id);
+      if (!run) return { id, found: false };
+      const routine = store.routines.find((r) => r.id === run.routineId);
+      return { id, found: true, directory: routine?.directory ?? null, ended: isTerminal(run), read: run.readAt !== null };
+    });
+  }
+
   async function markRead(arg) {
     const read = [];
     const out = await txn(async (store, touch) => {
@@ -2742,8 +2759,8 @@ export function createRoutinesEngine(deps) {
     // Rolling updates: a filed report replaces the unread ones it was handed (before the read-state decision).
     for (const c of applyFold(store, run, t)) ctx.touch?.({ routineId: c.routineId, runId: c.id });
     for (const c of readOlderFailures(store, run, t)) ctx.touch?.({ routineId: c.routineId, runId: c.id });
-    // §6.4: quiet outcomes file themselves away (a resolved update is not quiet); everything else waits to be read.
-    if ((status === "done" && run.report?.outcome === "nothing" && (run.folds?.length ?? 0) === 0) || status === "cancelled" || status === "skipped") run.readAt = t;
+    // §6.4: quiet outcomes file themselves away (a resolved update is not quiet), and so does a watch run that didn't escalate; everything else waits to be read.
+    if ((status === "done" && readsItself(store, run)) || status === "cancelled" || status === "skipped") run.readAt = t;
     if (ctx.keepWorktree && run.worktree) run.notes.push(`Changes are on branch ${run.worktree.branch}`);
   }
 
@@ -3320,7 +3337,7 @@ export function createRoutinesEngine(deps) {
         if (run.status === "done") {
           changed.push(...applyFold(store, run, t));
           // The content changed, so the read state is recomputed rather than inherited.
-          run.readAt = outcome === "nothing" && (run.folds?.length ?? 0) === 0 ? t : null;
+          run.readAt = readsItself(store, run) ? t : null;
         }
         for (const c of changed) touch({ routineId: c.routineId, runId: c.id });
       }
@@ -3549,6 +3566,7 @@ export function createRoutinesEngine(deps) {
     runNow,
     settleFromJob,
     runGet,
+    runStates,
     markRead,
     memorySet,
     sendToChat,

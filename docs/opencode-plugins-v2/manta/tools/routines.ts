@@ -22,7 +22,7 @@ const KIND_HELP =
 const ESCALATE_HELP =
   "Only for a routine of kind 'watch': say that this run should reach the user. 'threshold': a limit you were told to watch was crossed (act now). " +
   "'conclusion': the watch has run its course and this report is its result, even when the result is good news (file it with outcome 'findings'). " +
-  "Omit it on every other run: a watch run without it is kept in the routine's history for the user to read, but is not put in front of them and sends no notification. " +
+  "Omit it on every other run: a watch run without it is kept in the routine's history, already marked read: it is not put in front of the user and sends no notification. " +
   "Goes with outcome 'findings' only. A digest ignores it.";
 
 const AGENT_HELP =
@@ -182,6 +182,36 @@ export const tools: ToolDef[] = [
     async execute(args, context) {
       const result = await call("DELETE", `/api/routines/${encodeURIComponent(args.id)}`, { sessionID: context.sessionID });
       return result.deleted ? `Deleted routine ${args.id}.` : `No routine with id ${args.id}.`;
+    },
+  },
+  {
+    name: "routine_mark_read",
+    description:
+      "Mark given routine runs' reports as read for the user: only when the user asks for it, or for reports that need nothing from them. " +
+      "Only Manta, in a chat it leads; a project's chat can mark its own project's runs only. There is no 'all': name each run id.",
+    input: input({
+      runIds: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 50, description: "The ids of the runs to mark read, at most 50." },
+    }),
+    async execute(args, context) {
+      let res: any;
+      try {
+        res = await call("POST", "/api/routines/mark-read", {
+          sessionID: context.sessionID,
+          messageID: context.messageID,
+          callID: context.callID,
+          runIds: args.runIds,
+        });
+      } catch (e: any) {
+        return `Not marked: ${e?.message ?? e}`;
+      }
+      if (res?.ok !== true) return `Not marked: ${res?.error ?? "the request was refused"}`;
+      const line = (label: string, ids: string[]) => (ids.length ? `${label}: ${ids.join(", ")}` : null);
+      return [
+        res.marked.length ? line("Marked read", res.marked) : "Nothing was marked read.",
+        line("Already read", res.alreadyRead),
+        line("Not ended yet, so not marked", res.notEnded),
+        line("Not found", res.notFound),
+      ].filter(Boolean).join("\n");
     },
   },
   {

@@ -4171,13 +4171,14 @@ async function watchRun(extra, { notify = "findings", kind = "watch", report = {
   return { w, run };
 }
 
-test("watch: a run that doesn't escalate is not Ready and sends no notification, whatever the notify setting says; the run is still in the routine's history, unread", async () => {
+test("watch: a run that doesn't escalate is not Ready and sends no notification, whatever the notify setting says; the run is still in the routine's history, already read", async () => {
   for (const notify of ["findings", "always"]) {
     const { w, run } = await watchRun({}, { notify });
     assert.deepEqual(w.delivered, [], `${notify}: no artifact`);
     assert.deepEqual(w.notes, [], `${notify}: no notification`);
     assert.equal(w.run(run.id).report.title, "Signups up 18%", "the report is kept");
-    assert.equal(w.run(run.id).readAt, null, "and waits on the Schedules page");
+    assert.notEqual(w.run(run.id).readAt, null, "and is filed away");
+    assert.equal((await w.engine.summary()).unread, 0);
   }
   const quiet = await watchRun({ outcome: "nothing", items: undefined }, { notify: "always" });
   assert.deepEqual([quiet.w.delivered, quiet.w.notes], [[], []]);
@@ -4241,10 +4242,10 @@ test("watch: the 'your report replaces these' wording of the unread block is rig
   assert.deepEqual(buildUnreadBlock(unread, { watch: true }).entries, buildUnreadBlock(unread).entries);
 });
 
-test("watch: a quiet run replaces no unread report (they stay unread); an escalated one does", async () => {
+test("watch: a quiet run replaces no other unread report; an escalated one does", async () => {
   for (const [escalate, replaced] of [[undefined, false], ["threshold", true]]) {
     const { w, r, run } = await jobRun({ kind: "watch", rollUp: true }, { delivery: true });
-    await w.report(run.sessionID, { escalate });
+    await w.report(run.sessionID, { escalate: "threshold" });
     await w.endJob(run.id);
     const second = await nextJobRun(w, r);
     assert.equal(second.unreadAtStart.length, 1, "it was handed the unread report");
@@ -4253,7 +4254,51 @@ test("watch: a quiet run replaces no unread report (they stay unread); an escala
     await w.endJob(second.id);
     assert.equal(w.run(run.id).readAt === null, !replaced, `escalate ${escalate}: the first report is ${replaced ? "replaced" : "still unread"}`);
     assert.equal(w.run(second.id).folds.length, replaced ? 1 : 0);
+    assert.equal(w.run(second.id).readAt === null, replaced, "only the quiet run itself is filed away");
   }
+});
+
+test("watch: what must stay unread stays unread: escalated, needing a decision, failed, timed out; and a digest with findings", async () => {
+  const unreadAfter = async (kind, reportExtra, jobEnd) => {
+    const { w, run } = await jobRun({ kind }, { delivery: true });
+    if (reportExtra) await w.report(run.sessionID, reportExtra);
+    await w.endJob(run.id, jobEnd);
+    assert.equal((await w.engine.summary()).unread, w.run(run.id).report?.outcome === "nothing" ? 0 : 1);
+    return w.run(run.id).readAt;
+  };
+  assert.equal(await unreadAfter("watch", { escalate: "threshold" }), null, "threshold");
+  assert.equal(await unreadAfter("watch", { escalate: "conclusion" }), null, "conclusion");
+  assert.equal(await unreadAfter("watch", {}, { endedBlocked: true }), null, "needs a decision");
+  assert.equal(await unreadAfter("watch", null, { status: "failed", error: "boom" }), null, "failed");
+  assert.equal(await unreadAfter("digest", {}), null, "digest findings");
+  const { w, r } = await rolled({ kind: "watch" });
+  const a = await startRun(w, r);
+  w.store.runs.find((x) => x.id === a.id).abortReason = "timeout";
+  await w.settle(a.sessionID, "interrupted");
+  assert.equal(w.run(a.id).status, "timed_out");
+  assert.equal(w.run(a.id).readAt, null, "timed out");
+});
+
+test("digest: a resolved update stays unread (a quiet watch run replaces nothing, so it has none)", async () => {
+  const { w, r, run } = await jobRun({ kind: "digest", rollUp: true }, { delivery: true });
+  await w.report(run.sessionID, {});
+  await w.endJob(run.id);
+  const second = await nextJobRun(w, r);
+  await w.report(second.sessionID, { outcome: "nothing", title: "All clear", items: undefined });
+  await w.endJob(second.id);
+  assert.equal(w.run(second.id).folds.length, 1);
+  assert.equal(w.run(second.id).readAt, null);
+});
+
+test("watch: a late report recomputes the read state: a quiet one stays read, one that adds escalate makes it unread, and back", async () => {
+  const { w, run } = await jobRun({ kind: "watch" }, { delivery: true });
+  await w.report(run.sessionID, {});
+  await w.endJob(run.id);
+  assert.notEqual(w.run(run.id).readAt, null);
+  await w.report(run.sessionID, { escalate: "threshold" });
+  assert.equal(w.run(run.id).readAt, null, "late escalated: unread again");
+  await w.report(run.sessionID, {});
+  assert.notEqual(w.run(run.id).readAt, null, "late quiet: read");
 });
 
 test("watch: a quiet run posts no findings card in the project chat and leaves the open problems alone; an escalated one posts as a digest's does; a digest still posts", async () => {
@@ -5038,4 +5083,44 @@ test("the guarded remote: one per remote, and a task that is no routine's is han
   guard(remote).launch(job, "opts");
   assert.equal(seen[0][0], job);
   assert.equal(seen[0][1], "opts");
+});
+
+test("runStates: what marking runs read needs to know of each id; markRead then leaves them out of the unread count", async () => {
+  const { w, r } = await rolled({ rollUp: false });
+  const a = await endRun(w, await startRun(w, r), { title: "A" });
+  const b = await startRun(w, r);
+  assert.deepEqual(await w.engine.runStates([a.id, b.id, "nope"]), [
+    { id: a.id, found: true, directory: "/proj", ended: true, read: false },
+    { id: b.id, found: true, directory: "/proj", ended: false, read: false },
+    { id: "nope", found: false },
+  ]);
+  await w.engine.markRead([a.id]);
+  assert.equal((await w.engine.runStates([a.id]))[0].read, true);
+  assert.equal((await w.engine.summary()).unread, 0);
+});
+
+test("read state: a run that replaced an unread report stays unread when a late report drops escalate", async () => {
+  const { w, r, run } = await jobRun({ kind: "watch", rollUp: true }, { delivery: true });
+  await w.report(run.sessionID, { escalate: "threshold" });
+  await w.endJob(run.id);
+  const second = await nextJobRun(w, r);
+  await w.report(second.sessionID, { escalate: "threshold" });
+  await w.endJob(second.id);
+  assert.equal(w.run(second.id).folds.length, 1);
+  await w.report(second.sessionID, {});
+  assert.equal(w.run(second.id).readAt, null);
+  assert.equal((await w.engine.summary()).unread, 1);
+});
+
+test("read state: a run with nothing to report whose task ended needing a decision stays unread, watch and digest", async () => {
+  for (const kind of ["watch", "digest"]) {
+    const { w, run } = await jobRun({ kind }, { delivery: true });
+    await w.report(run.sessionID, { outcome: "nothing", items: undefined });
+    await w.endJob(run.id, { endedBlocked: true });
+    assert.equal(w.run(run.id).readAt, null, kind);
+    assert.equal((await w.engine.summary()).unread, 1, kind);
+    await w.report(run.sessionID, { outcome: "nothing", items: undefined });
+    assert.equal(w.run(run.id).readAt, null, `${kind}: a late report`);
+    assert.equal((await w.engine.summary()).unread, 1, `${kind}: a late report`);
+  }
 });

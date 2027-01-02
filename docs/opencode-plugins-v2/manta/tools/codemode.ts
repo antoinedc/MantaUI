@@ -88,6 +88,7 @@ export const KEPT_DIRECT_BY_NAME: readonly string[] = [
   "media_show",
   "routine_create",
   "routine_update",
+  "routine_mark_read", // the box checks the live call by this name
   "routine_report",
   "delegate",
   "delegate_extend",

@@ -1,5 +1,5 @@
 {"generatedBy":"tests/app-contract/inventory.mjs",
-"summary":{"surfaces":461,"byConsumer":{"desktop":385,"ios":250,"tools":61},"byKind":{"rpc":297,"http":87,"event":71,"pty":6,"sse":0},"withCase":416,"appUsedWithCase":"363/403"},
+"summary":{"surfaces":462,"byConsumer":{"desktop":385,"ios":250,"tools":62},"byKind":{"rpc":297,"http":88,"event":71,"pty":6,"sse":0},"withCase":416,"appUsedWithCase":"363/403"},
 "surfaces":[
 {"id":"event:accounts.moved","surface":"event","name":"accounts.moved","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/MantaEventSubscription.swift"],"case":null,"notCovered":"published when a subscription seat is added or moved; the sandbox has no signed-in provider seat (signing in needs the provider's own site)"},
 {"id":"event:accounts.updated","surface":"event","name":"accounts.updated","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/MantaEventSubscription.swift"],"case":null,"notCovered":"published when a subscription seat is added or moved; the sandbox has no signed-in provider seat (signing in needs the provider's own site)"},
@@ -138,6 +138,7 @@
 {"id":"http:POST /api/requests/report","surface":"http","name":"POST /api/requests/report","consumers":["tools"],"refs":["tools:docs/opencode-plugins-v2/manta/tools/requests.ts"],"case":"tools-box"},
 {"id":"http:POST /api/routines","surface":"http","name":"POST /api/routines","consumers":["tools"],"refs":["tools:docs/opencode-plugins-v2/manta/tools/routines.ts"],"case":"routines"},
 {"id":"http:POST /api/routines/:param/run","surface":"http","name":"POST /api/routines/:param/run","consumers":["tools"],"refs":["tools:docs/opencode-plugins-v2/manta/tools/routines.ts"],"case":"routines"},
+{"id":"http:POST /api/routines/mark-read","surface":"http","name":"POST /api/routines/mark-read","consumers":["tools"],"refs":["tools:docs/opencode-plugins-v2/manta/tools/routines.ts"],"case":null,"notCovered":"the box accepts these only from the running tool call of a chat it can verify; the scripted chat isn't enrolled in the project registry"},
 {"id":"http:POST /api/routines/report","surface":"http","name":"POST /api/routines/report","consumers":["tools"],"refs":["tools:docs/opencode-plugins-v2/manta/tools/routines.ts"],"case":"routines"},
 {"id":"http:POST /api/schedule","surface":"http","name":"POST /api/schedule","consumers":["tools"],"refs":["tools:docs/opencode-plugins-v2/manta/tools/schedule.ts","tools:docs/opencode-tools/schedule.ts"],"case":"schedules"},
 {"id":"http:POST /api/secrets/provide","surface":"http","name":"POST /api/secrets/provide","consumers":["tools"],"refs":["tools:docs/opencode-plugins-v2/manta/tools/secrets.ts","tools:docs/opencode-tools/secrets.ts"],"case":"webhooks-secrets"},

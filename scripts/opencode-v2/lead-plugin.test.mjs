@@ -1245,6 +1245,25 @@ describe("routine tools: agent", () => {
   });
 });
 
+describe("routine_mark_read tool", () => {
+  const tool = allTools.find((t) => t.name === "routine_mark_read");
+  const CTX = { sessionID: "ses_t1", messageID: "msg_1", callID: "call_9", directory: "/work/proj" };
+
+  test("posts the ids with the live call and says what happened to each", async () => {
+    const calls = serveJson(200, { ok: true, marked: ["a1"], alreadyRead: ["b2"], notEnded: ["c3"], notFound: ["d4"] });
+    const out = await tool.execute({ runIds: ["a1", "b2", "c3", "d4"] }, CTX);
+    assert.deepEqual(calls[0].body, { sessionID: "ses_t1", messageID: "msg_1", callID: "call_9", runIds: ["a1", "b2", "c3", "d4"] });
+    assert.equal(out, "Marked read: a1\nAlready read: b2\nNot ended yet, so not marked: c3\nNot found: d4");
+  });
+
+  test("says when nothing was marked, and relays a refusal", async () => {
+    serveJson(200, { ok: true, marked: [], alreadyRead: ["b2"], notEnded: [], notFound: [] });
+    assert.equal(await tool.execute({ runIds: ["b2"] }, CTX), "Nothing was marked read.\nAlready read: b2");
+    serveJson(200, { ok: false, error: "Only Manta" });
+    assert.equal(await tool.execute({ runIds: ["b2"] }, CTX), "Not marked: Only Manta");
+  });
+});
+
 describe("agent_propose tool (Phase 5A)", () => {
   const tool = allTools.find((t) => t.name === "agent_propose");
   const CTX = { sessionID: "ses_child", messageID: "msg_1", callID: "call_9", directory: "/work/proj" };

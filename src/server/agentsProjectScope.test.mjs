@@ -17,7 +17,7 @@ import { createSessionMap } from "./knowledge/sessionMap.mjs";
 import { openState } from "./knowledge/state.mjs";
 import { saveRulesFromTool } from "./forgeRules.mjs";
 import { execGitRunner } from "./knowledge/testHelpers.mjs";
-import { scopeRefusal, movedRefusal, SCOPE_AFTER_UPDATE, SCOPE_FOLDER_GONE, SCOPE_UNREADABLE, routineToolRefusal } from "./projectScope.mjs";
+import { scopeRefusal, movedRefusal, routineMarkRead, MARK_READ_BAD_IDS, SCOPE_AFTER_UPDATE, SCOPE_FOLDER_GONE, SCOPE_UNREADABLE, routineToolRefusal } from "./projectScope.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture } from "./fixtures/agentProjectFixture.mjs";
 
@@ -33,7 +33,7 @@ async function repo(path, remote) {
   return realpath(path);
 }
 
-async function fixture({ userTurns = [] } = {}) {
+async function fixture({ userTurns = [], routines } = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-scope-"));
   const home = join(base, "home");
   const root = join(home, ".manta", "agents");
@@ -84,6 +84,7 @@ async function fixture({ userTurns = [] } = {}) {
       listQuestions: async () => [],
     },
     delegate,
+    ...(routines ? { routines } : {}),
     tmux: { listProjects: async () => [], newWindow: async () => ({ windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
     registry: {
       identify: (d) => registry.identify(d),
@@ -644,4 +645,96 @@ test("notify: Manta's own and an agent's own conversation can notify for a proje
       assert.deepEqual(await notify({ message: "Waiting", card, sessionID: OTHER }), { sent: false, message: "Not sent: that card isn't an open question of this project." });
     }
     assert.equal(sent.length, 4);
+  }));
+
+// ---- routine_mark_read: the lead marks given runs read -------------------------------------------------------------------------------
+
+/** A routines engine as `routineMarkRead` uses it: the runs it knows, and what was marked. */
+function fakeRoutines() {
+  const w = { runs: {}, marked: [], live: {} };
+  w.engine = {
+    runStates: async (ids) => ids.map((id) => (w.runs[id] ? { id, found: true, ...w.runs[id] } : { id, found: false })),
+    markRead: async (ids) => (w.marked.push(...ids), { updated: ids.length }),
+    runFacts: async (id) => w.live[id] ?? null,
+  };
+  return w;
+}
+const ended = (directory, over = {}) => ({ directory, ended: true, read: false, ...over });
+const withRuns = (fn) => {
+  const routines = fakeRoutines();
+  return withFixture(async (f) => {
+    const theirs = join(f.base, "work", "mantaui");
+    Object.assign(routines.runs, {
+      own1: ended(f.folders.ronda),
+      own2: ended(f.folders.rondaWorktree),
+      theirs: ended(theirs),
+      mantas: ended(join(f.root, "manta", "home")),
+      orphan: ended(null),
+      lost: ended(join(f.base, "removed-folder")),
+      seen: ended(f.folders.ronda, { read: true }),
+      going: ended(f.folders.ronda, { ended: false }),
+    });
+    await fn(f, routines);
+  }, { routines: routines.engine });
+};
+const markArgs = (f, routines, runIds, sessionID, over) =>
+  routineMarkRead({ routines: routines.engine, agents: f.engine, input: call(f, "routine_mark_read", { runIds }, sessionID, over) });
+
+test("routine_mark_read: Manta's own conversation marks runs of several projects, and says what it did with each id", () =>
+  withRuns(async (f, w) => {
+    const r = await markArgs(f, w, ["own1", "theirs", "mantas", "orphan", "seen", "going", "nope", "own1"], LEAD);
+    assert.deepEqual(r, { ok: true, marked: ["own1", "theirs", "mantas", "orphan"], alreadyRead: ["seen"], notEnded: ["going"], notFound: ["nope"] });
+    assert.deepEqual(w.marked, ["own1", "theirs", "mantas", "orphan"]);
+  }));
+
+test("routine_mark_read: a project's chat marks its own project's runs", () =>
+  withRuns(async (f, w) => {
+    const r = await markArgs(f, w, ["own1", "own2", "seen", "going", "nope"], RONDA);
+    assert.deepEqual(r, { ok: true, marked: ["own1", "own2"], alreadyRead: ["seen"], notEnded: ["going"], notFound: ["nope"] });
+    assert.deepEqual(w.marked, ["own1", "own2"]);
+  }));
+
+test("routine_mark_read: a project's chat is refused another project's runs, and a mixed list marks nothing", () =>
+  withRuns(async (f, w) => {
+    for (const runIds of [["theirs"], ["own1", "theirs"], ["own1", "mantas"], ["own1", "orphan"], ["own1", "lost"]]) {
+      const r = await markArgs(f, w, runIds, RONDA);
+      assert.equal(r.ok, false, runIds.join());
+    }
+    assert.equal((await markArgs(f, w, ["own1", "theirs"], RONDA)).error, refusedFor(f, "marked read"));
+    assert.deepEqual(w.marked, []);
+  }));
+
+test("routine_mark_read: a project's chat moved to another folder is refused, with nothing marked", () =>
+  withRuns(async (f, w) => {
+    await moved(f, f.folders.mantaui);
+    assert.deepEqual(await markArgs(f, w, ["own1", "theirs"], RONDA), { ok: false, error: movedRefusal("ronda") });
+    assert.deepEqual(w.marked, []);
+  }));
+
+test("routine_mark_read: a task, a specialist, a live routine run and an agent's own conversation are refused", () =>
+  withRuns(async (f, w) => {
+    const task = chatIn(f, "ses_task", f.folders.ronda);
+    f.world.records.push({ id: "t1", status: "running", childSessionID: task, parentDirectory: f.folders.ronda });
+    const run = chatIn(f, "ses_run", f.folders.ronda);
+    f.world.sessions[run].metadata = { manta: { internal: true, routineId: "rt1", runId: "live1" } };
+    w.live.live1 = { sessionID: run, ended: false };
+    const own = chatIn(f, "ses_own", join(f.root, "dev", "home"));
+    for (const [who, session, over] of [["task", task], ["specialist", RONDA, { agent: "agent-dev" }], ["routine run", run], ["agent chat", own]]) {
+      const r = await markArgs(f, w, ["own1"], session, over);
+      assert.equal(r.ok, false, who);
+      assert.match(r.error, /Only Manta, in a chat it leads/, who);
+    }
+    // a made-up call (no live tool part) and another call's ids
+    assert.equal((await routineMarkRead({ routines: w.engine, agents: f.engine, input: { sessionID: LEAD, runIds: ["own1"] } })).ok, false);
+    const live = call(f, "routine_mark_read", { runIds: ["own1"] }, LEAD);
+    assert.equal((await routineMarkRead({ routines: w.engine, agents: f.engine, input: { ...live, runIds: ["theirs"] } })).ok, false);
+    assert.deepEqual(w.marked, []);
+  }));
+
+test("routine_mark_read: \"all\", an empty list and anything that isn't a list of ids are refused", () =>
+  withRuns(async (f, w) => {
+    for (const runIds of ["all", ["all"], [], undefined, "own1", [""], ["own1", 7], [null], { 0: "own1" }, Array.from({ length: 51 }, (_, i) => `r${i}`)]) {
+      assert.deepEqual(await markArgs(f, w, runIds, LEAD), { ok: false, error: MARK_READ_BAD_IDS }, JSON.stringify(runIds));
+    }
+    assert.deepEqual(w.marked, []);
   }));

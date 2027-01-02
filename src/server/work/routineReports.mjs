@@ -39,7 +39,7 @@ export const escalationOf = (run) => {
 };
 
 /**
- * A run of a watch (a check that informs a later decision) that didn't escalate: it stays in the routine's history, never Ready, no ping, no card in the project chat.
+ * A run of a watch (a check that informs a later decision) that didn't escalate: it stays in the routine's history, already read when it ends `done`, never Ready, no ping, no card in the project chat.
  * Not one whose task ended needing a decision (`endedBlocked`): that has to reach the person, as a digest's would.
  */
 export const isQuietWatchRun = (run, routine) => routine?.reportKind === "watch" && escalationOf(run) === null && run?.endedBlocked !== true;
