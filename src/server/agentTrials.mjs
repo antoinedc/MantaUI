@@ -127,6 +127,7 @@ const DENIED_TOOLS = [
   "routine_update",
   "routine_run",
   "routine_delete",
+  "routine_mark_read",
   "routine_report",
   "routine_*",
   "schedule_create",

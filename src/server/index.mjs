@@ -257,7 +257,7 @@ import { registerRequestArtifacts } from "./requests/artifactsIntegration.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createTrackerEngine, liveJobIds, retryableEnd } from "./tracker/engine.mjs";
 import { createTrackerRoute } from "./tracker/routes.mjs";
-import { routineToolRefusal } from "./projectScope.mjs";
+import { routineMarkRead, routineToolRefusal } from "./projectScope.mjs";
 import { createSetupReader } from "./tracker/setup.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { createRequestsRoute } from "./requests/routes.mjs";
@@ -5824,6 +5824,7 @@ const handleRequest = async (req, res) => {
 
   // ---------- Routines (AI tools: docs/opencode-plugins-v2/manta/tools/routines.ts) ----------
   // POST   /api/routines/report   body {sessionID, outcome, title, summary, body?, memory?, items?, escalate?, needsBox?} → {ok, rerun?}; also open to a task's machine
+  // POST   /api/routines/mark-read body {sessionID, messageID, callID, runIds} → {ok:true, marked, alreadyRead, notEnded, notFound} | {ok:false, error}; the lead only
   // POST   /api/routines          body RoutineInput (kind: "digest"|"watch") + {sessionID, directory?} → {routine}
   // GET    /api/routines          → {routines:[{id,name,cron,enabled,kind,nextRunAt,lastRun}]}
   // PATCH  /api/routines/:id      body partial RoutineInput                       → {routine}
@@ -5838,6 +5839,11 @@ const handleRequest = async (req, res) => {
       if (path === "/api/routines/report" && req.method === "POST") {
         const body = await readJsonBody(req);
         respondJson(res, 200, await routinesEngine.report(body ?? {}));
+        return;
+      }
+      // a refusal is HTTP 200 (the tool relays the sentence)
+      if (path === "/api/routines/mark-read" && req.method === "POST") {
+        respondJson(res, 200, await routineMarkRead({ routines: routinesEngine, agents: agentsEngine, input: (await readJsonBody(req)) ?? {} }));
         return;
       }
       // true when the call was refused (and answered)

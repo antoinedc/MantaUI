@@ -8,7 +8,8 @@
 //
 //   architect  agent_propose, agent_trial, …   only an Architect round (the running job carrying the capability stamp)
 //   lead       agent_handoff, agent_change, git_merge,    only a chat the lead leads
-//              research_source, secret_share, …
+//              research_source, secret_share,
+//              routine_mark_read, …
 //   ownChat    agent_start_task                only an agent's own conversation
 //   asks       ask                             only a chat whose asks are recorded (asks `offeredTo`; off unless a project is in the trial)
 //   askLine    ask_line                        only where side chats are on: a main or working conversation (lineTool `offeredTo`)

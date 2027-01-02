@@ -5084,3 +5084,17 @@ test("the guarded remote: one per remote, and a task that is no routine's is han
   assert.equal(seen[0][0], job);
   assert.equal(seen[0][1], "opts");
 });
+
+test("runStates: what marking runs read needs to know of each id; markRead then leaves them out of the unread count", async () => {
+  const { w, r } = await rolled({ rollUp: false });
+  const a = await endRun(w, await startRun(w, r), { title: "A" });
+  const b = await startRun(w, r);
+  assert.deepEqual(await w.engine.runStates([a.id, b.id, "nope"]), [
+    { id: a.id, found: true, directory: "/proj", ended: true, read: false },
+    { id: b.id, found: true, directory: "/proj", ended: false, read: false },
+    { id: "nope", found: false },
+  ]);
+  await w.engine.markRead([a.id]);
+  assert.equal((await w.engine.runStates([a.id]))[0].read, true);
+  assert.equal((await w.engine.summary()).unread, 0);
+});

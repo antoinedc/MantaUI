@@ -26,3 +26,39 @@ export async function routineToolRefusal({ routines, refusalOf, sessionID, id = 
   const current = id ? (await routines.list()).find((r) => r.id === id) : null;
   return refusalOf({ sessionID, existing: current?.directory ?? null, directory, done });
 }
+
+const MARK_READ_MAX = 50;
+export const MARK_READ_BAD_IDS = `runIds must be a list of 1 to ${MARK_READ_MAX} run ids. There is no "all". Nothing was marked read`;
+
+/**
+ * The `routine_mark_read` tool: `{ ok:true, marked, alreadyRead, notEnded, notFound }` or `{ ok:false, error }` with nothing marked. Manta, in a
+ * chat it leads, only (`agents.bindRoutineMarkRead`); a project's chat marks its own project's runs only, and one run outside it refuses the
+ * whole call. An id with no run is only reported: there is nothing to mark.
+ */
+export async function routineMarkRead({ routines, agents, input }) {
+  const refuse = (error) => ({ ok: false, error });
+  const ids = input?.runIds;
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > MARK_READ_MAX || !ids.every((id) => typeof id === "string" && id.trim() && id !== "all")) return refuse(MARK_READ_BAD_IDS);
+  const bound = await agents.bindRoutineMarkRead(input);
+  if (bound.refused) return refuse(bound.refused);
+  const scope = await agents.projectScope(input.sessionID);
+  if (scope.kind === "unreadable") return refuse(scope.error);
+  const runs = await routines.runStates([...new Set(ids)]);
+  if (scope.kind === "project") {
+    for (const run of runs.filter((r) => r.found)) {
+      if (!run.directory) return refuse(`Couldn't tell which project run ${run.id} belongs to, so nothing was marked read`);
+      const error = await agents.routineScopeRefusal({ sessionID: input.sessionID, existing: run.directory, done: "marked read" });
+      if (error) return refuse(error);
+    }
+  }
+  const idsWhere = (test) => runs.filter(test).map((r) => r.id);
+  const marked = idsWhere((r) => r.found && r.ended && !r.read);
+  if (marked.length > 0) await routines.markRead(marked);
+  return {
+    ok: true,
+    marked,
+    alreadyRead: idsWhere((r) => r.found && r.ended && r.read),
+    notEnded: idsWhere((r) => r.found && !r.ended),
+    notFound: idsWhere((r) => !r.found),
+  };
+}

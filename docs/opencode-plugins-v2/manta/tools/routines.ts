@@ -185,6 +185,36 @@ export const tools: ToolDef[] = [
     },
   },
   {
+    name: "routine_mark_read",
+    description:
+      "Mark given routine runs' reports as read for the user: only when the user asks for it, or for reports that need nothing from them. " +
+      "Only Manta, in a chat it leads; a project's chat can mark its own project's runs only. There is no 'all': name each run id.",
+    input: input({
+      runIds: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 50, description: "The ids of the runs to mark read, at most 50." },
+    }),
+    async execute(args, context) {
+      let res: any;
+      try {
+        res = await call("POST", "/api/routines/mark-read", {
+          sessionID: context.sessionID,
+          messageID: context.messageID,
+          callID: context.callID,
+          runIds: args.runIds,
+        });
+      } catch (e: any) {
+        return `Not marked: ${e?.message ?? e}`;
+      }
+      if (res?.ok !== true) return `Not marked: ${res?.error ?? "the request was refused"}`;
+      const line = (label: string, ids: string[]) => (ids.length ? `${label}: ${ids.join(", ")}` : null);
+      return [
+        res.marked.length ? line("Marked read", res.marked) : "Nothing was marked read.",
+        line("Already read", res.alreadyRead),
+        line("Not ended yet, so not marked", res.notEnded),
+        line("Not found", res.notFound),
+      ].filter(Boolean).join("\n");
+    },
+  },
+  {
     name: "routine_report",
     description:
       "ONLY inside a routine run: file the run's result. Call it exactly once, as your last action. " +

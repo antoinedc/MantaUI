@@ -1942,6 +1942,17 @@ export function createRoutinesEngine(deps) {
     return { run: runWire(fresh), alreadyQueued: out.alreadyQueued };
   }
 
+  /** What marking runs read needs to know of each id, in the order asked: its routine's folder (null: the routine is gone), ended, read. */
+  async function runStates(ids) {
+    const store = await readStore();
+    return ids.map((id) => {
+      const run = store.runs.find((r) => r.id === id);
+      if (!run) return { id, found: false };
+      const routine = store.routines.find((r) => r.id === run.routineId);
+      return { id, found: true, directory: routine?.directory ?? null, ended: isTerminal(run), read: run.readAt !== null };
+    });
+  }
+
   async function markRead(arg) {
     const read = [];
     const out = await txn(async (store, touch) => {
@@ -3553,6 +3564,7 @@ export function createRoutinesEngine(deps) {
     runNow,
     settleFromJob,
     runGet,
+    runStates,
     markRead,
     memorySet,
     sendToChat,

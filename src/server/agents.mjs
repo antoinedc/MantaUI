@@ -910,6 +910,13 @@ const PROJECT_REMOVE_VERIFY = {
   notLead: PROJECT_REMOVE_NOT_LEAD,
   matches: (given, b) => same(given.project, b.project),
 };
+export const MARK_READ_NOT_LEAD = "Only Manta, in a chat it leads, can mark routine reports read";
+const MARK_READ_VERIFY = {
+  tool: "routine_mark_read",
+  couldnt: CHAT_COULDNT_VERIFY,
+  notLead: MARK_READ_NOT_LEAD,
+  matches: (given, b) => JSON.stringify(given.runIds) === JSON.stringify(b.runIds),
+};
 const CHAT_START_VERIFY = {
   tool: "agent_start_task",
   couldnt: CHAT_COULDNT_VERIFY,
@@ -4158,6 +4165,25 @@ export function createAgentsEngine({
     }
     fleetChanged();
     return { ok: true, project: slug, name, kept: "The folder, the git repository and the project's tracker items were not touched: the items stay stored under this id and can be moved to another project with tracker_set. The project is listed again if a conversation is opened in its folder." };
+  }
+
+  /**
+   * The binding of `routine_mark_read`: the lead's own live call in a chat it leads (so no task, specialist, routine run in flight or agent's
+   * own conversation). `{}` or `{ refused }`. Which runs it may mark: `routineMarkRead` (projectScope.mjs).
+   */
+  async function bindRoutineMarkRead(input) {
+    const str = (k) => (typeof input?.[k] === "string" ? input[k] : "");
+    const b = { sessionID: str("sessionID"), messageID: str("messageID"), callID: str("callID"), runIds: input?.runIds };
+    const refused = (sentence) => ({ refused: sentence });
+    const verified = await verifyInvocation(b, MARK_READ_VERIFY);
+    if (verified.refused) return refused(verified.refused);
+    if (!LEAD_PRINCIPALS.has(verified.callerAgent)) return refused(MARK_READ_NOT_LEAD);
+    const lead = await leadEntry();
+    if (!lead) return refused(MARK_READ_NOT_LEAD);
+    const classified = await classify(b.sessionID, lead);
+    if (classified.kind === "unknown") return refused(CHAT_COULDNT_CHECK);
+    if (classified.kind !== "led") return refused(withWhy(MARK_READ_NOT_LEAD, classified.why));
+    return {};
   }
 
   /**
@@ -11044,6 +11070,7 @@ export function createAgentsEngine({
     chatProjects,
     chatStart,
     projectRemove,
+    bindRoutineMarkRead,
     bindSettingsTool,
     bindTopicCall,
     trackerHost,
